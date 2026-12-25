@@ -1,13 +1,21 @@
 namespace hearth;
 
+priv const NOTIFICATION_SLOT: i32 = 0
+priv const FUNCTION_SLOT: i32 = 1
+priv const REGISTRATION_SLOT: i32 = 2
+priv const HEARTBEAT_SLOT: i32 = 3
+
 pub extern service Native {
     priv fn signals() -> i32 = "hearth_signals";
     priv fn stopping() -> i32 = "hearth_stopping";
     priv fn connect(url: [u8]) -> i64 = "hearth_connect";
     priv fn state(handle: i64) -> i32 = "hearth_state";
-    priv fn subscribe(handle: i64, subject: [u8]) -> i32 = "hearth_subscribe";
-    priv fn pending(handle: i64) -> i32 = "hearth_pending";
-    priv fn next(handle: i64, ms: i64) -> i32 = "hearth_next";
+    priv fn subscribe(handle: i64, slot: i32, subject: [u8]) -> i32 = "hearth_subscribe";
+    priv fn pending(handle: i64, slot: i32) -> i32 = "hearth_pending";
+    priv fn next(handle: i64, slot: i32, ms: i64) -> i32 = "hearth_next";
+    priv fn begin_reply(handle: i64, slot: i32, subject: [u8], body: [u8], trace: [u8]) -> i32 = "hearth_begin_reply";
+    priv fn poll_reply(handle: i64, slot: i32) -> i32 = "hearth_poll_reply";
+    priv fn end_reply(handle: i64, slot: i32) -> () = "hearth_end_reply";
     priv fn send(handle: i64, subject: [u8], body: [u8], trace: [u8], id: [u8], ms: i64) -> i32 = "hearth_send";
     priv fn read(handle: i64, field: i32, mut out: [u8]) -> i32 = "hearth_read";
     priv fn unsubscribe(handle: i64) -> i32 = "hearth_unsubscribe";

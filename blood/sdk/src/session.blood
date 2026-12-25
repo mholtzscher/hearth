@@ -59,6 +59,9 @@ priv fn lease_limit(lease: std.time.Timestamp, until: u64) -> u64 needs { std.sy
 }
 
 priv fn budget(mut s: Session, until: u64) -> u64 needs { Native, std.sys.Clock } fails { Error } {
+    if !s.registration.id.is_empty() && std.sys.Clock.now() >= s.registration.until {
+        abandon(mut s.registration, s.handle, REGISTRATION_SLOT)
+    }
     live(s)?
     let limit = lease_limit(s.lease, until)
     if std.sys.Clock.now() >= limit {
@@ -77,7 +80,25 @@ priv fn queue_heartbeat(mut pending: Option<PendingHeartbeat>, health: str) need
     pending = .Some(PendingHeartbeat { req, body })
 }
 
-// One attempt per tick. A timeout leaves the exact bytes and identity queued.
+// Both paths feed the same acknowledgement and lease checks.
+priv fn heartbeat_attempt(mut s: Session, pending: PendingHeartbeat, limit: u64)
+-> Option<str> needs { Native, std.sys.Clock } fails { Error } {
+    let subject = "${s.route}.heartbeat"
+    if !s.catalog.revision.is_empty() {
+        return poll_attempt(mut s.renewal, s.handle, HEARTBEAT_SLOT, pending.req.id, subject,
+            pending.body, Headers {}, std.u64.MAX, limit)?
+    }
+    let ms = request_ms(limit)?
+    let reply = exchange(s.handle, subject, pending.body, Headers {}, ms) catch {
+        Error.Timeout => {
+            s.due = std.sys.Clock.now() + 100000000
+            return .None
+        },
+        _ => ?,
+    }
+    .Some(reply)
+}
+
 priv fn maintain(mut s: Session, until: u64) -> bool
 needs { Native, std.sys.Clock, std.sys.Random } fails { Error } {
     let _ = budget(mut s, until)?
@@ -92,13 +113,9 @@ needs { Native, std.sys.Clock, std.sys.Random } fails { Error } {
     queue_heartbeat(mut s.pending, s.health)?
     let .Some(pending) = s.pending else { fail .Protocol }
     let limit = budget(mut s, until)?
-    let reply = exchange(s.handle, "${s.route}.heartbeat", pending.body, Headers {}, request_ms(limit)?) catch {
-        Error.Timeout => {
-            s.due = std.sys.Clock.now() + 100000000
-            let _ = budget(mut s, until)?
-            return false
-        },
-        _ => ?,
+    let .Some(reply) = heartbeat_attempt(mut s, pending, limit)? else {
+        let _ = budget(mut s, until)?
+        return false
     }
     let result = lifecycle_reply(pending.req, reply) catch { std.json.Bad { .. } => fail .Protocol, _ => ? }
     let .Some(lease) = result else { fail .Protocol }
@@ -123,15 +140,17 @@ needs { Native, std.sys.Clock, std.sys.Random } fails { Error } {
 }
 
 /// Call frequently, including while provider requests are in flight.
+/// With a Function catalog, each tick advances renewal without waiting.
 pub fn Session.tick(mut s: Session) needs { Native, std.sys.Clock, std.sys.Random } fails { Error } {
     let _ = tick_until(mut s, std.u64.MAX)?
 }
 
 priv fn schedule_health(mut s: Session, health: Health, observed_at: std.time.Timestamp)
-needs { std.sys.Clock, std.sys.Random } fails { Error } {
+needs { Native, std.sys.Clock, std.sys.Random } fails { Error } {
     if s.known && health is .Unknown { fail .InvalidConfig }
     let data = health_data(health, std.time.format_rfc3339(observed_at))?
     if data != s.health {
+        abandon(mut s.renewal, s.handle, HEARTBEAT_SLOT)
         s.health = data
         s.pending = .None
     }

@@ -143,6 +143,15 @@ priv fn eligible(s: Session, key: str) -> bool {
     false
 }
 
+/// Subscribe and flush once before polling either capability's registration.
+pub fn Session.listen_notifications(mut s: Session) needs { Native, std.sys.Clock } fails { Error } {
+    let _ = budget(mut s, std.u64.MAX)?
+    if !s.subscribed {
+        checked(Native.subscribe(s.handle, NOTIFICATION_SLOT, "${s.route}.notification.send"))?
+        s.subscribed = true
+    }
+}
+
 /// Install and flush the subscription before making the key eligible. Core
 /// can route sends as soon as it commits, even if the reply is lost.
 pub fn Session.begin_notification_registration(mut s: Session, key: str, name: str, traceparent: str = "")
@@ -152,10 +161,7 @@ pub fn Session.begin_notification_registration(mut s: Session, key: str, name: s
     let until = std.sys.Clock.now() + 15000000000
     let data = "{\"key\":\"$key\",\"name\":${std.json.encode(name)}}"
     let (req, body) = prepare("reg", "notification-registration", data)?
-    if !s.subscribed {
-        checked(Native.subscribe(s.handle, "${s.route}.notification.send"))?
-        s.subscribed = true
-    }
+    s.listen_notifications()?
     let _ = budget(mut s, until)?
     s.keys.push(NotificationKey { key: key.clone(), registration_id: req.id.clone(), accepted: false })
     NotificationRegistration { owner: s.route.clone(), req, body, headers: Headers { trace: trace_context(traceparent) }, until }
@@ -178,20 +184,37 @@ priv fn finish_registration(mut s: Session, index: u64, reply: str) fails { Erro
     s.keys[index].accepted = true
 }
 
-/// Make one attempt of at most one second. Service sends and tick between polls.
+/// With a Function catalog, poll without waiting; otherwise wait up to one
+/// second per attempt. While false, tick and serve routes between polls.
 /// Ambiguous failures leave the key eligible because Core may have committed.
 pub fn Session.poll_notification_registration(mut s: Session, registration: NotificationRegistration)
 -> bool needs { Native, std.sys.Clock } fails { Error } {
     if registration.owner != s.route { fail .InvalidConfig }
-    let _ = budget(mut s, registration.until)?
+    let limit = budget(mut s, registration.until)?
     let .Some(index) = s.keys.find_index { entry => entry.registration_id == registration.req.id }
         else { fail .InvalidConfig }
     if s.keys[index].accepted { return true }
     let subject = "${s.route}.notification-destination.register"
-    let .Some(reply) = request_attempt(mut s, subject, registration.req, registration.body,
-        registration.headers, registration.until)? else { return false }
-    finish_registration(mut s, index, reply)?
-    true
+    let cooperative = !s.catalog.revision.is_empty()
+    let response = if !cooperative {
+        request_attempt(mut s, subject, registration.req, registration.body, registration.headers, registration.until)?
+    } else {
+        poll_registration(mut s, subject, registration.req, registration.body,
+            registration.headers, registration.until, limit)?
+    }
+    let .Some(reply) = response else { return false }
+    try {
+        if cooperative { validate_reply(registration.req, reply)? }
+        finish_registration(mut s, index, reply)?
+        true
+    } catch {
+        std.json.Bad { .. } | Error.Protocol => {
+            if !cooperative { fail .Protocol }
+            retry_reply(mut s.registration, registration.req.id, registration.until)
+            false
+        },
+        _ => ?,
+    }
 }
 
 /// Snapshot the synchronous subscription's current backlog. Consume at most
@@ -200,7 +223,7 @@ pub fn Session.pending_sends(s: Session) -> u64 needs { Native, std.sys.Clock } 
     live(s)?
     if std.sys.Clock.wall() >= s.lease { fail .Fenced }
     if !s.subscribed { fail .InvalidConfig }
-    let count = Native.pending(s.handle)
+    let count = Native.pending(s.handle, NOTIFICATION_SLOT)
     if count < 0 { checked(count)? }
     count.to_u64()
 }
@@ -215,11 +238,18 @@ priv fn incoming(handle: i64, route: str) -> Notification needs { Native } fails
 /// one-second attempt budget. Expired and unknown deliveries are answered here.
 pub fn Session.next_send(mut s: Session, timeout_ms: u64) -> Option<Notification>
 needs { Native, std.sys.Clock, std.sys.Random } fails { Error } {
+    let admission = s.receive_send(timeout_ms)?
+    auto_answer(s, move admission)?
+}
+
+/// Like next_send, but return validated refusals for the caller to trace and answer.
+pub fn Session.receive_send(mut s: Session, timeout_ms: u64) -> Option<Admission<Notification>>
+needs { Native, std.sys.Clock, std.sys.Random } fails { Error } {
     let _ = budget(mut s, std.u64.MAX)?
     if !s.subscribed { fail .InvalidConfig }
     if timeout_ms > 0 { s.tick()? }
     let wait = std.num.min(timeout_ms, 250)
-    let status = Native.next(s.handle, wait.to_i64())
+    let status = Native.next(s.handle, NOTIFICATION_SLOT, wait.to_i64())
     if status == -1 { return .None }
     checked(status)?
     // Invalid wire messages have no trustworthy reply context.
@@ -228,21 +258,18 @@ needs { Native, std.sys.Clock, std.sys.Random } fails { Error } {
         _ => ?,
     }
     let _ = budget(mut s, std.u64.MAX)?
-    if std.sys.Clock.wall() >= note.deadline {
-        auto_reply(s, move note, .NotSent { reason_code: "deadline_expired" })?
-        return .None
+    let expired = std.sys.Clock.wall() >= note.deadline
+    if !expired && eligible(s, note.local_key) { return .Some(.Ready(note)) }
+    let reason_code = if expired { "deadline_expired" } else { "destination_unknown" }
+    let outcome: Outcome = if expired {
+        .NotSent { reason_code: reason_code.clone() }
+    } else {
+        .Rejected { reason_code: reason_code.clone() }
     }
-    if !eligible(s, note.local_key) {
-        auto_reply(s, move note, .Rejected { reason_code: "destination_unknown" })?
-        return .None
-    }
-    .Some(note)
-}
-
-// The requester may already be gone. Never replay a failed automatic reply.
-priv fn auto_reply(s: Session, move note: Notification, outcome: Outcome)
-needs { Native, std.sys.Clock, std.sys.Random } fails { Error } {
-    s.respond(move note, outcome) catch { Error.Timeout => { return }, _ => ? }
+    .Some(.Refused(Refusal {
+        id: note.attempt_id.clone(), function_key: "", traceparent: note.traceparent.clone(),
+        reason_code, reply: .Send(note, outcome),
+    }))
 }
 
 priv fn reply_trace(note: Notification, traceparent: str) -> str {

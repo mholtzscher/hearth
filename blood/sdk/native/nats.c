@@ -4,10 +4,11 @@
 #include <stdlib.h>
 #include <string.h>
 
-// One event loop owns the connection, subscription and last received message.
+// One event loop owns the connection, subscriptions and last received message.
+enum { SLOT_COUNT = 2, FIRST_REPLY = SLOT_COUNT, TOTAL_SLOTS = FIRST_REPLY + 2 };
 typedef struct {
     natsConnection *nc;
-    natsSubscription *sub;
+    natsSubscription *subs[TOTAL_SLOTS];
     natsMsg *msg;
 } transport;
 
@@ -69,29 +70,31 @@ int32_t hearth_state(transport *t) {
     return natsConnection_Status(t->nc) == NATS_CONN_STATUS_CONNECTED ? 0 : -1;
 }
 
-int32_t hearth_subscribe(transport *t, const char *subject, size_t n) {
+int32_t hearth_subscribe(transport *t, int32_t slot, const char *subject, size_t n) {
     char name[512];
-    if (t->sub || !text(name, sizeof name, subject, n)) return -2;
-    natsStatus s = natsConnection_SubscribeSync(&t->sub, t->nc, name);
-    if (!s) s = natsSubscription_SetPendingLimits(t->sub, 128, 2097152);
+    if (!t || slot < 0 || slot >= SLOT_COUNT || t->subs[slot]) return -2;
+    if (!text(name, sizeof name, subject, n)) return -2;
+    natsSubscription *sub = NULL;
+    natsStatus s = natsConnection_SubscribeSync(&sub, t->nc, name);
+    if (!s) s = natsSubscription_SetPendingLimits(sub, 128, 2097152);
     if (!s) s = natsConnection_FlushTimeout(t->nc, 1000);
-    if (s) {
-        natsSubscription_Destroy(t->sub);
-        t->sub = NULL;
-    }
+    if (s) natsSubscription_Destroy(sub);
+    else t->subs[slot] = sub;
     return status(s);
 }
 
-int32_t hearth_pending(transport *t) {
+int32_t hearth_pending(transport *t, int32_t slot) {
+    if (!t || slot < 0 || slot >= SLOT_COUNT || !t->subs[slot]) return -2;
     int count = 0;
-    natsStatus s = natsSubscription_GetPending(t->sub, &count, NULL);
+    natsStatus s = natsSubscription_GetPending(t->subs[slot], &count, NULL);
     return s ? status(s) : count;
 }
 
-int32_t hearth_next(transport *t, int64_t ms) {
+int32_t hearth_next(transport *t, int32_t slot, int64_t ms) {
+    if (!t || slot < 0 || slot >= SLOT_COUNT || !t->subs[slot]) return -2;
     natsMsg_Destroy(t->msg);
     t->msg = NULL;
-    return status(natsSubscription_NextMsg(&t->msg, t->sub, ms));
+    return status(natsSubscription_NextMsg(&t->msg, t->subs[slot], ms));
 }
 
 static natsStatus header(natsMsg *m, const char *key, const char *p, size_t len) {
@@ -101,16 +104,15 @@ static natsStatus header(natsMsg *m, const char *key, const char *p, size_t len)
     return natsMsgHeader_Set(m, key, value);
 }
 
-// Zero timeout publishes without waiting for a reply.
-int32_t hearth_send(transport *t, const char *subject, size_t n,
-                    const char *body, size_t size, const char *trace, size_t nt,
-                    const char *id, size_t ni, int64_t ms) {
+static int32_t send_message(transport *t, const char *subject, size_t n,
+                            const char *body, size_t size, const char *trace, size_t nt,
+                            const char *id, size_t ni, int64_t ms, const char *reply) {
     char name[1025];
     if (!text(name, sizeof name, subject, n) || size > INT32_MAX) return -2;
     int32_t state = hearth_state(t);
     if (state) return state;
     natsMsg *out = NULL;
-    natsStatus s = natsMsg_Create(&out, name, NULL, body, (int)size);
+    natsStatus s = natsMsg_Create(&out, name, reply, body, (int)size);
     if (!s) s = header(out, "traceparent", trace, nt);
     if (!s) s = header(out, "Nats-Msg-Id", id, ni);
     if (!s && ms) {
@@ -122,6 +124,46 @@ int32_t hearth_send(transport *t, const char *subject, size_t n,
     }
     natsMsg_Destroy(out);
     return status(s);
+}
+
+// Zero timeout publishes without waiting for a reply.
+int32_t hearth_send(transport *t, const char *subject, size_t n,
+                    const char *body, size_t size, const char *trace, size_t nt,
+                    const char *id, size_t ni, int64_t ms) {
+    return send_message(t, subject, n, body, size, trace, nt, id, ni, ms, NULL);
+}
+
+void hearth_end_reply(transport *t, int32_t slot) {
+    if (!t || slot < FIRST_REPLY || slot >= TOTAL_SLOTS || !t->subs[slot]) return;
+    natsSubscription_Destroy(t->subs[slot]);
+    t->subs[slot] = NULL;
+}
+
+int32_t hearth_begin_reply(transport *t, int32_t slot, const char *subject, size_t n,
+                           const char *body, size_t size, const char *trace, size_t nt) {
+    if (!t || slot < FIRST_REPLY || slot >= TOTAL_SLOTS || t->subs[slot]) return -2;
+    natsInbox *inbox = NULL;
+    natsStatus s = natsInbox_Create(&inbox);
+    if (s) return status(s);
+    // SUB and PUB share a connection, so no flush is needed between them.
+    s = natsConnection_SubscribeSync(&t->subs[slot], t->nc, inbox);
+    if (!s) s = natsSubscription_SetPendingLimits(t->subs[slot], 1, 2097152);
+    if (!s) s = natsSubscription_AutoUnsubscribe(t->subs[slot], 1);
+    int32_t result = s ? status(s) :
+        send_message(t, subject, n, body, size, trace, nt, NULL, 0, 0, inbox);
+    natsInbox_Destroy(inbox);
+    if (result) hearth_end_reply(t, slot);
+    return result;
+}
+
+int32_t hearth_poll_reply(transport *t, int32_t slot) {
+    if (!t || slot < FIRST_REPLY || slot >= TOTAL_SLOTS || !t->subs[slot]) return -2;
+    natsMsg *msg = NULL;
+    natsStatus s = natsSubscription_NextMsg(&msg, t->subs[slot], 0);
+    if (s) return s == NATS_TIMEOUT ? 1 : status(s);
+    natsMsg_Destroy(t->msg);
+    t->msg = msg;
+    return 0;
 }
 
 int32_t hearth_read(transport *t, int32_t field, char *buf, size_t cap) {
@@ -139,16 +181,21 @@ int32_t hearth_read(transport *t, int32_t field, char *buf, size_t cap) {
 }
 
 int32_t hearth_unsubscribe(transport *t) {
-    if (!t->sub) return 0;
-    natsStatus s = natsSubscription_Unsubscribe(t->sub);
-    natsSubscription_Destroy(t->sub);
-    t->sub = NULL;
-    return status(s);
+    int32_t result = 0;
+    for (int i = FIRST_REPLY; i < TOTAL_SLOTS; i++) hearth_end_reply(t, i);
+    for (int i = 0; i < SLOT_COUNT; i++) {
+        if (!t->subs[i]) continue;
+        natsStatus s = natsSubscription_Unsubscribe(t->subs[i]);
+        natsSubscription_Destroy(t->subs[i]);
+        t->subs[i] = NULL;
+        if (!result) result = status(s);
+    }
+    return result;
 }
 
 int32_t hearth_destroy(transport *t) {
     natsMsg_Destroy(t->msg);
-    natsSubscription_Destroy(t->sub);
+    int32_t unsub = hearth_unsubscribe(t);
     natsStatus s = natsConnection_FlushTimeout(t->nc, 1000);
     // Drain is asynchronous. Wait for closure with a bounded number of
     // sleeps so a failed drain cannot hold shutdown indefinitely.
@@ -160,5 +207,5 @@ int32_t hearth_destroy(transport *t) {
     }
     natsConnection_Destroy(t->nc);
     free(t);
-    return status(s);
+    return unsub ? unsub : status(s);
 }

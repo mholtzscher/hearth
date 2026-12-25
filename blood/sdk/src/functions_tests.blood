@@ -1,0 +1,96 @@
+namespace hearth;
+
+priv fn invocation_wire() -> str {
+    r#"{"id":"afi_018f0123-1234-7123-8123-123456789abc","schema":"urn:hearth:schema:adapter-function-invoke-request:v1","emitted_at":"1970-01-01T00:00:00Z","correlation_id":"cor_018f0123-1234-7123-8123-123456789abc","data":{"function_key":"probe","invocation_id":"afi_018f0123-1234-7123-8123-123456789abc","catalog_revision":"afc_018f0123-1234-7123-8123-123456789abc","arguments":{"zone":"二"},"deadline":"1970-01-01T00:00:00.000000001Z"}}"#
+}
+
+priv fn admit_fixture(body: str, now: i64 = 0) -> (Invocation, str) fails { Error, std.json.Bad } {
+    let catalog = FunctionCatalog { revision: "afc_018f0123-1234-7123-8123-123456789abc", functions: test_functions() }
+    let delivery = Delivery { owner: "origin", inbox: "_INBOX.request", trace: "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01" }
+    decode_invocation(body, delivery, catalog, std.time.Timestamp { ns: now })?
+}
+
+test "invocations before acknowledgement preserve the exact deadline and distinguish automatic refusals" {
+    let body = invocation_wire()
+    let padding = std.text.from_utf8(Vec.filled<u8>(131072 - body.len(), 32))?
+    let (call, reason) = admit_fixture("$body$padding")?
+    assert reason.is_empty()
+    assert call.arguments.get("zone")? == "二" && call.function_key == "probe"
+    assert call.deadline.ns == 1 && call.traceparent == call.delivery.trace
+    let (_, expired) = admit_fixture(body, 1)?
+    assert expired == "deadline_expired"
+    let (_, changed) = admit_fixture(body.replace("afc_0", "afc_1"), 1)?
+    assert changed == "catalog_changed"
+    let (_, missing) = admit_fixture(body.replace("probe", "other"), 1)?
+    assert missing == "function_unavailable"
+    for value in ["{}", r#"{"zone":1}"#, r#"{"zone":"two"}"#, r#"{"other":"x"}"#] {
+        let (_, invalid) = admit_fixture(body.replace(r#"{"zone":"二"}"#, value))?
+        assert invalid == "invalid_input"
+    }
+    for bad in ["$body$padding ", "$body {}", body.replace("cor_", "afi_"), body.replace("afc_", "run_"),
+        body.replace("000000001Z", "000000001+00:00"), body.replace("probe", "bad.key"),
+        body.replace("00.000000001Z", "60.000000001Z"), body.replace("T00", "t00"),
+        body.replace("invocation_id\":\"afi_0", "invocation_id\":\"afi_1"),
+        body.replace("function_key", "function_key\":\"probe\",\"function_key"),
+        body.replace(r#"{"zone":"二"}"#, "[]"), body.replace("zone", r#"zone":"x","z\u006fne"#),
+        body.replace(r#""二""#, r#"[{"x":1,"x":1}]"#)] {
+        let failure: Option<(Invocation, str)> = try admit_fixture(bad)
+        assert failure.is_none()
+    }
+}
+
+priv fn check_function_reason(call: Invocation, result: FunctionResult, status: str, expected: str)
+needs { std.sys.Clock } fails { std.json.Bad } {
+    let (body, code) = function_response(call, result, "rep_test")
+    let doc = std.json.Cursor.new(body)
+    let data = doc.field("data")?
+    assert data.field("status")?.as_str()? == status
+    assert data.field("reason_code")?.as_str()? == expected
+    assert code == expected
+}
+
+test "function responses validate output and substitute late outcomes except confirmed nonexecution" {
+    provide { std.sys.Clock.Fixed } {
+        let (call, _) = admit_fixture(invocation_wire())?
+        let values = Map.new<str, str>()
+        values.insert("state", "ok")
+        let success = FunctionResult.Succeeded { result: values }
+        let (body, reason) = function_response(call, success, "rep_test")
+        assert reason.is_empty()
+        assert !body.contains("\"reason_code\"")
+        let doc = std.json.Cursor.new(body)
+        assert doc.field("causation_id")?.as_str()? == call.invocation_id
+        assert doc.field("correlation_id")?.as_str()? == call.correlation
+        let data = doc.field("data")?
+        assert data.field("invocation_id")?.as_str()? == call.invocation_id
+        assert data.field("status")?.as_str()? == "succeeded"
+        assert data.field("result")?.field("state")?.as_str()? == "ok"
+        let code = std.text.from_utf8(Vec.filled<u8>(128, 97))?
+        check_function_reason(call, .Failed { reason_code: code.clone() }, "failed", code)?
+        check_function_reason(call, .Unknown { reason_code: "1.a_-" }, "unknown", "1.a_-")?
+        for bad in ["", ".bad", "$code!", "${code}a", "Upper", "a\"b"] {
+            check_function_reason(call, .Failed { reason_code: bad.clone() }, "unknown", "invalid_response")?
+        }
+        check_function_reason(call, .Succeeded { result: Map.new() }, "unknown", "invalid_response")?
+        call.expires = std.time.Timestamp { ns: 0 }
+        check_function_reason(call, success, "unknown", "outcome_timeout")?
+        check_function_reason(call, .Failed { reason_code: "busy" }, "unknown", "outcome_timeout")?
+        check_function_reason(call, .NotExecuted { reason_code: "busy" }, "not_executed", "busy")?
+    }
+}
+
+test "only the originating live session can answer an invocation" {
+    provide { std.sys.Host, Native } {
+        let s = sensor_session()
+        defer { discard_fixture(move s) }
+        let (call, _) = admit_fixture(invocation_wire())?
+        let result = FunctionResult.Unknown { reason_code: "transport_error" }
+        let wrong = try s.respond_function(move call, result)
+        assert wrong.err() == Option.Some(Error.InvalidConfig)
+        let (late, _) = admit_fixture(invocation_wire())?
+        s.route = late.delivery.owner.clone()
+        s.terminal = .Some(.Fenced)
+        let fenced = try s.respond_function(move late, result)
+        assert fenced.err() == Option.Some(Error.Fenced)
+    }
+}

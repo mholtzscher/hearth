@@ -10,6 +10,20 @@ pub struct Config {
     pub software_version: str,
 }
 
+/// Only Ready carries provider work. Answer Refused with Session.reply_refusal.
+pub enum Admission<T> { Ready(T), Refused(Refusal) }
+
+/// Trace metadata is independent of the SDK's original reply.
+pub struct Refusal {
+    pub id: str,
+    pub function_key: str,
+    pub traceparent: str,
+    pub reason_code: str,
+    priv reply: RefusalReply,
+}
+
+priv enum RefusalReply { Send(Notification, Outcome), Invoke(Invocation, str) }
+
 pub struct Notification {
     pub attempt_id: str,
     priv correlation: str,
@@ -44,4 +58,7 @@ pub linear struct Session {
     priv terminal: Option<Error>,
     priv subscribed: bool,
     priv keys: Vec<NotificationKey>,
+    priv registration: ReplyAttempt = ReplyAttempt {},
+    priv renewal: ReplyAttempt = ReplyAttempt {},
+    priv catalog: FunctionCatalog = FunctionCatalog {},
 }

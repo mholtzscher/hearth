@@ -338,6 +338,8 @@ and safe codes, not arguments, results, schema excerpts, or panic values.
 
 ## Write an Adapter function
 
+### Go SDK
+
 Use the public `sdk/adapter` types. Register one complete immutable catalog per
 Session. The server activates its subscription before registering, so handlers
 must be ready before `StartFunctionServer` returns.
@@ -391,9 +393,107 @@ descriptors use `ValidationError`; a closed Session uses `ErrClosed`.
 A failed start unsubscribes and joins callbacks it already admitted, including
 when registration's reply was ambiguous.
 
+### Standalone Blood SDK
+
+With [only `blood/sdk` as a Hearth dependency](../../README.md#reuse-the-blood-sdk),
+an Adapter can serve Functions without registering Devices or Notifications.
+For example, a Function that reports local readiness can register this catalog
+on a connected Session:
+
+```blood
+let registration = session.begin_function_registration([
+    hearth.FunctionDescriptor {
+        key: "local_status",
+        description: "Report local readiness.",
+        timeout_ms: 1000,
+        input: [],
+        output: [hearth.FunctionField { name: "state", constant: .Some("ready") }],
+    },
+])?
+```
+
+Blood generates closed, flat objects from `FunctionField` lists. Arguments
+and successful results are `Map<str, str>`. Extra fields, nested values,
+and arbitrary JSON Schema documents are unsupported.
+
+- A catalog contains 1–64 Functions with distinct slug keys and timeouts of
+  100–60,000 ms. The registration envelope must fit in 256 KiB.
+- Each record allows up to 255 distinct slug names and 64 required fields.
+  Fields default to required. Set `required: false` for optional fields.
+  Each schema must fit in 16 KiB and each argument or result object in 64 KiB.
+- Set a positive `max_length` in Unicode code points. `min_length` defaults
+  to zero. `choices` can list up to 64 distinct strings within those bounds.
+  For a constant, specify only `name`, `constant`, and optionally `required`.
+
+One event loop owns the linear `Session`. If the Adapter also serves
+Notifications, call `session.listen_notifications()?` before polling either
+registration. `begin_function_registration` installs one immutable catalog
+and flushes the subscription. The first poll sends the request.
+
+Run one registration at a time. On the originating Session, use
+`poll_function_registration(registration)` for the catalog and
+`poll_notification_registration(registration)` for each destination.
+Once the catalog is installed, both methods and `Session.tick` check for
+NATS replies without waiting out the one-second attempt timeout. Each
+retry uses a fresh temporary inbox and preserves the request bytes and
+identity. Retries share the registration's original 15-second budget.
+
+`false` means a reply is pending or the SDK is backing off. Call
+`session.tick()?`, serve both active routes, and pause briefly if idle.
+Poll the same handle again. Begin the next registration only after `true`.
+Core may route work before its acknowledgement arrives.
+
+`announce_health` queues health evidence for the next tick. New evidence
+supersedes a pending heartbeat. `set_health` and `set_health_at` can wait
+for acknowledgement.
+
+`next_invocation(timeout_ms)` returns `Option<hearth.Invocation>`. A positive
+timeout calls `tick` first, then waits for work up to the requested timeout,
+capped at 250 ms. For a bounded pass, snapshot `pending_invocations()` and
+call `next_invocation(0)` at most that many times. Use `pending_sends()` and
+`next_send(0)` the same way for Notifications. Zero-timeout calls skip the
+heartbeat, so tick explicitly between passes and during provider work.
+`.None` can also mean the SDK dropped a malformed request or refused a
+stale revision, unknown key, expired deadline, or invalid input.
+
+`next_invocation` and `next_send` answer refusals automatically. To trace a
+validated refusal, use `receive_invocation` or `receive_send`. Both return
+`Option<Admission<T>>` and drop malformed requests. Send only `Ready` work
+to the provider. For `Refused`, call `Session.reply_refusal` once on the
+same Session, optionally passing a child span’s `traceparent`. The SDK
+ignores reply timeouts. Never retry a refusal.
+
+Dispatch on `function_key` and read `arguments`. Propagate `traceparent`
+and enforce the absolute `deadline` throughout the work. For the example
+above, the ready path replies once on the originating Session:
+
+```blood
+if session.next_invocation(100)? is .Some(call) {
+    let result = Map.new<str, str>()
+    result.insert("state", "ready")
+    let _ = session.respond_function(move call, hearth.FunctionResult.Succeeded { result })?
+}
+```
+
+After publishing the reply, `Session.respond_function` returns the `reason_code`
+from the reply, or an empty string for `succeeded`.
+
+Use `Failed` for a known failure, `NotExecuted` only if work never began,
+and `Unknown` when the effect is uncertain. Each takes a safe `reason_code`
+matching `[a-z0-9][a-z0-9_.-]{0,127}`. Invalid responses become
+`unknown/invalid_response`. After the deadline, responses other than
+`NotExecuted` become `unknown/outcome_timeout`. Never repeat work after a
+reply error.
+
+SDK errors use `hearth.Error`. `InvalidConfig` includes invalid descriptors
+and handles from another Session. `Rejected` means Core refused registration.
+`Timeout`, `Transport`, and `Protocol` describe operation failures. On
+`Fenced` or `Stopping`, stop admitting work. On every exit, cancel and join
+outstanding work before consuming the Session once with `close`.
+
 ## Schema and size limits
 
-Both Core and SDK use `sdk/contracts/functionschema` and `jsonschema/v6`. Values have
+Core and the Go SDK use `sdk/contracts/functionschema` and `jsonschema/v6`. Values have
 object roots. The boundary rejects duplicate keys, invalid UTF-8, trailing JSON,
 unsupported schemas, and invalid values without coercion. Normalization sorts
 keys, removes insignificant whitespace, and preserves number literals.
@@ -418,7 +518,7 @@ composition, patterns, custom formats, defaults, and network/file loading are
 unsupported. Unknown keywords reject at schema positions; property names and
 literal `const`/`enum` objects remain data. The strict wire envelopes live in
 `sdk/contracts/v1/adapter-function-*.schema.json`; `sdk/contracts/functionschema` owns
-the compilation, normalization, and value limits shared by Core and the SDK.
+the compilation, normalization, and value limits shared by Core and the Go SDK.
 
 ## Upgrade and rollback
 

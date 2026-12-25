@@ -1,0 +1,118 @@
+namespace hearth;
+
+test "catalog orders functions and preserves required and enum order" {
+    let send = FunctionDescriptor {
+        key: "send_message", description: "Send.", timeout_ms: 10000,
+        input: [
+            FunctionField { name: "destination", min_length: 1, max_length: 63,
+                choices: ["work", "home"], description: "Local key." },
+            FunctionField { name: "text", min_length: 1, max_length: 2000 },
+            FunctionField { name: "title", required: false, max_length: 256 },
+        ],
+        output: [
+            FunctionField { name: "destination", min_length: 1, max_length: 63 },
+            FunctionField { name: "receipt", min_length: 1, max_length: 256 },
+            FunctionField { name: "status", constant: .Some("sent") },
+        ],
+    }
+    let other = FunctionDescriptor { key: "ping", description: "Check.", timeout_ms: 100, input: [], output: [] }
+    let json = function_descriptors([send, other])?
+    assert json.starts_with(r#"[{"key":"ping","#)
+    let input = r#"{"type":"object","additionalProperties":false,"required":["destination","text"],"properties":{"destination":{"type":"string","minLength":1,"maxLength":63,"enum":["work","home"],"description":"Local key."},"text":{"type":"string","minLength":1,"maxLength":2000},"title":{"type":"string","maxLength":256}}}"#
+    let output = r#"{"type":"object","additionalProperties":false,"required":["destination","receipt","status"],"properties":{"destination":{"type":"string","minLength":1,"maxLength":63},"receipt":{"type":"string","minLength":1,"maxLength":256},"status":{"const":"sent"}}}"#
+    assert json.ends_with("{\"key\":\"send_message\",\"description\":\"Send.\",\"input_schema\":$input,\"output_schema\":$output,\"timeout_ms\":10000}]")
+}
+
+test "registration refuses invalid catalogs and contradictory fields" {
+    let d = FunctionDescriptor { key: "ping", description: "Check.", timeout_ms: 60000, input: [], output: [] }
+    let f = FunctionField { name: "zone", max_length: 2 }
+    let empty: Vec<FunctionDescriptor> = []
+    for catalog in [empty, [d.clone(), d.clone()]] {
+        let rejected: Option<str> = try function_descriptors(catalog)
+        assert rejected.is_none()
+    }
+    for field in [
+        FunctionField { name: "zone" },
+        FunctionField { name: "zone", min_length: 3, max_length: 2 },
+        FunctionField { name: "zone", max_length: 2, choices: ["abc"] },
+        FunctionField { name: "zone", max_length: 2, choices: ["a", "a"] },
+        FunctionField { name: "zone", max_length: 2, constant: .Some("a") },
+        FunctionField { name: "zone", constant: .Some("a"), description: "Zone" },
+        FunctionField { name: "Bad", max_length: 2 },
+    ] {
+        let rejected: Option<str> = try function_schema([field.clone()])
+        assert rejected.is_none()
+    }
+    let duplicate: Option<str> = try function_schema([f.clone(), f.clone()])
+    assert duplicate.is_none()
+    let timeouts: Vec<u64> = [99, 60001]
+    for timeout in timeouts {
+        let invalid: Option<str> = try function_descriptors([FunctionDescriptor {
+            key: "ping", description: "Check.", timeout_ms: timeout, input: [], output: [],
+        }])
+        assert invalid.is_none()
+    }
+}
+
+test "arguments enforce a closed record on decoded keys and Unicode strings" {
+    let record: Vec<FunctionField> = [
+        FunctionField { name: "zone", max_length: 1, min_length: 1, choices: ["二", "a"] },
+        FunctionField { name: "tag", required: false, max_length: 1 },
+    ]
+    let values = function_arguments(record, std.json.Cursor.new(r#"{"z\u006fne":"二","tag":"🦊"}"#))?
+    assert values.get("zone")? == "二"
+    for bad in ["{}", "[]", r#"{"zone":null}"#, r#"{"zone":1}"#, r#"{"zone":"b"}"#,
+        r#"{"zone":"a","unknown":""}"#, r#"{"zone":"a","tag":"二二"}"#,
+        r#"{"zone":"a","zone":"a"}"#, r#"{"zone":"a","z\u006fne":"二"}"#, r#"{"zone":"a"} {}"#] {
+        let invalid: Option<Map<str, str>> = try function_arguments(record, std.json.Cursor.new(bad))
+        assert invalid.is_none()
+    }
+}
+
+test "results enforce constants and encode untrusted strings" {
+    let record: Vec<FunctionField> = [FunctionField { name: "phase", constant: .Some("ready") },
+        FunctionField { name: "note", max_length: 4, required: false }]
+    let values = Map.new<str, str>()
+    values.insert("phase", "ready")
+    assert function_result(record, values)? == r#"{"phase":"ready"}"#
+    values.insert("note", "\"\n<")
+    assert function_result(record, values)? == r#"{"phase":"ready","note":"\"\n\u003c"}"#
+    values.insert("phase", "busy")
+    let invalid: Option<str> = try function_result(record, values)
+    assert invalid.is_none()
+}
+
+test "normalized JSON bounds apply after escaping" {
+    let large = ""
+    for _ in 0..11000 { large.push("&") }
+    let field = FunctionField { name: "data", max_length: 12000 }
+    let values = Map.new<str, str>()
+    values.insert("data", large.clone())
+    let result: Option<str> = try function_result([field], values)
+    assert result.is_none()
+    let schema: Option<str> = try function_schema([FunctionField { name: "data", constant: .Some(large) }])
+    assert schema.is_none()
+}
+
+test "function catalog enforces description, key and count limits" {
+    let long = ""
+    for _ in 0..2001 { long.push("二") }
+    for description in ["", " \u{3000}", long] {
+        let rejected: Option<str> = try function_descriptors([FunctionDescriptor {
+            key: "echo", description: description.clone(), timeout_ms: 100, input: [], output: [],
+        }])
+        assert rejected.is_none()
+    }
+    let invalid: Option<str> = try function_descriptors([FunctionDescriptor {
+        key: "bad.key", description: "Echo.", timeout_ms: 100, input: [], output: [],
+    }])
+    assert invalid.is_none()
+    let catalog: Vec<FunctionDescriptor> = []
+    for i in 0..65 {
+        catalog.push(FunctionDescriptor {
+            key: "echo_$i", description: "Echo.", timeout_ms: 100, input: [], output: [],
+        })
+    }
+    let oversized: Option<str> = try function_descriptors(catalog)
+    assert oversized.is_none()
+}
