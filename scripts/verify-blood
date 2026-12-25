@@ -39,7 +39,7 @@ build verify
 if [[ $(uname -s) != Linux || $host != "$arch" ]]; then
   export CGO_ENABLED=0 CI=false
 fi
-GO_PACKAGES='./tests/journeys/whatsapp ./tests/journeys/accuweather ./tests/journeys/ecowitt' \
+GO_PACKAGES='./tests/journeys/whatsapp ./tests/journeys/discord ./tests/journeys/accuweather ./tests/journeys/ecowitt' \
   GOOS=linux GOARCH="$arch" mise run --skip-deps test -- -tags=integration -c -o "$tmp/"
 
 verify() {
@@ -76,6 +76,12 @@ verify() {
       END {
         if (app == "whatsapp")
           complete = passed["TestBloodWhatsAppDeliveryAndRestart"] && passed["TestBloodWhatsAppGoRollback"]
+        else if (app == "discord")
+          complete = passed["TestBloodDiscordRollback"] &&
+                     passed["TestBloodDiscordConcurrentDelivery"] &&
+                     passed["TestBloodDiscordProviderOutcomes"] &&
+                     passed["TestBloodDiscordAdmission"] &&
+                     passed["TestBloodDiscordInvalidStartup"]
         else if (app == "accuweather")
           complete = passed["TestBloodAccuWeatherRollback"]
         else if (app == "ecowitt")
@@ -92,6 +98,7 @@ verify() {
 }
 
 verify whatsapp HEARTH_BLOOD_WHATSAPP
+verify discord HEARTH_BLOOD_DISCORD
 verify accuweather HEARTH_BLOOD_ACCUWEATHER \
   --mount "type=bind,src=$root/configs/accuweather.example.yaml,dst=/configs/accuweather.example.yaml,readonly"
 report=/adapters/ecowitt/provider/testdata/gw2000-ws90-report.txt

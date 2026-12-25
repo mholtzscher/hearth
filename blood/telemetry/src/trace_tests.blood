@@ -19,6 +19,62 @@ test "notification continues a sampled NATS parent and honors unsampled requests
     }
 }
 
+test "function server continues the NATS trace and parents HTTP and reply context" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        let p = fixture()
+        let prefix = "00-1234567890abcdef1234567890abcdef-1111111111111111-"
+        let span = invocation(p, "${prefix}01")
+        let .Some(s) = span else { assert false; return }
+        let id = "afi_01890f47-7a6b-7c4d-8e9f-0123456789ab"
+        let record = invocation_record(s, id, "send_message", "", 456)
+        let doc = std.json.Cursor.new(record)
+        assert doc.field("name")?.as_str()? == "adapter.function.handle"
+        assert doc.field("kind")?.as_u64()? == 2
+        assert doc.field("traceId")?.as_str()? == "1234567890abcdef1234567890abcdef"
+        assert doc.field("parentSpanId")?.as_str()? == "1111111111111111"
+        assert record.contains(attr("hearth.function.invocation.id", id))
+        assert record.contains(attr("hearth.function.key", "send_message"))
+        assert !record.contains("status") && !record.contains("error.type")
+        let .Some(reply) = std.log.parse_traceparent(context(span)) else { assert false; return }
+        assert reply == s.id && doc.field("spanId")?.as_str()? == reply.span_id.to_hex()
+        let .Some(child) = http(p, span) else { assert false; return }
+        assert child.parent == reply.span_id && child.id.trace_id == reply.trace_id
+        assert invocation(p, "${prefix}00").is_none()
+    }
+}
+
+test "function spans record modeled reasons without failing the span" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        let .Some(s) = invocation(fixture(), "") else { assert false; return }
+        for reason in ["provider_forbidden", "outcome_timeout"] {
+            let record = invocation_record(s, "", "send_message", reason, 456)
+            assert record.contains(attr("error.type", reason))
+            assert !record.contains("status")
+        }
+        let invalid = invocation_record(s, "", "send_message", "provider: SECRET", 456)
+        assert !invalid.contains("error.type") && !invalid.contains("SECRET") && !invalid.contains("status")
+    }
+}
+
+test "function spans omit forged IDs and unknown keys even when slug shaped" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        let .Some(s) = invocation(fixture(), "bogus") else { assert false; return }
+        assert !s.parent.is_valid()
+        for id in [
+            "https://user:SECRET@example.org",
+            "ntf_01890f47-7a6b-7c4d-8e9f-0123456789ab",
+            "afi_01890f47-7a6b-4c4d-8e9f-0123456789ab",
+            "afi_01890f47-7a6b-7c4d-7e9f-0123456789ab",
+            "afi_01890F47-7a6b-7c4d-8e9f-0123456789ab",
+            "afi_01890f47-7a6b-7c4d-8e9f-012345SECRET",
+        ] {
+            let record = invocation_record(s, id, "private_destination", "", 456)
+            assert record.contains("\"attributes\":[]")
+            assert !record.contains(id) && !record.contains("private_destination")
+        }
+    }
+}
+
 test "upstream HTTP errors distinguish 4xx from failures and exclude URL data" {
     let (method, attrs, reason, failed) = http_fields("POST", "api.example.org", 403)
     assert method == "POST" && reason == "403" && !failed
@@ -85,6 +141,7 @@ test "lifecycle requests use the documented span and error vocabulary" {
     provide { std.sys.Clock.Fixed, std.sys.Random.Fixed } {
         let p = fixture()
         let cases = [
+            (Operation.FunctionRegistration, "adapter.function_registration.request", TransportError.InvalidResponse, "invalid_response"),
             (Operation.Release, "adapter.release.request", TransportError.Timeout, "request_timeout"),
             (Operation.Registration, "adapter.registration.request", TransportError.NoResponders, "no_responders"),
             (Operation.EntityAvailability, "adapter.entity_availability.request", TransportError.RequestFailed, "request_failed"),

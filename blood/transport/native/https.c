@@ -19,6 +19,7 @@ typedef struct {
     CURL *easy;
     struct curl_slist *headers;
     int attached, overflow, result, post, submitted;
+    uint64_t body_status, final_status;
     unsigned char *upload, *body;
     size_t sent, length, used, limit;
     unsigned char retry[256];
@@ -83,6 +84,14 @@ static size_t receive(char *p, size_t size, size_t n, void *ctx) {
 static size_t header(char *p, size_t size, size_t n, void *ctx) {
     Request *r = ctx;
     if (size != 1) return 0;
+    // libcurl exposes the status line even if the rest of the headers never arrive.
+    if (r->body_status && ((n == 2 && !memcmp(p, "\r\n", 2)) || (n == 1 && p[0] == '\n'))) {
+        long code = 0;
+        if (curl_easy_getinfo(r->easy, CURLINFO_RESPONSE_CODE, &code) == CURLE_OK && code >= 200) {
+            r->final_status = (uint64_t)code;
+            if (r->final_status != r->body_status) return 0; // Deliberate short write.
+        }
+    }
     if (n >= 5 && !memcmp(p, "HTTP/", 5)) r->retry_len = 0;
     if (!r->retry_len && n >= 12 && !strncasecmp(p, "Retry-After:", 12)) {
         size_t i = 12, end = n;
@@ -105,12 +114,19 @@ static int append(Request *r, const char *value) {
 
 #define SET(opt, value) do { if (curl_easy_setopt(r->easy, CURLOPT_##opt, value) != CURLE_OK) goto fail; } while (0)
 
-uint64_t hearth_https_start(uint64_t id, uint64_t post, const char *url, size_t u,
+enum { GET, POST, POST_NO_AUTH };
+
+uint64_t hearth_https_start(uint64_t id, uint64_t method, const char *url, size_t u,
                             const char *token, size_t t, const unsigned char *data,
-                            size_t length, uint64_t limit, uint64_t timeout) {
+                            size_t length, uint64_t limit, uint64_t timeout, uint64_t body_status) {
+    if (method > POST_NO_AUTH) return 0;
+    int post = method != GET;
+    if (method == POST_NO_AUTH) {
+        if (t) return 0;
+    } else if (!t || t > 4096 || memchr(token, 0, t) || memchr(token, '\r', t) ||
+               memchr(token, '\n', t)) return 0;
     if (u <= 8 || u > 8192 || memcmp(url, "https://", 8) || memchr(url, 0, u) ||
-        !t || t > 4096 || memchr(token, 0, t) || memchr(token, '\r', t) ||
-        memchr(token, '\n', t) || length > 16777216 || (!post && length) ||
+        length > 16777216 || (!post && length) ||
         limit > 16777216 || !timeout || timeout > INT_MAX) return 0;
     if (pthread_once(&once, initialize) || !ready) return 0;
 
@@ -130,11 +146,15 @@ uint64_t hearth_https_start(uint64_t id, uint64_t post, const char *url, size_t 
     r->body = malloc(limit + 1);
     if (!r->easy || !r->body) goto fail;
 
-    char endpoint[8193], auth[sizeof "Authorization: Bearer " + 4096] = "Authorization: Bearer ";
+    char endpoint[8193];
     memcpy(endpoint, url, u);
     endpoint[u] = 0;
-    memcpy(auth + strlen(auth), token, t);
-    if (!append(r, auth) || !append(r, "Accept: application/json")) goto fail;
+    if (method != POST_NO_AUTH) {
+        char auth[sizeof "Authorization: Bearer " + 4096] = "Authorization: Bearer ";
+        memcpy(auth + strlen(auth), token, t);
+        if (!append(r, auth)) goto fail;
+    }
+    if (!append(r, "Accept: application/json")) goto fail;
     SET(URL, endpoint);
     SET(DISALLOW_USERNAME_IN_URL, 1L);
 #if LIBCURL_VERSION_NUM >= 0x075500
@@ -167,6 +187,7 @@ uint64_t hearth_https_start(uint64_t id, uint64_t post, const char *url, size_t 
     SET(WRITEFUNCTION, receive);
     SET(WRITEDATA, r);
     if (post) {
+        r->body_status = body_status;
         if (!append(r, "Content-Type: application/json") || !append(r, "Expect:")) goto fail;
         r->length = length;
         if (length) {
@@ -205,8 +226,14 @@ uint64_t hearth_https_poll(uint64_t id, uint64_t max_wait_ms) {
             return r->result;
         }
         CURLMsg *msg = curl_multi_info_read(r->multi, &queued);
+        if (r->body_status && !r->final_status) {
+            r->result = 2;
+            return r->result;
+        }
+        int headers_only = r->final_status != r->body_status;
         int failed = rc != CURLM_OK || !msg || msg->msg != CURLMSG_DONE ||
-                     msg->data.result != CURLE_OK;
+                     (msg->data.result != CURLE_OK &&
+                      !(headers_only && msg->data.result == CURLE_WRITE_ERROR));
         r->result = r->overflow ? 3 : failed ? 2 : 1;
     }
     return r->result;
@@ -215,6 +242,7 @@ uint64_t hearth_https_poll(uint64_t id, uint64_t max_wait_ms) {
 uint64_t hearth_https_status(uint64_t id) {
     Request *r = (Request *)(uintptr_t)id;
     if (!r || !r->easy) return 0;
+    if (r->body_status) return r->final_status;
     long code = 0;
     curl_easy_getinfo(r->easy, CURLINFO_RESPONSE_CODE, &code);
     return code > 0 ? (uint64_t)code : 0;

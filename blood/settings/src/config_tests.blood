@@ -103,3 +103,45 @@ test "NATS requires an absolute URL and nonempty host" {
         assert !valid_nats_url(url)
     }
 }
+
+test "resolution keeps empty and null mapping members alongside populated members" {
+    provide { std.sys.Host, File } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = dir.join("config")?
+        std.sys.write_text(path, "adapter_id: sample\ngroups:\n  empty: {}\n  'A B': {label: hello, file: /fixture}\n  absent: {label: null, file: ~}\n")?
+        let env = std.sys.EnvMap.from([
+            ("HEARTH_ADAPTER_SAMPLE_CONFIG", path),
+            ("HEARTH_ADAPTER_SAMPLE_GROUPS_EMPTY_LABEL", "ignored")
+        ])?
+        provide { std.sys.Env.Fixed(move env) } {
+            let invalid: Option<Command> = try parse(["--groups-empty-label=x"], "sample")
+            assert invalid.is_none()
+            let .Run { flags } = parse([], "sample")? else { assert false; return }
+            let options = resolve(flags, ["groups.*.label", "groups.*.file"])?
+            assert options.fields.children("groups") == ["empty", "A B", "absent"]
+            assert options.fields.children("missing").is_empty()
+            assert options.fields.text("groups.A B.label") == .Some("hello")
+            assert options.fields.text("groups.A B.file") == .Some("/fixture")
+            assert options.fields.text("groups.empty.label").is_none()
+            assert options.fields.text("groups.absent.file").is_none()
+        }
+    }
+}
+
+test "wildcards match one mapping segment and keep leaf checks strict" {
+    for source in [
+        "groups: []", "groups: null", "groups: {a: null}", "groups: {a: []}", "groups: {a: text}",
+        "groups: {'': {}}", "groups: {a.b: {}}", "groups: {a: {}, 'a': {}}",
+        "groups: {a: {label: x, label: y}}", "groups: {a: {other: null}}",
+        "groups: {a: {label: {}}}", "groups: {a: {label: []}}", "groups: {a: {b: {label: x}}}",
+        "groups: {a: &ref {}, b: *ref}", "groups: {a: !tag {}}", "groups: {!tag a: {}}"
+    ] {
+        let result: Result<Fields, Error> = try parse_yaml(source, ["groups.*.label"])
+        assert result.err() == .Some(.InvalidYaml)
+    }
+    for source in ["groups: {other: {label: x}}", "groups: {'*': {label: x}}"] {
+        let result: Result<Fields, Error> = try parse_yaml(source, ["groups.fixed.label"])
+        assert result.err() == .Some(.InvalidYaml)
+    }
+}

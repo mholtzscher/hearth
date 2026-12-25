@@ -42,7 +42,7 @@ type Provider struct {
 // NewProvider accepts only host:443 and issues a fresh certificate for host.
 func NewProvider(t *testing.T, host string, handler http.Handler) *Provider {
 	t.Helper()
-	if host != "api.whatsapp.com" && host != "dataservice.accuweather.com" {
+	if host != "api.whatsapp.com" && host != "dataservice.accuweather.com" && host != "discord.com" {
 		t.Fatal("unsupported synthetic provider")
 	}
 	p := &Provider{CAFile: filepath.Join(t.TempDir(), "ca.pem")}

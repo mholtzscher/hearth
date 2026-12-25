@@ -162,12 +162,16 @@ docker build -f blood/Dockerfile --target verify .
 
 The Dockerfile pins Blood 0.0.22. The `standalone` stage copies only
 `blood/sdk` and runs native tests, checks, and lint without network access.
-The `verify` stage builds all three release binaries and checks the full Blood
+The `verify` stage builds all four release binaries and checks the full Blood
 workspace, including native tests and lockfile integrity.
 
 The mise task also runs the Go `TestBlood` journeys in the read-only WhatsApp,
-AccuWeather, and Ecowitt runtime images with external networking disabled.
+Discord, AccuWeather, and Ecowitt runtime images with external networking disabled.
 Skipped tests fail verification.
+
+The Discord journeys use a local HTTPS fixture for Notifications and
+`send_message`. They cover concurrent delivery, provider outcomes, admission,
+invalid startup, and rollback to Go without a live webhook.
 
 The Ecowitt journey uses real Core services and a Mosquitto broker pinned to
 `eclipse-mosquitto:2.1.2-alpine`. The broker and test process share the
@@ -176,8 +180,9 @@ publishes a [sanitized gateway report](../../adapters/ecowitt/provider/testdata/
 over MQTT. It requires no live station.
 
 Synthetic responses cannot establish live provider compatibility. Only an
-operator should run the [WhatsApp send](whatsapp.md#operator-only-live-smoke-check)
-or [AccuWeather poll](accuweather.md#operator-only-live-check).
+operator should run the [WhatsApp send](whatsapp.md#operator-only-live-smoke-check),
+[Discord send](discord.md#operator-only-a4-smoke-check), or
+[AccuWeather poll](accuweather.md#operator-only-live-check).
 
 ### Production dashboard browser journey
 

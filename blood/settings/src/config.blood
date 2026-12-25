@@ -13,6 +13,7 @@ pub enum Error {
 
 pub struct Fields {
     priv values: Map<str, str>
+    priv mappings: Vec<str>
     priv plain: Set<str>
     priv overrides: Map<str, str>
 }
@@ -21,6 +22,19 @@ pub struct Fields {
 pub fn Fields.text(fields: Fields, key: str) -> Option<str> {
     if fields.overrides.lookup(key) is .Some(value) { return .Some(value) }
     fields.values.lookup(key)
+}
+
+/// Immediate mapping keys in YAML order, including empty mappings.
+pub fn Fields.children(fields: Fields, section: str) -> Vec<str> {
+    let prefix = "$section."
+    let names: Vec<str> = []
+    for path in fields.mappings {
+        if path.starts_with(prefix) {
+            let name = path[prefix.len()..]
+            if !name.contains(".") { names.push(name.clone()) }
+        }
+    }
+    names
 }
 
 /// Unquoted nonnegative integers with Go base prefixes and separators.
@@ -67,15 +81,17 @@ priv fn collect(doc: yaml.Doc, node: yaml.NodeId, prefix: str, allowed: Vec<str>
         next = doc.next_child(node, value)
         if doc.tag(value).is_some() { fail .InvalidYaml }
         if doc.kind(value) == .Map {
-            let section = "$path."
-            let known = false
+            let section = "$name."
+            let nested: Vec<str> = []
             for item in allowed {
-                if item.starts_with(section) { known = true }
+                if item.starts_with(section) { nested.push(item[section.len()..].clone()) }
+                else if item.starts_with("*.") { nested.push(item[2..].clone()) }
             }
-            if !known { fail .InvalidYaml }
-            collect(doc, value, section, allowed, mut fields)?
+            if nested.is_empty() { fail .InvalidYaml }
+            fields.mappings.push(path.clone())
+            collect(doc, value, "$path.", nested, mut fields)?
         } else {
-            if !allowed.contains(path) || doc.kind(value) != .Scalar { fail .InvalidYaml }
+            if !allowed.contains(name) || doc.kind(value) != .Scalar { fail .InvalidYaml }
             let text = doc.as_str(value) ?? { fail .InvalidYaml }
             if doc.scalar_style(value) == .Plain {
                 if text == "" || text == "~" || text == "null" || text == "Null" || text == "NULL" { continue }
@@ -87,9 +103,10 @@ priv fn collect(doc: yaml.Doc, node: yaml.NodeId, prefix: str, allowed: Vec<str>
 }
 
 /// Parse one mapping. List allowed leaf paths, e.g. ["label", "point.x"].
+/// A "*" segment matches one mapping key, e.g. "groups.*.label".
 pub fn parse_yaml(source: str, allowed: Vec<str>) -> Fields fails { Error } {
     let doc = yaml.Doc.parse_all_with(source, yaml.Options { allow_duplicate_keys: false }) ?? { fail .InvalidYaml }
-    let fields = Fields { values: Map.new(), plain: Set.new(), overrides: Map.new() }
+    let fields = Fields { values: Map.new(), mappings: [], plain: Set.new(), overrides: Map.new() }
     if doc.doc_count() == 0 { return fields }
     if doc.doc_count() != 1 { fail .InvalidYaml }
     let root = doc.doc_root(0) ?? { fail .InvalidYaml }

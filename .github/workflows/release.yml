@@ -76,7 +76,7 @@ jobs:
       packages: write
     strategy:
       matrix:
-        adapter: [whatsapp, accuweather, ecowitt]
+        adapter: [whatsapp, discord, accuweather, ecowitt]
     steps:
       - uses: actions/checkout@v7
         with:

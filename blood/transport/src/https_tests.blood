@@ -20,10 +20,10 @@ test "cancel a queued POST before network access" {
     }
 }
 
-priv fn rejected(url: str, bearer: str, limit: u64, timeout: u64) -> bool needs { Https } {
+priv fn rejected(method: Method, url: str, bearer: str, limit: u64, timeout: u64) -> bool needs { Https } {
     let handle = Handle.new()
     defer Https.close(move handle)
-    Https.start(mut handle, .Get, url, bearer, [], limit, timeout) catch {
+    Https.start(mut handle, method, url, bearer, [], limit, timeout) catch {
         StartError {} => { return true }
     }
     false
@@ -32,11 +32,15 @@ priv fn rejected(url: str, bearer: str, limit: u64, timeout: u64) -> bool needs 
 test "reject unsafe or unbounded requests before admission" {
     provide { Live } {
         let url = "https://example.invalid/"
-        assert rejected("http://example.invalid/", "key", 10, 100)
-        assert rejected(url, "key\r\nOther: bad", 10, 100)
-        assert rejected(url, "key", std.u64.MAX, 100)
-        assert rejected(url, "key", 10, 0)
-        assert rejected(url, "key", 10, std.u64.MAX)
+        assert rejected(.Get, "http://example.invalid/", "key", 10, 100)
+        assert rejected(.Get, url, "", 10, 100)
+        assert rejected(.Post, url, "", 10, 100)
+        assert rejected(.PostNoAuth, url, "key", 10, 100)
+        assert rejected(.Get, url, "key\r\nOther: bad", 10, 100)
+        assert rejected(.Post, url, "key\r\nOther: bad", 10, 100)
+        assert rejected(.Get, url, "key", std.u64.MAX, 100)
+        assert rejected(.Get, url, "key", 10, 0)
+        assert rejected(.Get, url, "key", 10, std.u64.MAX)
     }
 }
 
@@ -54,5 +58,32 @@ test "malformed IPv6 URL completes without DNS or an HTTP status" {
             assert response.body.is_empty()
             assert response.retry_after.is_empty()
         }
+    }
+}
+
+priv fn cancel_other(pending: Handle) needs { Https } fails { StartError } {
+    let other = Handle.new()
+    defer cancel(move other)
+    Https.start(mut other, .PostNoAuth, "https://example.invalid/", "", std.bytes.of_str("{}"), 1024, 1000)?
+    assert other.id != pending.id
+}
+
+test "cancel one PostNoAuth independently and reject reuse after the other finishes" {
+    provide { Live } {
+        let remaining = Handle.new(200)
+        defer Https.close(move remaining)
+        let body = std.bytes.of_str("{}")
+        Https.start(mut remaining, .PostNoAuth, "https://[", "", body, 1024, 1000)?
+        cancel_other(remaining)?
+        let result = Https.poll(mut remaining, 0)
+        assert result.is_some()
+        if result is .Some(response) {
+            assert response.status == 0
+            assert response.read_error
+        }
+        Https.start(mut remaining, .PostNoAuth, "https://example.invalid/", "", body, 1024, 1000) catch {
+            StartError {} => { return },
+        }
+        assert false
     }
 }

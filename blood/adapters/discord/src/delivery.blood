@@ -1,0 +1,321 @@
+namespace discord;
+
+priv const PROVIDER_TIMEOUT_MS: u64 = 10_000
+priv const MAX_IDLE_MS: u64 = 8
+priv const HTTP_WAIT_MS: u64 = 2
+
+priv enum Request { Send(hearth.Notification), Invoke(hearth.Invocation) }
+
+priv struct Target {
+    request: Request,
+    key: str,
+    span: Option<telemetry.Span>,
+}
+
+priv linear enum Transfer { Sending(InFlight), AwaitingDeadline(Target, u64) }
+
+priv linear struct InFlight {
+    caller_limited: bool,
+    handle: transport.Handle,
+    target: Target,
+    http: Option<telemetry.Span>,
+    until: u64,
+}
+
+// Curl's millisecond timer can fire early. Give it only the provider ceiling;
+// the event loop enforces the caller's precise monotonic cutoff.
+priv fn webhook_cutoff(deadline: i64, wall: i64, start: u64) -> (u64, bool) {
+    let remaining = std.i64.saturating_sub(deadline, wall)
+    if remaining < 1_000_000 { return (start, true) }
+    let ns = remaining.to_u64()
+    let ceiling = PROVIDER_TIMEOUT_MS * 1_000_000
+    (std.u64.saturating_add(start, std.num.min(ns, ceiling)), ns <= ceiling)
+}
+
+priv fn refusal(expired: bool, stopping: bool, invocation: bool) -> Option<hearth.Outcome> {
+    if expired { return .Some(.NotSent { reason_code: "deadline_expired" }) }
+    if !stopping { return .None }
+    let reason_code = if invocation { "function_unavailable" } else { "destination_unavailable" }
+    .Some(.NotSent { reason_code })
+}
+
+priv fn interrupted() -> hearth.Outcome { .Unknown { reason_code: "transport_error" } }
+
+priv fn function_result(key: str, outcome: hearth.Outcome, admitted: bool) -> hearth.FunctionResult {
+    match outcome {
+        .Accepted { receipt } => {
+            let .Some(id) = receipt else { return .Unknown { reason_code: "invalid_response" } }
+            if id.is_empty() { return .Unknown { reason_code: "invalid_response" } }
+            let result = Map.new<str, str>()
+            result.insert("destination", key.clone())
+            result.insert("receipt", id.clone())
+            result.insert("status", "sent")
+            .Succeeded { result }
+        },
+        .Rejected { reason_code } => {
+            if !admitted { return .NotExecuted { reason_code: reason_code.clone() } }
+            .Failed { reason_code: reason_code.clone() }
+        },
+        .NotSent { reason_code } => .NotExecuted { reason_code: reason_code.clone() },
+        .Unknown { reason_code } => .Unknown { reason_code: reason_code.clone() },
+    }
+}
+
+priv fn reason(outcome: hearth.Outcome) -> str {
+    match outcome {
+        .Accepted { .. } => "",
+        .Rejected { reason_code } => reason_code.clone(),
+        .NotSent { reason_code } => reason_code.clone(),
+        .Unknown { reason_code } => reason_code.clone(),
+    }
+}
+
+priv fn respond(s: hearth.Session, log: telemetry.Process, move target: Target, outcome: hearth.Outcome,
+    admitted: bool, fenced: bool = false)
+needs { hearth.Native, telemetry.Native, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { hearth.Error } {
+    let trace = telemetry.context(target.span)
+    match move target.request {
+        .Send(note) => {
+            telemetry.end_notification(log, target.span, note.attempt_id, reason(outcome))
+            if fenced { return }
+            s.respond(move note, outcome, trace) catch {
+                hearth.Error.Timeout => telemetry.event(log, .Warn, "adapter.notification_reply_failed", "timeout", target.span),
+                _ => ?,
+            }
+        },
+        .Invoke(call) => {
+            let id = call.invocation_id.clone()
+            let key = call.function_key.clone()
+            let published = if fenced { "" } else {
+                s.respond_function(move call, function_result(target.key, outcome, admitted), trace) catch {
+                    hearth.Error.Timeout => {
+                        telemetry.event(log, .Warn, "adapter.function_reply_failed", "timeout", target.span)
+                        ""
+                    },
+                    e => {
+                        telemetry.end_invocation(log, target.span, id, key)
+                        fail e
+                    },
+                }
+            }
+            telemetry.end_invocation(log, target.span, id, key, published)
+        },
+    }
+}
+
+priv fn admit(s: hearth.Session, log: telemetry.Process, cfg: Vec<Route>, mut active: Vec<Transfer>,
+    move target: Target, title: str, text: str, deadline: i64)
+needs { hearth.Native, telemetry.Native, transport.Https, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { hearth.Error } {
+    let .Some(index) = cfg.find_index { route => route.key == target.key } else {
+        return respond(s, log, move target, .Rejected { reason_code: "destination_unknown" }, false)?
+    }
+    let .Some(body) = payload(title, text) else {
+        return respond(s, log, move target, .Rejected { reason_code: "invalid_message" }, false)?
+    }
+    // Recheck the lease after preparation. pending_sends also observes SIGTERM.
+    let _ = s.pending_sends() catch {
+        hearth.Error.Stopping => { 0 },
+        e => {
+            respond(s, log, move target, interrupted(), false, true) ?? ()
+            fail e
+        },
+    }
+    let wall = std.sys.Clock.wall().ns
+    let start = std.sys.Clock.now()
+    let (until, caller_limited) = webhook_cutoff(deadline, wall, start)
+    if refusal(until == start, hearth.stopping(), target.request is .Invoke(_)) is .Some(result) {
+        return respond(s, log, move target, result, false)?
+    }
+    let http = telemetry.http(log, target.span)
+    let handle = transport.Handle.new(200)
+    transport.Https.start(mut handle, .PostNoAuth, cfg[index].url, "", body, 65536, PROVIDER_TIMEOUT_MS) catch {
+        transport.StartError {} => {
+            transport.Https.close(move handle)
+            telemetry.end_http(log, http, "POST", "discord.com", 0)
+            return respond(s, log, move target, interrupted(), true)?
+        },
+    }
+    active.push_linear(.Sending(InFlight { handle: move handle, target: move target, http, until, caller_limited }))
+}
+
+priv fn finish_http(log: telemetry.Process, move flight: InFlight, response: Option<transport.Response>)
+-> (Target, hearth.Outcome) needs { telemetry.Native, transport.Https, std.sys.Clock } {
+    let InFlight { handle, target, http, .. } = move flight
+    transport.Https.close(move handle)
+    let (outcome, status): (hearth.Outcome, u64) = if response is .Some(r) {
+        (classify(r), r.status)
+    } else { (interrupted(), 0) }
+    telemetry.end_http(log, http, "POST", "discord.com", if reason(outcome) == "transport_error" { 0 } else { status })
+    (move target, move outcome)
+}
+
+// Only the reply can outlive curl. Bound a backward wall-clock step by
+// one idle interval measured from the original monotonic cutoff.
+priv fn reply_remaining_ns(caller_limited: bool, deadline: Option<i64>, until: u64, now: u64, wall: i64) -> u64 {
+    let .Some(expires) = deadline else { return 0 }
+    if !caller_limited || now < until || wall >= expires { return 0 }
+    let limit = std.u64.saturating_add(until, MAX_IDLE_MS * 1_000_000)
+    std.num.min(limit.saturating_sub(now), std.i64.saturating_sub(expires, wall).to_u64())
+}
+
+priv fn reply_delay(target: Target, until: u64, caller_limited: bool) -> u64 needs { std.sys.Clock } {
+    let deadline: Option<i64> = if target.request is .Invoke(call) { .Some(call.deadline.ns) } else { .None }
+    reply_remaining_ns(caller_limited, deadline, until, std.sys.Clock.now(), std.sys.Clock.wall().ns)
+}
+
+// Mixed passes never block: a socket wait could delay a reply, and a
+// reply-only sleep could stall a live transfer.
+priv fn pass_wait(wait: u64, sending: bool, nearest: Option<u64>, stopping: bool) -> (u64, u64) {
+    if stopping || wait == 0 { return (0, 0) }
+    let .Some(left) = nearest else { return (wait, 0) }
+    if sending { return (0, 0) }
+    (0, std.num.min(left, wait * 1_000_000))
+}
+
+priv fn progress(s: hearth.Session, log: telemetry.Process, move item: Transfer,
+    mut pending: Vec<Transfer>, mut delay: u64)
+needs { hearth.Native, telemetry.Native, transport.Https, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { hearth.Error } {
+    let (target, until, caller_limited) = match move item {
+        .AwaitingDeadline(target, until) => (move target, until, true),
+        .Sending(flight) => {
+            let until = flight.until
+            let now = std.sys.Clock.now()
+            let response: Option<transport.Response> = if now < until {
+                let result = transport.Https.poll(mut flight.handle, std.num.min(delay, (until - now) / 1_000_000))
+                delay = 0
+                result
+            } else { .None }
+            let expired = std.sys.Clock.now() >= until
+            if hearth.stopping() || expired {
+                response = .None
+            } else if response.is_none() {
+                pending.push_linear(.Sending(move flight))
+                return
+            }
+            let caller_limited = flight.caller_limited
+            let (target, outcome) = finish_http(log, move flight, response)
+            if !expired {
+                return respond(s, log, move target, outcome, true)?
+            }
+            (move target, until, caller_limited)
+        },
+    }
+    if !hearth.stopping() && reply_delay(target, until, caller_limited) > 0 {
+        delay = 0
+        pending.push_linear(.AwaitingDeadline(move target, until))
+        return
+    }
+    respond(s, log, move target, interrupted(), true)?
+}
+
+// Each pass gives every transfer one turn. Preserve all unfinished owners
+// on a reply error so the common shutdown path can join them.
+priv fn advance(s: hearth.Session, log: telemetry.Process, mut active: Vec<Transfer>, wait: u64)
+needs { hearth.Native, telemetry.Native, transport.Https, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { hearth.Error } {
+    if active.len() == 0 { return }
+    let pending = Vec.new_linear<Transfer>()
+    let failure: Option<hearth.Error> = .None
+    let sending = false
+    let nearest: Option<u64> = .None
+    for item in active {
+        if item is .AwaitingDeadline(target, until) {
+            nearest = .Some(std.num.min(nearest ?? std.u64.MAX, reply_delay(target, until, true)))
+        } else {
+            sending = true
+        }
+        if sending && nearest.is_some() { break }
+    }
+    let (delay, sleep_ns) = pass_wait(wait, sending, nearest, hearth.stopping())
+    if sleep_ns > 0 { std.sys.Clock.sleep(std.time.nanos(sleep_ns)) }
+    loop {
+        let item = active.pop_linear() ?? break
+        if failure.is_some() || hearth.stopping() {
+            pending.push_linear(move item)
+            continue
+        }
+        progress(s, log, move item, mut pending, mut delay) catch {
+            e => { failure = .Some(e) },
+        }
+    }
+    Vec.drain_with(move pending) { move item => active.push_linear(move item) }
+    if failure is .Some(e) { fail e }
+}
+
+priv fn join(s: hearth.Session, log: telemetry.Process, move active: Vec<Transfer>, cause: hearth.Error)
+-> hearth.Error needs { hearth.Native, telemetry.Native, transport.Https, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    let failure = cause
+    Vec.drain_with(move active) { move item =>
+        let (target, outcome) = match move item {
+            .Sending(flight) => finish_http(log, move flight, .None),
+            .AwaitingDeadline(target, _) => (move target, interrupted()),
+        }
+        respond(s, log, move target, outcome, true, failure == hearth.Error.Fenced) catch {
+            e => { if e == hearth.Error.Fenced || failure == hearth.Error.Stopping { failure = e } },
+        }
+    }
+    failure
+}
+
+priv fn reply_refusal(s: hearth.Session, log: telemetry.Process, move refusal: hearth.Refusal)
+needs { hearth.Native, telemetry.Native, std.sys.Clock, std.sys.Random } fails { hearth.Error } {
+    let id = refusal.id.clone()
+    let key = refusal.function_key.clone()
+    let code = refusal.reason_code.clone()
+    let span = if key.is_empty() {
+        telemetry.notification(log, refusal.traceparent)
+    } else {
+        telemetry.invocation(log, refusal.traceparent)
+    }
+    defer {
+        if key.is_empty() {
+            telemetry.end_notification(log, span, id, code)
+        } else {
+            telemetry.end_invocation(log, span, id, key, code)
+        }
+    }
+    s.reply_refusal(move refusal, telemetry.context(span))?
+}
+
+priv fn service(mut s: hearth.Session, log: telemetry.Process, cfg: Vec<Route>, mut active: Vec<Transfer>,
+    mut idle_ms: u64)
+needs { hearth.Native, telemetry.Native, transport.Https, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { hearth.Error } {
+    s.tick()?
+    let sends = s.pending_sends()?
+    let calls = s.pending_invocations()?
+    if sends == 0 && calls == 0 && active.len() == 0 {
+        // nats.c cannot wait on both exact synchronous subscriptions together.
+        // Check sooner after activity, then reduce wakeups on consecutive empty passes.
+        std.sys.Clock.sleep(std.time.nanos(idle_ms * 1_000_000))
+        idle_ms = std.num.min(idle_ms * 2, MAX_IDLE_MS)
+        return
+    }
+    idle_ms = 1
+    if sends > 0 {
+        match s.receive_send(0)? {
+            .None => (),
+            .Some(.Refused(refused)) => reply_refusal(s, log, move refused)?,
+            .Some(.Ready(note)) => {
+                let target = Target { request: .Send(note.clone()), key: note.local_key.clone(),
+                    span: telemetry.notification(log, note.traceparent) }
+                admit(s, log, cfg, mut active, move target, note.title, note.message, note.deadline.ns)?
+            },
+        }
+    }
+    if calls > 0 {
+        match s.receive_invocation(0)? {
+            .None => (),
+            .Some(.Refused(refused)) => reply_refusal(s, log, move refused)?,
+            .Some(.Ready(call)) => {
+                let key = call.arguments.get("destination") ?? ""
+                let title = call.arguments.get("title") ?? ""
+                let text = call.arguments.get("text") ?? ""
+                let deadline = call.deadline.ns
+                let span = telemetry.invocation(log, call.traceparent)
+                let target = Target { request: .Invoke(move call), key, span }
+                admit(s, log, cfg, mut active, move target, title, text, deadline)?
+            },
+        }
+    }
+    let delay: u64 = if sends > 1 || calls > 1 { 0 } else { HTTP_WAIT_MS }
+    advance(s, log, mut active, delay)?
+}

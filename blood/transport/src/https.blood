@@ -1,12 +1,16 @@
 namespace transport;
 
 @derive(Copy)
-pub enum Method { Get, Post }
+pub enum Method { Get, Post, PostNoAuth }
 @derive(Copy)
 pub struct StartError {}
-pub linear struct Handle { priv id: u64 }
+pub linear struct Handle { priv id: u64, priv body_status: u64 }
 
-pub fn Handle.new() -> Handle { Handle { id: 0 } }
+/// Zero reads bodies for every status. A nonzero value limits both POST methods
+/// to that status. These POSTs report status zero and a read error if the final
+/// headers never complete. Other final statuses complete at the end of headers
+/// with an empty body and no read error. GET always reads the body.
+pub fn Handle.new(body_status: u64 = 0) -> Handle { Handle { id: 0, body_status } }
 
 pub struct Response {
     pub status: u64,
@@ -17,7 +21,7 @@ pub struct Response {
 }
 
 priv extern service Native {
-    fn start(id: u64, post: u64, url: [u8], bearer: [u8], json: [u8], limit: u64, timeout: u64) -> u64 = "hearth_https_start";
+    fn start(id: u64, method: u64, url: [u8], bearer: [u8], json: [u8], limit: u64, timeout: u64, body_status: u64) -> u64 = "hearth_https_start";
     fn poll(id: u64, max_wait_ms: u64) -> u64 = "hearth_https_poll";
     fn status(id: u64) -> u64 = "hearth_https_status";
     fn bytes(id: u64, retry: u64, mut out: [u8]) -> u64 = "hearth_https_bytes";
@@ -26,7 +30,8 @@ priv extern service Native {
 
 /// Start queues one transfer on a new handle. A used handle accepts another
 /// GET only after a GET completed without a read error or overflow, regardless
-/// of HTTP status.
+/// of HTTP status. PostNoAuth requires an empty bearer and omits Authorization.
+/// Get and Post require a nonempty bearer.
 /// Close even if start fails. Poll advances it once, then waits only
 /// while pending (zero skips the wait). On None, service cancellation and
 /// deadlines before polling again, even when the socket is ready.
@@ -49,8 +54,12 @@ priv fn copy_bytes(id: u64, retry: u64) -> Vec<u8> needs { Native } {
 priv layer Curl: Https needs { Native } {
     fn start(mut handle: Handle, method: Method, url: str, bearer: str, json: [u8], max_bytes: u64, timeout_ms: u64) fails { StartError } {
         if url.len() > 8192 || bearer.len() > 4096 { fail StartError {} }
-        let post: u64 = if method is .Post { 1 } else { 0 }
-        let id = Native.start(handle.id, post, std.bytes.of_str(url), std.bytes.of_str(bearer), json, max_bytes, timeout_ms)
+        let code: u64 = match method {
+            .Get => 0,
+            .Post => 1,
+            .PostNoAuth => 2,
+        }
+        let id = Native.start(handle.id, code, std.bytes.of_str(url), std.bytes.of_str(bearer), json, max_bytes, timeout_ms, handle.body_status)
         if id == 0 { fail StartError {} }
         handle.id = id
     }
@@ -69,7 +78,7 @@ priv layer Curl: Https needs { Native } {
     }
 
     fn close(move handle: Handle) {
-        let Handle { id } = move handle
+        let Handle { id, .. } = move handle
         Native.close(id)
     }
 }

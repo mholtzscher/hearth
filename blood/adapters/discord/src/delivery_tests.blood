@@ -1,0 +1,103 @@
+namespace discord;
+
+test "webhook cutoff refuses sub-millisecond budgets and saturates at the provider ceiling" {
+    let (past, _) = webhook_cutoff(std.i64.MIN, std.i64.MAX, 42)
+    let (short, _) = webhook_cutoff(1_000_000, 1, 42)
+    let (minimum, _) = webhook_cutoff(1_000_001, 1, 42)
+    assert past == 42 && short == 42 && minimum == 1_000_042
+    let (maximum, caller) = webhook_cutoff(std.i64.MAX, std.i64.MIN, 42)
+    assert maximum == 10_000_000_042 && !caller
+    let (saturated, _) = webhook_cutoff(10_000_000_000, 0, std.u64.MAX - 1)
+    assert saturated == std.u64.MAX
+}
+
+test "the caller owns a tie with the provider ceiling down to the nanosecond" {
+    let (before, shorter) = webhook_cutoff(9_999_999_999, 0, 42)
+    let (at, equal) = webhook_cutoff(10_000_000_000, 0, 42)
+    let (after, longer) = webhook_cutoff(10_000_000_001, 0, 42)
+    assert before == 10_000_000_041 && shorter
+    assert at == 10_000_000_042 && equal
+    assert after == at && !longer
+}
+
+test "a 600 ms Function retains its exact 592.901 ms remaining budget" {
+    let (until, caller) = webhook_cutoff(600_000_000, 7_099_000, 1_000_000_000)
+    assert until == 1_592_901_000 && caller
+}
+
+test "a closed Function waits for wall expiry across passes without blocking live HTTP" {
+    let (until, caller) = webhook_cutoff(600_000_000, 10_773_958, 0)
+    let deadline: Option<i64> = .Some(600_000_000)
+    let wall: i64 = 600_000_000 - 1_024_264
+    assert reply_remaining_ns(caller, deadline, until, until - 1, wall) == 0
+    let left = reply_remaining_ns(caller, deadline, until, until + 160_916, wall)
+    assert left == 1_024_264
+    let (socket, sleep) = pass_wait(HTTP_WAIT_MS, false, .Some(left), false)
+    assert socket == 0 && sleep == left
+    let later = until + 2_100_000
+    let tail = reply_remaining_ns(caller, deadline, until, later, 600_000_000 - 384_806)
+    let (_, last) = pass_wait(HTTP_WAIT_MS, false, .Some(tail), false)
+    assert last == 384_806
+    assert reply_remaining_ns(caller, deadline, until, later + last, 600_000_000) == 0
+    let (mixed, blocked) = pass_wait(HTTP_WAIT_MS, true, .Some(left), false)
+    assert mixed == 0 && blocked == 0
+    let (active, idle) = pass_wait(HTTP_WAIT_MS, true, .None, false)
+    assert active == HTTP_WAIT_MS && idle == 0
+    let (_, queued) = pass_wait(0, false, .Some(left), false)
+    let (_, stopped) = pass_wait(HTTP_WAIT_MS, false, .Some(left), true)
+    assert queued == 0 && stopped == 0
+    assert reply_remaining_ns(false, deadline, until, until, wall) == 0
+    assert reply_remaining_ns(true, .None, until, until, wall) == 0
+}
+
+test "a backward clock step cannot renew the reply budget" {
+    let deadline: Option<i64> = .Some(600_000_000)
+    let until: u64 = 589_226_042
+    let now = until
+    for _ in 0..4 {
+        let left = reply_remaining_ns(true, deadline, until, now, std.i64.MIN)
+        let (_, sleep) = pass_wait(HTTP_WAIT_MS, false, .Some(left), false)
+        assert sleep == 2_000_000
+        now += sleep
+    }
+    assert now == until + 8_000_000
+    assert reply_remaining_ns(true, deadline, until, now - 1, std.i64.MIN) == 1
+    assert reply_remaining_ns(true, deadline, until, now, std.i64.MIN) == 0
+}
+
+test "shutdown refuses new work but cannot undo an admitted POST" {
+    assert refusal(false, false, true).is_none()
+    let .Some(.NotSent { reason_code: expired }) = refusal(true, true, true) else { assert false; return }
+    assert expired == "deadline_expired"
+    let .Some(.NotSent { reason_code: unavailable }) = refusal(false, true, false) else { assert false; return }
+    assert unavailable == "destination_unavailable"
+    let .Some(stopped) = refusal(false, true, true) else { assert false; return }
+    let .NotExecuted { reason_code } = function_result("home", stopped, false) else { assert false; return }
+    assert reason_code == "function_unavailable"
+    let .Unknown { reason_code: lost } = interrupted() else { assert false; return }
+    assert lost == "transport_error"
+    let .Unknown { reason_code: code } = function_result("home", interrupted(), true) else { assert false; return }
+    assert code == "transport_error"
+}
+
+test "Function distinguishes local validation from Discord refusing the same message" {
+    let invalid = hearth.Outcome.Rejected { reason_code: "invalid_message" }
+    let .NotExecuted { reason_code: local } = function_result("home", invalid, false) else { assert false; return }
+    assert local == "invalid_message"
+    let .Failed { reason_code } = function_result("home", invalid, true) else { assert false; return }
+    assert reason_code == "invalid_message"
+    let .Failed { reason_code: limited } = function_result("home", classify(reply(429, "")), true)
+        else { assert false; return }
+    assert limited == "provider_rate_limited"
+}
+
+test "Function success binds each receipt to its own destination and requires evidence" {
+    let first = function_result("home", .Accepted { receipt: .Some("101") }, true)
+    let second = function_result("office", .Accepted { receipt: .Some("202") }, true)
+    let .Succeeded { result: a } = first else { assert false; return }
+    let .Succeeded { result: b } = second else { assert false; return }
+    assert a.len() == 3 && a.get("destination")? == "home" && a.get("receipt")? == "101" && a.get("status")? == "sent"
+    assert b.len() == 3 && b.get("destination")? == "office" && b.get("receipt")? == "202" && b.get("status")? == "sent"
+    let .Unknown { reason_code } = function_result("home", .Accepted {}, true) else { assert false; return }
+    assert reason_code == "invalid_response"
+}

@@ -129,10 +129,12 @@ Choose the setup guide for your companion:
 
 Go remains the default. To switch one Adapter at a time, follow the local
 build and rollback instructions for [WhatsApp](docs/guides/whatsapp.md#run-the-native-blood-adapter),
+[Discord](docs/guides/discord.md#run-the-native-blood-adapter),
 [AccuWeather](docs/guides/accuweather.md#run-the-native-blood-adapter),
 or [Ecowitt](docs/guides/ecowitt.md#run-the-native-blood-adapter).
-All three use the [standalone Blood SDK](blood/sdk) and nats.c for private
-NATS. WhatsApp and AccuWeather use libcurl for fixed provider HTTPS URLs.
+All four use the [standalone Blood SDK](blood/sdk) and nats.c for private
+NATS. WhatsApp, Discord, and AccuWeather use libcurl for HTTPS to fixed
+provider hosts.
 Only Ecowitt uses [blood/mqtt](blood/mqtt) and libmosquitto to subscribe
 to a private MQTT broker. None uses Blood TLS.
 
@@ -142,6 +144,7 @@ repository variable `PUBLISH_BLOOD_IMAGES=true`. Check GHCR for the exact
 tag before deploying:
 
 - `ghcr.io/mholtzscher/hearth/hearth-adapter-whatsapp-blood:<release-tag>`
+- `ghcr.io/mholtzscher/hearth/hearth-adapter-discord-blood:<release-tag>`
 - `ghcr.io/mholtzscher/hearth/hearth-adapter-accuweather-blood:<release-tag>`
 - `ghcr.io/mholtzscher/hearth/hearth-adapter-ecowitt-blood:<release-tag>`
 
@@ -180,8 +183,9 @@ the platform-specific setup in the [Storybook guide](docs/guides/storybook.md).
 
 ### Reuse the Blood SDK
 
-The [Blood SDK](blood/sdk) supports typed sensors and Notifications, a subset
-of the Go SDK. Copy only `blood/sdk` into a separate Blood 0.0.22 workspace
+The [Blood SDK](blood/sdk) supports typed sensors, Notifications, and
+[Functions with flat string records](docs/reference/adapter-functions.md#standalone-blood-sdk).
+Copy only `blood/sdk` into a separate Blood 0.0.22 workspace
 as `sdk`. List `sdk` and your sibling Adapter package in `workspace.blood`.
 Add this entry to `deps` in the Adapter's `package.blood`:
 

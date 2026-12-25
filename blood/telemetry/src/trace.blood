@@ -67,7 +67,36 @@ pub fn end_notification(p: Process, span: Option<Span>, attempt_id: str, reason:
     finish(p, s, "adapter.notification.handle", 2, mut attrs, reason, false)
 }
 
-/// Use root_http for independent calls. An unsampled notification suppresses children.
+/// Start after validating the invocation envelope and route.
+pub fn invocation(p: Process, traceparent: str) -> Option<Span> needs { std.sys.Clock, std.sys.Random } {
+    begin(p, std.log.parse_traceparent(traceparent))
+}
+
+priv fn canonical_invocation(id: str) -> bool {
+    if id.len() != 40 || !id.starts_with("afi_") { return false }
+    let uuid = std.Uuid.parse(id[4..]) ?? { return false }
+    uuid.version() == 7 && uuid.text() == id[4..] && "89ab".contains(id[23..24])
+}
+
+priv fn invocation_record(s: Span, invocation_id: str, key: str, reason: str, now: i64) -> str {
+    let attrs: Vec<str> = []
+    if canonical_invocation(invocation_id) {
+        attrs.push(attr("hearth.function.invocation.id", invocation_id))
+    }
+    // Unknown keys can be arbitrary request input even when they match the slug schema.
+    if key == "send_message" { attrs.push(attr("hearth.function.key", "send_message")) }
+    span_record(s, "adapter.function.handle", 2, mut attrs, reason, false, now)
+}
+
+/// Pass only the final SDK-normalized reason code, or leave it empty on success.
+pub fn end_invocation(p: Process, span: Option<Span>, invocation_id: str, key: str, reason: str = "")
+needs { Native, std.sys.Clock } {
+    let .Some(s) = span else { return }
+    let record = invocation_record(s, invocation_id, key, reason, std.sys.Clock.wall().ns)
+    submit(1, envelope(p.resource, .Spans, record))
+}
+
+/// Use root_http for independent calls. An unsampled request suppresses children.
 pub fn http(p: Process, parent: Option<Span>) -> Option<Span> needs { std.sys.Clock, std.sys.Random } {
     let .Some(s) = parent else { return .None }
     begin(p, .Some(s.id))
@@ -100,7 +129,7 @@ pub fn end_http(p: Process, span: Option<Span>, method: str, host: str, status: 
 
 @derive(Copy)
 pub enum Operation {
-    Claim, Release, Registration, NotificationRegistration, EntityAvailability,
+    Claim, Release, Registration, NotificationRegistration, FunctionRegistration, EntityAvailability,
     Observation, Heartbeat,
 }
 
@@ -139,6 +168,7 @@ priv fn issued_record(call: Issued, failure: Option<TransportError>, adapter_id:
         .Release => ("adapter.release.request", 3),
         .Registration => ("adapter.registration.request", 3),
         .NotificationRegistration => ("adapter.notification_registration.request", 3),
+        .FunctionRegistration => ("adapter.function_registration.request", 3),
         .EntityAvailability => ("adapter.entity_availability.request", 3),
         .Observation => ("adapter.observation.publish", 4),
         .Heartbeat => { return "" },

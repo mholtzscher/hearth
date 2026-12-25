@@ -52,7 +52,8 @@ one set of manifests produces both SDK code and the Core catalog.
 See [Entity types](../../sdk/entitytypes/) and [wire schemas](../../sdk/contracts/v1/).
 
 The [standalone Blood SDK](../../README.md#reuse-the-blood-sdk) implements
-the typed sensor and Notification subset of the Adapter protocol over nats.c.
+typed sensors, Notifications, and [Functions with bounded, flat string records](../reference/adapter-functions.md#standalone-blood-sdk)
+over nats.c.
 
 ### Identity and Adapter Sessions
 
@@ -386,9 +387,9 @@ allows an exception for bridge-owned configuration and pairing state.
 - [AccuWeather](../guides/accuweather.md) also polls periodically; one forecast
   request yields today's allergy levels and the multi-day outlook. A missing
   level stays unavailable rather than becoming zero.
-- [Discord](../guides/discord.md) owns its webhook credential and one bounded
-  POST per invocation. Its health describes local readiness, not a provider
-  probe.
+- [Discord](../guides/discord.md) serves Notifications and `send_message` on one
+  Session. Both paths use the same webhook and make at most one POST per
+  invocation. Health describes local readiness.
 - [WhatsApp](../guides/whatsapp.md) is a personal outbound-only companion for one
   agent and one opaque creator recipient. Availability is limited by country and
   account, chats are not end-to-end encrypted, and health describes local

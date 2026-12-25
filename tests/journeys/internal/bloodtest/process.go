@@ -26,7 +26,7 @@ const (
 func Binary(t *testing.T, name string) string {
 	t.Helper()
 	switch name {
-	case "HEARTH_BLOOD_WHATSAPP", "HEARTH_BLOOD_ACCUWEATHER", "HEARTH_BLOOD_ECOWITT":
+	case "HEARTH_BLOOD_WHATSAPP", "HEARTH_BLOOD_ACCUWEATHER", "HEARTH_BLOOD_ECOWITT", "HEARTH_BLOOD_DISCORD":
 	default:
 		t.Fatal("unsupported Blood binary variable")
 	}
@@ -94,11 +94,24 @@ func (p *Process) completeLines() string {
 // Start passes synthetic credentials only. Keep secrets out of YAML.
 func Start(t *testing.T, binary string, provider *Provider, yaml string, env map[string]string) *Process {
 	t.Helper()
+	return StartRedacted(t, binary, provider, yaml, env)
+}
+
+// StartRedacted also masks synthetic file secrets in output without exporting them to the child.
+func StartRedacted(
+	t *testing.T, binary string, provider *Provider, yaml string, env map[string]string, secrets ...string,
+) *Process {
+	t.Helper()
 	if provider == nil || provider.ProxyURL == "" || provider.CAFile == "" {
 		t.Fatal("missing synthetic provider")
 	}
 	environment := []string{"HTTPS_PROXY=" + provider.ProxyURL, "SSL_CERT_FILE=" + provider.CAFile}
 	var redact []string
+	for _, secret := range secrets {
+		if secret != "" {
+			redact = append(redact, secret)
+		}
+	}
 	for name, value := range env {
 		switch name {
 		case "OTEL_EXPORTER_OTLP_ENDPOINT":

@@ -1,0 +1,69 @@
+namespace discord;
+
+priv fn load_routes(yaml: str) -> Vec<Route> needs { settings.File } fails { settings.Error } {
+    routes(settings.parse_yaml(yaml, keys())?)?
+}
+
+test "all destinations resolve in key order with trimmed Unicode names" {
+    provide { std.sys.Host, settings.File } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = dir.join("url")?
+        let url = "https://discord.com/api/v10/webhooks/123/A_b-9"
+        std.sys.write_text(path, "　$url\r\n")?
+        let name = std.text.repeat("🌙", 200)
+        let yaml = "destinations:\n  work:\n    name: '　$name '\n    webhook_url_file: '$path'\n  home:\n    name: Home\n    webhook_url_file: '$path'\n"
+        let items = load_routes(yaml)?
+        assert items.len() == 2 && items[0].key == "home" && items[1].key == "work"
+        let choices = descriptor(items).input[0].choices
+        assert choices.len() == 2 && choices[0] == "home" && choices[1] == "work"
+        assert items[0].name == "Home" && items[1].name == name && items[1].url == "$url?wait=true"
+        for source in ["", yaml.replace("home:", "Bad:"), yaml.replace("Home", "'　'"),
+            yaml.replace("Home", "${name}x"), yaml.replace("webhook_url_file", "webhook_url"),
+            yaml.replace("'$path'", "'　'"), yaml.replace("Home", "Home\n    secret: inline")] {
+            let result: Option<Vec<Route>> = try load_routes(source)
+            assert result.is_none()
+        }
+        let many = "destinations:\n"
+        for i in 0..64 { many.push("  key$i:\n    name: A\n    webhook_url_file: '$path'\n") }
+        assert load_routes(many)?.len() == 64
+        many.push("  extra:\n    name: A\n    webhook_url_file: '$path'\n")
+        let too_many: Result<Vec<Route>, settings.Error> = try load_routes(many)
+        assert too_many is .Err(.InvalidYaml)
+    }
+}
+
+test "missing nonregular oversized or malformed webhook files prevent startup" {
+    provide { std.sys.Host, settings.File } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = dir.join("secret")?
+        let yaml = "destinations:\n  home:\n    name: Home\n    webhook_url_file: '$path'\n"
+        for source in [yaml.clone(), yaml.replace(path, dir.path())] {
+            let result: Result<Vec<Route>, settings.Error> = try load_routes(source)
+            assert result is .Err(.SecretUnavailable)
+        }
+        let url = "https://discord.com/api/webhooks/1/token"
+        for value in ["", "　", "$url\n$url", "$url${std.text.repeat(" ", 4097)}", "invalid"] {
+            std.sys.write_text(path, value)?
+            let result: Result<Vec<Route>, settings.Error> = try load_routes(yaml)
+            assert result is .Err(.SecretUnavailable)
+        }
+        std.sys.Fs.write(path, [255])?
+        let invalid: Result<Vec<Route>, settings.Error> = try load_routes(yaml)
+        assert invalid is .Err(.SecretUnavailable)
+    }
+}
+
+test "only literal Discord incoming webhook paths receive wait=true" {
+    let url = "https://discord.com/api/webhooks/123/token"
+    assert webhook_url(url)? == "$url?wait=true"
+    for value in [url.replace("https", "http"), url.replace("discord.com", "discord.com.evil"),
+        url.replace("discord.com", "user@discord.com"), url.replace("discord.com", "discord.com:443"),
+        url.replace("123", "abc"), url.replace("123", ""), url.replace("token", ""),
+        url.replace("token", "%74oken"), url.replace("/api/", "/api/v/"), url.replace("/api/", "/api/vx/"),
+        "$url#", "$url?", "$url?wait=true", "$url?thread_id=1", "$url/extra", "$url.", "$url/"] {
+        let result: Result<str, settings.Error> = try webhook_url(value)
+        assert result is .Err(.SecretUnavailable)
+    }
+}

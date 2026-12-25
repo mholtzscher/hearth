@@ -3,6 +3,7 @@
 package bloodtest_test
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"net/http"
@@ -23,22 +24,7 @@ func TestProviderRestrictsConnectAndVerifiesTLS(t *testing.T) {
 		}
 		w.WriteHeader(http.StatusAccepted)
 	}))
-	proxy, err := url.Parse(p.ProxyURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	data, err := os.ReadFile(p.CAFile)
-	roots := x509.NewCertPool()
-	if err != nil || !roots.AppendCertsFromPEM(data) {
-		t.Fatalf("reading provider CA: %v", err)
-	}
-	tr := &http.Transport{
-		ForceAttemptHTTP2: true,
-		Proxy:             http.ProxyURL(proxy),
-		TLSClientConfig:   &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
-	}
-	t.Cleanup(tr.CloseIdleConnections)
-	client := &http.Client{Transport: tr, Timeout: 3 * time.Second}
+	client := providerClient(t, p, true)
 	for _, target := range []string{"other.invalid", host + ":8443", host} {
 		req, reqErr := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+target+"/messages", nil)
 		if reqErr != nil {
@@ -59,6 +45,80 @@ func TestProviderRestrictsConnectAndVerifiesTLS(t *testing.T) {
 	}
 	if accepted, rejected := p.Connections(); accepted != 1 || rejected != 2 {
 		t.Fatalf("CONNECT counts: %d accepted, %d rejected", accepted, rejected)
+	}
+}
+
+func providerClient(t *testing.T, p *bloodtest.Provider, http2 bool) *http.Client {
+	t.Helper()
+	proxy, err := url.Parse(p.ProxyURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(p.CAFile)
+	roots := x509.NewCertPool()
+	if err != nil || !roots.AppendCertsFromPEM(data) {
+		t.Fatalf("reading provider CA: %v", err)
+	}
+	tr := &http.Transport{
+		ForceAttemptHTTP2: http2,
+		Proxy:             http.ProxyURL(proxy),
+		TLSClientConfig:   &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
+	}
+	t.Cleanup(tr.CloseIdleConnections)
+	return &http.Client{Transport: tr, Timeout: 3 * time.Second}
+}
+
+func TestProviderConcurrentTunnelsCancelIndependently(t *testing.T) {
+	t.Parallel()
+	const host = "discord.com"
+	requests := make(chan context.Context, 2)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	p := bloodtest.NewProvider(t, host, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests <- r.Context()
+		w.WriteHeader(http.StatusOK)
+		if err := http.NewResponseController(w).Flush(); err != nil {
+			t.Error(err)
+		}
+		select {
+		case <-r.Context().Done():
+		case <-ctx.Done():
+		}
+	}))
+	client := providerClient(t, p, false)
+	open := func(requestCtx context.Context) (*http.Response, context.Context) {
+		t.Helper()
+		req, err := http.NewRequestWithContext(requestCtx, http.MethodGet, "https://"+host, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.ProtoMajor != 1 || resp.StatusCode != http.StatusOK {
+			_ = resp.Body.Close()
+			t.Fatal("expected HTTP/1 success")
+		}
+		return resp, <-requests
+	}
+	firstRequest, cancelFirst := context.WithCancel(ctx)
+	defer cancelFirst()
+	first, firstCtx := open(firstRequest)
+	defer first.Body.Close()
+	second, secondCtx := open(ctx)
+	defer second.Body.Close()
+	if accepted, rejected := p.Connections(); accepted != 2 || rejected != 0 {
+		t.Fatalf("CONNECT counts: %d accepted, %d rejected", accepted, rejected)
+	}
+	cancelFirst()
+	select {
+	case <-firstCtx.Done():
+	case <-ctx.Done():
+		t.Fatal("provider did not observe disconnect")
+	}
+	if secondCtx.Err() != nil {
+		t.Fatal("disconnect canceled the other tunnel")
 	}
 }
 

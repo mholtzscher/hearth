@@ -27,6 +27,10 @@
 !blood/adapters/whatsapp/src/*.blood
 !blood/adapters/whatsapp/native/*.c
 !blood/adapters/whatsapp/native/*.h
+!blood/adapters/discord/package.blood
+!blood/adapters/discord/src/*.blood
+!blood/adapters/discord/native/*.c
+!blood/adapters/discord/native/*.h
 !blood/adapters/accuweather/package.blood
 !blood/adapters/accuweather/src/*.blood
 !blood/adapters/accuweather/native/*.c

@@ -1,0 +1,71 @@
+namespace discord;
+
+test "send_message exposes local keys and the closed notification contract" {
+    let f = descriptor([Route { key: "home", name: "Household", url: "private" },
+        Route { key: "work", name: "Office", url: "private" }])
+    assert f.key == "send_message" && f.timeout_ms == 10000
+    assert f.description == "Send a one-off message to a configured Discord destination. Reuses the notification webhook path with one POST and no retry."
+    assert f.input.len() == 3 && f.output.len() == 3
+    let d = f.input[0]
+    assert d.name == "destination" && d.required && d.min_length == 1 && d.max_length == 63
+    assert d.description == "Local destination key from the adapter configuration; notification destination display names are not accepted."
+    let text = f.input[1]
+    assert text.name == "text" && text.required && text.min_length == 1 && text.max_length == 2000
+    let title = f.input[2]
+    assert title.name == "title" && !title.required && title.min_length == 0 && title.max_length == 256
+    for field in f.output { assert field.required && field.choices.is_empty() }
+    assert f.output[0].name == "destination" && f.output[0].min_length == 1 && f.output[0].max_length == 63
+    assert f.output[1].name == "receipt" && f.output[1].min_length == 1 && f.output[1].max_length == 256
+    assert f.output[2].name == "status" && (f.output[2].constant ?? "") == "sent"
+}
+
+test "one escaped embed disables mentions and omits absent title" {
+    assert std.text.from_utf8(payload("", "@everyone") ?? [])? == r#"{"embeds":[{"description":"@everyone"}],"allowed_mentions":{"parse":[]}}"#
+    assert std.text.from_utf8(payload("a\"", " b\n") ?? [])? == r#"{"embeds":[{"title":"a\"","description":" b\n"}],"allowed_mentions":{"parse":[]}}"#
+    assert payload(std.text.repeat("😀", 128), std.text.repeat("🌙", 2000)).is_some()
+    assert payload(std.text.repeat("😀", 129), "x").is_none()
+    assert payload(std.text.repeat("a", 257), "x").is_none()
+    for value in ["", "　\n ", std.text.repeat("a", 2001)] { assert payload("title", value).is_none() }
+}
+
+priv fn reply(status: u64, body: str) -> transport.Response {
+    transport.Response { status, body: std.bytes.of_str(body), read_error: false, over_limit: false, retry_after: "60" }
+}
+
+test "status controls all non-200 outcomes even with unreadable bodies" {
+    let cases: Vec<(u64, str)> = [(400, "invalid_message"), (401, "provider_forbidden"), (403, "provider_forbidden"),
+        (404, "destination_unknown"), (422, "provider_rejected"), (429, "provider_rate_limited")]
+    for (status, expected) in cases {
+        let response = reply(status, "private")
+        response.read_error = true
+        response.over_limit = true
+        let .Rejected { reason_code } = classify(response) else { assert false; return }
+        assert reason_code == expected
+    }
+    let statuses: Vec<u64> = [0, 204, 307, 500]
+    for status in statuses {
+        let .Unknown { reason_code } = classify(reply(status, "private")) else { assert false; return }
+        assert reason_code == (if status == 0 { "transport_error" } else { "provider_error" })
+    }
+}
+
+test "only complete bounded 200 responses with decimal string receipts are accepted" {
+    let id = std.text.repeat("1", 256)
+    let json = "{\"id\":\"$id\",\"extra\":true}"
+    let body = "$json${std.text.repeat(" ", 65536 - json.len())}"
+    let .Accepted { receipt } = classify(reply(200, body)) else { assert false; return }
+    assert (receipt ?? "") == id
+    for bad in ["", "{}", "$json{}", "$body ", json.replace(id, "${id}1"), r#"{"id":1}"#,
+        r#"{"id":""}"#, r#"{"id":"12a"}"#, r#"{"id":"１２"}"#] {
+        let .Unknown { reason_code } = classify(reply(200, bad)) else { assert false; return }
+        assert reason_code == "invalid_response"
+    }
+    let response = reply(200, json)
+    response.over_limit = true
+    let .Unknown { reason_code } = classify(response) else { assert false; return }
+    assert reason_code == "invalid_response"
+    response.over_limit = false
+    response.read_error = true
+    let .Unknown { reason_code: reason } = classify(response) else { assert false; return }
+    assert reason == "transport_error"
+}

@@ -72,8 +72,10 @@ jq -c --arg id 'cmd_...' 'select(.command_id == $id)' "$log_dir/core.log" "$log_
 At Debug, the Go SDK logs routine transport retries and Observation publication.
 It emits no warning or recovery summary for a series of retries.
 Blood Adapters log `adapter.session_claimed` and `adapter.registration_completed`
-with `adapter_id` and `runtime_id`. The standalone Blood SDK emits no logs,
-so Debug cannot show individual SDK retries there.
+with `adapter_id` and `runtime_id`. The standalone Blood SDK emits no logs.
+The WhatsApp Blood Adapter logs `adapter.registration_retry` at Debug.
+The Discord Blood Adapter omits this event because a pending registration
+poll can still be waiting for the first reply.
 For focused investigation, restart the affected process with `--log-level debug`.
 Restarting an Adapter creates a new runtime ID and may wait for its previous lease.
 

@@ -22,8 +22,8 @@ Flags are `--config`, `--adapter-id`, `--nats-url`, `--log-level`, `--log-format
 environment suffixes are `CONFIG`, `ADAPTER_ID`, `NATS_URL`, `LOG_LEVEL`,
 `LOG_FORMAT`. The implicit `configs/discord.yaml` is optional; an explicit file
 must exist. NATS defaults to `nats://127.0.0.1:4222`; logging defaults to info/text
-and is not YAML configuration. **Destinations are YAML-only**. At least one
-destination is required. Changes and secret rotation require restart.
+and is not YAML configuration. Configure 1–64 destinations in YAML only.
+Changes and secret rotation require restart.
 
 Keep `adapter_id` and each local key stable: together they determine Core's
 stable destination identity. Display-name or webhook changes preserve that ID.
@@ -41,8 +41,12 @@ means accepted; its receipt proves provider acceptance, not human receipt.
 Permanent refusals and 429 reject without sleeping/retrying. Server failures,
 malformed successes and post-submission transport errors are unknown. Redirects
 are never followed. All work respects the absolute Core deadline; shutdown
-cancels and joins admitted handlers before releasing the Session. Concurrent
-sends have no waiting queue, ordering guarantee or fixed concurrency cap.
+cancels and joins admitted handlers before releasing the Session.
+
+In both Go and Blood, concurrent sends have no application queue, ordering
+guarantee, or fixed concurrency cap. Blood opens a fresh HTTP/1.1 connection
+for each POST and closes it afterward. While one webhook stalls, other
+Notifications and Function invocations can reach Discord.
 
 ## Send through the Function API
 
@@ -65,7 +69,7 @@ duplicate the message.
 ## Deploy the companion
 
 Use your own supervisor or container configuration with existing Core/NATS;
-no Compose file is provided. The release image is
+no Compose file is provided. The Go release image is
 `ghcr.io/mholtzscher/hearth/hearth-adapter-discord`. Pin a release tag in production.
 
 Copy [the config example](../../configs/discord.example.yaml) to an
@@ -83,6 +87,65 @@ cancel/join handlers and release the runtime. The companion needs no inbound
 port, writable persistent volume, or delivery queue. A read-only filesystem and
 no-new-privileges are supported. Restarting never replays sends; Core retains
 attempt history.
+
+## Run the native Blood Adapter
+
+Go is the default. You can switch Discord independently of other Adapters.
+Build the image from the repository root:
+
+```sh
+docker build --load -f blood/Dockerfile --target discord -t hearth-discord-blood:local .
+```
+
+Set `HEARTH_CONFIG_DIR` to the absolute path of the directory containing
+`discord.yaml` and `discord-household-webhook` on the host. Mount the YAML
+that Go actually uses and keep the same destination keys and webhook files.
+Use the container path `/etc/hearth/discord.yaml` for Blood's `--config`.
+
+Check Go's flags and environment for overrides to `adapter_id`, `nats_url`,
+and logging. Flags take precedence over environment variables. To preserve
+each effective override, export the corresponding `HEARTH_ADAPTER_DISCORD_*`
+variable and pass it before the image name with `-e` (for example,
+`-e HEARTH_ADAPTER_DISCORD_ADAPTER_ID`).
+
+Inside the container, `127.0.0.1` refers to the container itself. If Go's
+NATS address is unreachable from the `hearth` network, pass
+`-e HEARTH_ADAPTER_DISCORD_NATS_URL` with the variable set to a reachable
+address for the same server, such as `nats://nats:4222`.
+
+Mount one local regular file per webhook at its configured path. Each file
+must fit in 4096 bytes, including any trailing newline. Blood reads these files
+at startup without contacting Discord. Give the non-root container user
+(UID 65532) read access to the YAML and each secret.
+
+If you [enable telemetry](telemetry.md#turn-telemetry-on), switch from Go's
+OTLP/HTTP protobuf to OTLP/HTTP JSON (`http/json`) for Blood. Pass each
+`OTEL_*` variable explicitly to `docker run` with `-e`.
+
+Pause sends and wait for outstanding requests to finish. Stop Go and wait
+for it to exit before starting Blood. Never run both with the same `adapter_id`.
+
+If the Blood container already exists and its image and configuration are
+unchanged, run `docker start hearth-discord-blood` and skip `docker run`.
+If either changed, remove the stopped container with
+`docker rm hearth-discord-blood` before recreating it:
+
+```sh
+docker run -d --name hearth-discord-blood --network hearth \
+  --read-only --user 65532:65532 --stop-signal SIGTERM --stop-timeout 20 \
+  --mount "type=bind,src=$HEARTH_CONFIG_DIR/discord.yaml,dst=/etc/hearth/discord.yaml,readonly" \
+  --mount "type=bind,src=$HEARTH_CONFIG_DIR/discord-household-webhook,dst=/run/secrets/discord-household-webhook,readonly" \
+  hearth-discord-blood:local --config /etc/hearth/discord.yaml
+```
+
+To roll back, pause sends and wait for outstanding requests to finish.
+Run `docker stop hearth-discord-blood` and wait for Blood to exit.
+Restart Go with its original configuration, overrides, and secrets.
+
+After either switch, check that Core lists the same destination IDs and a
+callable `send_message` before resuming sends. Each new Session registers a
+new `catalog_revision`. Rediscover it before invoking the Function. With the
+same routes, Go and Blood produce the same `contract_fingerprint`.
 
 ## Operator-only A4 smoke check
 

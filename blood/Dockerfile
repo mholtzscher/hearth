@@ -46,6 +46,7 @@ RUN test -s package.lock && sha256sum package.lock > /tmp/lock.sha256 \
     && blood pkg fetch && sha256sum -c /tmp/lock.sha256
 RUN --network=none mkdir /out \
     && blood build --release whatsapp.main -o /out/whatsapp \
+    && blood build --release discord.main -o /out/discord \
     && blood build --release accuweather.main -o /out/accuweather \
     && blood build --release ecowitt.main -o /out/ecowitt \
     && sha256sum -c /tmp/lock.sha256
@@ -59,13 +60,13 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates libcurl4t64 libnats3.10 \
     && rm -rf /var/lib/apt/lists/*
 
-# Resolve both trusted executables on the target architecture. Keep loader paths
+# Resolve the non-MQTT executables on the target architecture. Keep loader paths
 # as well as their multiarch destinations, even when ldd prints both on one line.
 RUN --network=none --mount=type=bind,from=build,source=/out,target=/out <<'EOF'
 set -eu
 export LC_ALL=C
 mkdir /rootfs
-for binary in /out/whatsapp /out/accuweather; do
+for binary in /out/whatsapp /out/discord /out/accuweather; do
     ldd "$binary" > /tmp/dependencies
     awk '
         /not found/ { print > "/dev/stderr"; exit 1 }
@@ -125,6 +126,10 @@ ENTRYPOINT ["/usr/local/bin/ecowitt"]
 FROM runtime AS whatsapp
 COPY --from=build /out/whatsapp /usr/local/bin/whatsapp
 ENTRYPOINT ["/usr/local/bin/whatsapp"]
+
+FROM runtime AS discord
+COPY --from=build /out/discord /usr/local/bin/discord
+ENTRYPOINT ["/usr/local/bin/discord"]
 
 FROM runtime AS accuweather
 COPY --from=build /out/accuweather /usr/local/bin/accuweather
