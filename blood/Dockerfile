@@ -52,10 +52,42 @@ FROM build AS verify
 RUN --network=none blood test --engine native && blood check && blood lint \
     && sha256sum -c /tmp/lock.sha256
 
-FROM debian:trixie-slim AS runtime
+FROM debian:trixie-slim AS runtime-files
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates libcurl4t64 libnats3.10 \
     && rm -rf /var/lib/apt/lists/*
+
+# Resolve both trusted executables on the target architecture. Keep loader paths
+# as well as their multiarch destinations, even when ldd prints both on one line.
+RUN --network=none --mount=type=bind,from=build,source=/out,target=/out <<'EOF'
+set -eu
+export LC_ALL=C
+mkdir /rootfs
+for binary in /out/whatsapp /out/accuweather; do
+    ldd "$binary" > /tmp/dependencies
+    awk '
+        /not found/ { print > "/dev/stderr"; exit 1 }
+        { for (i = 1; i <= NF; i++) if ($i ~ /^\//) print $i }
+    ' /tmp/dependencies > /tmp/paths
+    test -s /tmp/paths
+    while read -r path; do
+        cp -L --parents "$path" /rootfs
+    done < /tmp/paths
+done
+
+# NSS and OpenSSL also load files outside the ELF dependency graph.
+cp -L --parents /usr/lib/*/libnss_dns.so.2 /usr/lib/*/libnss_files.so.2 \
+    /etc/nsswitch.conf /etc/ssl/openssl.cnf /etc/ssl/certs/ca-certificates.crt \
+    /usr/share/doc/*/copyright /usr/share/common-licenses/* /rootfs
+mkdir -p /rootfs/usr/lib/ssl
+cp -P /usr/lib/ssl/openssl.cnf /usr/lib/ssl/cert.pem /usr/lib/ssl/certs /rootfs/usr/lib/ssl/
+mkdir -m 1777 /rootfs/tmp
+# Keep the shared layer reproducible across independent target builds.
+find /rootfs -exec touch -h -d @0 {} +
+EOF
+
+FROM scratch AS runtime
+COPY --from=runtime-files /rootfs/ /
 USER 65532:65532
 
 FROM runtime AS whatsapp
