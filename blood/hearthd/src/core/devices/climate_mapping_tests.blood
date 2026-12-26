@@ -1,0 +1,54 @@
+namespace hearthd.core.devices
+
+priv const CLIMATE_EXAMPLE: str = r#"{"state":{"fan_modes":["Auto"],"humidity_maximum":80,"humidity_minimum":10,"modes":["off","heat"],"temperature_maximum":32000,"temperature_minimum":-10000},"operations":{"set_fan_mode":{},"set_humidity":{},"set_mode":{},"set_range":{},"set_target":{}}}"#
+
+test "thermostat support requires unique settings, ordered limits and empty control objects" {
+    let s = decode_climate_support("hearth.thermostat/v1", CLIMATE_EXAMPLE)?
+    assert encode_climate_support(s) == CLIMATE_EXAMPLE
+    assert (try decode_climate_support("hearth.other/v1", "{}")) is .Err(.UnknownType)
+    for bad in [CLIMATE_EXAMPLE.replace("heat", "off"), CLIMATE_EXAMPLE.replace("Auto", ""),
+        CLIMATE_EXAMPLE.replace("Auto", r#"Auto","Auto"#), CLIMATE_EXAMPLE.replace("32000", "-11000"),
+        CLIMATE_EXAMPLE.replace("80", "9"), CLIMATE_EXAMPLE.replace("set_mode", "stop"),
+        CLIMATE_EXAMPLE.replace("{}", "null"), CLIMATE_EXAMPLE.replace("{}", r#"{"x":1}"#),
+        CLIMATE_EXAMPLE.replace("set_mode", "set_range"), "${CLIMATE_EXAMPLE}{}"] {
+        assert (try decode_climate_support("hearth.thermostat/v1", bad)) is .Err(.InvalidSupport)
+    }
+}
+
+test "stored thermostat reports retain formerly advertised modes and independent targets" {
+    let s = decode_climate_support("hearth.thermostat/v1", CLIMATE_EXAMPLE)?
+    let raw = r#"{"activity":"heating","current_humidity":0,"current_temperature":-20000,"fan_mode":"Auto","mode":"heat_cool","target_humidity":55.5,"target_temperature":-5000,"target_temperature_high":18000,"target_temperature_low":22000}"#
+    let state = decode_climate_state(s, raw)?
+    assert encode_climate_state(state) == raw
+    assert !s.accepts(state)
+    assert s.accepts(decode_climate_state(s, r#"{"mode":"heat"}"#)?)
+    for bad in ["{}", r#"{"mode":"off","target_humidity":1e999}"#,
+        r#"{"mode":"off","target_temperature":1.0}"#, r#"{"mode":"off","current_temperature":1e2}"#, r#"{"mode":"off","mode":"heat"}"#, r#"{"mode":"off"} 1"#,
+        r#"{"mode":"off","activity":"running"}"#, r#"{"mode":"off","fan_mode":""}"#,
+        r#"{"mode":"off","current_humidity":100.1}"#, r#"{"mode":"off","target_humidity":null}"#,
+        r#"{"mode":"off","target_temperature":1.5}"#, r#"{"mode":"off","target_temperature_high":1000001}"#,
+        r#"{"mode":"off","current_temperature":-273151}"#, r#"{"mode":"off","extra":1}"#] {
+        assert (try decode_climate_state(s, bad)) is .Err(.InvalidState)
+    }
+}
+
+test "thermostat parameter shapes and active support gate all five controls" {
+    let s = decode_climate_support("hearth.thermostat/v1", CLIMATE_EXAMPLE)?
+    let names = ["set_mode", "set_fan_mode", "set_range", "set_target", "set_humidity"]
+    let args = [r#"{"mode":"heat"}"#, r#"{"fan_mode":"Auto"}"#, r#"{"high":32000,"low":-10000}"#,
+        r#"{"temperature":32000}"#, r#"{"humidity":55.5}"#]
+    let bad = [r#"{"mode":"dry"}"#, r#"{"fan_mode":"Low"}"#, r#"{"low":1,"high":0}"#,
+        r#"{"temperature":32001}"#, r#"{"humidity":9.9}"#]
+    for i in 0..names.len() {
+        let op = decode_climate_operation(s, names[i], args[i])?
+        assert op.name() == names[i]
+        assert encode_climate_parameters(op) == args[i]
+        assert (try decode_climate_operation(s, names[i], bad[i])) is .Err(.InvalidParameters)
+    }
+    let limited = decode_climate_support("hearth.thermostat/v1", CLIMATE_EXAMPLE.replace(r#""set_mode":{},"#, ""))?
+    assert (try decode_climate_operation(limited, "set_mode", args[0])) is .Err(.UnsupportedOperation)
+    for raw in [r#"{"low":0}"#, r#"{"low":0,"high":1,"x":2}"#, r#"{"low":1,"low":0,"high":1}"#,
+        r#"{"low":0,"high":1}x"#, r#"{"low":0,"high":9223372036854775808}"#] {
+        assert (try decode_climate_operation(s, "set_range", raw)) is .Err(.InvalidParameters)
+    }
+}

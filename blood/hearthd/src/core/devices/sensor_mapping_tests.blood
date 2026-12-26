@@ -1,0 +1,113 @@
+namespace hearthd.core.devices
+
+test "sensors keep bare boolean states and reject unsupported classifications or operations" {
+    let id = "hearth.binarysensor/v1"
+    for raw in [
+        r#"{"state":{},"operations":{}}"#,
+        r#"{"state":{"binary_kind":"contact"},"operations":{}}"#,
+        r#"{"state":{"binary_kind":"vibration"},"operations":{}}"#,
+    ] {
+        let s = decode_sensor_support(id, raw)?
+        assert encode_sensor_support(s) == raw
+        assert decode_sensor_state(s, "true")? is .Binary(true)
+        assert encode_sensor_state(.Binary(false)) == "false"
+        for bad in ["1", "\"on\"", "true false", "null"] {
+            assert (try decode_sensor_state(s, bad)) is .Err(.InvalidState)
+        }
+    }
+    for bad in [
+        r#"{"state":{"binary_kind":"motion"},"operations":{}}"#,
+        r#"{"state":{"binary_kind":null},"operations":{}}"#,
+        r#"{"state":{"binary_kind":"contact","binary_kind":"contact"},"operations":{}}"#,
+        r#"{"state":{},"state":{},"operations":{}}"#,
+        r#"{"state":{},"operations":{"set":{}}}"#,
+        r#"{"state":{},"operations":{}}0"#,
+        r#"{"state":{},"operations":{},"extra":true}"#,
+        r#"{"state":{}}"#,
+    ] {
+        assert (try decode_sensor_support(id, bad)) is .Err(.InvalidSupport)
+    }
+    assert (try decode_sensor_support("unknown", "{}")) is .Err(.UnknownType)
+}
+
+test "fixed sensor support excludes mutable bounds and binary classification" {
+    for id in ["hearth.pressure/v1", "hearth.speed/v1", "hearth.relativehumidity/v1", "hearth.temperature/v1", "hearth.textsensor/v1"] {
+        let raw = r#"{"state":{},"operations":{}}"#
+        let s = decode_sensor_support(id, raw)?
+        assert s.type_id() == id
+        assert encode_sensor_support(s) == raw
+        assert (try decode_sensor_support(id, r#"{"state":{"binary_kind":"contact"},"operations":{}}"#)) is .Err(.InvalidSupport)
+        assert (try decode_sensor_support(id, r#"{"state":{"maximum":1},"operations":{}}"#)) is .Err(.InvalidSupport)
+    }
+}
+
+test "pressure state preserves catalog values within fixed bounds" {
+    let s: sdk.SensorSupport = .Pressure
+    for raw in ["0", "1013", "1013.25", "1999.999", "2000"] {
+        let state = decode_sensor_state(s, raw)?
+        assert s.accepts(state)
+        assert encode_sensor_state(state) == raw
+    }
+    for raw in ["-0.001", "2000.001", "\"1013.25\"", "1e999", "1 2", "92233720368547758080"] {
+        assert (try decode_sensor_state(s, raw)) is .Err(.InvalidState)
+    }
+}
+
+test "speed state preserves catalog values within fixed bounds" {
+    let s: sdk.SensorSupport = .Speed
+    for raw in ["0", "3.58", "0.44704", "199.999", "200"] {
+        let state = decode_sensor_state(s, raw)?
+        assert s.accepts(state)
+        assert encode_sensor_state(state) == raw
+    }
+    for raw in ["-0.001", "200.001", "\"3.58\"", "1e999", "1 2", "92233720368547758080"] {
+        assert (try decode_sensor_state(s, raw)) is .Err(.InvalidState)
+    }
+}
+
+test "relativehumidity state preserves catalog values within fixed bounds" {
+    let s: sdk.SensorSupport = .RelativeHumidity
+    for raw in ["0", "45", "45.5", "99.999", "100"] {
+        let state = decode_sensor_state(s, raw)?
+        assert s.accepts(state)
+        assert encode_sensor_state(state) == raw
+    }
+    for raw in ["-0.001", "100.001", "\"45\"", "1e999", "1 2", "92233720368547758080"] {
+        assert (try decode_sensor_state(s, raw)) is .Err(.InvalidState)
+    }
+}
+
+test "temperature state preserves catalog values within fixed bounds" {
+    let s: sdk.SensorSupport = .Temperature
+    for raw in ["21500", "-273150", "1000000"] {
+        let state = decode_sensor_state(s, raw)?
+        assert s.accepts(state)
+        assert encode_sensor_state(state) == raw
+    }
+    for raw in ["-273151", "1000001", "21.5", "1e999", "1 2", "92233720368547758080"] {
+        assert (try decode_sensor_state(s, raw)) is .Err(.InvalidState)
+    }
+}
+
+test "textsensor state preserves catalog values within fixed bounds" {
+    let s: sdk.SensorSupport = .Text
+    for raw in ["\"\"", "\"Clean\"", "\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\""] {
+        let state = decode_sensor_state(s, raw)?
+        assert s.accepts(state)
+        assert encode_sensor_state(state) == raw
+    }
+    for raw in ["\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"", "1", "1e999", "1 2", "92233720368547758080"] {
+        assert (try decode_sensor_state(s, raw)) is .Err(.InvalidState)
+    }
+}
+
+test "temperature requires exact integer tokens and speed preserves fractional precision" {
+    for raw in ["21500.0", "215e2", "21.00000000000000001", "01", "+1", "-9223372036854775809"] {
+        assert (try decode_sensor_state(.Temperature, raw)) is .Err(.InvalidState)
+    }
+    let state = decode_sensor_state(.Speed, "4.4704e-1")?
+    assert state is .Number(r) && r.value() > 0.447039999999 && r.value() < 0.447040000001
+    for raw in ["01", "+1", "1.", ".5", "NaN", "Infinity"] {
+        assert (try decode_sensor_state(.Speed, raw)) is .Err(.InvalidState)
+    }
+}

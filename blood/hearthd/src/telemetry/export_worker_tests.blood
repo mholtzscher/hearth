@@ -1,0 +1,449 @@
+namespace hearthd.telemetry
+
+priv struct ExportPostRecord {
+    priv endpoint: str,
+    priv headers: Vec<(str, str)>,
+    priv body: str,
+    priv timeout_ms: u64,
+}
+
+priv struct ExportRecorderState {
+    priv posts: Vec<ExportPostRecord>,
+    priv fail: bool,
+    priv advance_ns: u64,
+}
+
+priv fn export_recorder() -> Shared<Mutex<ExportRecorderState>> {
+    let posts: Vec<ExportPostRecord> = []
+    Shared.new_mutex(ExportRecorderState { posts: move posts, fail: false, advance_ns: 0 })
+}
+
+priv fn export_recorder_fail(state: Shared<Mutex<ExportRecorderState>>, fail: bool) {
+    state.with { lock => lock.with { inner => inner.fail = fail } }
+}
+
+priv fn export_recorder_advance(state: Shared<Mutex<ExportRecorderState>>, amount_ns: u64) {
+    state.with { lock => lock.with { inner => inner.advance_ns = amount_ns } }
+}
+
+priv fn export_record_post(state: Shared<Mutex<ExportRecorderState>>, endpoint: str,
+    headers: [(str, str)], body: str, timeout_ms: u64) -> bool {
+    state.with { lock => lock.with { inner =>
+        let saved: Vec<(str, str)> = []
+        for i in 0..headers.len() {
+            saved.push((headers[i].0.clone(), headers[i].1.clone()))
+        }
+        inner.posts.push(ExportPostRecord {
+            endpoint: endpoint.clone(),
+            headers: move saved,
+            body: body.clone(),
+            timeout_ms: timeout_ms,
+        })
+        !inner.fail
+    } }
+}
+
+priv layer ExportScriptCollector(move state: Shared<Mutex<ExportRecorderState>>): Collector needs { std.sys.Clock.TestControl } {
+    fn post(endpoint: str, headers: [(str, str)], body: str, timeout_ms: u64) -> bool {
+        let ok = export_record_post(state, endpoint, headers, body, timeout_ms)
+        let advance = state.with { lock => lock.with { inner => inner.advance_ns } }
+        if advance > 0 { std.sys.Clock.Test.advance(std.time.nanos(advance)) }
+        ok
+    }
+}
+
+priv layer ExportWallCollector(move state: Shared<Mutex<ExportRecorderState>>): Collector {
+    fn post(endpoint: str, headers: [(str, str)], body: str, timeout_ms: u64) -> bool {
+        export_record_post(state, endpoint, headers, body, timeout_ms)
+    }
+}
+
+priv fn export_post_count(state: Shared<Mutex<ExportRecorderState>>) -> u64 {
+    state.with { lock => lock.with { inner => inner.posts.len() } }
+}
+
+priv fn export_post_at(state: Shared<Mutex<ExportRecorderState>>, index: u64) -> ExportPostRecord {
+    state.with { lock => lock.with { inner => inner.posts[index].clone() } }
+}
+
+priv fn export_always_sampler() -> Sampler {
+    Sampler { mode: .Always, parent_based: false, ratio: 1.0 }
+}
+
+priv fn export_endpoint_option(enabled: bool, url: str) -> Option<str> {
+    if enabled { .Some(url.clone()) } else { .None }
+}
+
+priv fn export_test_settings(traces: bool, logs: bool, metrics: bool, interval_ms: u64) -> ExportSettings {
+    let header_items: Vec<Header> = []
+    header_items.push(Header { name: "x-hearth-test", value: "test-secret" })
+    let resource_items: Vec<Attribute> = []
+    resource_items.push(Attribute { key: "service.name", value: "hearthd" })
+    ExportSettings {
+        traces: export_endpoint_option(traces, "http://collector.invalid/v1/traces"),
+        logs: export_endpoint_option(logs, "http://collector.invalid/v1/logs"),
+        metrics: export_endpoint_option(metrics, "http://collector.invalid/v1/metrics"),
+        headers: Headers { items: move header_items },
+        interval_ms: interval_ms,
+        resource: Resource { items: move resource_items },
+        sampler: export_always_sampler(),
+    }
+}
+
+priv fn export_make_worker(counts: Shared<Mutex<Counts>>, move settings: ExportSettings,
+    deadline: Shared<Atomic<u64>>, wake: std.sync.Channel<()>, started_mono_ns: u64,
+    started_wall_ns: u64, interval_ms: u64) -> ExportWorker {
+    let headers = export_worker_headers(settings.headers())
+    ExportWorker {
+        counts: counts.share(),
+        settings: move settings,
+        headers: move headers,
+        wake: wake.with_receiver { rx => rx.share() },
+        deadline: deadline.share(),
+        interval_ns: interval_ms * 1_000_000,
+        started_wall_ns: started_wall_ns,
+        next_metric_ns: started_mono_ns + interval_ms * 1_000_000,
+    }
+}
+
+priv fn export_queue_log(counts: Shared<Mutex<Counts>>, event: str) {
+    let attributes: Vec<Label> = []
+    queue_log(counts, log_record(123, .Info, event, move attributes, .None))
+}
+
+priv fn export_queue_span(counts: Shared<Mutex<Counts>>, name: str) {
+    let .Some(context) = parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01") else {
+        return
+    }
+    let attributes: Vec<Label> = []
+    queue_span(counts, span(context, .None, name, .Internal, 10, 20, move attributes, false))
+}
+
+priv fn export_count_command(counts: Shared<Mutex<Counts>>, status: str) {
+    let attributes: Vec<Label> = []
+    attributes.push(label("hearth.status", .Text(status.clone())))
+    let key = "hearth.commands hearth.status=${status}"
+    count_point(counts, key, point("hearth.commands", "{command}", .Counter, 1, move attributes))
+}
+
+priv fn export_buffered_total(counts: Shared<Mutex<Counts>>, key: str) -> u64 {
+    counts.with { lock => lock.with { state => state.totals.get(key) ?? 0 } }
+}
+
+priv fn export_header_check(record: ExportPostRecord) {
+    assert record.headers.len() == 1
+    let (name, value) = record.headers[0]
+    assert name == "x-hearth-test" && value == "test-secret"
+}
+
+test "export routes each enabled signal with actual cumulative counts" {
+    let state = export_recorder()
+    defer { Shared.release_mutex(move state) }
+    let counts = counters()
+    defer { Shared.release_mutex(move counts) }
+    enable(counts, export_always_sampler())
+    export_queue_log(counts, "command.completed")
+    export_queue_span(counts, "devices.execute_command")
+    export_count_command(counts, "satisfied")
+    export_count_command(counts, "satisfied")
+
+    provide { std.sys.Clock.Test, ExportScriptCollector(state.share()), std.sys.Stdio.Capture } {
+        let deadline = Shared.new_atomic<u64>(0)
+        defer { Shared.release_atomic(move deadline) }
+        let wake = std.sync.Channel.new<()>(1)
+        defer { std.sync.Channel.release(move wake) }
+        let worker = export_make_worker(counts, move export_test_settings(true, true, true, 100), deadline, wake, 0, 0, 100)
+        defer { export_release_worker(move worker) }
+
+        assert export_worker_step(mut worker) is .Wait(0)
+        assert export_post_count(state) == 2
+        let logs_post = export_post_at(state, 0)
+        assert logs_post.endpoint == "http://collector.invalid/v1/logs"
+        assert logs_post.timeout_ms == 1000
+        assert logs_post.body.contains("command.completed")
+        export_header_check(logs_post)
+        let traces_post = export_post_at(state, 1)
+        assert traces_post.endpoint == "http://collector.invalid/v1/traces"
+        assert traces_post.timeout_ms == 1000
+        assert traces_post.body.contains("devices.execute_command")
+        export_header_check(traces_post)
+
+        assert export_worker_step(mut worker) is .Wait(100_000_000)
+        assert export_post_count(state) == 2
+
+        std.sys.Clock.Test.advance(std.time.nanos(100_000_000))
+        assert export_worker_step(mut worker) is .Wait(0)
+        assert export_post_count(state) == 3
+        let metrics_post = export_post_at(state, 2)
+        assert metrics_post.endpoint == "http://collector.invalid/v1/metrics"
+        assert metrics_post.timeout_ms == 1000
+        assert metrics_post.body.contains("hearth.commands")
+        assert metrics_post.body.contains("\"asInt\":\"2\"")
+        assert metrics_post.body.contains("\"startTimeUnixNano\":\"0\"")
+        assert metrics_post.body.contains("\"timeUnixNano\":\"100000000\"")
+        export_header_check(metrics_post)
+    }
+}
+
+test "disabled signals and disabled counts never post" {
+    let state = export_recorder()
+    defer { Shared.release_mutex(move state) }
+    let counts = counters()
+    defer { Shared.release_mutex(move counts) }
+    enable(counts, export_always_sampler())
+    export_queue_log(counts, "hidden.log")
+    export_queue_span(counts, "hidden.span")
+    export_count_command(counts, "rejected")
+
+    provide { std.sys.Clock.Test, ExportScriptCollector(state.share()), std.sys.Stdio.Capture } {
+        let deadline = Shared.new_atomic<u64>(0)
+        defer { Shared.release_atomic(move deadline) }
+        let wake = std.sync.Channel.new<()>(1)
+        defer { std.sync.Channel.release(move wake) }
+        let worker = export_make_worker(counts, move export_test_settings(true, false, false, 100), deadline,
+            wake, 0, 0, 100)
+        defer { export_release_worker(move worker) }
+        assert export_worker_step(mut worker) is .Wait(0)
+        assert export_post_count(state) == 1
+        assert export_post_at(state, 0).endpoint == "http://collector.invalid/v1/traces"
+        assert export_post_at(state, 0).body.contains("hidden.span")
+        assert !export_post_at(state, 0).body.contains("hidden.log")
+
+        std.sys.Clock.Test.advance(std.time.nanos(100_000_000))
+        assert export_worker_step(mut worker) is .Wait(0)
+        assert export_worker_step(mut worker) is .Wait(100_000_000)
+        assert export_post_count(state) == 1
+    }
+
+    let disabled = counters()
+    defer { Shared.release_mutex(move disabled) }
+    export_queue_log(disabled, "disabled.log")
+    export_count_command(disabled, "satisfied")
+    let state2 = export_recorder()
+    defer { Shared.release_mutex(move state2) }
+    provide { std.sys.Clock.Test, ExportScriptCollector(state2.share()), std.sys.Stdio.Capture } {
+        let deadline = Shared.new_atomic<u64>(0)
+        defer { Shared.release_atomic(move deadline) }
+        let wake = std.sync.Channel.new<()>(1)
+        defer { std.sync.Channel.release(move wake) }
+        let worker = export_make_worker(disabled, move export_test_settings(true, true, true, 100), deadline,
+            wake, 0, 0, 100)
+        defer { export_release_worker(move worker) }
+        assert export_worker_step(mut worker) is .Wait(100_000_000)
+        assert export_post_count(state2) == 0
+    }
+}
+
+test "metrics stay on their interval while logs export immediately and waits stay bounded" {
+    let state = export_recorder()
+    defer { Shared.release_mutex(move state) }
+    let counts = counters()
+    defer { Shared.release_mutex(move counts) }
+    enable(counts, export_always_sampler())
+    export_count_command(counts, "satisfied")
+
+    provide { std.sys.Clock.Test, ExportScriptCollector(state.share()), std.sys.Stdio.Capture } {
+        let deadline = Shared.new_atomic<u64>(0)
+        defer { Shared.release_atomic(move deadline) }
+        let wake = std.sync.Channel.new<()>(1)
+        defer { std.sync.Channel.release(move wake) }
+        let worker = export_make_worker(counts, move export_test_settings(true, true, true, 1000), deadline,
+            wake, 0, 0, 1000)
+        defer { export_release_worker(move worker) }
+
+        export_queue_log(counts, "early.log")
+        assert export_worker_step(mut worker) is .Wait(0)
+        assert export_post_count(state) == 1
+        assert export_post_at(state, 0).endpoint == "http://collector.invalid/v1/logs"
+        assert export_worker_step(mut worker) is .Wait(100_000_000)
+        assert export_post_count(state) == 1
+
+        std.sys.Clock.Test.advance(std.time.nanos(500_000_000))
+        export_queue_log(counts, "middle.log")
+        assert export_worker_step(mut worker) is .Wait(0)
+        assert export_post_count(state) == 2
+        assert export_post_at(state, 1).endpoint == "http://collector.invalid/v1/logs"
+        assert export_worker_step(mut worker) is .Wait(100_000_000)
+
+        export_count_command(counts, "satisfied")
+        std.sys.Clock.Test.advance(std.time.nanos(500_000_000))
+        assert export_worker_step(mut worker) is .Wait(0)
+        assert export_post_count(state) == 3
+        let metrics_post = export_post_at(state, 2)
+        assert metrics_post.endpoint == "http://collector.invalid/v1/metrics"
+        assert metrics_post.body.contains("\"asInt\":\"2\"")
+        assert metrics_post.body.contains("\"startTimeUnixNano\":\"0\"")
+        assert metrics_post.body.contains("\"timeUnixNano\":\"1000000000\"")
+    }
+}
+
+test "failed posts count once without retries or secrets in stderr" {
+    let state = export_recorder()
+    defer { Shared.release_mutex(move state) }
+    export_recorder_fail(state, true)
+    let counts = counters()
+    defer { Shared.release_mutex(move counts) }
+    enable(counts, export_always_sampler())
+    export_queue_log(counts, "secret.body.token")
+    export_count_command(counts, "satisfied")
+
+    provide { std.sys.Clock.Test, ExportScriptCollector(state.share()), std.sys.Stdio.Capture } {
+        let deadline = Shared.new_atomic<u64>(0)
+        defer { Shared.release_atomic(move deadline) }
+        let wake = std.sync.Channel.new<()>(1)
+        defer { std.sync.Channel.release(move wake) }
+        let worker = export_make_worker(counts, move export_test_settings(true, true, true, 100), deadline,
+            wake, 0, 0, 100)
+        defer { export_release_worker(move worker) }
+
+        assert export_worker_step(mut worker) is .Wait(0)
+        assert export_post_count(state) == 1
+        assert export_buffered_total(counts, "hearth.telemetry.export.failures") == 1
+        assert export_worker_step(mut worker) is .Wait(100_000_000)
+        assert export_post_count(state) == 1
+        std.sys.Clock.Test.advance(std.time.nanos(100_000_000))
+        assert export_worker_step(mut worker) is .Wait(0)
+        assert export_post_count(state) == 2
+        assert export_buffered_total(counts, "hearth.telemetry.export.failures") == 2
+        let output = std.text.from_utf8_slice(std.sys.Stdio.Capture.stderr_bytes())?
+        assert !output.contains("collector.invalid")
+        assert !output.contains("test-secret")
+        assert !output.contains("secret.body.token")
+        assert !output.contains("hearth.commands")
+    }
+}
+
+test "shutdown timeout clamps remaining budget and expires at the deadline" {
+    provide { std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        let deadline = Shared.new_atomic<u64>(0)
+        defer { Shared.release_atomic(move deadline) }
+        assert export_post_timeout_ms(deadline, std.sys.Clock.now()) == .Some(1000)
+        std.sys.Clock.Test.advance(std.time.nanos(10_000_000))
+        deadline.with { slot => slot.store(10_000_000 + 5_000_000_000, .Release) }
+        assert export_post_timeout_ms(deadline, std.sys.Clock.now()) == .Some(1000)
+        deadline.with { slot => slot.store(10_000_000 + 500_000_000, .Release) }
+        assert export_post_timeout_ms(deadline, std.sys.Clock.now()) == .Some(500)
+        deadline.with { slot => slot.store(10_000_000 + 500, .Release) }
+        assert export_post_timeout_ms(deadline, std.sys.Clock.now()) == .Some(1)
+        deadline.with { slot => slot.store(10_000_000, .Release) }
+        assert export_post_timeout_ms(deadline, std.sys.Clock.now()).is_none()
+        deadline.with { slot => slot.store(9_000_000, .Release) }
+        assert export_post_timeout_ms(deadline, std.sys.Clock.now()).is_none()
+    }
+}
+
+test "final flush sends every enabled signal inside the shared budget" {
+    let state = export_recorder()
+    defer { Shared.release_mutex(move state) }
+    let counts = counters()
+    defer { Shared.release_mutex(move counts) }
+    enable(counts, export_always_sampler())
+    export_queue_log(counts, "final.log")
+    export_queue_span(counts, "final.span")
+    export_count_command(counts, "interrupted")
+
+    provide { std.sys.Clock.Test, ExportScriptCollector(state.share()), std.sys.Stdio.Capture } {
+        let deadline = Shared.new_atomic<u64>(0)
+        defer { Shared.release_atomic(move deadline) }
+        deadline.with { slot => slot.store(5_000_000_000, .Release) }
+        let wake = std.sync.Channel.new<()>(1)
+        defer { std.sync.Channel.release(move wake) }
+        let worker = export_make_worker(counts, move export_test_settings(true, true, true, 60000), deadline,
+            wake, 0, 0, 60000)
+        defer { export_release_worker(move worker) }
+
+        assert export_worker_step(mut worker) is .Shutdown
+        assert export_post_count(state) == 3
+        let logs_post = export_post_at(state, 0)
+        assert logs_post.endpoint == "http://collector.invalid/v1/logs"
+        assert logs_post.timeout_ms == 1000 && logs_post.body.contains("final.log")
+        let traces_post = export_post_at(state, 1)
+        assert traces_post.endpoint == "http://collector.invalid/v1/traces"
+        assert traces_post.timeout_ms == 1000 && traces_post.body.contains("final.span")
+        let metrics_post = export_post_at(state, 2)
+        assert metrics_post.endpoint == "http://collector.invalid/v1/metrics"
+        assert metrics_post.timeout_ms == 1000
+        assert metrics_post.body.contains("\"asInt\":\"1\"")
+        assert metrics_post.body.contains("\"timeUnixNano\":\"0\"")
+    }
+}
+
+test "final flush rechecks one absolute deadline before every post" {
+    let state = export_recorder()
+    defer { Shared.release_mutex(move state) }
+    export_recorder_advance(state, 1_200_000_000)
+    let counts = counters()
+    defer { Shared.release_mutex(move counts) }
+    enable(counts, export_always_sampler())
+    export_queue_log(counts, "final.log")
+    export_queue_span(counts, "final.span")
+    export_count_command(counts, "interrupted")
+
+    provide { std.sys.Clock.Test, ExportScriptCollector(state.share()), std.sys.Stdio.Capture } {
+        let deadline = Shared.new_atomic<u64>(0)
+        defer { Shared.release_atomic(move deadline) }
+        deadline.with { slot => slot.store(2_000_000_000, .Release) }
+        let wake = std.sync.Channel.new<()>(1)
+        defer { std.sync.Channel.release(move wake) }
+        let worker = export_make_worker(counts, move export_test_settings(true, true, true, 60000), deadline,
+            wake, 0, 0, 60000)
+        defer { export_release_worker(move worker) }
+
+        assert export_worker_step(mut worker) is .Shutdown
+        assert export_post_count(state) == 2
+        let logs_post = export_post_at(state, 0)
+        assert logs_post.endpoint == "http://collector.invalid/v1/logs"
+        assert logs_post.timeout_ms == 1000
+        let traces_post = export_post_at(state, 1)
+        assert traces_post.endpoint == "http://collector.invalid/v1/traces"
+        assert traces_post.timeout_ms == 800
+        assert std.sys.Clock.now() == 2_400_000_000
+    }
+}
+
+
+
+
+
+
+
+
+
+priv layer ExportWallClock(mono_ns: u64, wall_offset_ns: i64): std.sys.Clock {
+    fn now() -> u64 { mono_ns }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: mono_ns.to_i64() + wall_offset_ns } }
+    fn sleep(d: std.time.Duration) { let _ = d }
+    fn zone_offset(t: std.time.Timestamp) -> i64 { let _ = t; 0 }
+}
+
+test "metric timestamps use Unix wall time while cadence stays monotonic" {
+    let state = export_recorder()
+    defer { Shared.release_mutex(move state) }
+    let counts = counters()
+    defer { Shared.release_mutex(move counts) }
+    enable(counts, export_always_sampler())
+    export_count_command(counts, "satisfied")
+    let offset_ns: i64 = 1_700_000_000_000_000_000
+
+    provide { ExportWallClock(500_000_000, offset_ns), ExportWallCollector(state.share()) } {
+        let deadline = Shared.new_atomic<u64>(0)
+        defer { Shared.release_atomic(move deadline) }
+        let wake = std.sync.Channel.new<()>(1)
+        defer { std.sync.Channel.release(move wake) }
+        let worker = export_make_worker(counts, move export_test_settings(true, true, true, 100), deadline,
+            wake, 0, offset_ns.to_u64(), 100)
+        defer { export_release_worker(move worker) }
+        assert export_worker_step(mut worker) is .Wait(0)
+        assert export_post_count(state) == 1
+        let metrics_post = export_post_at(state, 0)
+        assert metrics_post.body.contains("\"startTimeUnixNano\":\"1700000000000000000\"")
+        assert metrics_post.body.contains("\"timeUnixNano\":\"1700000000500000000\"")
+        assert export_worker_step(mut worker) is .Wait(100_000_000)
+        assert export_post_count(state) == 1
+
+        deadline.with { slot => slot.store(1_000_000_000, .Release) }
+        assert export_worker_step(mut worker) is .Shutdown
+        assert export_post_count(state) == 2
+        assert export_post_at(state, 1).timeout_ms == 500
+    }
+}

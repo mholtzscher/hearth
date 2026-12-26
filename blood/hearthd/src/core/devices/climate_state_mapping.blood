@@ -1,0 +1,74 @@
+namespace hearthd.core.devices
+
+/// Stored snapshots predate changes to the advertised mode and fan lists.
+priv fn decode_climate_state(s: sdk.ClimateSupport, json: str) -> sdk.ClimateState fails { MappingError } {
+    let doc = std.json.Cursor.new(json)
+    let fields = members(doc, ["activity", "current_humidity", "current_temperature", "fan_mode", "mode",
+        "target_humidity", "target_temperature", "target_temperature_high", "target_temperature_low"]) ?? fail .InvalidState
+    let raw = text(doc, "mode") ?? fail .InvalidState
+    let mode = sdk.ClimateMode.parse(raw) ?? fail .InvalidState
+    let state = sdk.ClimateState { mode }
+    if fields.contains("activity") {
+        let label = text(doc, "activity") ?? fail .InvalidState
+        state.activity = .Some(sdk.ClimateActivity.parse(label) ?? fail .InvalidState)
+    }
+    if fields.contains("current_humidity") {
+        state.current_humidity = .Some(climate_humidity(doc, "current_humidity") ?? fail .InvalidState)
+    }
+    if fields.contains("current_temperature") {
+        state.current_temperature = .Some(climate_temperature(doc, "current_temperature") ?? fail .InvalidState)
+    }
+    if fields.contains("fan_mode") {
+        let label = text(doc, "fan_mode") ?? fail .InvalidState
+        state.fan_mode = .Some(sdk.ClimateFanMode.new(label) ?? fail .InvalidState)
+    }
+    if fields.contains("target_humidity") {
+        state.target_humidity = .Some(climate_humidity(doc, "target_humidity") ?? fail .InvalidState)
+    }
+    if fields.contains("target_temperature") {
+        state.target_temperature = .Some(climate_temperature(doc, "target_temperature") ?? fail .InvalidState)
+    }
+    if fields.contains("target_temperature_high") {
+        state.target_temperature_high = .Some(climate_temperature(doc, "target_temperature_high") ?? fail .InvalidState)
+    }
+    if fields.contains("target_temperature_low") {
+        state.target_temperature_low = .Some(climate_temperature(doc, "target_temperature_low") ?? fail .InvalidState)
+    }
+    state
+}
+
+priv fn encode_climate_state(value: sdk.ClimateState) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    if value.activity is .Some(v) {
+        w.field_str("activity", v.as_str())
+    }
+    if value.current_humidity is .Some(v) {
+        write_number(mut w, "current_humidity", v)
+    }
+    if value.current_temperature is .Some(v) {
+        let n: i64 = v
+        w.field("current_temperature", n)
+    }
+    if value.fan_mode is .Some(v) {
+        w.field_str("fan_mode", v.as_str())
+    }
+    w.field_str("mode", value.mode.as_str())
+    if value.target_humidity is .Some(v) {
+        write_number(mut w, "target_humidity", v)
+    }
+    if value.target_temperature is .Some(v) {
+        let n: i64 = v
+        w.field("target_temperature", n)
+    }
+    if value.target_temperature_high is .Some(v) {
+        let n: i64 = v
+        w.field("target_temperature_high", n)
+    }
+    if value.target_temperature_low is .Some(v) {
+        let n: i64 = v
+        w.field("target_temperature_low", n)
+    }
+    w.end_object()
+    w.finish()
+}

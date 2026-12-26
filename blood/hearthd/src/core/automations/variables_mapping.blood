@@ -1,0 +1,19 @@
+namespace hearthd.core.automations
+
+pub fn encode_variable_bindings(batch: VariableBindings, initial: bool) -> str {
+    let name = if initial { "variables" } else { "assignments" }
+    let literals: Vec<str> = []
+    let expressions: Vec<str> = []
+    for entry in batch.entries() {
+        let member = "\"${entry.name().as_str()}\":${encode_binding(entry.value())}"
+        match entry.value().body {
+            .Literal(_) => literals.push(move member),
+            .Expression { .. } => expressions.push(move member),
+        }
+    }
+    let fields: Vec<str> = []
+    if !literals.is_empty() { fields.push("\"$name\":{${std.text.join(literals, ",")}}") }
+    if !expressions.is_empty() { fields.push("\"${name}_expr\":{${std.text.join(expressions, ",")}}") }
+    std.text.join(fields, ",")
+}
+

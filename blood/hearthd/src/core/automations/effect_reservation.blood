@@ -1,0 +1,60 @@
+namespace hearthd.core.automations
+
+pub struct ReservedAttempt { priv id: str }
+pub fn ReservedAttempt.as_str(attempt: ReservedAttempt) -> view str { attempt.id }
+
+pub struct CommandEffect {
+    pub identity: hearthd.core.devices.CommandIdentity
+    pub entity: sdk.EntityId
+    pub operation: str
+    pub parameters: sdk.Object
+}
+
+pub struct NotificationEffect {
+    pub attempt: ReservedAttempt
+    pub destination: sdk.DestinationId
+    pub title: str
+    pub message: str
+}
+
+pub struct FunctionEffect {
+    pub id: sdk.InvocationId
+    pub adapter_id: str
+    pub key: sdk.FunctionKey
+    pub fingerprint: hearthd.core.adapters.ContractFingerprint
+    pub arguments: sdk.Object
+}
+
+pub enum StepEffect { Command(CommandEffect), Notification(NotificationEffect), Function(FunctionEffect) }
+
+priv fn resolve_effect(step: Step, snapshot: BindingSnapshot, mut field: EffectField) -> StepEffect
+    needs { std.sys.Clock, std.sys.Random } fails { BindingError, std.os.Errno, sdk.IdentityError } {
+    match step.body {
+        .Command { entity_id, operation, parameters } => {
+            field = .Parameters
+            let payload = snapshot.resolve_payload(parameters)?
+            .Command(CommandEffect { identity: hearthd.core.devices.reserve_command_identity()?,
+                entity: entity_id.clone(), operation: operation.clone(), parameters: move payload })
+        },
+        .Notification { destination_id, title, message } => {
+            field = .Title
+            let heading = snapshot.resolve_text(title)?
+            if !fits(heading, 256) { fail BindingError.Invalid }
+            field = .Message
+            let text = snapshot.resolve_text(message)?
+            if !fits(text, 2000) || trimmed(text).is_empty() { fail BindingError.Invalid }
+            .Notification(NotificationEffect {
+                attempt: ReservedAttempt { id: hearthd.core.notifications.reserve_attempt_id()? },
+                destination: destination_id.clone(), title: move heading, message: move text })
+        },
+        .Function { adapter_id, function_key, contract_fingerprint, arguments } => {
+            field = .Arguments
+            let payload = snapshot.resolve_payload(arguments)?
+            let fingerprint = hearthd.core.adapters.ContractFingerprint.parse(contract_fingerprint) ?? fail BindingError.Invalid
+            .Function(FunctionEffect { id: hearthd.core.adapters.reserve_invocation_id()?,
+                adapter_id: adapter_id.clone(), key: function_key.clone(), fingerprint, arguments: move payload })
+        },
+        _ => fail BindingError.Unsupported,
+    }
+}
+

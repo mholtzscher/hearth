@@ -1,0 +1,29 @@
+namespace hearthd.core.automations
+
+test "manual unknown Skip retains independent Conditions and detects edited evidence" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("unknown.db")?, .Create)?
+        defer db.close()?
+        seed_history(mut db)?
+        seed_busy_skip(mut db)?
+        db.batch("""
+            UPDATE automation_history SET skip_source='manual',skip_reason='conditions_unknown',
+                fact_id=NULL,fact_family=NULL,fact_variant=NULL,fact_entity_id=NULL,fact_emitted_at=NULL,
+                fact_causation_id=NULL,fact_value_json=NULL,fact_previous_value_json=NULL,
+                skip_matched_triggers_json='[]',condition_mode='evaluated',condition_result='unknown',
+                condition_decision_json='{"mode":"evaluated","bypass_requested":false,"snapshot":{"id":"a","kind":"entity_state","entity_id":"ent_01950000-0000-7000-8000-000000000001","value_pointer":"","operator":"eq","operand":4,"max_age_seconds":1},"evaluation":{"evaluated_at":"2026-10-11T10:00:00Z","result":"unknown","nodes":[{"id":"a","kind":"entity_state","result":"unknown","unknown_reason":"entity_missing"}]}}'
+                WHERE kind='skip';
+            """)?
+        let entry = get_history(mut db, HISTORY_PARENT, HISTORY_SKIP)?
+        assert entry.summary.conditions is .Evaluated(.Unknown)
+        assert entry.summary.kind is .Skip(.ConditionsUnknown)
+        assert entry.decision.skip_reason() == .Some("conditions_unknown")
+        let .Skip(items) = entry.detail else { fail NotFound {} }
+        assert items.is_empty()
+        db.batch("UPDATE automation_history SET condition_decision_json=replace(condition_decision_json,'entity_missing','invalid') WHERE kind='skip'")?
+        assert rejected_history(mut db, HISTORY_SKIP)?
+        assert list_history(mut db, HISTORY_PARENT, .Some(.Problems), .None, 1)?.items.len() == 1
+    }
+}

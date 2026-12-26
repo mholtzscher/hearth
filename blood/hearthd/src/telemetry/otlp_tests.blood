@@ -1,0 +1,187 @@
+namespace hearthd.telemetry
+
+priv fn sample_resource() -> Resource {
+    let items: Vec<Attribute> = []
+    items.push(Attribute { key: "service.name", value: "hearthd" })
+    items.push(Attribute { key: "note", value: "quote\" slash\\ line\nnext" })
+    Resource { items: items }
+}
+
+priv fn empty_logs() -> Vec<LogRecord> { [] }
+priv fn empty_spans() -> Vec<Span> { [] }
+
+test "logs encode real OTLP JSON with resource scope escaping timestamps and context" {
+    assert encode_logs(sample_resource(), empty_logs()) == ""
+    let .Some(context) = parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01") else {
+        assert false
+        return
+    }
+    let .Some(unsampled) = parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-11f067aa0ba902b8-00") else {
+        assert false
+        return
+    }
+    let labels: Vec<Label> = []
+    labels.push(label("status", .Text("quote\" slash\\ line\nnext")))
+    labels.push(label("duration_ms", .Int(12)))
+    labels.push(label("delta", .Int(-3)))
+    labels.push(label("retry", .Bool(false)))
+    labels.push(label("ready", .Bool(true)))
+    let records: Vec<LogRecord> = []
+    records.push(log_record(1700000000000000000, .Info, "command.completed", labels, .Some(context)))
+    let second_labels: Vec<Label> = []
+    second_labels.push(label("status", .Text("rejected")))
+    records.push(log_record(500, .Warn, "agent.turn_failed", second_labels, .None))
+    let third_labels: Vec<Label> = []
+    records.push(log_record(7, .Error, "telemetry.export_failed", third_labels, .Some(unsampled)))
+
+    let encoded = encode_logs(sample_resource(), records)
+    let root = std.json.Cursor.new(encoded)
+    let resource_logs = root.field("resourceLogs")?
+    let resource_log = resource_logs.next_elem()? ?? fail NotFound {}
+    let resource_attributes = resource_log.field("resource")?.field("attributes")?
+    let service = resource_attributes.next_elem()? ?? fail NotFound {}
+    assert service.field("key")?.as_str()? == "service.name"
+    assert service.field("value")?.field("stringValue")?.as_str()? == "hearthd"
+    let note = resource_attributes.next_elem()? ?? fail NotFound {}
+    assert note.field("key")?.as_str()? == "note"
+    assert note.field("value")?.field("stringValue")?.as_str()? == "quote\" slash\\ line\nnext"
+    assert resource_attributes.next_elem()?.is_none()
+
+    let scope_logs = resource_log.field("scopeLogs")?
+    let scope_log = scope_logs.next_elem()? ?? fail NotFound {}
+    assert scope_log.field("scope")?.field("name")?.as_str()? == "hearthd.telemetry"
+    let records_cursor = scope_log.field("logRecords")?
+    let first = records_cursor.next_elem()? ?? fail NotFound {}
+    assert first.field("timeUnixNano")?.as_str()? == "1700000000000000000"
+    assert first.field("severityNumber")?.as_i64()? == 9
+    assert first.field("severityText")?.as_str()? == "INFO"
+    assert first.opt_field("body")?.is_none()
+    assert first.opt_field("eventName")?.is_none()
+    assert first.field("traceId")?.as_str()? == "4bf92f3577b34da6a3ce929d0e0e4736"
+    assert first.field("spanId")?.as_str()? == "00f067aa0ba902b7"
+    assert first.field("flags")?.as_i64()? == 1
+    let attrs = first.field("attributes")?
+    let event = attrs.next_elem()? ?? fail NotFound {}
+    assert event.field("key")?.as_str()? == "event"
+    assert event.field("value")?.field("stringValue")?.as_str()? == "command.completed"
+    let status = attrs.next_elem()? ?? fail NotFound {}
+    assert status.field("key")?.as_str()? == "status"
+    assert status.field("value")?.field("stringValue")?.as_str()? == "quote\" slash\\ line\nnext"
+    let duration = attrs.next_elem()? ?? fail NotFound {}
+    assert duration.field("key")?.as_str()? == "duration_ms"
+    assert duration.field("value")?.field("intValue")?.as_str()? == "12"
+    let delta = attrs.next_elem()? ?? fail NotFound {}
+    assert delta.field("key")?.as_str()? == "delta"
+    assert delta.field("value")?.field("intValue")?.as_str()? == "-3"
+    let retry = attrs.next_elem()? ?? fail NotFound {}
+    assert retry.field("key")?.as_str()? == "retry"
+    assert retry.field("value")?.field("boolValue")?.as_bool()? == false
+    let ready = attrs.next_elem()? ?? fail NotFound {}
+    assert ready.field("key")?.as_str()? == "ready"
+    assert ready.field("value")?.field("boolValue")?.as_bool()? == true
+    assert attrs.next_elem()?.is_none()
+
+    let second = records_cursor.next_elem()? ?? fail NotFound {}
+    assert second.field("timeUnixNano")?.as_str()? == "500"
+    assert second.field("severityNumber")?.as_i64()? == 13
+    assert second.field("severityText")?.as_str()? == "WARN"
+    assert second.opt_field("traceId")?.is_none()
+    assert second.opt_field("spanId")?.is_none()
+    assert second.opt_field("flags")?.is_none()
+
+    let third = records_cursor.next_elem()? ?? fail NotFound {}
+    assert third.field("severityNumber")?.as_i64()? == 17
+    assert third.field("traceId")?.as_str()? == "4bf92f3577b34da6a3ce929d0e0e4736"
+    assert third.field("spanId")?.as_str()? == "11f067aa0ba902b8"
+    assert third.field("flags")?.as_i64()? == 0
+    assert records_cursor.next_elem()?.is_none()
+}
+
+test "traces encode real OTLP JSON correlation sampling kind status and drop unsampled" {
+    assert encode_traces(sample_resource(), empty_spans()) == ""
+    let .Some(parent) = parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01") else {
+        assert false
+        return
+    }
+    let .Some(child) = parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-11f067aa0ba902b8-01") else {
+        assert false
+        return
+    }
+    let .Some(root_context) = parse_traceparent("00-11111111111111111111111111111111-2222222222222222-01") else {
+        assert false
+        return
+    }
+    let .Some(internal_context) = parse_traceparent("00-33333333333333333333333333333333-4444444444444444-01") else {
+        assert false
+        return
+    }
+    let .Some(dropped_context) = parse_traceparent("00-55555555555555555555555555555555-6666666666666666-00") else {
+        assert false
+        return
+    }
+    let labels: Vec<Label> = []
+    labels.push(label("hearth.command.id", .Text("cmd_abc\"x")))
+    labels.push(label("bytes", .Int(42)))
+    labels.push(label("retry", .Bool(true)))
+    let spans: Vec<Span> = []
+    spans.push(span(child, .Some(parent), "devices.execute_command", .Server, 111, 222, labels, true))
+    let empty: Vec<Label> = []
+    spans.push(span(root_context, .None, "HTTP GET", .Client, 300, 400, empty, false))
+    let internal_labels: Vec<Label> = []
+    spans.push(span(internal_context, .None, "automations.run", .Internal, 10, 20, internal_labels, false))
+    let dropped_labels: Vec<Label> = []
+    spans.push(span(dropped_context, .None, "dropped.span", .Internal, 1, 2, dropped_labels, true))
+
+    let encoded = encode_traces(sample_resource(), spans)
+    assert !encoded.contains("dropped.span")
+    let root = std.json.Cursor.new(encoded)
+    let resource_spans = root.field("resourceSpans")?
+    let resource_span = resource_spans.next_elem()? ?? fail NotFound {}
+    let resource_attributes = resource_span.field("resource")?.field("attributes")?
+    let service = resource_attributes.next_elem()? ?? fail NotFound {}
+    assert service.field("key")?.as_str()? == "service.name"
+    assert service.field("value")?.field("stringValue")?.as_str()? == "hearthd"
+    let scope_spans = resource_span.field("scopeSpans")?
+    let scope_span = scope_spans.next_elem()? ?? fail NotFound {}
+    assert scope_span.field("scope")?.field("name")?.as_str()? == "hearthd.telemetry"
+    let items = scope_span.field("spans")?
+
+    let first = items.next_elem()? ?? fail NotFound {}
+    assert first.field("traceId")?.as_str()? == "4bf92f3577b34da6a3ce929d0e0e4736"
+    assert first.field("spanId")?.as_str()? == "11f067aa0ba902b8"
+    assert first.field("parentSpanId")?.as_str()? == "00f067aa0ba902b7"
+    assert first.field("name")?.as_str()? == "devices.execute_command"
+    assert first.field("kind")?.as_i64()? == 2
+    assert first.field("startTimeUnixNano")?.as_str()? == "111"
+    assert first.field("endTimeUnixNano")?.as_str()? == "222"
+    assert first.field("flags")?.as_i64()? == 1
+    assert first.field("status")?.field("code")?.as_i64()? == 2
+    let attrs = first.field("attributes")?
+    let command = attrs.next_elem()? ?? fail NotFound {}
+    assert command.field("key")?.as_str()? == "hearth.command.id"
+    assert command.field("value")?.field("stringValue")?.as_str()? == "cmd_abc\"x"
+    let bytes = attrs.next_elem()? ?? fail NotFound {}
+    assert bytes.field("value")?.field("intValue")?.as_str()? == "42"
+    let retry = attrs.next_elem()? ?? fail NotFound {}
+    assert retry.field("value")?.field("boolValue")?.as_bool()? == true
+    assert attrs.next_elem()?.is_none()
+
+    let second = items.next_elem()? ?? fail NotFound {}
+    assert second.field("name")?.as_str()? == "HTTP GET"
+    assert second.field("kind")?.as_i64()? == 3
+    assert second.opt_field("parentSpanId")?.is_none()
+    assert second.opt_field("status")?.is_none()
+    assert second.field("flags")?.as_i64()? == 1
+    let second_attributes = second.field("attributes")?
+    assert second_attributes.next_elem()?.is_none()
+
+    let third = items.next_elem()? ?? fail NotFound {}
+    assert third.field("kind")?.as_i64()? == 1
+    assert third.opt_field("status")?.is_none()
+    assert items.next_elem()?.is_none()
+
+    let unsampled: Vec<Span> = []
+    let unsampled_labels: Vec<Label> = []
+    unsampled.push(span(dropped_context, .None, "dropped.span", .Internal, 1, 2, unsampled_labels, true))
+    assert encode_traces(sample_resource(), unsampled) == ""
+}

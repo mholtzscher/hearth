@@ -1,0 +1,151 @@
+namespace hearthd.core.expr
+
+priv fn root_name(p: Parser, name: str) -> bool {
+    name == "run" || name == "trigger" || (!p.initial && (name == "vars" || name == "steps"))
+}
+
+priv fn numeric(a: Type) -> bool { a is .Dynamic || a is .Int || a is .Float }
+priv fn boolean(a: Type) -> bool { a is .Dynamic || a is .Bool }
+priv fn textual(a: Type) -> bool { a is .Dynamic || a is .Text }
+priv fn array_like(a: Type) -> bool { a is .Dynamic || a is .Array || a is .Bytes }
+priv fn integral(a: Type) -> bool { a is .Dynamic || a is .Int }
+
+priv fn binary_type(t: Token, a: Type, b: Type) -> Type fails { CompileError } {
+    let op = t.text.clone()
+    if op == "??" {
+        if a is .Nil { return b }
+        if b is .Nil || a == b { return a }
+        return .Dynamic
+    }
+    if op == "==" || op == "!=" {
+        if a is .Dynamic || b is .Dynamic || a is .Nil || b is .Nil || a == b || (numeric(a) && numeric(b)) { return .Bool }
+        fail token_error(t)
+    }
+    if op == "&&" || op == "||" || op == "and" || op == "or" {
+        if boolean(a) && boolean(b) { return .Bool }
+        fail token_error(t)
+    }
+    if op == "in" {
+        if array_like(b) || ((b is .Object || b is .Env) && textual(a)) { return .Bool }
+        fail token_error(t)
+    }
+    if op == "matches" && a is .Bytes && textual(b) { return .Bool }
+    if comparison(op) || negatable(op) {
+        if textual(a) && textual(b) { return .Bool }
+        if comparison(op) && ((numeric(a) && numeric(b)) || (a is .Duration && b is .Duration)) { return .Bool }
+        fail token_error(t)
+    }
+    if op == ".." || op == "%" {
+        if !integral(a) || !integral(b) { fail token_error(t) }
+        if op == ".." { return .Array }
+        return .Int
+    }
+    if op == "+" && textual(a) && textual(b) && (a is .Text || b is .Text) { return .Text }
+    if (op == "+" || op == "-" || op == "*") && a is .Duration && b is .Duration { return .Duration }
+    if op == "*" && ((numeric(a) && b is .Duration) || (a is .Duration && numeric(b))) { return .Duration }
+    if !numeric(a) || !numeric(b) { fail token_error(t) }
+    if op == "/" || op == "^" || op == "**" { return .Float }
+    if a is .Dynamic || b is .Dynamic { return .Dynamic }
+    if a is .Float || b is .Float { return .Float }
+    .Int
+}
+
+priv fn check(p: Parser, form: Form, t: Token, args: Vec<u64>) -> Type fails { CompileError } {
+    match form {
+        .Name => {
+            if p.locals.lookup(t.text) is .Some(id) { return p.nodes[id].ty }
+            if t.text == r"$env" { return .Env }
+            if !root_name(p, t.text) { fail token_error(t) }
+            .Dynamic
+        }
+        .Pointer => {
+            if t.text == "" { return p.pointer_type }
+            if t.text == "index" && (p.predicate == "map" || p.predicate == "reduce") { return .Int }
+            if t.text != "" && !(t.text == "acc" && p.predicate == "reduce") { fail token_error(t) }
+            .Dynamic
+        }
+        .Text => .Text,
+        .Bytes => .Bytes,
+        .Nil => .Nil,
+        .Bool => .Bool,
+        .Integer => .Int,
+        .Float => .Float,
+        .Object => .Object,
+        .Array => .Array,
+        .Pair => .Dynamic,
+        .Binding | .Sequence | .Predicate | .Chain => p.nodes[args[args.len() - 1]].ty,
+        .Conditional => {
+            if !boolean(p.nodes[args[0]].ty) { fail token_error(p.nodes[args[0]].token) }
+            let yes = p.nodes[args[1]].ty
+            let no = p.nodes[args[2]].ty
+            if yes is .Nil { return no }
+            if yes == no || no is .Nil { yes } else { .Dynamic }
+        }
+        .Call => call_type(p, t, args)?,
+        .Unary => {
+            let a = p.nodes[args[0]].ty
+            if t.text == "!" || t.text == "not" {
+                if !boolean(a) { fail token_error(t) }
+                return .Bool
+            }
+            if !numeric(a) { fail token_error(t) }
+            a
+        }
+        .Binary => {
+            let ty = binary_type(t, p.nodes[args[0]].ty, p.nodes[args[1]].ty)?
+            if t.text == "matches" && p.nodes[args[1]].form is .Text {
+                if (try compile_pattern(p.nodes[args[1]].token.text)).is_err() {
+                    fail token_error(t)
+                }
+            }
+            ty
+        }
+        .Member | .Optional => {
+            let base = p.nodes[args[0]].ty
+            let key = p.nodes[args[1]].ty
+            if base is .Env && p.nodes[args[1]].form is .Text && !root_name(p, p.nodes[args[1]].token.text) { fail token_error(t) }
+            if base is .Dynamic { return .Dynamic }
+            if (base is .Env || base is .Object) && textual(key) { return .Dynamic }
+            if array_like(base) && integral(key) { return p.nodes[args[0]].element }
+            if array_like(base) || base is .Object { fail token_error(p.nodes[args[1]].token) }
+            fail token_error(t)
+        }
+        .Slice => {
+            let base = p.nodes[args[0]].ty
+            if !array_like(base) && !(base is .Text) { fail token_error(t) }
+            for i in 1..args.len() {
+                if !integral(p.nodes[args[i]].ty) { fail token_error(p.nodes[args[i]].token) }
+            }
+            base
+        }
+    }
+}
+
+// Track homogeneous array elements for predicate pointers and indexing.
+// Dynamic roots remain unchecked until the evaluator sees their JSON values.
+priv fn element_type(p: Parser, form: Form, t: Token, args: Vec<u64>) -> Type {
+    match form {
+        .Array => {
+            if args.is_empty() { return .Dynamic }
+            let first = p.nodes[args[0]].ty
+            for id in args {
+                if p.nodes[id].ty != first { return .Dynamic }
+            }
+            first
+        }
+        .Binary => if t.text == ".." { .Int } else { .Dynamic },
+        .Name => {
+            if p.locals.lookup(t.text) is .Some(id) { return p.nodes[id].element }
+            .Dynamic
+        }
+        .Call => match t.text {
+            "map" => p.nodes[args[1]].ty,
+            "filter" | "sort" | "sortBy" | "take" | "reverse" | "uniq" => p.nodes[args[0]].element,
+            "split" | "splitAfter" | "keys" => .Text,
+            _ => .Dynamic,
+        },
+        .Slice | .Chain => p.nodes[args[0]].element,
+        .Binding | .Sequence => p.nodes[args[args.len() - 1]].element,
+        _ => .Dynamic,
+    }
+}

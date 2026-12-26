@@ -1,0 +1,83 @@
+namespace hearthd.core.devices
+
+priv fn recorded_occurrence(move projection: EventProjection) -> Occurrence fails { NotFound } {
+    let EventProjection { receipt, fact } = move projection
+    match move fact {
+        .None => fail NotFound {},
+        .Some(item) => {
+            let .Occurrence(o) = DeviceFact.consume(move item) else { fail NotFound {} }
+            assert receipt.decision() is .Recorded && receipt.id() == o.id()
+            move o
+        },
+    }
+}
+
+test "an Event ID yields another Fact only after recorded time retention" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("events.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.Timestamp { ns: 200 }
+        let run = hearthd.core.adapters.activate(mut db, "one", "weather", "1", at)?
+        let entity = seed_entity(mut db, at)?
+        db.execute("UPDATE entities SET enabled=1,type_id='hearth.enumevent/v1',support_json=?", [.Text(EVENT_SUPPORT_JSON)])?
+        provide { std.sys.Clock.Test } {
+            let first = recorded_occurrence(record_event(mut db, "one", run, button_event(entity, "1", "press")?, at)?)?
+            std.sys.Clock.Test.advance(std.time.seconds(2_592_000))
+            let edge = std.sys.Clock.wall()
+            assert edge.ns == first.recorded_at().ns + 2_592_000_000_000_000
+            assert prune_batch(mut db, edge, 691_200_000_000_000, 10)?.events == 0
+            assert no_event_fact(record_event(mut db, "one", run, button_event(entity, "1", "press")?, edge)?) is .Duplicate
+            assert no_event_fact(record_event(mut db, "one", run, button_event(entity, "1", "hold")?, edge)?) is .Conflict
+            expect_projection_row(mut db, "SELECT count(*),name FROM entity_events", [.Integer(1), .Text("press")])?
+            std.sys.Clock.Test.advance(std.time.nanos(1))
+            let now = std.sys.Clock.wall()
+            assert prune_batch(mut db, now, 691_200_000_000_000, 10)?.events == 1
+            expect_projection_row(mut db, "SELECT count(*) FROM entity_events", [.Integer(0)])?
+            let again = recorded_occurrence(record_event(mut db, "one", run, button_event(entity, "1", "press")?, now)?)?
+            assert again.id() == first.id() && again.fact_id() != first.fact_id()
+            assert again.receive_order() > first.receive_order() && again.recorded_at() == now
+            assert again.adapter_id() == "one" && again.runtime_id() == run && again.entity() == entity
+            assert again.event().correlation() == first.event().correlation()
+            let page = list_entity_events(mut db, entity, .Accepted, .None, 2)?
+            assert page.items.len() == 1 && page.items[0].order == again.receive_order()
+            assert page.items[0].received_at == now && page.items[0].recorded_at == now
+        }
+    }
+}
+
+test "expired noncurrent Observation applies again against the surviving State anchor" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.telemetry.Completion.Discard } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("reading.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.Timestamp { ns: 200 }
+        let run = projection_seed(mut db, at)?
+        let first = accepted_reading(project(mut db, "one", run, observation("1", 4.0)?, at)?)?
+        let anchor = accepted_reading(project(mut db, "one", run, observation("2", 5.0)?, at)?)?
+        let age: u64 = 691_200_000_000_000
+        let edge = std.time.Timestamp { ns: first.observed_at().ns + age.to_i64() }
+        assert prune_batch(mut db, edge, age, 10)?.observations == 0
+        let values: Vec<f64> = [4.0, 5.0]
+        for value in values {
+            assert no_fact(project(mut db, "one", run, observation("1", value)?, edge)?) is .Duplicate
+        }
+        expect_projection_row(mut db, "SELECT count(*) FROM observations", [.Integer(2)])?
+        let now = std.time.Timestamp { ns: edge.ns + 1 }
+        assert prune_batch(mut db, now, age, 10)?.observations == 1
+        expect_projection_row(mut db, """
+            SELECT observation_id,(SELECT count(*) FROM observations) FROM observations JOIN entity_states USING(observation_id)
+            """, [.Text(anchor.id().as_str().to_owned()), .Integer(1)])?
+        assert no_fact(project(mut db, "one", run, observation("2", 5.0)?, now)?) is .Duplicate
+        let again = accepted_reading(project(mut db, "one", run, observation("1", 4.0)?, now)?)?
+        assert again.id() == first.id() && again.fact_id() != first.fact_id() && again.fact_id() != anchor.fact_id()
+        assert again.disposition() == .Applied && again.receive_order() == 3 && again.observed_at() == now
+        assert again.previous() is .Present(v) && equal_retained(v, anchor.value())
+        expect_projection_row(mut db, """
+            SELECT o.observation_id,o.adapter_id,o.runtime_id,o.receive_order,(SELECT count(*) FROM observations)
+            FROM observations o JOIN entity_states s USING(observation_id,receive_order)
+            """, [.Text(first.id().as_str().to_owned()), .Text("one"), .Text(run.clone()), .Integer(3), .Integer(2)])?
+    }
+}

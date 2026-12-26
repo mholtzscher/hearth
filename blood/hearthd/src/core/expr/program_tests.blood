@@ -1,0 +1,15 @@
+namespace hearthd.core.expr
+
+test "authoring examples compile against the correct roots" {
+    for source in [
+        "int(min(100, max(0, (steps.temperature.output ?? 20) * 2)))",
+        "let hours = steps.forecast?.output?.hours ?? []; map(filter(hours, {.rain}), {.temperature})",
+        "{value: vars.target}", "vars.target > 40",
+    ] {
+        let program = Program.compile(source, false)?
+        assert program.source() == source && !initial_scope(program)
+    }
+    let seed = Program.compile("trigger.kind == 'manual' ? 1 : 2", true)?
+    assert initial_scope(seed)
+    assert node(seed, root(seed)).form is .Conditional
+}

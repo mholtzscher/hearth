@@ -1,0 +1,144 @@
+namespace hearthd.core.automations
+
+priv struct StoredChange {
+    priv transition: StepTransition
+    priv evidence: str
+    priv reason: Option<str>
+    priv expected: Option<str>
+}
+
+// The evaluator owns predicate semantics. Check that its typed evidence
+// belongs to this reach without resolving expressions or reading State again.
+priv fn branch_owner(step: Step, matched: [str], decision: BranchDecision, at: std.time.Timestamp)
+    fails { ExecutionError } {
+    if decision.step_id() != step.id() || decision.evaluated_at().ns != at.ns { fail .Conflict }
+    let conditions = branch_conditions(step) ?? fail .Conflict
+    if decision.roots.len() > conditions.len() { fail .Conflict }
+    if decision.outcome() is .Error(_, condition_id) {
+        if decision.roots.len() >= conditions.len() { fail .Conflict }
+        if condition_id is .Some(id) && !id.is_empty() {
+            let pending: Vec<BranchCondition> = []
+            branch_leaves(conditions[decision.roots.len()], mut pending)
+            let found = false
+            for leaf in pending {
+                if leaf is .Expression(name, _) && name == id { found = true }
+            }
+            if !found { fail .Conflict }
+        }
+    }
+    for i in 0..decision.roots.len() {
+        let root = decision.roots[i]
+        if step.body() is .Choose { branches, .. } {
+            if root.id != .Some(branches[i].id.clone()) { fail .Conflict }
+        } else if root.id.is_some() { fail .Conflict }
+        let leaves: Vec<BranchCondition> = []
+        branch_leaves(conditions[i], mut leaves)
+        if leaves.len() != root.nodes.len() { fail .Conflict }
+        for j in 0..leaves.len() {
+            match root.nodes[j] {
+                .Trigger(id, ids) => {
+                    let .Trigger(expected, names) = leaves[j] else { fail .Conflict }
+                    if id != expected || ids != branch_matches(names, matched) { fail .Conflict }
+                },
+                .Expression(id, _) => {
+                    let .Expression(expected, _) = leaves[j] else { fail .Conflict }
+                    if id != expected { fail .Conflict }
+                },
+                .State(item) => {
+                    let .State(payload) = leaves[j] else { fail .Conflict }
+                    let .EntityState(expected, _, _, _) = payload.tree().root() else { fail .Conflict }
+                    if item.id != expected { fail .Conflict }
+                },
+            }
+        }
+    }
+}
+
+priv fn failed_change(move evidence: str, move reason: str) -> StoredChange {
+    StoredChange { transition: .Failed, evidence: move evidence, reason: .Some(move reason), expected: .None }
+}
+
+priv fn effect_owner(step: Step, effect: StepEffect) -> bool {
+    match effect {
+        .Command(c) => {
+            let .Command { entity_id, operation, .. } = step.body() else { return false }
+            entity_id == c.entity && operation == c.operation
+        },
+        .Function(f) => {
+            let .Function { adapter_id, function_key, contract_fingerprint, .. } = step.body() else { return false }
+            adapter_id == f.adapter_id && function_key == f.key && contract_fingerprint == f.fingerprint.as_str()
+        },
+        .Notification(n) => {
+            let .Notification { destination_id, .. } = step.body() else { return false }
+            destination_id == n.destination
+        },
+    }
+}
+
+priv fn map_change(step: Step, matched: [str], change: StepChange, at: std.time.Timestamp) -> StoredChange fails { ExecutionError } {
+    let row = StoredChange { transition: .Succeeded, evidence: "{}", reason: .None, expected: .None }
+    match change {
+        .Branch(decision) => {
+            branch_owner(step, matched, decision, at)?
+            row.transition = decision.transition()
+            row.evidence = decision.json()
+            row.reason = decision.failure_code()
+        },
+        .InputFailed(field, error) => return input_failure(step, field, error)?,
+        .Assigned(values) => {
+            let .SetVariables(batch) = step.body() else { fail .Conflict }
+            row.evidence = encode_assignment(batch, values) ?? fail .Conflict
+        },
+        .AssignmentFailed(error) => {
+            let .SetVariables(batch) = step.body() else { fail .Conflict }
+            let f = error.failure(false)
+            return failed_change(encode_assignment_failure(batch, f) ?? fail .Conflict, f.code.clone())
+        },
+        .Read(e) => { row.evidence = encode_read_evidence(step, e) ?? fail .Conflict },
+        .ReadFailed(error) => {
+            let code = match error {
+                .Unusable(_) => "read_state_unusable", .ReadFailed => "read_state_read_failed",
+                .Corrupt => "read_state_corrupt", .Value(e) => binding_failure_code(e),
+            }
+            return failed_change(encode_read_failure(step, error) ?? fail .Conflict, code)
+        },
+        .StartDelay => {
+            if step.kind() != .Delay { fail .Conflict }
+            row.transition = .Running
+        },
+        .FinishDelay(end) => {
+            if step.kind() != .Delay { fail .Conflict }
+            row.expected = .Some("{}")
+            if end is .Stopping {
+                row.transition = .Interrupted
+                row.reason = .Some("core_stopping")
+                row.evidence = r#"{"reason_code":"core_stopping"}"#
+            }
+        },
+        .Reserve(effect) => {
+            if !effect_owner(step, effect) { fail .Conflict }
+            row.transition = .Running
+            row.evidence = effect.running_evidence()
+        },
+        .Complete(c) => {
+            if !effect_owner(step, c.effect) { fail .Conflict }
+            row.expected = .Some(c.effect.running_evidence())
+            row.evidence = c.evidence()
+            row.reason = c.reason()
+            if c.proof is .NoCommand(.Stopping) { row.transition = .Interrupted }
+            else if !c.advances() { row.transition = .Failed }
+        },
+    }
+    move row
+}
+
+priv fn input_failure(step: Step, field: EffectField, error: BindingError) -> StoredChange fails { ExecutionError } {
+    let name = match field {
+        .Parameters => { if step.kind() != .Command { fail .Conflict }; "parameters" },
+        .Arguments => { if step.kind() != .Function { fail .Conflict }; "arguments" },
+        .Title => { if step.kind() != .Notification { fail .Conflict }; "title" },
+        .Message => { if step.kind() != .Notification { fail .Conflict }; "message" },
+    }
+    let code = binding_failure_code(error)
+    failed_change("{\"value_failure\":{\"field\":\"$name\",\"failure_code\":\"$code\"}}", code)
+}

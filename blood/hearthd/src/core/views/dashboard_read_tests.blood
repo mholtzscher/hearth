@@ -1,0 +1,54 @@
+namespace hearthd.core.views
+
+test "dashboard pages preserve future and invalid graphs and reject bad envelopes" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("dash.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-03-01T00:00:00Z")?
+        let a = "dash_01900000-0000-7000-8000-000000000001"
+        let b = a.replace("001", "002")
+        let raw = r#"{"schema_version":2, "catalog_version":"future","title":"Future","spec":[],"other":true}"#
+        let legacy = dashboard_note().replace("\"root\":\"a\"", "\"root\":\"missing\"")
+        let stamp = std.time.format_rfc3339(at)
+        db.execute("INSERT INTO dashboards VALUES (?,1,?,?,?),(?,2,?,?,?)",
+            [.Text(b.clone()), .Text(legacy.clone()), .Text(stamp.clone()), .Text(stamp.clone()),
+             .Text(a.clone()), .Text(raw.clone()), .Text(stamp.clone()), .Text(stamp.clone())])?
+        let page = list_dashboards(mut db, "", 1)?
+        assert page.items.len() == 1 && page.items[0].title == "Future"
+        let token = page.next_cursor ?? ""
+        let last = list_dashboards(mut db, token, 1)?
+        assert last.items[0].id.as_str() == b && last.next_cursor.is_none()
+        assert last.items[0].title == "Example"
+        let id = DashboardId.parse(a)?
+        assert get_dashboard(mut db, id)?.definition.raw() == raw
+        assert get_dashboard(mut db, DashboardId.parse(b)?)?.definition.raw() == legacy
+        let invalid_limit = try {
+            let _ = list_dashboards(mut db, "", 201)?
+            false
+        } catch {
+            DashboardError.InvalidLimit => true,
+            _ => ?,
+        }
+        assert invalid_limit
+        db.batch("UPDATE dashboards SET definition_json='{}'")?
+        let bad_envelope = try {
+            let _ = list_dashboards(mut db, "", 0)?
+            false
+        } catch {
+            hearthd.storage.StorageError.InvalidColumn => true,
+            _ => ?,
+        }
+        assert bad_envelope
+        db.execute("UPDATE dashboards SET definition_json=? || printf('%16384s','')", [.Text(raw.clone())])?
+        let too_large = try {
+            let _ = get_dashboard(mut db, id)?
+            false
+        } catch {
+            hearthd.storage.StorageError.InvalidColumn => true,
+            _ => ?,
+        }
+        assert too_large
+    }
+}

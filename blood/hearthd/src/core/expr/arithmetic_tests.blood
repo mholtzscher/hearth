@@ -1,0 +1,39 @@
+namespace hearthd.core.expr
+
+test "native integer arithmetic wraps and avoids signed division traps" {
+    let b = Budget.new()
+    let min: Value = .Integer(std.i64.MIN)
+    assert binary("+", .Integer(std.i64.MAX), .Integer(1), mut b)? is .Integer(n) && n == std.i64.MIN
+    assert unary("-", min)? is .Integer(x) && x == std.i64.MIN
+    assert binary("%", min, .Integer(-1), mut b)? is .Integer(0)
+    assert binary("/", min, .Integer(-1), mut b)? is .Real(y) && y == 9223372036854775808.0
+    assert (try binary("%", min, .Integer(0), mut b)) is .Err(.Runtime)
+    assert binary("*", min, .Integer(-1), mut b)? is .Integer(z) && z == std.i64.MIN
+}
+
+test "nonfinite intermediates compare but cannot enter output" {
+    let b = Budget.new()
+    let inf = binary("/", .Integer(1), .Integer(0), mut b)?
+    assert binary(">", inf, .Integer(0), mut b)? is .Boolean(true)
+    assert (try inf.validate()) is .Err(.InvalidValue)
+}
+
+test "range and concatenation charge before allocation" {
+    let b = Budget.new()
+    assert (try binary("..", .Integer(std.i64.MIN), .Integer(std.i64.MAX), mut b)) is .Err(.Limit)
+    assert binary("+", .Text("a"), .Text("bc"), mut b)? is .Text("abc")
+    b.charge(131069)?
+    assert (try binary("..", .Integer(1), .Integer(2), mut b)) is .Err(.Limit)
+}
+
+test "membership distinguishes present nil and exact integer comparisons" {
+    let b = Budget.new()
+    let fields: Map<str, Value> = Map.new()
+    fields.insert("present", .Nil)
+    let v: Value = .Object(move fields)
+    assert binary("in", .Text("present"), v, mut b)? is .Boolean(true)
+    assert binary("in", .Text("absent"), v, mut b)? is .Boolean(false)
+    assert binary(">", .Integer(9007199254740993), .Integer(9007199254740992), mut b)? is .Boolean(true)
+    assert binary("**", .Integer(2), .Integer(3), mut b)? is .Real(x) && x == 8.0
+    assert (try binary("+", .Nil, .Integer(1), mut b)) is .Err(.Runtime)
+}

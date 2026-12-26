@@ -1,0 +1,294 @@
+namespace hearthd.upgrade
+
+@derive(Copy)
+priv struct Instant { seconds: i64, nanos: i64 }
+
+priv struct HealthSnapshot {
+    adapter_id: str,
+    runtime_id: Option<str>,
+    revision: i64,
+    status: str,
+    source: str,
+    reason_code: Option<str>,
+    changed_at: Instant,
+    evidence_at: Instant,
+    source_observed_at: Option<Instant>,
+}
+
+priv fn same_instant(a: Instant, b: Instant) -> bool {
+    a.seconds == b.seconds && a.nanos == b.nanos
+}
+
+priv fn same_optional_instant(a: Option<Instant>, b: Option<Instant>) -> bool {
+    match a {
+        .None => b is .None,
+        .Some(left) => match b {
+            .None => false,
+            .Some(right) => same_instant(left, right),
+        },
+    }
+}
+
+priv fn pair_equal(a: Option<str>, b: Option<str>) -> bool {
+    match a {
+        .None => b is .None,
+        .Some(left) => match b {
+            .None => false,
+            .Some(right) => left == right,
+        },
+    }
+}
+
+priv fn required_text(value: hearthd.storage.Value) -> str fails { hearthd.storage.StorageError } {
+    match value {
+        .Text(text) => text.clone(),
+        _ => fail .Configuration,
+    }
+}
+
+priv fn optional_text(value: hearthd.storage.Value) -> Option<str> fails { hearthd.storage.StorageError } {
+    match value {
+        .Null => .None,
+        .Text(text) => .Some(text.clone()),
+        _ => fail .Configuration,
+    }
+}
+
+priv fn optional_value(value: Option<str>) -> hearthd.storage.Value {
+    match value {
+        .None => .Null,
+        .Some(text) => .Text(text.clone()),
+    }
+}
+
+priv fn valid_adapter_id(value: str) -> bool {
+    (try sdk.FunctionKey.parse(value)).is_ok()
+}
+
+priv fn valid_runtime_id(value: str) -> bool {
+    // SDK identifiers share the four-byte prefix and canonical UUIDv7 format.
+    value.starts_with("run_") && (try sdk.Revision.parse("afc_${value[4..value.len()]}")).is_ok()
+}
+
+priv fn reason_char(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-'
+}
+
+priv fn valid_reason_code(value: str) -> bool {
+    if value.is_empty() || value.len() > 128 { return false }
+    let segment_start = true
+    let dots: u64 = 0
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if c == '.' {
+            if segment_start { return false }
+            dots += 1
+            segment_start = true
+        } else if segment_start {
+            if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) { return false }
+            segment_start = false
+        } else if !reason_char(c) {
+            return false
+        }
+    }
+    if segment_start || dots == 0 { return false }
+    value.starts_with("hearth.") || value.starts_with("adapter.")
+}
+
+priv fn digit(text: str, index: u64) -> i64 {
+    text.byte(index).to_i64() - 48
+}
+
+priv fn fixed_digits(text: str, start: u64, length: u64) -> bool {
+    for i in start..start + length {
+        let c = text.byte(i)
+        if c < '0' || c > '9' { return false }
+    }
+    true
+}
+
+priv fn number_field(text: str, start: u64, length: u64) -> i64 {
+    let value: i64 = 0
+    for i in start..start + length {
+        value = value * 10 + digit(text, i)
+    }
+    value
+}
+
+// Go's ValidateUTCTime accepts equivalent zero-offset RFC3339 spellings while
+// rejecting nonzero offsets and the zero instant. Compare calendar instants,
+// not stored spellings. Blood Timestamp cannot cover Go's full year range, so
+// validation uses the same leap year and days-from-civil arithmetic.
+priv fn parse_utc_instant(text: str) -> Instant fails { hearthd.storage.StorageError } {
+    let zone: u64 = 0
+    if text.ends_with("Z") {
+        zone = 1
+    } else if text.ends_with("+00:00") || text.ends_with("-00:00") {
+        zone = 6
+    } else {
+        fail .Configuration
+    }
+    if text.len() < 19 + zone { fail .Configuration }
+    if text.byte(4) != '-' || text.byte(7) != '-' || text.byte(10) != 'T'
+        || text.byte(13) != ':' || text.byte(16) != ':' {
+        fail .Configuration
+    }
+    if !fixed_digits(text, 0, 4) || !fixed_digits(text, 5, 2) || !fixed_digits(text, 8, 2)
+        || !fixed_digits(text, 11, 2) || !fixed_digits(text, 14, 2) || !fixed_digits(text, 17, 2) {
+        fail .Configuration
+    }
+    let body_end = text.len() - zone
+    let fraction: u64 = 0
+    if body_end > 19 {
+        if text.byte(19) != '.' { fail .Configuration }
+        fraction = body_end - 20
+        if fraction == 0 { fail .Configuration }
+        if !fixed_digits(text, 20, fraction) { fail .Configuration }
+    }
+    let year = number_field(text, 0, 4)
+    if year == 0 { fail .Configuration }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+    let sample = if leap { "2000" } else { "2001" }
+    sample.push(text[4..text.len()])
+    let _ = std.time.parse_rfc3339(sample) ?? fail .Configuration
+    let month = number_field(text, 5, 2)
+    let day = number_field(text, 8, 2)
+    let hour = number_field(text, 11, 2)
+    let minute = number_field(text, 14, 2)
+    let second = number_field(text, 17, 2)
+    let digits_used = if fraction > 9 { 9 } else { fraction }
+    let nanos: i64 = 0
+    for i in 0..9 {
+        nanos *= 10
+        if i < digits_used { nanos += digit(text, 20 + i) }
+    }
+    if year == 1 && month == 1 && day == 1 && hour == 0 && minute == 0 && second == 0 && nanos == 0 {
+        fail .Configuration
+    }
+    let adjusted_year = if month <= 2 { year - 1 } else { year }
+    let era = adjusted_year / 400
+    let year_of_era = adjusted_year - era * 400
+    let march_month = if month > 2 { month - 3 } else { month + 9 }
+    let day_of_year = (153 * march_month + 2) / 5 + day - 1
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year
+    let days = era * 146097 + day_of_era - 719468
+    let seconds = days * 86400 + hour * 3600 + minute * 60 + second
+    Instant { seconds, nanos }
+}
+
+priv fn decode_health_snapshot(text: str) -> HealthSnapshot fails { hearthd.storage.StorageError } {
+    if text.len() > 16384 { fail .Configuration }
+    let cursor = std.json.Cursor.new(text)
+    let seen_keys: Vec<str> = []
+    let adapter_id = ""
+    let runtime_id: Option<str> = .None
+    let revision: i64 = 0
+    let status = ""
+    let source = ""
+    let reason_code: Option<str> = .None
+    let changed_at = ""
+    let evidence_at = ""
+    let source_observed_at: Option<str> = .None
+    let seen_adapter = false
+    let seen_runtime = false
+    let seen_revision = false
+    let seen_status = false
+    let seen_source = false
+    let seen_changed = false
+    let seen_evidence = false
+    loop {
+        let .Some(field) = cursor.next_field() ?? fail .Configuration else { break }
+        let name = field.key_str() ?? fail .Configuration
+        if seen_keys.contains(name) { fail .Configuration }
+        let kind = field.value.kind() ?? fail .Configuration
+        match name {
+            "adapter_id" => {
+                if kind != .Str { fail .Configuration }
+                adapter_id = field.value.as_str() ?? fail .Configuration
+                seen_adapter = true
+            },
+            "runtime_id" => {
+                if kind == .Null {
+                    runtime_id = .None
+                } else if kind == .Str {
+                    runtime_id = .Some(field.value.as_str() ?? fail .Configuration)
+                } else {
+                    fail .Configuration
+                }
+                seen_runtime = true
+            },
+            "revision" => {
+                if kind != .Number { fail .Configuration }
+                let value = field.value.as_i64() ?? fail .Configuration
+                if value < 1 { fail .Configuration }
+                revision = value
+                seen_revision = true
+            },
+            "status" => {
+                if kind != .Str { fail .Configuration }
+                status = field.value.as_str() ?? fail .Configuration
+                seen_status = true
+            },
+            "source" => {
+                if kind != .Str { fail .Configuration }
+                source = field.value.as_str() ?? fail .Configuration
+                seen_source = true
+            },
+            "reason_code" => {
+                if kind != .Str { fail .Configuration }
+                reason_code = .Some(field.value.as_str() ?? fail .Configuration)
+            },
+            "changed_at" => {
+                if kind != .Str { fail .Configuration }
+                changed_at = field.value.as_str() ?? fail .Configuration
+                seen_changed = true
+            },
+            "evidence_at" => {
+                if kind != .Str { fail .Configuration }
+                evidence_at = field.value.as_str() ?? fail .Configuration
+                seen_evidence = true
+            },
+            "source_observed_at" => {
+                if kind != .Str { fail .Configuration }
+                source_observed_at = .Some(field.value.as_str() ?? fail .Configuration)
+            },
+            _ => fail .Configuration,
+        }
+        seen_keys.push(move name)
+    }
+    if !cursor.at_end() { fail .Configuration }
+    if !seen_adapter || !seen_runtime || !seen_revision || !seen_status || !seen_source
+        || !seen_changed || !seen_evidence {
+        fail .Configuration
+    }
+    if !valid_adapter_id(adapter_id) { fail .Configuration }
+    if runtime_id is .Some(run) {
+        if !valid_runtime_id(run) { fail .Configuration }
+    }
+    if source != "core" && source != "adapter" { fail .Configuration }
+    if status == "healthy" {
+        if runtime_id.is_none() || reason_code.is_some() { fail .Configuration }
+    } else if status == "unknown" || status == "unhealthy" {
+        let .Some(code) = reason_code else { fail .Configuration }
+        if !valid_reason_code(code) { fail .Configuration }
+    } else {
+        fail .Configuration
+    }
+    let changed = parse_utc_instant(changed_at)?
+    let evidence = parse_utc_instant(evidence_at)?
+    let observed: Option<Instant> = match source_observed_at {
+        .None => .None,
+        .Some(value) => .Some(parse_utc_instant(value)?),
+    }
+    HealthSnapshot {
+        adapter_id: move adapter_id,
+        runtime_id: move runtime_id,
+        revision,
+        status: move status,
+        source: move source,
+        reason_code: move reason_code,
+        changed_at: changed,
+        evidence_at: evidence,
+        source_observed_at: observed,
+    }
+}

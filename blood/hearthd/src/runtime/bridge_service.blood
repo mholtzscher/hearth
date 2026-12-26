@@ -1,0 +1,101 @@
+namespace hearthd.runtime
+
+/// The capability comes only from the privately bound sender. Reserve before
+/// publishing; on failed handoff undo even the discard outcome locally.
+priv fn reserve_bridge(b: Bridge, snapshot: bool, until: sdk.Deadline) -> Result<u64, sdk.BridgeAdmissionError> {
+    b.state.with { lock => lock.with { s =>
+        if s.closed { return .Err(.StaleGeneration) }
+        if snapshot && s.snapshot.is_some() { return .Err(.Busy) }
+        if !snapshot && s.commands.len() >= 32 { return .Err(.Busy) }
+        s.sequence += 1
+        if snapshot {
+            s.snapshot_id = s.sequence
+            s.snapshot = .Some(BridgeSlot { until, answer: .None })
+        } else {
+            s.commands.insert(s.sequence, BridgeSlot { until, answer: .None })
+        }
+        .Ok(s.sequence)
+    } }
+}
+
+priv fn bridge_handoff(sender: CoreSender, b: Bridge, id: u64, until: sdk.Deadline, move ticket: IngressTicket)
+needs { std.sys.Clock } fails { sdk.BridgeAdmissionError } {
+    let result = handoff(sender, until, move ticket)
+    if result is .Sent { return }
+    b.state.with { lock => lock.with { s =>
+        if s.snapshot_id == id { s.snapshot = .None } else { let _ = s.commands.remove(id) }
+    } }
+    match result {
+        .Full => fail .Busy
+        .Expired => fail .Deadline
+        .Closed => fail .Closed
+        .Sent => {}
+    }
+}
+
+priv fn take_snapshot(b: Bridge, now: u64) -> Result<Option<sdk.BridgeInventory>, sdk.BridgeSnapshotError> {
+    b.state.with { lock => lock.with { s =>
+        if s.closed { return .Err(.Closed) }
+        let .Some(slot) = std.mem.replace(mut s.snapshot, .None) else { return .Ok(.None) }
+        if slot.answer.is_none() {
+            if now >= slot.until.monotonic_ns { return .Err(.Deadline) }
+            s.snapshot = .Some(move slot)
+            return .Ok(.None)
+        }
+        match move slot.answer {
+            .Some(.Ok(inventory)) => .Ok(.Some(move inventory))
+            .Some(.Err(reason)) => .Err(reason)
+            .None => .Ok(.None)
+        }
+    } }
+}
+
+priv fn take_completion(b: Bridge, now: u64) -> Result<Option<sdk.BridgeCompletion>, sdk.BridgeClosed> {
+    b.state.with { lock => lock.with { s =>
+        if s.closed { return .Err(.Closed) }
+        let ready: Option<u64> = .None
+        for id in s.commands.keys_view() {
+            if s.commands.get_view(id) is .Some(slot) {
+                if slot.answer.is_some() || now >= slot.until.monotonic_ns { ready = .Some(id); break }
+            }
+        }
+        let .Some(id) = ready else { return .Ok(.None) }
+        let .Some(slot) = s.commands.shift_remove(id) else { return .Ok(.None) }
+        .Ok(.Some(sdk.BridgeCompletion {
+            ticket: sdk.BridgeTicket { sequence: id }, outcome: slot.answer ?? .Indeterminate(.None),
+        }))
+    } }
+}
+
+pub layer CoreSender.BridgeBound(sender: view CoreSender): sdk.BridgePort needs { std.sys.Clock } {
+    fn next_change() -> Option<sdk.BridgeChange> fails { sdk.BridgeClosed } {
+        let .Some(b) = sender.bridge else { fail .Closed }
+        take_change(b)?
+    }
+
+    fn snapshot(until: sdk.Deadline) fails { sdk.BridgeAdmissionError } {
+        let .Some(b) = sender.bridge else { fail .Closed }
+        let id = reserve_bridge(b, true, until)?
+        bridge_handoff(sender, b, id, until, .BridgeSnapshot { reply: SnapshotReply { bridge: share_bridge(b), id } })?
+    }
+
+    fn next_snapshot() -> Option<sdk.BridgeInventory> fails { sdk.BridgeSnapshotError } {
+        let .Some(b) = sender.bridge else { fail .Closed }
+        take_snapshot(b, std.sys.Clock.now())?
+    }
+
+    fn execute(move entity: sdk.EntityId, move operation: sdk.Operation, until: sdk.Deadline)
+    -> sdk.BridgeTicket fails { sdk.BridgeAdmissionError } {
+        let .Some(b) = sender.bridge else { fail .Closed }
+        let id = reserve_bridge(b, false, until)?
+        bridge_handoff(sender, b, id, until, .BridgeCommand {
+            entity: move entity, operation: move operation, reply: BridgeReply { bridge: share_bridge(b), id },
+        })?
+        sdk.BridgeTicket { sequence: id }
+    }
+
+    fn next_completion() -> Option<sdk.BridgeCompletion> fails { sdk.BridgeClosed } {
+        let .Some(b) = sender.bridge else { fail .Closed }
+        take_completion(b, std.sys.Clock.now())?
+    }
+}

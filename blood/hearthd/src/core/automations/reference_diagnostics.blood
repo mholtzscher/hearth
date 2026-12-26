@@ -1,0 +1,41 @@
+namespace hearthd.core.automations
+
+pub enum ReferenceIssue {
+    MissingEntity(sdk.EntityId),
+    IncompatibleEntity(sdk.EntityId),
+    MissingDestination(sdk.DestinationId),
+    MissingAutomation(str),
+}
+
+priv fn reference_issue(path: str, step: Option<str>, move reason: ReferenceIssue) -> DefinitionDiagnostic {
+    let issue = definition_issue(path, step)
+    issue.error = match reason {
+        .MissingEntity(_) => .Entity,
+        .IncompatibleEntity(_) => .Entity,
+        .MissingDestination(_) => .Destination,
+        .MissingAutomation(_) => .Invalid,
+    }
+    issue.reference = .Some(move reason)
+    move issue
+}
+
+priv fn condition_location(node: Condition, entity: sdk.EntityId, path: str, mut issue: DefinitionDiagnostic) -> bool {
+    match node {
+        .EntityState(id, target, _, _) => {
+            if target.as_str() != entity.as_str() { return false }
+            issue.condition_id = .Some(id.clone())
+            issue.path = "$path/entity_id"
+            true
+        },
+        .Not(_, child) => condition_location(child, entity, "$path/child", mut issue),
+        .All(_, children) => group_location(children, entity, path, mut issue),
+        .Any(_, children) => group_location(children, entity, path, mut issue),
+    }
+}
+
+priv fn group_location(nodes: [Condition], entity: sdk.EntityId, path: str, mut issue: DefinitionDiagnostic) -> bool {
+    for i in 0..nodes.len() {
+        if condition_location(nodes[i], entity, "$path/children/$i", mut issue) { return true }
+    }
+    false
+}

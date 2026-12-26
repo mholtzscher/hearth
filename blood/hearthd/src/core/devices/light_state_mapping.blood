@@ -1,0 +1,46 @@
+namespace hearthd.core.devices
+
+priv fn decode_light_state(s: sdk.LightSupport, json: str) -> sdk.LightState fails { MappingError } {
+    if s is .Brightness {
+        let n = std.json.decode<i64>(json) ?? fail .InvalidState
+        return .Brightness(sdk.Brightness.check(n) ?? fail .InvalidState)
+    }
+    if s is .Mode {
+        let raw = std.json.decode<str>(json) ?? fail .InvalidState
+        return .Mode(match raw {
+            "hs" => .Hs,
+            "xy" => .Xy,
+            "color_temp" => .Temperature,
+            _ => fail .InvalidState,
+        })
+    }
+    let doc = std.json.Cursor.new(json)
+    let target = light_target(s, doc, true) ?? fail .InvalidState
+    let field = doc.field("active") ?? fail .InvalidState
+    let active = field.as_bool() ?? fail .InvalidState
+    match target {
+        .Hs(color) => .Hs { active, color },
+        .Rgb(color) => .Rgb { active, color },
+        .Temperature(value) => .Temperature { active, value },
+        .Xy(color) => .Xy { active, color },
+        .Brightness(_) => fail .InvalidState,
+    }
+}
+
+priv fn encode_light_state(value: sdk.LightState) -> str {
+    match value {
+        .Brightness(n) => {
+            let percent: i64 = n
+            std.json.encode(percent)
+        },
+        .Mode(mode) => match mode {
+            .Hs => r#""hs""#,
+            .Xy => r#""xy""#,
+            .Temperature => r#""color_temp""#,
+        },
+        .Hs { active, color } => light_object(.Hs(color), .Some(active)),
+        .Rgb { active, color } => light_object(.Rgb(color), .Some(active)),
+        .Temperature { active, value: n } => light_object(.Temperature(n), .Some(active)),
+        .Xy { active, color } => light_object(.Xy(color), .Some(active)),
+    }
+}

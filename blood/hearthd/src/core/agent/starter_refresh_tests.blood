@@ -1,0 +1,65 @@
+namespace hearthd.core.agent
+
+test "disabled refresh refuses manual requests and never schedules generation" {
+    provide { std.sys.Host, hearthd.storage.SQLite, transport.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("disabled.db")?, .Create)?
+        defer db.close()?
+        let config = model_settings()?
+        config.starter_questions = false
+        provide { std.sys.Clock.Test, StarterPeer(0) } {
+            let r = StarterRefresh.new(config)
+            defer r.close()
+            assert !r.read().enabled
+            assert (try r.manual(1)) is .Err(.Disabled)
+            std.sys.Clock.Test.advance(std.time.nanos(3600000000000))
+            assert r.advance(mut db, hearthd.core.automations.ScheduleZone.utc(), "metric").is_none()
+        }
+    }
+}
+
+priv layer StarterPeer(timeout: u64): transport.ModelIO needs { transport.ModelIO } {
+    fn start(url: str, bearer: str, session: transport.ModelSession, payload: [u8], timeout_ms: u64)
+        -> transport.ModelStream fails { transport.StartError } {
+        assert timeout > 0 && timeout_ms == timeout
+        let body = std.text.from_utf8_slice(payload) ?? ""
+        assert body.contains("You write starter questions") && body.contains("Local time:")
+        assert !body.contains("function_call")
+        transport.ModelStream.inert()
+    }
+    fn poll(mut stream: transport.ModelStream) -> transport.ModelPoll { .Pending }
+    fn close(move stream: transport.ModelStream) { transport.ModelIO.close(move stream) }
+}
+
+test "manual leader owns cancellation and the deadline starts at admission" {
+    provide { std.sys.Host, hearthd.storage.SQLite, transport.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("manual.db")?, .Create)?
+        defer db.close()?
+        let zone = hearthd.core.automations.ScheduleZone.utc()
+        let config = model_settings()?
+        config.starter_question_refresh_interval_ns = 300000000000
+        provide { std.sys.Clock.Test, StarterPeer(89000) } {
+            let r = StarterRefresh.new(config)
+            defer r.close()
+            r.manual(3)?
+            std.sys.Clock.Test.advance(std.time.nanos(1000000000))
+            assert r.advance(mut db, zone, "metric").is_none()
+            r.manual(4)?
+            r.manual(5)?
+            assert r.cancel(4).is_none()
+            let .Some(done) = r.cancel(3) else { fail NotFound {} }
+            assert done.callers == [5] && done.error == .Some(.Cancelled)
+            r.manual(6)?
+            std.sys.Clock.Test.advance(std.time.nanos(90000000000))
+            assert r.advance(mut db, zone, "metric") is .Some(late) && late.error == .Some(.Timeout)
+            std.sys.Clock.Test.advance(std.time.nanos(300000000000))
+            provide { StarterPeer(90000) } {
+                assert r.advance(mut db, zone, "metric").is_none()
+                assert !r.active.is_empty()
+            }
+        }
+    }
+}

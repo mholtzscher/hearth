@@ -1,0 +1,51 @@
+namespace hearthd.core.agent
+
+priv fn starter_failure(reason: GenerationError) -> StarterError {
+    if reason is .Timeout { return .Timeout }
+    .Model
+}
+
+priv fn starter_step(mut r: StarterRefresh, run: StarterRun, mut db: hearthd.storage.Database,
+    zone: hearthd.core.automations.ScheduleZone, units: str) -> bool
+    needs { hearthd.storage.SQLite, transport.ModelIO, std.sys.Clock, std.sys.Random } fails { StarterError } {
+    let now = std.sys.Clock.now()
+    if now >= run.deadline.monotonic_ns { fail .Timeout }
+    if r.active.is_empty() {
+        let pass = r.cache.prepare(mut db, run.at, zone, units, r.config.provider)?
+        let g = Generation.start(r.config, pass.system, pass.history, [], run.deadline, pass.conversation, false) catch { reason => fail starter_failure(reason) }
+        r.active.push_linear(move g)
+        return false
+    }
+    let g = r.active.pop_linear() ?? fail .Model
+    let events: Vec<Preparing> = []
+    let result = try g.advance(now, mut events)
+    r.active.push_linear(move g)
+    match move result {
+        .Ok(.None) => false,
+        .Err(reason) => fail starter_failure(reason),
+        .Ok(.Some(response)) => {
+            let next = StarterCache.new(true)
+            next.commit_after_result(run.at, .Reply(move response.text))?
+            if std.sys.Clock.now() >= run.deadline.monotonic_ns { fail .Timeout }
+            r.cache = move next
+            true
+        },
+    }
+}
+
+/// One start or poll per loop turn. Read the cache on successful completion.
+pub fn StarterRefresh.advance(mut r: StarterRefresh, mut db: hearthd.storage.Database,
+    zone: hearthd.core.automations.ScheduleZone, units: str) -> Option<StarterCompletion>
+    needs { hearthd.storage.SQLite, transport.ModelIO, std.sys.Clock, std.sys.Random } {
+    if !r.settings.enabled { return .None }
+    if r.running.is_none() && std.sys.Clock.now() < r.due { return .None }
+    let run = std.mem.take(mut r.running) ?? starter_run(r, .None)
+    match try starter_step(mut r, run, mut db, zone, units) {
+        .Ok(false) => {
+            r.running = .Some(move run)
+            .None
+        },
+        .Ok(true) => .Some(finish_starter(mut r, move run, .None)),
+        .Err(reason) => .Some(finish_starter(mut r, move run, .Some(reason))),
+    }
+}

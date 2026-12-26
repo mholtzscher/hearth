@@ -1,0 +1,57 @@
+namespace hearthd.core.automations
+
+test "conditions and exact comparisons survive mixed trigger definitions" {
+    let text = household().replace("\"operand\":4", "\"operand\":4.00000000000000001")
+        .replace("\"steps\":", "\"conditions\":{\"id\":\"ok\",\"kind\":\"entity_state\",\"entity_id\":\"$HOME_TREE\",\"value_pointer\":\"\",\"operator\":\"eq\",\"operand\":true},\"steps\":")
+        .replace("\"triggers\":[", "\"triggers\":[{\"id\":\"clock\",\"kind\":\"cron\",\"expression\":\"0 7 * * *\"},{\"id\":\"press\",\"kind\":\"entity_event\",\"entity_id\":\"$HOME_TREE\",\"event_name\":\"press\"},")
+    let d = parse_create(text)?
+    assert encode_definition(d) == text
+    let .Some(payload) = d.conditions() else { fail DefinitionError.Invalid }
+    assert payload.tree().required_entities().len() == 1
+    assert matches_event(d.triggers()[1], sdk.EntityId.parse(HOME_TREE)?, sdk.EventName.parse("press")?)
+    provide { std.sys.Host } {
+        let reading = hearthd.core.devices.matching_reading(HOME_TREE, pollen(4.0)?, .Absent, .Applied)?
+        assert matched_triggers(d, reading).is_empty()
+    }
+    for bad in [text.replace("clock", "press"), text.replace("\"expression\":", "\"entity_id\":null,\"expression\":"),
+        text.replace("\"steps\":", "\"conditions\":null,\"steps\":"), text.replace("\"comparisons\":[", "\"previous_comparisons\":null,\"comparisons\":[")] {
+        assert (try parse_create(bad)).is_err()
+    }
+}
+
+test "boolean, null and quoted motion are distinct from absence and incompatible values" {
+    provide { std.sys.Host } {
+        let text = household().replace("gte", "eq").replace("\"operand\":4", "\"operand\":true")
+            .replace("\"comparisons\":", "\"previous_comparisons\":[{\"value_pointer\":\"\",\"operator\":\"eq\",\"operand\":null}],\"comparisons\":")
+        let power = parse_create(text)?
+        let reading = hearthd.core.devices.matching_reading(HOME_TREE, .Power(true), .Present(.Null), .Applied)?
+        assert matched_triggers(power, reading) == ["tree-high"]
+        let absent = hearthd.core.devices.matching_reading(HOME_TREE, .Power(true), .Absent, .Applied)?
+        assert matched_triggers(power, absent).is_empty()
+        let quoted = parse_create(text.replace("\"operand\":true", "\"operand\":\"true\""))?
+        assert matched_triggers(quoted, reading).is_empty()
+        let motion = parse_create(text.replace("\"\",\"operator\":\"eq\",\"operand\":true", "\"/motion\",\"operator\":\"eq\",\"operand\":\"closing\""))?
+        let cover = sdk.CoverState { position: sdk.CoverPosition(25), motion: .Closing }
+        let moving = hearthd.core.devices.matching_reading(HOME_TREE, .Cover(cover), .Present(.Null), .Applied)?
+        assert matched_triggers(motion, moving) == ["tree-high"]
+    }
+}
+
+test "writes and durable definitions retain wide thresholds and normalize disposition sets" {
+    let text = household().replace("\"operand\":4", "\"operand\":1e999")
+        .replace("\"applied\"", "\"unchanged\",\"applied\"")
+    let created = parse_create(text)?
+    let .Observation(rule) = created.triggers()[0].body else { fail DefinitionError.Invalid }
+    assert rule.comparisons()[0].compare(decode_scalar("1e1000")?) == .Some(true)
+    assert rule.comparisons()[0].compare(decode_scalar("1e998")?) == .Some(false)
+    let stored = decode_definition(text, 131424)?
+    assert encode_definition(created) == encode_definition(stored)
+    assert encode_definition(stored) == text.replace("\"unchanged\",\"applied\"", "\"applied\",\"unchanged\"")
+}
+
+test "stage comparisons select a typed current value" {
+    let rule = SequenceStage.new(sdk.EntityId.parse(HOME_TREE)?, [ScalarComparison.new("", .Eq, .Boolean(false))?], 1)?
+    assert matches_stage(rule, .Power(false))
+    assert !matches_stage(rule, .Power(true))
+    assert !matches_stage(rule, .Null)
+}

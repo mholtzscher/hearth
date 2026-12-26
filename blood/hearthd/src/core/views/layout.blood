@@ -1,0 +1,57 @@
+namespace hearthd.core.views
+
+priv fn element_key(k: str) fails { DefinitionError } {
+    if k.is_empty() || k.len() > 64 { fail .Schema }
+    for i in 0..k.len() {
+        let c = k.byte(i)
+        if c == '_' || c == '-' || std.text.is_ascii_digit(c) { continue }
+        if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') { fail .Schema }
+    }
+}
+
+priv fn visit(nodes: sdk.Object, key: str, depth: u64, mut seen: Vec<str>, mut refs: Vec<Reference>) fails { DefinitionError } {
+    element_key(key)?
+    if depth > 8 || seen.contains(key) || nodes.lookup(key).is_none() { fail .Graph }
+    seen.push(key.clone())
+    let node = obj(nodes, key)?
+    let kind = text(node, "type")?
+    let props = obj(node, "props")?
+    if kind == "Stack" || kind == "Grid" {
+        fields(node, ["type", "props", "children"], [])?
+        if kind == "Stack" {
+            fields(props, ["gap"], [])?
+            one_of(props, "gap", ["small", "medium", "large"])?
+        } else {
+            fields(props, ["columns"], [])?
+            integer(props, "columns", 1, 4)?
+        }
+        for child in items(node, "children", 1, 16)? {
+            let .Text(name) = child else { fail .Schema }
+            visit(nodes, name, depth + 1, mut seen, mut refs)?
+        }
+        return
+    }
+    fields(node, ["type", "props"], [])?
+    let card = Card { kind: move kind, key: key.clone() }
+    component(card, props, mut refs)?
+}
+
+priv fn graph(spec: sdk.Object) -> Vec<Reference> fails { DefinitionError } {
+    fields(spec, ["root", "elements"], [])?
+    let nodes = obj(spec, "elements")?
+    if nodes.members().len() < 1 || nodes.members().len() > 32 { fail .Nodes }
+    let seen: Vec<str> = []
+    let refs: Vec<Reference> = []
+    visit(nodes, text(spec, "root")?, 1, mut seen, mut refs)?
+    if seen.len() != nodes.members().len() { fail .Unreachable }
+    let ids: Vec<str> = []
+    for r in refs {
+        let id = match r {
+            .Device(d) => d.as_str().to_owned()
+            .Entity(b) => b.id.as_str().to_owned()
+        }
+        if !ids.contains(id) { ids.push(move id) }
+        if ids.len() > 16 { fail .Resources }
+    }
+    refs
+}

@@ -1,0 +1,22 @@
+namespace hearthd.core.views
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct DashboardCursor { v: u64, resource: str, id: str }
+
+priv fn dashboard_cursor(id: DashboardId) -> str {
+    let c = DashboardCursor { v: 1, resource: "dashboards", id: id.value.clone() }
+    std.enc.base64_str(std.json.encode(c), .UrlNoPad)
+}
+
+priv fn dashboard_after(token: str) -> str fails { DashboardError } {
+    if token.is_empty() { return "" }
+    if token.len() > 2048 { fail .InvalidCursor }
+    let bytes = std.enc.base64_decode_vec_with(token, .UrlNoPad, .Strict) ?? fail .InvalidCursor
+    if std.enc.base64_str(bytes, .UrlNoPad) != token { fail .InvalidCursor }
+    let raw = std.text.from_utf8(bytes) ?? fail .InvalidCursor
+    let c = std.json.decode<DashboardCursor>(raw) ?? fail .InvalidCursor
+    if c.v != 1 || c.resource != "dashboards" { fail .InvalidCursor }
+    let id = DashboardId.parse(c.id) ?? fail .InvalidCursor
+    id.value
+}

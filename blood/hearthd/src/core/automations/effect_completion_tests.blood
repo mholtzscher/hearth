@@ -1,0 +1,49 @@
+namespace hearthd.core.automations
+
+test "retained function result survives context rejection and refuses another catalog revision" {
+    provide { hearthd.telemetry.Completion.Discard, std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("effects.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let run = hearthd.core.adapters.activate(mut db, "bridge", "bridge", "1", at)?
+        let schema = sdk.ObjectSchema.parse(r#"{"type":"object"}"#)?
+        let key = sdk.FunctionKey.parse("inspect")?
+        let spec = sdk.FunctionSpec.new(key.clone(), "Inspect", schema.clone(), schema.clone(), 60000)?
+        let catalog = sdk.Catalog.new([spec.clone()])?
+        let _ = hearthd.core.adapters.register_catalog(mut db, "bridge", run, catalog, at)?
+        let f = hearthd.core.adapters.get_function(mut db, "bridge", key)?
+        let id = hearthd.core.adapters.reserve_invocation_id()?
+        let args = sdk.Object.parse("{}")?
+        let effect: StepEffect = .Function(FunctionEffect { id: id.clone(), adapter_id: "bridge", key,
+            fingerprint: hearthd.core.adapters.fingerprint(spec)?, arguments: args.clone() })
+        let refused = effect.reconcile(mut db, .NoInvocation(.ContractChanged), at)?
+        assert refused.reason() == .Some("function_contract_changed") && !refused.advances()
+        let start = hearthd.core.adapters.start_invocation(mut db, id, f, args, at, std.sys.Clock.now())?
+        let result = schema.check(sdk.Object.parse(r#"{"n":42}"#)?)?
+        let _ = hearthd.core.adapters.complete_invocation(mut db, start.call, .Succeeded(move result), at)?
+        let late = hearthd.core.adapters.get_invocation(mut db, id)?
+        let .Some(completion) = late.completion else { assert false; return }
+        late.completion = .Some(hearthd.core.adapters.InvocationCompletion { at: late.deadline, outcome: completion.outcome.clone() })
+        let .Function(saved) = effect else { assert false; return }
+        let invalid: Option<Proof> = try invocation_proof(saved, f.revision, late)
+        assert invalid.is_none()
+        late.completion = .Some(hearthd.core.adapters.InvocationCompletion { at: late.deadline,
+            outcome: .NotExecuted(sdk.NoCall.parse("adapter_busy")?) })
+        let skipped = EffectCompletion { effect: effect.clone(), proof: invocation_proof(saved, f.revision, late)?, at: late.deadline }
+        assert !skipped.advances() && skipped.evidence().ends_with("\"invocation_outcome\":\"not_executed\",\"reason_code\":\"adapter_busy\"}")
+        let wrong = sdk.Revision.parse("afc_01950000-0000-7000-8000-000000000001")?
+        let mismatch: Option<EffectCompletion> = try effect.reconcile(mut db, .Function(wrong), at)
+        assert mismatch.is_none()
+        let done = effect.reconcile(mut db, .Function(f.revision.clone()), at)?
+        let prefix = "{\"inputs\":{\"arguments\":{}},"
+        let suffix = "\"invocation_id\":\"${id.as_str()}\",\"catalog_revision\":\"${f.revision.as_str()}\",\"invocation_outcome\":\"succeeded\"}"
+        assert done.advances() && done.output() is .Some(o) && o.normalized() == r#"{"n":42}"#
+        assert done.evidence() == "$prefix\"output\":{\"n\":42},$suffix"
+        done.reject_output(.RunDataLimit)?
+        assert !done.advances() && done.phase() == "failed" && done.output().is_none()
+        assert done.evidence() == "$prefix\"value_failure\":{\"failure_code\":\"run_data_limit\"},$suffix"
+    }
+}
+

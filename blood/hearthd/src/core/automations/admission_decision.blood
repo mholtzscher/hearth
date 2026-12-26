@@ -1,0 +1,50 @@
+namespace hearthd.core.automations
+
+@derive(Copy)
+priv enum AdmissionOutcome {
+    Unconfigured(bool),
+    Blocked,
+    Bypassed,
+    Evaluated(ConditionResult),
+}
+
+pub struct AdmissionDecision {
+    priv outcome: AdmissionOutcome,
+    priv document: str,
+}
+
+pub fn AdmissionDecision.allows(d: AdmissionDecision) -> bool {
+    match d.outcome {
+        .Unconfigured(blocked) => !blocked,
+        .Blocked => false,
+        .Bypassed => true,
+        .Evaluated(result) => result == .True,
+    }
+}
+
+// Stale and busy reasons belong to the caller that selected the block.
+pub fn AdmissionDecision.skip_reason(d: AdmissionDecision) -> Option<str> {
+    match d.outcome {
+        .Evaluated(.False) => .Some("conditions_false"),
+        .Evaluated(.Unknown) => .Some("conditions_unknown"),
+        _ => .None,
+    }
+}
+
+// The caller owns the transaction and passes bypass only for manual admission.
+priv fn decide_conditions(mut db: hearthd.storage.Database, conditions: Option<ConditionPayload>,
+    at: std.time.Timestamp, bypass: bool, blocked: bool) -> AdmissionDecision
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    if bypass && blocked { fail .InvalidInput }
+    let .Some(payload) = conditions else { return unconfigured_decision(blocked) }
+    if blocked || bypass { return configured_decision(payload, blocked) }
+    let evaluated = evaluate_condition_payload(mut db, payload, at)?
+    let result = evaluated.evaluation.result
+    if result != .True {
+        return AdmissionDecision { outcome: .Evaluated(result), document: evaluated.json }
+    }
+    // Preserve original selected JSON tokens, including composite selections.
+    let doc = std.json.Cursor.new(evaluated.json)
+    let field = doc.field("evaluation") ?? fail .InvalidColumn
+    evaluated_decision(payload, result, raw_value(field) ?? fail .InvalidColumn)
+}

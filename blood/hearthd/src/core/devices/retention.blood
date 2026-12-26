@@ -1,0 +1,51 @@
+namespace hearthd.core.devices
+
+pub type RetentionLimit = u64 where self > 0 && self <= 1000
+
+@derive(Copy, Eq)
+pub struct Pruned {
+    pub observations: i64
+    pub events: i64
+}
+
+priv fn retention_cutoff(now: std.time.Timestamp, age: u64) -> str {
+    let span = age.to_i64()
+    let ns = if now.ns < std.i64.MIN + span { std.i64.MIN } else { now.ns - span }
+    hearthd.core.storage_time(std.time.Timestamp { ns })
+}
+
+/// One writer turn. The limit applies independently to each table.
+pub fn prune_batch(mut db: hearthd.storage.Database, now: std.time.Timestamp, observation_retention_ns: u64, limit: RetentionLimit)
+    -> Pruned needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    if observation_retention_ns < 691_200_000_000_000 || observation_retention_ns > std.i64.MAX.to_u64() {
+        fail .InvalidInput
+    }
+    db.begin()?
+    errdefer {
+        if db.transaction_open() { let _ = try db.rollback() }
+    }
+    let observations: i64 = 0
+    db.query("""
+        DELETE FROM observations WHERE receive_order IN (
+            SELECT o.receive_order FROM observations o
+            WHERE o.observed_at < ? AND NOT EXISTS (
+                SELECT 1 FROM entity_states s WHERE s.observation_id=o.observation_id)
+            ORDER BY o.observed_at,o.receive_order LIMIT ?
+        ) RETURNING receive_order
+        """, [.Text(retention_cutoff(now, observation_retention_ns)), .Integer(limit.to_i64())]) { _ =>
+        observations += 1
+        .Ok(())
+    }?
+    let events: i64 = 0
+    db.query("""
+        DELETE FROM entity_events WHERE receive_order IN (
+            SELECT receive_order FROM entity_events WHERE recorded_at < ?
+            ORDER BY recorded_at,receive_order LIMIT ?
+        ) RETURNING receive_order
+        """, [.Text(retention_cutoff(now, 2_592_000_000_000_000)), .Integer(limit.to_i64())]) { _ =>
+        events += 1
+        .Ok(())
+    }?
+    db.commit()?
+    Pruned { observations, events }
+}

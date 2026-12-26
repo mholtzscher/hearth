@@ -1,0 +1,34 @@
+namespace hearthd.core.automations
+
+test "child interruption fails its parent and requires consistent child status and identity" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("child.db")?, .Create)?
+        defer db.close()?
+        seed_history(mut db)?
+        let id = RunId.parse("arn_01950000-0000-7000-8000-000000000020")?
+        let pinned = trace_fixture(r#"{"id":"call","kind":"sub_automation","automation_id":"aut_01950000-0000-7000-8000-000000000011"}"#)?
+        let raw = r#"{"child_run_id":"arn_01950000-0000-7000-8000-000000000021","reason_code":"automation_run_interrupted","child_status":"interrupted","child_failure_code":"core_restarted"}"#
+        db.batch("UPDATE automation_step_executions SET step_id='call',kind='sub_automation',phase='failed',completed_at=started_at,evidence_json='$raw'")?
+        let code: Option<str> = .Some("automation_run_interrupted")
+        let rows = read_run_steps(mut db, id, pinned, [], .Failed, code, .Legacy)?
+        assert rows[0].evidence is .Child(.Stopped(_, .Interrupted, "core_restarted"))
+        assert (try read_run_steps(mut db, id, pinned, [], .Failed, .Some("core_restarted"), .Legacy)).is_err()
+        // Simulate corruption that would normally be prevented on insert.
+        db.batch("PRAGMA ignore_check_constraints=ON")?
+        for bad in [raw.replace("021", "020"), raw.replace("arn_", "ask_"), raw.replace("\"interrupted\"", "\"failed\"")] {
+            db.batch("UPDATE automation_step_executions SET evidence_json='$bad'")?
+            assert (try read_run_steps(mut db, id, pinned, [], .Failed, code, .Legacy)).is_err()
+        }
+    }
+}
+
+test "delay interruption requires an exact interruption reason" {
+    let reason: Option<str> = .None
+    let doc = std.json.Cursor.new(r#"{"reason_code":"core_restarted"}"#)
+    assert retained_delay(doc, .Interrupted, mut reason)? is .Delay
+    assert reason == .Some("core_restarted")
+    assert (try retained_delay(doc, .Succeeded, mut reason)).is_err()
+    assert (try retained_delay(doc, .Failed, mut reason)).is_err()
+}

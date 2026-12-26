@@ -1,0 +1,50 @@
+namespace hearthd.telemetry
+
+priv fn export_start_settings() -> ExportSettings {
+    let header_items: Vec<Header> = []
+    let resource_items: Vec<Attribute> = []
+    resource_items.push(Attribute { key: "service.name", value: "hearthd" })
+    ExportSettings {
+        traces: .Some("http://127.0.0.1:4318/v1/traces"),
+        logs: .None,
+        metrics: .None,
+        headers: Headers { items: move header_items },
+        interval_ms: 60000,
+        resource: Resource { items: move resource_items },
+        sampler: Sampler { mode: .Always, parent_based: false, ratio: 1.0 },
+    }
+}
+
+test "start fails cleanly without enabling counts when threading is denied" {
+    provide { std.sys.Threads.Denied, std.sys.Clock.Fixed, ExportLive } {
+        let counts = counters()
+        defer { Shared.release_mutex(move counts) }
+        let started = try Exporter.start(counts, move export_start_settings())
+        match move started {
+            .Err(_) => {
+                assert sampling(counts).is_none()
+                assert Shared.strong_count(counts) == 1
+            }
+            .Ok(exporter) => {
+                Exporter.close(move exporter)
+                assert false
+            }
+        }
+    }
+}
+
+test "start enables the passed sampler and close joins and releases the one worker share" {
+    provide { std.sys.Threads.Live, std.sys.Clock.Live, ExportLive } {
+        let counts = counters()
+        defer { Shared.release_mutex(move counts) }
+        let sampler = Sampler { mode: .Always, parent_based: false, ratio: 1.0 }
+        let settings = export_start_settings()
+        let exporter = Exporter.start(counts, move settings)?
+        let .Some(active) = sampling(counts) else { assert false; return }
+        assert active.sample("4bf92f3577b34da6a3ce929d0e0e4736")
+        assert Shared.strong_count(counts) == 2
+        Exporter.close(move exporter)
+        assert Shared.strong_count(counts) == 1
+        assert sampler.sample("4bf92f3577b34da6a3ce929d0e0e4736")
+    }
+}

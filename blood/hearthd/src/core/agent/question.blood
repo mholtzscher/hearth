@@ -1,0 +1,53 @@
+namespace hearthd.core.agent
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Question {
+    pub question: str = ""
+    pub options: Vec<QuestionOption> = []
+    pub multiple: bool = false
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct QuestionOption {
+    pub id: str = ""
+    pub label: str = ""
+    @std.Json(omit_empty: true) pub description: str = ""
+}
+
+pub enum QuestionError { Invalid(str) }
+
+pub fn decode_question(arguments: str) -> Question fails { QuestionError } {
+    let q = std.json.decode<Question>(arguments) ?? fail .Invalid("arguments must be a JSON object with question, options, and optional multiple")
+    if clean_text(q.question).is_empty() || !within_limit(q.question, 200) {
+        fail .Invalid("question must be 1-200 characters")
+    }
+    if q.options.len() < 2 || q.options.len() > 6 { fail .Invalid("options must list 2-6 answers") }
+    let seen: Set<str> = Set.new()
+    for option in q.options {
+        if clean_text(option.id).is_empty() || !within_limit(option.id, 40) {
+            fail .Invalid("each option id must be 1-40 characters")
+        }
+        if !seen.insert(option.id.clone()) { fail .Invalid("option id ${std.json.encode(option.id)} is repeated") }
+        if clean_text(option.label).is_empty() || !within_limit(option.label, 60) {
+            fail .Invalid("each option label must be 1-60 characters")
+        }
+        if !within_limit(option.description, 120) {
+            fail .Invalid("each option description must be at most 120 characters")
+        }
+    }
+    move q
+}
+
+pub fn Question.accepts(q: Question, selected: [str]) -> bool {
+    if selected.is_empty() || selected.len() > q.options.len() || (!q.multiple && selected.len() != 1) {
+        return false
+    }
+    let available: Set<str> = Set.new()
+    for option in q.options { let _ = available.insert(option.id.clone()) }
+    for id in selected {
+        if !available.remove(id) { return false }
+    }
+    true
+}

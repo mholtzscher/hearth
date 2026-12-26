@@ -1,0 +1,117 @@
+namespace hearthd.core.agent
+
+priv const AUTOMATION_ARTIFACT_BYTES: u64 = 1_048_576
+
+priv fn field_text(fields: Map<str, std.json.Value>, key: str) -> str {
+    let .Some(.Str(s)) = fields.get_view(key) else { return "" }
+    s.clone()
+}
+
+priv fn field_integer(fields: Map<str, std.json.Value>, key: str) -> i64 {
+    let .Some(.Number(n)) = fields.get_view(key) else { return 0 }
+    std.num.parse_i64(n.text) ?? 0
+}
+
+priv fn valid_presentation(fields: Map<str, std.json.Value>, base: bool) -> bool {
+    let common: u64 = if base { 2 } else { 4 }
+    let id = field_text(fields, "automation_id")
+    match field_text(fields, "mode") {
+        "create" => fields.len() == common + (if base { 0 } else { 1 }),
+        "replace" => fields.len() == common + (if base { 2 } else { 3 }) &&
+            hearthd.core.automations.automation_id_valid(id) && field_integer(fields, "expected_revision") > 0,
+        "reference" => !base && fields.len() == 5 && hearthd.core.automations.automation_id_valid(id),
+        _ => false,
+    }
+}
+
+priv fn valid_position(raw: std.json.Value) -> bool {
+    let .Ok(at) = try std.json.decode<Map<str, std.json.Value>>(std.json.encode(raw)) else { return false }
+    if at.len() == 1 {
+        let key = if at.contains("before") { "before" } else { "after" }
+        let target = field_text(at, key)
+        return target != "automation" && focus_valid(target)
+    }
+    let position = field_text(at, "position")
+    if at.len() != 2 || (position != "start" && position != "end") { return false }
+    let into = field_text(at, "into")
+    if into == "steps" || into == "triggers" || (into.starts_with("branch:") && focus_valid(into)) { return true }
+    let parts = into.split("/")
+    if parts.len() != 2 || !parts[0].starts_with("step:") || !focus_valid(parts[0]) { return false }
+    match parts[1] {
+        "then" | "else" | "default" | "branches" => true,
+        _ => false,
+    }
+}
+
+priv fn valid_pointer(fields: Map<str, std.json.Value>, remove: bool) -> bool {
+    let .Some(.Str(pointer)) = fields.get_view("pointer") else { return false }
+    if pointer.is_empty() { return !remove }
+    if !pointer.starts_with("/") { return false }
+    let escaped = false
+    for c in pointer.chars() {
+        if escaped && c != '0' && c != '1' { return false }
+        escaped = c == '~'
+    }
+    !escaped
+}
+
+priv fn valid_change(op: Map<str, std.json.Value>) -> bool {
+    let kind = field_text(op, "op")
+    if kind != "insert" && !focus_valid(field_text(op, "target")) { return false }
+    match kind {
+        "set" => op.len() == 4 && op.contains("value") && valid_pointer(op, false),
+        "remove" => op.len() == 2 || (op.len() == 3 && valid_pointer(op, true)),
+        "insert" | "move" => {
+            let .Some(at) = op.get_view("at") else { return false }
+            op.len() == 3 && (kind == "move" || op.contains("value")) && valid_position(at)
+        },
+        _ => false,
+    }
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct ChangePresentation {
+    kind: str
+    artifact_id: str
+    schema_version: i64
+    base: Map<str, std.json.Value>
+    summary: str
+    changes: Vec<Map<str, std.json.Value>>
+    definition_json: str
+}
+
+priv fn valid_changes(raw: str) -> bool {
+    let .Ok(p) = try std.json.decode<ChangePresentation>(raw) else { return false }
+    if p.kind != "hearth.automation_changes" || p.schema_version != 1 ||
+        !valid_presentation(p.base, true) || clean_text(p.summary).is_empty() ||
+        !within_limit(p.summary, 240) || p.changes.is_empty() || p.changes.len() > 32 { return false }
+    let hash = field_text(p.base, "definition_sha256")
+    if hash.len() != 64 { return false }
+    for c in hash.chars() {
+        if !(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'f') { return false }
+    }
+    for op in p.changes {
+        if !valid_change(op) { return false }
+    }
+    (try hearthd.core.automations.parse_create(p.definition_json)).is_ok()
+}
+
+priv fn automation_artifact(raw: str, recovery: bool, changes: bool) -> Option<Artifact> {
+    if raw.len() > AUTOMATION_ARTIFACT_BYTES { return .None }
+    let .Ok(fields) = try std.json.decode<Map<str, std.json.Value>>(raw) else { return .None }
+    if !artifact_id_valid(field_text(fields, "artifact_id"), "aart_") { return .None }
+    if changes {
+        if !valid_changes(raw) { return .None }
+    } else {
+        if field_text(fields, "kind") != "hearth.automation" { return .None }
+        let version = field_integer(fields, "schema_version")
+        if version == 1 {
+            if !valid_presentation(fields, false) { return .None }
+            if field_text(fields, "mode") != "reference" &&
+                (try hearthd.core.automations.parse_create(field_text(fields, "definition_json"))).is_err() { return .None }
+        } else if !recovery || version < 2 { return .None }
+    }
+    let .Ok(value) = try std.json.Value.parse(raw) else { return .None }
+    if changes { .Some(.Changes(value.clone())) } else { .Some(.Automation(value.clone())) }
+}

@@ -1,0 +1,44 @@
+namespace hearthd.upgrade
+
+@derive(Copy, Eq)
+pub enum UsageError {
+    Invalid,
+}
+
+pub struct Paths {
+    pub source: str
+    pub target: str
+}
+
+/// Parse the explicit offline migrate subcommand without configuration,
+/// environment or listener handling. A non-migrate first argument dispatches
+/// elsewhere with None; migrate requires exactly --from SOURCE --to TARGET in
+/// either flag order.
+pub fn command(args: [str]) -> Option<Paths> fails { UsageError } {
+    if args.is_empty() || args[0] != "migrate" { return .None }
+    let source = ""
+    let target = ""
+    let seen_source = false
+    let seen_target = false
+    let i: u64 = 1
+    while i < args.len() {
+        if i + 1 >= args.len() { fail .Invalid }
+        let flag = args[i]
+        let value = args[i + 1]
+        if value.is_empty() || value.starts_with("-") { fail .Invalid }
+        if flag == "--from" {
+            if seen_source { fail .Invalid }
+            source = value.clone()
+            seen_source = true
+        } else if flag == "--to" {
+            if seen_target { fail .Invalid }
+            target = value.clone()
+            seen_target = true
+        } else {
+            fail .Invalid
+        }
+        i += 2
+    }
+    if !seen_source || !seen_target || source == target { fail .Invalid }
+    .Some(Paths { source: source, target: target })
+}

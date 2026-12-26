@@ -1,0 +1,48 @@
+namespace hearthd.core.automations
+
+test "retained assignments check ownership without replaying literal or expression results" {
+    let batch = decode_variable_bindings(.Some(r#"{"n":1.0}"#), .Some(r#"{"x":"trigger.kind"}"#), true)?
+    let initial = initialize_values(sdk.Object.parse("{}")?, sdk.Object.parse(r#"{"kind":"manual"}"#)?, batch)?
+    let at = std.time.parse_rfc3339("2026-01-01T00:00:00.000000001Z")?
+    let raw = encode_initialization(batch, initial.evidence(), at)?
+    assert raw == r#"{"kind":"initialized","recorded_at":"2026-01-01T00:00:00.000000001Z","values":{"n":1,"x":"manual"}}"#
+    assert decode_initialization(raw, batch)?.recorded_at.ns == at.ns
+    assert encode_assignment(batch, initial.evidence())? == r#"{"values":{"n":1,"x":"manual"}}"#
+    let old = decode_assignment(r#"{"values":{"n":2,"x":9007199254740993}}"#, batch)?
+    assert (try encode_assignment(batch, old)).is_err()
+    assert (try decode_assignment(r#"{"values":{"n":1,"y":2}}"#, batch)).is_err()
+    assert (try decode_initialization(raw.replace("\"kind\"", "\"more\":1,\"kind\""), batch)).is_err()
+}
+
+test "Go numbers retain precise integers and use shortest decimal and scientific notation" {
+    let obj = sdk.Object.parse(r#"{"a":[1.0,1.23,1e-6,1e-7,1e20,1e21,9007199254740993]}"#)?
+    assert persisted_value(.Object(move obj))? == r#"{"a":[1,1.23,0.000001,1e-7,100000000000000000000,1e+21,9007199254740993]}"#
+}
+
+test "initialization and assignment failures name only fields in the pinned snapshot" {
+    let batch = decode_variable_bindings(.None, .Some(r#"{"x":"trigger.absent.x"}"#), true)?
+    let .Err(error) = try initialize_values(sdk.Object.parse("{}")?, sdk.Object.parse("{}")?, batch) else { assert false; return }
+    let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+    let raw = encode_initialization_failure(batch, error.failure(true), at)?
+    assert raw == r#"{"kind":"failed","recorded_at":"2026-01-01T00:00:00Z","failure":{"field":"variables.x","failure_code":"expression_evaluation"}}"#
+    assert decode_initialization_failure(raw, batch)?.failure.field == "variables.x"
+    assert (try decode_initialization_failure(raw.replace("variables.x", "variables.y"), batch)).is_err()
+    let step = encode_assignment_failure(batch, error.failure(false))?
+    assert step == r#"{"value_failure":{"field":"assignments.x","failure_code":"expression_evaluation"}}"#
+    assert decode_assignment_failure(step, batch)?.field == "assignments.x"
+}
+
+test "retained unrounded numeric evidence is readable but new assignments require live rounding" {
+    let batch = decode_variable_bindings(.Some(r#"{"n":9007199254740993.0}"#), .None, false)?
+    let old = decode_assignment(r#"{"values":{"n":9007199254740993}}"#, batch)?
+    assert (try encode_assignment(batch, old)).is_err()
+    let next = sdk.Object.parse(r#"{"n":9007199254740992}"#)?
+    assert encode_assignment(batch, next)? == r#"{"values":{"n":9007199254740992}}"#
+}
+
+test "initialization preserves nil results and distinguishes missing keys from present null" {
+    let expressions = r#"{"a":"trigger.absent","b":"trigger.present","c":"'absent' in trigger","d":"'present' in trigger","e":"trigger.present ?? 42"}"#
+    let batch = decode_variable_bindings(.None, .Some(expressions), true)?
+    let initial = initialize_values(sdk.Object.parse("{}")?, sdk.Object.parse(r#"{"present":null}"#)?, batch)?
+    assert initial.evidence().normalized() == r#"{"a":null,"b":null,"c":false,"d":true,"e":42}"#
+}

@@ -1,0 +1,65 @@
+namespace hearthd.core.devices
+
+test "control support preserves allowed operations and immutable state type" {
+    let power = decode_support("hearth.power/v1", r#"{"operations":{"set":{}},"state":{}}"#)?
+    assert type_id(power) == "hearth.power/v1"
+    assert encode_support(power) == r#"{"state":{},"operations":{"set":{}}}"#
+    let monitor = decode_support("hearth.cover/v1", r#"{"state":{},"operations":{}}"#)?
+    for raw in [r#"{"state":{},"operations":{}}"#, r#"{"state":{},"operations":{"set":{}}}"#,
+        r#"{"state":{},"operations":{"stop":{}}}"#, r#"{"state":{},"operations":{"set":{},"stop":{}}}"#] {
+        let cover = decode_support("hearth.cover/v1", raw)?
+        assert type_id(cover) == "hearth.cover/v1"
+        assert encode_support(cover) == raw
+        assert compatible_support(cover, monitor)
+        assert !compatible_support(power, cover)
+    }
+    assert (try decode_support("hearth.power/v1", encode_support(monitor))) is .Err(.InvalidSupport)
+    for bad in [r#"{"state":{},"operations":{"set":null}}"#, r#"{"state":{},"operations":{"set":{},"set":{}}}"#,
+        r#"{"state":{"extra":1},"operations":{}}"#, r#"{"operations":{}}"#, r#"{"state":{},"operations":{"open":{}}}"#] {
+        assert (try decode_support("hearth.cover/v1", bad)) is .Err(.InvalidSupport)
+    }
+}
+
+test "persisted control comparisons include motion and reject malformed snapshots" {
+    let cover: sdk.Support = .Cover(sdk.CoverSupport { set: false, stop: false })
+    let state = decode_state(cover, r#"{"position":50,"motion":"opening"}"#)?
+    assert encode_state(state) == r#"{"motion":"opening","position":50}"#
+    assert equal_persisted(cover, encode_state(state), state)?
+    assert !equal_persisted(cover, r#"{"position":50,"motion":"closing"}"#, state)?
+    assert (try normalize_state(.Power, state)) is .Err(.InvalidState)
+    assert equal_persisted(.Power, "false", .Power(false))?
+    assert !equal_persisted(.Power, "true", .Power(false))?
+    assert encode_state(decode_state(.Power, "false")?) == "false"
+    for bad in ["1", "null", r#""on""#, "false true"] {
+        assert (try decode_state(.Power, bad)) is .Err(.InvalidState)
+    }
+    for bad in [r#"{"position":0}"#, r#"{"motion":"idle"}"#, r#"{"position":101,"motion":"idle"}"#,
+        r#"{"position":1.5,"motion":"idle"}"#, r#"{"position":1,"motion":"stopped"}"#,
+        r#"{"motion":"idle","position":0,"closed":true}"#, r#"{"motion":"idle","motion":"idle","position":0}"#] {
+        assert (try equal_persisted(cover, bad, state)) is .Err(.InvalidState)
+    }
+}
+
+test "only cover position contributes quantitative control samples" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("controls.db")?, .Create)?
+        defer db.close()?
+        let id = sdk.EntityId.parse("ent_01950000-0000-7000-8000-000000000001")?
+        let at = std.time.Timestamp { ns: 1 }
+        let cover: sdk.Support = .Cover(sdk.CoverSupport { set: true, stop: false })
+        record_rollups(mut db, id, .Power, .Power(true), at)?
+        for raw in [r#"{"position":0,"motion":"idle"}"#, r#"{"position":100,"motion":"idle"}"#] {
+            record_rollups(mut db, id, cover, decode_state(cover, raw)?, at)?
+        }
+        record_rollups(mut db, id, cover, .Null, at)?
+        let rows: u64 = 0
+        db.query("SELECT field_path,sample_count,null_count,sum_value,min_value,max_value FROM observation_rollups", []) { row =>
+            assert row == [.Text("/position"), .Integer(2), .Integer(1), .Text("100"), .Integer(0), .Integer(100)]
+            rows += 1
+            .Ok(())
+        }?
+        assert rows == 1
+    }
+}

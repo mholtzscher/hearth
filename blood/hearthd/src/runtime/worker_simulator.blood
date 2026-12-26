@@ -1,0 +1,91 @@
+namespace hearthd.runtime
+
+priv linear struct ControlQueue {
+    priv port: hearthd.simulator.Port,
+    priv queued: Shared<Atomic<u64>>,
+}
+
+priv linear struct ControlReader {
+    priv receiver: hearthd.simulator.Receiver,
+    priv queued: Shared<Atomic<u64>>,
+}
+
+@derive(Copy)
+priv struct ControlDemand { priv count: u64, priv since: u64 }
+
+priv fn new_control_queue() -> ControlQueue {
+    ControlQueue { port: hearthd.simulator.Port.new(), queued: Shared.new_atomic<u64>(0) }
+}
+
+priv fn control_reader(queue: Option<ControlQueue>) -> Option<ControlReader> {
+    if queue is .Some(q) {
+        return .Some(ControlReader { receiver: q.port.receiver(), queued: q.queued.share() })
+    }
+    .None
+}
+
+priv fn release_controls(move reader: Option<ControlReader>) {
+    match move reader {
+        .Some(r) => {
+            let ControlReader { receiver, queued } = move r
+            hearthd.simulator.Receiver.release(move receiver)
+            Shared.release_atomic(move queued)
+        }
+        .None => {}
+    }
+}
+
+priv fn drain_controls(move queue: Option<ControlQueue>) {
+    match move queue {
+        .Some(q) => {
+            let ControlQueue { port, queued } = move q
+            hearthd.simulator.Port.drain(move port)
+            Shared.release_atomic(move queued)
+        }
+        .None => {}
+    }
+}
+
+/// Only poll published entries. With one consumer even a cancelled request
+/// (returned as None) removes exactly one entry when this counter is positive.
+pub fn WorkerControl.try_control(control: WorkerControl) -> Option<hearthd.simulator.Request> needs { std.sys.Clock } {
+    if control.cancelled() { return .None }
+    if control.controls is .Some(r) {
+        let count = r.queued.with { n => n.load(.Acquire) }
+        if count == 0 { return .None }
+        let item = r.receiver.try_recv()
+        r.queued.with { n => n.fetch_sub(1, .Release); () }
+        return move item
+    }
+    .None
+}
+
+pub fn Worker.controls_enabled(worker: Worker) -> bool {
+    worker.simulator.is_some() && worker.routes(worker.generation)
+}
+
+/// Keep SDK and control progress independent. As with Lifetime, partial
+/// progress cannot rescue a backlog that is already overdue.
+priv fn control_due(mut worker: Worker, now: u64) -> Option<u64> {
+    if worker.simulator is .Some(q) {
+        let count = q.queued.with { n => n.load(.Acquire) }
+        if count > 0 && overdue(now, worker.demand.since) { return .Some(worker.demand.since) }
+        if count != worker.demand.count { worker.demand = ControlDemand { count, since: now } }
+    }
+    .None
+}
+
+/// The supervisor checks and records any pending fence before dispatch.
+pub fn Worker.submit_control(mut worker: Worker, move input: hearthd.simulator.Input, until: sdk.Deadline)
+-> hearthd.simulator.ControlPending needs { std.sys.Clock } fails { hearthd.simulator.AdmissionError } {
+    if !worker.routes(worker.generation) { fail .Closed }
+    if worker.simulator is .Some(q) {
+        let now = std.sys.Clock.now()
+        let pending = q.port.submit(move input, until)?
+        q.queued.with { n => n.fetch_add(1, .Release); () }
+        if worker.demand.count == 0 { worker.demand.since = now }
+        worker.demand.count += 1
+        return move pending
+    }
+    fail .Closed
+}

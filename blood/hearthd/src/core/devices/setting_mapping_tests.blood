@@ -1,0 +1,93 @@
+namespace hearthd.core.devices
+
+test "numeric history survives bounds changes while commands require active support" {
+    let json = "{\"state\":{\"choices\":[\"previous\"],\"maximum\":454,\"minimum\":142,\"quantity_kind\":\"color_temperature\",\"unit\":\"mired\"},\"operations\":{\"set\":{}}}"
+    let s = decode_setting_support("hearth.numericsetting/v1", json)?
+    assert s.type_id() == "hearth.numericsetting/v1"
+    assert encode_setting_support(s) == json
+    let past = "{\"mode\":\"value\",\"value\":455}"
+    assert !s.accepts(decode_setting_state(s, past)?)
+    assert (try decode_setting_operation(s, "set", past)) is .Err(.InvalidParameters)
+    let choice = "{\"choice\":\"previous\",\"mode\":\"choice\"}"
+    let op = decode_setting_operation(s, "set", choice)?
+    assert encode_setting_parameters(op) == choice
+    assert op.satisfies(decode_setting_state(s, choice)?)
+    let n = "{\"mode\":\"value\",\"value\":250.5}"
+    assert encode_setting_state(decode_setting_state(s, n)?) == n
+    assert encode_setting_parameters(decode_setting_operation(s, "set", n)?) == n
+    let invalid: Vec<str> = [
+        "{\"mode\":\"value\"}",
+        "{\"mode\":\"choice\",\"value\":200}",
+        "{\"mode\":\"value\",\"choice\":\"previous\",\"value\":200}",
+        "{\"mode\":\"value\",\"value\":200,\"value\":201}",
+        "{\"mode\":\"value\",\"value\":1e999}",
+        "{\"mode\":\"value\",\"value\":200}{}",
+    ]
+    for raw in invalid {
+        assert (try decode_setting_state(s, raw)) is .Err(.InvalidState)
+        assert (try decode_setting_operation(s, "set", raw)) is .Err(.InvalidParameters)
+    }
+}
+
+test "enum settings retain removed choices but reject commands for them" {
+    let json = "{\"state\":{\"choices\":[\"on\",\"off\"]},\"operations\":{\"set\":{}}}"
+    let s = decode_setting_support("hearth.enumsetting/v1", json)?
+    assert encode_setting_support(s) == json
+    let past = decode_setting_state(s, "\"previous\"")?
+    assert !s.accepts(past)
+    assert encode_setting_state(past) == "\"previous\""
+    assert (try decode_setting_operation(s, "set", "{\"value\":\"previous\"}")) is .Err(.InvalidParameters)
+    let op = decode_setting_operation(s, "set", "{\"value\":\"on\"}")?
+    assert op.satisfies(decode_setting_state(s, "\"on\"")?)
+    assert !op.satisfies(decode_setting_state(s, "\"off\"")?)
+    assert encode_setting_parameters(op) == "{\"value\":\"on\"}"
+}
+
+test "only listed triggers dispatch without state evidence" {
+    let json = "{\"state\":{},\"operations\":{\"trigger\":{\"values\":[\"blink\"]}}}"
+    let s = decode_setting_support("hearth.enumaction/v1", json)?
+    assert encode_setting_support(s) == json
+    let op = decode_setting_operation(s, "trigger", "{\"name\":\"blink\"}")?
+    assert op.name() == "trigger"
+    assert op.policy() == sdk.OperationPolicy { outcome: .Dispatched, deadline_ms: 10000 }
+    assert encode_setting_parameters(op) == "{\"name\":\"blink\"}"
+    assert !op.satisfies(decode_setting_state(s, "{}")?)
+    assert (try decode_setting_state(s, "{\"unexpected\":true}")) is .Err(.InvalidState)
+    assert (try decode_setting_operation(s, "trigger", "{\"name\":\"party\"}")) is .Err(.InvalidParameters)
+}
+
+test "locks report intermediate states but accept only final targets when writable" {
+    let s = decode_setting_support("hearth.lock/v1", "{\"state\":{},\"operations\":{\"set\":{}}}")?
+    let read = decode_setting_support("hearth.lock/v1", "{\"state\":{},\"operations\":{}}")?
+    assert s.compatible(read)
+    let params = "{\"value\":\"locked\"}"
+    let op = decode_setting_operation(s, "set", params)?
+    assert encode_setting_parameters(op) == params
+    assert op.policy() == sdk.OperationPolicy { outcome: .Observed, deadline_ms: 30000 }
+    assert op.satisfies(decode_setting_state(s, "\"locked\"")?)
+    assert !op.satisfies(decode_setting_state(read, "\"jammed\"")?)
+    assert (try decode_setting_operation(read, "set", params)) is .Err(.UnsupportedOperation)
+    assert (try decode_setting_operation(s, "set", "{\"value\":\"jammed\"}")) is .Err(.InvalidParameters)
+    assert (try decode_setting_operation(s, "set", "{\"value\":\"locked\",\"extra\":true}")) is .Err(.InvalidParameters)
+    assert (try decode_setting_support("other", "{}")) is .Err(.UnknownType)
+    assert (try decode_setting_support("hearth.lock/v1", "{\"state\":{},\"operations\":{\"set\":{},\"set\":{}}}")) is .Err(.InvalidSupport)
+}
+
+test "settings distinguish malformed support from unrecognized types" {
+    let invalid: Vec<str> = [
+        "{\"state\":{\"minimum\":0,\"maximum\":1,\"choices\":[],\"unit\":null},\"operations\":{\"set\":{}}}",
+        "{\"state\":{\"minimum\":0,\"maximum\":1,\"choices\":[],\"quantity_kind\":\"unknown\"},\"operations\":{\"set\":{}}}",
+        "{\"state\":{\"minimum\":0,\"maximum\":1,\"choices\":[\"a\",\"a\"]},\"operations\":{\"set\":{}}}",
+        "{\"state\":{\"minimum\":0,\"maximum\":1,\"choices\":[]},\"operations\":{}}",
+        "{\"state\":{\"minimum\":0,\"maximum\":1,\"choices\":[]},\"operations\":{\"set\":{\"extra\":1}}}",
+        "{\"state\":{\"minimum\":0,\"maximum\":1,\"choices\":[]},\"operations\":{\"set\":{}}}null",
+    ]
+    for raw in invalid {
+        assert (try decode_setting_support("hearth.numericsetting/v1", raw)) is .Err(.InvalidSupport)
+    }
+    let s = decode_setting_support("hearth.numericsetting/v1", "{\"state\":{\"minimum\":0,\"maximum\":100,\"choices\":[]},\"operations\":{\"set\":{}}}")?
+    let previous = "{\"mode\":\"choice\",\"choice\":\"previous\"}"
+    assert !s.accepts(decode_setting_state(s, previous)?)
+    assert (try decode_setting_operation(s, "set", previous)) is .Err(.InvalidParameters)
+    assert (try decode_setting_state(.Lock(true), "\"locked\" {}")) is .Err(.InvalidState)
+}

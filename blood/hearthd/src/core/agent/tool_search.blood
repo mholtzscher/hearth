@@ -1,0 +1,60 @@
+namespace hearthd.core.agent
+
+priv struct RankedTool { name: str, score: u64 }
+
+priv fn relevance(tool: ModelTool, terms: [str]) -> u64 {
+    let parts = tool.name.split("_")
+    let description = std.text.ascii_lower_str(tool.description)
+    let total: u64 = 0
+    for term in terms {
+        let required = term.starts_with("+")
+        let word = if required { term[1..term.len()].clone() } else { term.clone() }
+        if word.is_empty() { continue }
+        let score: u64 = if description.contains(word) { 2 } else { 0 }
+        if tool.name.contains(word) { score = 3 }
+        for part in parts {
+            if part == word { score = 10; break }
+            if part.contains(word) { score = 5 }
+        }
+        if required && score == 0 { return 0 }
+        total += score
+    }
+    total
+}
+
+priv fn discover(tools: [ModelTool], query: str, limit: u64) -> Vec<str> {
+    let names: Vec<str> = []
+    if query.starts_with("select:") {
+        for part in query[7..query.len()].clone().split(",") {
+            let name = part.trim()
+            for tool in tools {
+                if name == tool.name { names.push(name.clone()); break }
+            }
+        }
+        return names
+    }
+    let terms = std.text.ascii_lower_str(query).replace("\n", " ").replace("\t", " ").replace("\r", " ").split(" ")
+    let ranked: Vec<RankedTool> = []
+    for tool in tools {
+        let score = relevance(tool, terms)
+        if score > 0 { ranked.push(RankedTool { name: tool.name.clone(), score }) }
+    }
+    ranked.sort_by { a, b =>
+        if a.score == b.score { a.name.cmp(b.name) } else { b.score.cmp(a.score) }
+    }
+    for item in ranked {
+        if names.len() == limit { break }
+        names.push(item.name.clone())
+    }
+    names
+}
+
+pub fn ToolInventory.search(mut inv: ToolInventory, query: str, max_results: i64) -> str fails { ModelError } {
+    let text = query.trim()
+    if text.is_empty() { fail .InvalidTool }
+    let limit: u64 = if max_results > 0 { max_results.to_u64() } else { 5 }
+    let names = discover(inv.deferred, text, limit)
+    if names.is_empty() { return r#"{"matches":null}"# }
+    activate(mut inv, names)
+    "{\"matches\":${std.json.encode(names)}}"
+}

@@ -1,0 +1,60 @@
+namespace hearthd.core.adapters
+
+priv fn invocation_text(value: hearthd.storage.Value) -> str fails { hearthd.storage.StorageError } {
+    let .Text(text) = value else { fail .InvalidColumn }
+    text.clone()
+}
+
+priv fn invocation_time(value: hearthd.storage.Value) -> std.time.Timestamp fails { hearthd.storage.StorageError } {
+    let text = invocation_text(value)?
+    let at = std.time.parse_rfc3339(text) ?? fail .InvalidColumn
+    if hearthd.core.storage_time(at) != text { fail .InvalidColumn }
+    at
+}
+
+priv fn invocation_object(value: hearthd.storage.Value, schema: sdk.ObjectSchema) -> sdk.CheckedObject fails { hearthd.storage.StorageError } {
+    let object = sdk.Object.parse(invocation_text(value)?) ?? fail .InvalidColumn
+    schema.check(move object) ?? fail .InvalidColumn
+}
+
+// SQL checks lifecycle nullability and JSON syntax. Reconstruct checked values
+// solely from the retained contract, even after a runtime has been replaced.
+priv fn invocation_from_row(row: Vec<hearthd.storage.Value>) -> Invocation fails { hearthd.storage.StorageError } {
+    let id = sdk.InvocationId.parse(invocation_text(row[0])?) ?? fail .InvalidColumn
+    let adapter = invocation_text(row[1])?
+    let run = invocation_text(row[2])?
+    if (try sdk.FunctionKey.parse(adapter)).is_err() || !valid_runtime(run) { fail .InvalidColumn }
+    let revision = sdk.Revision.parse(invocation_text(row[3])?) ?? fail .InvalidColumn
+    let spec = decode_descriptor(invocation_text(row[5])?)?
+    if spec.key().as_str() != invocation_text(row[4])? { fail .InvalidColumn }
+    let args = invocation_object(row[6], spec.input())?
+    let start = invocation_time(row[7])?
+    let deadline = invocation_time(row[8])?
+    let span = spec.timeout_ms().to_i64() * 1000000
+    if start.ns > std.i64.MAX - span || start.ns + span != deadline.ns { fail .InvalidColumn }
+    let status = invocation_text(row[9])?
+    let completion: Option<InvocationCompletion> = .None
+    if status != "running" {
+        let at = invocation_time(row[12])?
+        if at.ns < start.ns { fail .InvalidColumn }
+        let outcome: sdk.CallOutcome = match status {
+            "succeeded" => .Succeeded(invocation_object(row[10], spec.output())?),
+            "failed" => .Failed(sdk.CallFailure.parse(invocation_text(row[11])?) ?? fail .InvalidColumn),
+            "not_executed" => .NotExecuted(sdk.NoCall.parse(invocation_text(row[11])?) ?? fail .InvalidColumn),
+            "unknown" => .Unknown(sdk.CallUncertainty.parse(invocation_text(row[11])?) ?? fail .InvalidColumn),
+            _ => fail .InvalidColumn,
+        }
+        completion = .Some(InvocationCompletion { at, outcome: move outcome })
+    }
+    Invocation { id: move id, adapter_id: move adapter, runtime_id: move run, revision: move revision,
+        descriptor: move spec, arguments: move args, started_at: start, deadline, completion: move completion }
+}
+
+priv fn outcome_columns(outcome: sdk.CallOutcome) -> Vec<hearthd.storage.Value> {
+    match outcome {
+        .Succeeded(v) => [.Text("succeeded"), .Text(v.object().normalized()), .Null],
+        .Failed(e) => [.Text("failed"), .Null, .Text(e.as_str().to_owned())],
+        .NotExecuted(e) => [.Text("not_executed"), .Null, .Text(e.as_str().to_owned())],
+        .Unknown(e) => [.Text("unknown"), .Null, .Text(e.as_str().to_owned())],
+    }
+}

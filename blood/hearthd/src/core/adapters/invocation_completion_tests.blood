@@ -1,0 +1,22 @@
+namespace hearthd.core.adapters
+
+test "only the first committed terminal update reports an invocation" {
+    let counts = hearthd.telemetry.counters()
+    defer { Shared.release_mutex(move counts) }
+    provide { hearthd.telemetry.Completion.Recording(counts), std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("reports.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let f = invocation_fixture(mut db, at)?
+        let args = sdk.Object.parse(r#"{"n":1}"#)?
+        let admission = start_invocation(mut db, reserve_invocation_id()?, f, args, at, std.sys.Clock.now())?
+        let call = admission.call
+        let outcome = call.result(args.clone())
+        assert complete_invocation(mut db, call, outcome, at)?.changed
+        assert !complete_invocation(mut db, call, outcome, at)?.changed
+    }
+    assert hearthd.telemetry.total(counts, "hearth.function.invocations hearth.status=succeeded") == 1
+    assert hearthd.telemetry.skipped_count(counts) == 0
+}

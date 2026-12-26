@@ -1,0 +1,65 @@
+namespace hearthd.core.automations
+
+priv fn calling(target: str) -> Definition fails { DefinitionError } {
+    parse_create(r#"{"name":"Caller","enabled":false,"triggers":[],"steps":[{"id":"call","kind":"sub_automation","automation_id":"TARGET"}]}"#.replace("TARGET", target))?
+}
+
+priv fn init_parent(mut db: hearthd.storage.Database, run: RunId, at: std.time.Timestamp)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    db.execute("UPDATE automation_history SET value_initialization_json=? WHERE id=?", [.Text(initialization(at)), .Text(run.text.clone())])?
+}
+test "invocation cycle rejects busy ancestor and propagates failure" {
+    provide { hearthd.telemetry.Completion.Discard, std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest, hearthd.storage.AdmissionCommit.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("invoke.db")?, .Create)?
+        defer db.close()?
+        let at = std.sys.Clock.wall()
+        let target = create(mut db, paused_definition()?, at)?
+        let parent = create(mut db, calling(target.id)?, at)?
+        let _ = replace(mut db, target.id, 1, calling(parent.id)?, at)?
+        let .Launch(root) = admit_manual(mut db, parent.id, false, at)? else { fail NotFound {} }
+        let refused1: Option<ManualAdmission> = try admit_child(mut db, root.run, 0, "call", at)
+        assert refused1.is_none()
+        init_parent(mut db, root.run, at)?
+        let refused2: Option<ManualAdmission> = try admit_child(mut db, root.run, 1, "call", at)
+        assert refused2.is_none()
+        let .Launch(sub) = admit_child(mut db, root.run, 0, "call", at)? else { fail NotFound {} }
+        init_parent(mut db, sub.run, at)?
+        assert admit_child(mut db, sub.run, 0, "call", at)? is .Busy
+        assert complete_child(mut db, root.run, 0, "call", sub.run, at)? == .Failed
+        expect_count(mut db, """
+            SELECT count(*) FROM automation_step_executions WHERE json_extract(evidence_json,'$.child_failure_code')='automation_busy'
+            AND json_extract(evidence_json,'$.reason_code')='automation_run_failed'
+            """, 1)?
+    }
+}
+
+test "child never inherits bypass and deleted target rejects without skip" {
+    provide { hearthd.telemetry.Completion.Discard, std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest, hearthd.storage.AdmissionCommit.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("invoke.db")?, .Create)?
+        defer db.close()?
+        let at = std.sys.Clock.wall()
+        let site = hearthd.core.devices.garden(mut db, at)?
+        let leaf = snapshot_leaf("check", site.entity.as_str(), "", "5")
+        let raw = household().replace(HOME_TREE, site.entity.as_str()).replace("\"steps\":", "\"conditions\":$leaf,\"steps\":")
+        let target = create(mut db, parse_create(raw)?, at)?
+        let parent = create(mut db, calling(target.id)?, at)?
+        let .Launch(root) = admit_manual(mut db, parent.id, true, at)? else { fail NotFound {} }
+        init_parent(mut db, root.run, at)?
+        assert admit_child(mut db, root.run, 0, "call", at)? is .Skip { .. }
+        expect_count(mut db, """
+            SELECT count(*) FROM automation_step_executions s JOIN automation_history k
+              ON k.id=json_extract(s.evidence_json,'$.skip_id') AND k.parent_run_id=s.run_id
+            JOIN automation_history p ON p.id=s.run_id WHERE k.skip_source='invocation' AND k.condition_bypassed=0
+              AND k.skip_reason='conditions_unknown' AND p.run_failure_code=k.skip_reason AND s.phase='failed'
+            """, 1)?
+        delete(mut db, target.id, 1)?
+        let .Launch(next) = admit_manual(mut db, parent.id, false, at)? else { fail NotFound {} }
+        init_parent(mut db, next.run, at)?
+        assert admit_child(mut db, next.run, 0, "call", at)? is .Missing
+        expect_count(mut db, "SELECT count(*) FROM automation_history WHERE run_failure_code='automation_not_found'", 1)?
+    }
+}

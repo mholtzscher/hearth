@@ -1,0 +1,76 @@
+namespace hearthd.core.agent
+
+// Accept pre-migration variable fractions as well as fixed nanoseconds.
+priv fn dialog_time(value: hearthd.storage.Value) -> std.time.Timestamp fails { hearthd.storage.StorageError } {
+    let .Text(text) = value else { fail .InvalidColumn }
+    std.time.parse_rfc3339(text) ?? fail .InvalidColumn
+}
+
+priv fn preview(text: str) -> str {
+    let result = ""
+    let space = false
+    let count: u64 = 0
+    let start: u64 = 0
+    for c in text.chars() {
+        let end = start + 1
+        while !text.is_char_boundary(end) { end += 1 }
+        if std.text.is_whitespace(c) {
+            space = count > 0
+        } else {
+            if space && count < 80 {
+                result.push(" ")
+                count += 1
+            }
+            if count == 80 {
+                result.push("…")
+                break
+            }
+            result.push(text[start..end])
+            count += 1
+            space = false
+        }
+        start = end
+    }
+    move result
+}
+
+@derive(std.Json)
+priv struct DraftLabel { automation_id: Option<str>, definition_json: str }
+
+@derive(std.Json)
+priv struct DraftName { name: str }
+
+// Older drafts need only a readable label, independent of authoring rules.
+priv fn automation_label(raw: str) -> Option<ConversationAutomation> {
+    let .Ok(row) = try std.json.decode<EinoMessage>(raw) else { return .None }
+    let .Some(draft) = row.extra.get_view("hearth_automation_context_v1") else { return .None }
+    let .Ok(label) = try std.json.decode<DraftLabel>(std.json.encode(draft)) else { return .None }
+    let .Ok(def) = try std.json.decode<DraftName>(label.definition_json) else { return .None }
+    if def.name.is_empty() { return .None }
+    .Some(ConversationAutomation { automation_id: label.automation_id, name: def.name })
+}
+
+priv fn summary_from_row(row: Vec<hearthd.storage.Value>) -> ConversationSummary fails { hearthd.storage.StorageError } {
+    let .Text(id) = row[0] else { fail .InvalidColumn }
+    let .Integer(count) = row[2] else { fail .InvalidColumn }
+    let summary = ConversationSummary {
+        conversation: Conversation { id: id.clone(), created_at: dialog_time(row[1])? },
+        message_count: count,
+    }
+    if !(row[3] is .Null) { summary.last_message_at = .Some(dialog_time(row[3])?) }
+    if row[4] is .Text(first) {
+        let message = std.json.decode<EinoMessage>(first) ?? fail .InvalidColumn
+        if message.role != "user" { fail .InvalidColumn }
+        summary.preview = preview(message.content)
+    }
+    if row[5] is .Text(last) { summary.automation = automation_label(last) }
+    move summary
+}
+
+priv fn stored_message_from_row(row: Vec<hearthd.storage.Value>) -> StoredMessage fails { hearthd.storage.StorageError } {
+    let .Integer(id) = row[0] else { fail .InvalidColumn }
+    let .Text(role) = row[1] else { fail .InvalidColumn }
+    let .Text(raw) = row[2] else { fail .InvalidColumn }
+    StoredMessage { id, message: decode_message(role, raw)?, created_at: dialog_time(row[3])? }
+}
+

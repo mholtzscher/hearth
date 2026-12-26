@@ -1,0 +1,58 @@
+namespace hearthd.storage
+
+test "expired short write rolls back before commit and releases the writer" {
+    provide { std.sys.Host, SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let path = dir.join("budget.db")?
+        create_exclusive(path)?
+        let db = Database.open(path, .ReadWrite)?
+        defer db.close()?
+        db.batch("CREATE TABLE sample(id INTEGER)")?
+        provide { std.sys.Clock.Test } {
+            db.arm_write_budget(std.sys.Clock.now() + 1)?
+            defer db.clear_write_budget()
+            db.begin()?
+            db.batch("INSERT INTO sample VALUES(1)")?
+            assert db.commit_write() is .RolledBack(.SQLiteCode(9))
+        }
+        assert !db.transaction_open()
+        expect(mut db, "SELECT count(*) FROM sample", .Integer(0))?
+        db.batch("INSERT INTO sample VALUES(2)")?
+        provide { std.sys.Clock.Test } {
+            db.arm_write_budget(std.sys.Clock.now() + 1)?
+            defer db.clear_write_budget()
+            db.begin()?
+            let result = try db.batch("""
+                UPDATE sample SET id=(WITH RECURSIVE seq(n) AS
+                    (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<10000)
+                    SELECT sum(n) FROM seq)
+                """)
+            assert result is .Err(.SQLiteCode(9))
+            if db.transaction_open() { db.rollback()? }
+        }
+        assert !db.transaction_open()
+        expect(mut db, "SELECT id FROM sample", .Integer(2))?
+        db.batch("UPDATE sample SET id=3")?
+    }
+}
+
+test "write budget arms one nanosecond before the deadline and refuses at the deadline" {
+    provide { std.sys.Host, SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let path = dir.join("boundary.db")?
+        create_exclusive(path)?
+        let db = Database.open(path, .ReadWrite)?
+        defer db.close()?
+        provide { std.sys.Clock.Test } {
+            let until = std.sys.Clock.now() + 1
+            {
+                db.arm_write_budget(until)?
+                defer db.clear_write_budget()
+            }
+            std.sys.Clock.Test.advance(std.time.nanos(1))
+            assert (try db.arm_write_budget(until)) is .Err(.SQLiteCode(9))
+        }
+    }
+}

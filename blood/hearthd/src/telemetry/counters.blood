@@ -1,0 +1,46 @@
+namespace hearthd.telemetry
+
+priv struct PointMeta {
+    priv name: str,
+    priv unit: str,
+    priv kind: PointKind,
+    priv attributes: Vec<Label>,
+}
+
+pub struct Counts {
+    priv totals: Map<str, u64>,
+    priv skips: u64,
+    priv metric_meta: Map<str, PointMeta>,
+    priv gauges: Vec<Point>,
+    priv logs: Vec<LogRecord>,
+    priv spans: Vec<Span>,
+    priv sampler: Option<Sampler>,
+    priv parents: Map<str, Context>,
+}
+
+pub fn counters() -> Shared<Mutex<Counts>> {
+    let gauges: Vec<Point> = []
+    let logs: Vec<LogRecord> = []
+    let spans: Vec<Span> = []
+    Shared.new_mutex(Counts {
+        totals: Map.new(),
+        skips: 0,
+        metric_meta: Map.new(),
+        gauges: move gauges,
+        logs: move logs,
+        spans: move spans,
+        sampler: .None,
+        parents: Map.new(),
+    })
+}
+
+priv fn increment(counts: Shared<Mutex<Counts>>, key: str) {
+    counts.with { lock => lock.with { state =>
+        let n = state.totals.get(key) ?? 0
+        state.totals.insert(key.clone(), n + 1)
+    } }
+}
+
+priv fn skip(counts: Shared<Mutex<Counts>>) {
+    counts.with { lock => lock.with { state => state.skips += 1 } }
+}

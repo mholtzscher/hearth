@@ -1,0 +1,35 @@
+namespace hearthd.core.automations
+
+/// Owned by one writer transaction. None represents a changed but unmappable Run.
+pub struct RunReports { priv rows: Vec<Option<hearthd.telemetry.Published>> }
+
+pub fn RunReports.new() -> RunReports { RunReports { rows: [] } }
+
+// SQL restricts the projection to newly terminal Runs. Decode only report fields.
+priv fn run_report_from_row(row: Vec<hearthd.storage.Value>) -> hearthd.telemetry.Published
+    fails { hearthd.storage.StorageError, hearthd.telemetry.MappingError } {
+    let parent: Option<str> = if row[2] is .Null { .None } else { .Some(history_text(row, 2)?) }
+    let code: Option<str> = if row[4] is .Null { .None } else { .Some(history_text(row, 4)?) }
+    hearthd.telemetry.run(history_text(row, 0)?, history_text(row, 1)?, parent, history_text(row, 3)?, code,
+        history_time(history_text(row, 5)?)?, history_time(history_text(row, 6)?)?)?
+}
+
+priv fn update_terminal_runs(mut reports: RunReports, mut db: hearthd.storage.Database, sql: str, params: Vec<hearthd.storage.Value>)
+    -> bool needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let before = reports.rows.len()
+    db.query("$sql RETURNING id,automation_id,parent_run_id,run_status,run_failure_code,run_started_at,run_completed_at", params) { row =>
+        let report: Option<hearthd.telemetry.Published> = try run_report_from_row(row)
+        reports.rows.push(move report)
+        .Ok(())
+    }?
+    reports.rows.len() != before
+}
+
+priv fn publish_runs(reports: RunReports) needs { hearthd.telemetry.Completion } {
+    for report in reports.rows {
+        match report {
+            .Some(record) => hearthd.telemetry.Completion.publish(record),
+            .None => hearthd.telemetry.Completion.skipped(),
+        }
+    }
+}

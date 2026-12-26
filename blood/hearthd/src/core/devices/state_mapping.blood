@@ -1,0 +1,331 @@
+namespace hearthd.core.devices
+
+priv fn write_points(mut w: std.json.Writer, points: Map<sdk.SeriesKey, f64>) {
+    let keys: Vec<str> = []
+    let by_name: Map<str, f64> = Map.new()
+    for key in points.keys_view() {
+        let name = key.as_str()
+        keys.push(name.to_owned())
+        if points.lookup(key) is .Some(n) { by_name.insert(name.to_owned(), n) }
+    }
+    keys.sort()
+    w.begin_object()
+    for key in keys {
+        if by_name.lookup(key) is .Some(n) { write_number(mut w, key, n) }
+    }
+    w.end_object()
+}
+
+priv fn write_cover_state(mut w: std.json.Writer, c: sdk.CoverState) {
+    w.begin_object()
+    w.field_str("motion", match c.motion {
+        .Idle => "idle",
+        .Opening => "opening",
+        .Closing => "closing",
+    })
+    let position: i64 = c.position
+    w.field("position", position)
+    w.end_object()
+}
+
+priv fn begin_periods(mut w: std.json.Writer) {
+    w.begin_object()
+    w.key("periods")
+    w.begin_array()
+}
+
+priv fn end_period(mut w: std.json.Writer, values: Map<sdk.SeriesKey, f64>) {
+    w.key("values")
+    write_points(mut w, values)
+    w.end_object()
+}
+
+pub fn encode_retained(value: HistoryValue) -> str {
+    let w = std.json.Writer.new()
+    match value {
+        .Light(v) => return encode_light_state(v),
+        .Climate(v) => return encode_climate_state(v),
+        .Media(v) => return encode_media_state(v),
+        .Setting(v) => return encode_setting_state(v),
+        .Sensor(v) => return encode_sensor_state(v),
+        .Forecast(v) => return encode_forecast_state(v),
+        .EnumEvent => return "{}",
+        .Null => w.null(),
+        .Control(.Power(on)) => w.bool(on),
+        .Control(.Cover(c)) => write_cover_state(mut w, c),
+        .Numeric(n) => if integral(n) { w.i64(n.to_i64()) } else { w.f64(n) },
+        .DailyOutlook(days) => {
+            begin_periods(mut w)
+            for day in days {
+                w.begin_object()
+                w.field_str("date", day.date.as_str())
+                if day.details is .Some(points) {
+                    w.key("details")
+                    write_points(mut w, points)
+                }
+                end_period(mut w, day.values)
+            }
+            w.end_array()
+            w.end_object()
+        },
+    }
+    w.finish()
+}
+
+pub fn encode_state(value: sdk.StateValue) -> str {
+    match value {
+        .Light(v) => encode_light_state(v),
+        .Climate(v) => encode_climate_state(v),
+        .Media(v) => encode_media_state(v),
+        .Setting(v) => encode_setting_state(v),
+        .Sensor(v) => encode_sensor_state(v),
+        .Forecast(v) => encode_forecast_state(v),
+        .EnumEvent => "{}",
+        .Null => "null",
+        .Power(on) => encode_retained(.Control(.Power(on))),
+        .Cover(c) => encode_retained(.Control(.Cover(c))),
+        .Numeric(m) => encode_retained(.Numeric(m.value())),
+        .DailyOutlook(o) => {
+            let w = std.json.Writer.new()
+            begin_periods(mut w)
+            for day in o.periods() {
+                w.begin_object()
+                w.field_str("date", day.date().as_str())
+                if !day.details().is_empty() {
+                    w.key("details")
+                    write_points(mut w, day.details())
+                }
+                end_period(mut w, day.values())
+            }
+            w.end_array()
+            w.end_object()
+            w.finish()
+        },
+    }
+}
+
+priv fn read_points(doc: std.json.Cursor) -> Map<sdk.SeriesKey, f64> fails { MappingError } {
+    let points: Map<sdk.SeriesKey, f64> = Map.new()
+    let cursor = doc
+    loop {
+        let .Some(field) = cursor.next_field() ?? fail .InvalidState else { break }
+        if points.len() == 8 { fail .InvalidState }
+        let name = field.key_str() ?? fail .InvalidState
+        let key = sdk.SeriesKey.parse(name) ?? fail .InvalidState
+        if points.contains(key) { fail .InvalidState }
+        let value = field.value.as_f64() ?? fail .InvalidState
+        points.insert(move key, value)
+    }
+    points
+}
+
+// SQLite retains the predecessor even when a registration narrows the range
+// or removes a series. Decode its shape separately from current policy.
+priv struct StoredDay {
+    date: sdk.Date
+    values: Map<sdk.SeriesKey, f64>
+    details: Map<sdk.SeriesKey, f64>
+    has_details: bool
+}
+
+priv fn read_period(doc: std.json.Cursor) -> StoredDay fails { MappingError } {
+    let fields = members(doc, ["date", "values", "details"]) ?? fail .InvalidState
+    let stamp = doc.field("date") ?? fail .InvalidState
+    let text = stamp.as_str() ?? fail .InvalidState
+    let date = sdk.Date.parse(text) ?? fail .InvalidState
+    let raw = doc.field("values") ?? fail .InvalidState
+    let values = read_points(raw)?
+    let details: Map<sdk.SeriesKey, f64> = Map.new()
+    if fields.contains("details") {
+        let extra = doc.field("details") ?? fail .InvalidState
+        details = read_points(extra)?
+    }
+    StoredDay { date: move date, values: move values, details: move details, has_details: fields.contains("details") }
+}
+
+priv fn read_days(json: str) -> Vec<StoredDay> fails { MappingError } {
+    let doc = std.json.Cursor.new(json)
+    let _ = members(doc, ["periods"]) ?? fail .InvalidState
+    let items = doc.field("periods") ?? fail .InvalidState
+    let days: Vec<StoredDay> = []
+    loop {
+        let .Some(day) = items.next_elem() ?? fail .InvalidState else { break }
+        if days.len() == 8 { fail .InvalidState }
+        days.push(read_period(day)?)
+    }
+    if days.is_empty() { fail .InvalidState }
+    days
+}
+
+priv fn read_position(doc: std.json.Cursor) -> sdk.CoverPosition fails { MappingError } {
+    let field = doc.field("position") ?? fail .InvalidState
+    let raw = field.as_i64() ?? fail .InvalidState
+    sdk.CoverPosition.check(raw) ?? fail .InvalidState
+}
+
+pub fn decode_state(support: sdk.Support, json: str) -> sdk.StateValue fails { MappingError } {
+    match support {
+        .Light(s) => {
+            let v = decode_light_state(s, json)?
+            if !s.accepts(v) { fail .InvalidState }
+            .Light(move v)
+        },
+        .Climate(s) => {
+            let v = decode_climate_state(s, json)?
+            if !s.accepts(v) { fail .InvalidState }
+            .Climate(move v)
+        },
+        .Media(s) => {
+            let v = decode_media_state(s, json)?
+            if !s.accepts(v) { fail .InvalidState }
+            .Media(move v)
+        },
+        .Setting(s) => {
+            let v = decode_setting_state(s, json)?
+            if !s.accepts(v) { fail .InvalidState }
+            .Setting(move v)
+        },
+        .Sensor(s) => {
+            let v = decode_sensor_state(s, json)?
+            if !s.accepts(v) { fail .InvalidState }
+            .Sensor(move v)
+        },
+        .Forecast(s) => {
+            let v = decode_forecast_state(s, json)?
+            if !s.accepts(v) { fail .InvalidState }
+            .Forecast(move v)
+        },
+        .EnumEvent(_) => {
+            decode_event_state(json)?
+            .EnumEvent
+        },
+        .Power => .Power(std.json.decode<bool>(json) ?? fail .InvalidState),
+        .Cover(_) => {
+            let doc = std.json.Cursor.new(json)
+            let _ = members(doc, ["position", "motion"]) ?? fail .InvalidState
+            let position = read_position(doc)?
+            let name = text(doc, "motion") ?? fail .InvalidState
+            let motion: sdk.CoverMotion = match name {
+                "idle" => .Idle,
+                "opening" => .Opening,
+                "closing" => .Closing,
+                _ => fail .InvalidState,
+            }
+            .Cover(sdk.CoverState { position, motion })
+        },
+        .Numeric(n) => {
+            let value = std.json.decode<f64>(json) ?? fail .InvalidState
+            .Numeric(n.measure(value) ?? fail .InvalidState)
+        },
+        .DailyOutlook(o) => {
+            let days = read_days(json)?
+            let periods: Vec<sdk.Period> = []
+            for day in days {
+                periods.push(o.period(day.date.clone(), day.values.clone(), day.details.clone()) ?? fail .InvalidState)
+            }
+            .DailyOutlook(o.forecast(move periods) ?? fail .InvalidState)
+        },
+    }
+}
+
+/// Only incoming values must fit the latest bounds. A persisted predecessor
+/// can outlive the descriptor under which it was admitted.
+pub fn normalize_state(support: sdk.Support, value: sdk.StateValue) -> sdk.StateValue fails { MappingError } {
+    match support {
+        .Light(s) => {
+            let .Light(v) = value else { fail .InvalidState }
+            if !s.accepts(v) { fail .InvalidState }
+            .Light(v)
+        },
+        .Climate(s) => {
+            let .Climate(v) = value else { fail .InvalidState }
+            if !s.accepts(v) { fail .InvalidState }
+            .Climate(v.clone())
+        },
+        .Media(s) => {
+            let .Media(v) = value else { fail .InvalidState }
+            if !s.accepts(v) { fail .InvalidState }
+            .Media(v.clone())
+        },
+        .Setting(s) => {
+            let .Setting(v) = value else { fail .InvalidState }
+            if !s.accepts(v) { fail .InvalidState }
+            .Setting(v.clone())
+        },
+        .Sensor(s) => {
+            let .Sensor(v) = value else { fail .InvalidState }
+            if !s.accepts(v) { fail .InvalidState }
+            .Sensor(v.clone())
+        },
+        .Forecast(s) => {
+            let .Forecast(v) = value else { fail .InvalidState }
+            if !s.accepts(v) { fail .InvalidState }
+            .Forecast(v.clone())
+        },
+        .EnumEvent(_) => {
+            if !(value is .EnumEvent) { fail .InvalidState }
+            .EnumEvent
+        },
+        .Power => {
+            let .Power(on) = value else { fail .InvalidState }
+            .Power(on)
+        },
+        .Cover(_) => {
+            let .Cover(c) = value else { fail .InvalidState }
+            .Cover(c)
+        },
+        .Numeric(n) => {
+            let .Numeric(m) = value else { fail .InvalidState }
+            let old = m.support().quantity()
+            let next = n.quantity()
+            if old.unit() != next.unit() || (old.kind().is_some() && old.kind() != next.kind()) {
+                fail .IncompatibleSupport
+            }
+            .Numeric(n.measure(m.value()) ?? fail .InvalidState)
+        },
+        .DailyOutlook(o) => {
+            let .DailyOutlook(previous) = value else { fail .InvalidState }
+            let periods: Vec<sdk.Period> = []
+            for p in previous.periods() { periods.push(p.clone()) }
+            .DailyOutlook(o.forecast(move periods) ?? fail .InvalidState)
+        },
+    }
+}
+
+priv fn equal_points(a: Map<sdk.SeriesKey, f64>, b: Map<sdk.SeriesKey, f64>) -> bool {
+    if a.len() != b.len() { return false }
+    for key in a.keys_view() {
+        if a.lookup(key) != b.lookup(key) { return false }
+    }
+    true
+}
+
+priv fn equal_retained(old: HistoryValue, current: sdk.StateValue) -> bool {
+    match old {
+        .Light(a) => current is .Light(b) && a == b,
+        .Climate(a) => current is .Climate(b) && a.same_state(b),
+        .Media(a) => current is .Media(b) && a.same_state(b),
+        .Setting(a) => current is .Setting(b) && a == b,
+        .Sensor(a) => current is .Sensor(b) && a == b,
+        .Forecast(a) => current is .Forecast(b) && a.same_state(b),
+        .EnumEvent => current is .EnumEvent,
+        .Null => current is .Null,
+        .Control(.Power(on)) => current is .Power(now) && now == on,
+        .Control(.Cover(c)) => current is .Cover(now) && now == c,
+        .Numeric(n) => current is .Numeric(m) && m.value() == n,
+        .DailyOutlook(days) => {
+            let .DailyOutlook(o) = current else { return false }
+            if days.len() != o.periods().len() { return false }
+            for i in 0..days.len() {
+                let day = days[i]
+                let period = o.periods()[i]
+                if day.date.as_str() != period.date().as_str() ||
+                    !equal_points(day.values, period.values()) { return false }
+                if day.details is .Some(points) {
+                    if period.details().is_empty() || !equal_points(points, period.details()) { return false }
+                } else if !period.details().is_empty() { return false }
+            }
+            true
+        },
+    }
+}

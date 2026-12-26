@@ -1,0 +1,177 @@
+namespace hearthd.core.agent
+
+priv struct HouseholdDigest {
+    local: str
+    units: str
+    offline: Vec<str> = []
+    readings: Vec<DigestLine> = []
+    counts: Map<str, u64> = Map.new()
+    power: u64 = 0
+    enabled: u64 = 0
+    disabled: u64 = 0
+    troubled: Vec<DigestProblem> = []
+}
+
+priv struct DigestLine { kind: str, index: u64, text: str }
+priv struct DigestProblem { at: i64, index: u64, text: str }
+
+priv fn household_digest(mut db: hearthd.storage.Database, at: std.time.Timestamp,
+    zone: hearthd.core.automations.ScheduleZone, units: str) -> HouseholdDigest
+    needs { hearthd.storage.SQLite } fails { StarterError } {
+    let local = hearthd.core.automations.starter_local_time(zone, at) ?? fail .DigestRead
+    let digest = HouseholdDigest { local: move local, units: units.clone() }
+    digest_entities(mut db, mut digest) ?? fail .DigestRead
+    digest_automations(mut db, mut digest, zone, at)?
+    digest.readings.sort_by { a, b => if a.kind == b.kind { a.index.cmp(b.index) } else { a.kind.cmp(b.kind) } }
+    digest.troubled.sort_by { a, b => if a.at == b.at { a.index.cmp(b.index) } else { b.at.cmp(a.at) } }
+    move digest
+}
+
+priv fn digest_automations(mut db: hearthd.storage.Database, mut digest: HouseholdDigest,
+    zone: hearthd.core.automations.ScheduleZone, at: std.time.Timestamp)
+    needs { hearthd.storage.SQLite } fails { StarterError } {
+    let after: Option<str> = .None
+    loop {
+        let page = hearthd.core.automations.list(mut db, after, 200) ?? fail .DigestRead
+        for record in page.items {
+            let a = record.automation
+            after = .Some(a.id.clone())
+            let name = a.definition.name().to_owned()
+            if a.definition.enabled() { digest.enabled += 1 } else {
+                digest.disabled += 1
+                name.push(" (disabled)")
+            }
+            let history = hearthd.core.automations.list_history(mut db, a.id, .None, .None, 20) ?? fail .DigestRead
+            let problems: Vec<str> = []
+            let latest: i64 = 0
+            for entry in history.items {
+                if at.ns >= std.i64.MIN + 86400000000000 && entry.recorded_at.ns < at.ns - 86400000000000 { break }
+                let kind = match entry.kind {
+                    .Run(.Failed) => "failed",
+                    .Run(.Interrupted) => "interrupted",
+                    .Skip(.ConditionsUnknown) => "conditions_unknown",
+                    _ => continue,
+                }
+                if problems.is_empty() { latest = entry.recorded_at.ns }
+                let local = hearthd.core.automations.starter_local_time(zone, entry.recorded_at) ?? fail .DigestRead
+                problems.push("$kind at ${local[0..3]} ${local[local.len() - 5..local.len()]}")
+                if problems.len() == 3 { break }
+            }
+            if !problems.is_empty() {
+                let index = digest.troubled.len()
+                digest.troubled.push(DigestProblem { at: latest, index, text: digest_line("- $name: ${std.text.join(problems, "; ")}") })
+            }
+        }
+        if !page.more { break }
+    }
+}
+
+priv fn digest_name(name: str, override: Option<str>) -> str {
+    if override is .Some(s) && !s.is_empty() { return s.clone() }
+    name.clone()
+}
+
+priv struct DigestDevice { name: str, kind: str }
+
+priv fn digest_entities(mut db: hearthd.storage.Database, mut digest: HouseholdDigest)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let devices: Map<str, DigestDevice> = Map.new()
+    let cursor: Option<sdk.DeviceId> = .None
+    loop {
+        let page = hearthd.core.devices.list_devices(mut db, cursor, 200)?
+        for device in page.items {
+            cursor = .Some(device.id.clone())
+            devices.insert(device.id.as_str().to_owned(), DigestDevice {
+                name: digest_name(device.adapter_name, device.name_override), kind: device.kind.clone(),
+            })
+        }
+        if !page.has_more { break }
+    }
+    let known: Set<str> = Set.new()
+    let reachable: Set<str> = Set.new()
+    let after: Option<sdk.EntityId> = .None
+    loop {
+        let page = hearthd.core.devices.list_entities(mut db, hearthd.core.devices.EntityFilter {}, after, 200)?
+        for item in page.items {
+            after = .Some(item.id.clone())
+            if !item.enabled || item.availability.status is .Unknown(_) { continue }
+            let id = item.device_id.as_str().to_owned()
+            let _ = known.insert(id.clone())
+            let kind = hearthd.core.devices.type_id(item.support)
+            let count = digest.counts.lookup(kind) ?? 0
+            digest.counts.insert(kind.clone(), count + 1)
+            let available = item.availability.status is .Available
+            if available { let _ = reachable.insert(id.clone()) }
+            let .Some(state) = item.state else { continue }
+            if state.value is .Control(.Power(true)) { digest.power += 1 }
+            if !available || !digest_reading(kind) { continue }
+            let .Some(device) = devices.get_view(id) else { fail .InvalidColumn }
+            let text = reading_text(item, device.name, kind, digest.units) ?? continue
+            let index = digest.readings.len()
+            digest.readings.push(DigestLine { kind: move kind, index, text: move text })
+        }
+        if !page.has_more { break }
+    }
+    for id in known.items_view() {
+        if reachable.contains(id) { continue }
+        let .Some(device) = devices.get_view(id) else { fail .InvalidColumn }
+        if !device.kind.is_empty() && device.kind != "sensor" {
+            digest.offline.push(digest_line("- ${device.name} (${device.kind})"))
+        }
+    }
+}
+
+@derive(std.Json)
+priv struct DisplayQuantity { label: str, fraction_digits: u64 }
+@derive(std.Json)
+priv struct DisplayReading { value: std.json.Value, quantities: Map<str, DisplayQuantity> }
+
+priv fn rounded_value(value: std.json.Value, digits: u64) -> str {
+    let raw = std.json.encode(value)
+    let n = std.json.decode<f64>(raw) ?? return raw
+    let scale: f64 = 1.0
+    for i in 0..digits { scale *= 10.0 }
+    std.json.encode(std.f64.round(n * scale) / scale)
+}
+
+priv fn display_value(reading: DisplayReading) -> str {
+    if reading.quantities.get_view("") is .Some(q) { return rounded_value(reading.value, q.fraction_digits) }
+    let raw = std.json.encode(reading.value)
+    if reading.quantities.is_empty() { return raw }
+    let fields = std.json.decode<Map<str, std.json.Value>>(raw) ?? return raw
+    let names: Vec<str> = []
+    for key in fields.keys_view() { names.push(key.clone()) }
+    names.sort()
+    let pairs: Vec<str> = []
+    for key in names {
+        let .Some(v) = fields.get_view(key) else { continue }
+        let value = if reading.quantities.get_view("/$key") is .Some(q) {
+            rounded_value(v, q.fraction_digits)
+        } else { std.json.encode(v) }
+        pairs.push("${std.json.encode(key)}:$value")
+    }
+    "{${std.text.join(pairs, ",")}}"
+}
+
+priv fn reading_text(item: hearthd.core.devices.EntityRead, device: str, kind: str, units: str) -> str fails { std.json.Bad } {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    hearthd.presentation.write_tree(mut w, "value", item, units, false)?
+    hearthd.presentation.write_quantities(mut w, item, units)
+    w.end_object()
+    let reading = std.json.decode<DisplayReading>(w.finish())?
+    let name = digest_name(item.adapter_name, item.name_override)
+    let line = "- $name (${type_words(kind)})"
+    if !device.is_empty() && device != name { line.push(" on $device") }
+    if item.area is .Some(area) { line.push(" in ${area.name}") }
+    line.push(": ${display_value(reading)}")
+    let labels: Vec<str> = []
+    for key in reading.quantities.keys_view() {
+        let .Some(q) = reading.quantities.get_view(key) else { continue }
+        let field = if key.is_empty() { "value" } else { key.clone() }
+        labels.push("$field in ${q.label}")
+    }
+    labels.sort()
+    if !labels.is_empty() { line.push(" (${std.text.join(labels, ", ")})") }
+    digest_line(line)
+}

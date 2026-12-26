@@ -1,0 +1,298 @@
+namespace hearthd.core.automations
+
+pub fn BindingSnapshot.new(move run: sdk.Object, move trigger: sdk.Object, move vars: sdk.Object, move steps: sdk.Object) -> BindingSnapshot fails { BindingError } {
+    for m in vars.members() { let _ = VariableName.parse(m.key().to_owned())? }
+    let values = RunValues {
+        run: run_root(run)?, trigger: run_root(trigger)?, vars: run_root(vars)?, steps: run_root(steps)?,
+    }
+    values.snapshot()?
+}
+
+pub fn RunRoots.snapshot(roots: RunRoots, move vars: sdk.Object, move steps: sdk.Object)
+    -> BindingSnapshot fails { BindingError } {
+    BindingSnapshot.new(roots.run.clone(), roots.trigger.clone(), move vars, move steps)?
+}
+
+pub fn reserve_effect(step: Step, snapshot: BindingSnapshot) -> StepEffect
+    needs { std.sys.Clock, std.sys.Random } fails { BindingError, std.os.Errno, sdk.IdentityError } {
+    let field = EffectField.Parameters
+    resolve_effect(step, snapshot, mut field)?
+}
+
+priv fn storage_fixture(mut db: hearthd.storage.Database, pinned: Definition) -> RunPin
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, ExecutionError } {
+    let run = execution_fixture(mut db, "81", encode_definition(pinned))?
+    RunPin { run: move run, automation_id: "aut_01950000-0000-7000-8000-000000000081", revision: 1, pinned: pinned.clone() }
+}
+
+priv fn store_snapshot() -> BindingSnapshot fails { BindingError } {
+    let empty = sdk.Object.parse("{}") ?? fail .Invalid
+    BindingSnapshot.new(empty.clone(), empty.clone(), empty.clone(), move empty)?
+}
+
+priv fn branch_fixture(mut db: hearthd.storage.Database, pinned: Definition, scheduled: bool) -> RunPin
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, ExecutionError } {
+    let pin = storage_fixture(mut db, pinned)?
+    let source = if scheduled { "schedule" } else { "manual" }
+    let ids = if scheduled { "[\"start\"]" } else { "[]" }
+    db.execute("""
+        UPDATE automation_history SET run_source=?,run_matched_trigger_ids_json=?,
+            fact_id=NULL,fact_family=NULL,fact_variant=NULL,fact_entity_id=NULL,fact_emitted_at=NULL,
+            fact_causation_id=NULL,fact_value_json=NULL WHERE id=?
+        """, [.Text(source), .Text(ids), .Text(pin.run.text.clone())])?
+    move pin
+}
+
+test "selected reach and pending reservation survive terminal rollback" {
+    provide { hearthd.telemetry.Completion.Discard, std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("path.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:01Z")?
+        let pin = branch_fixture(mut db, path_fixture(true)?, false)?
+        let empty = InitialValues.Initialized(sdk.Object.parse("{}")?)
+        let values = store_snapshot()?
+        db.begin()?
+        let reports1 = RunReports.new()
+        let early: Option<RunStatus> = try store_branch(mut db, mut reports1, pin, 0, "outer", values, at)
+        assert early.is_none()
+        assert store_initialization(mut db, mut reports1, pin, empty, at)? == .Running
+        commit_execution(mut db, move reports1)?
+        db.begin()?
+        let reports2 = RunReports.new()
+        let duplicate: Option<RunStatus> = try store_initialization(mut db, mut reports2, pin, empty, at)
+        assert duplicate.is_none()
+        let wrong = evaluate_branch(mut db, pin.pinned.steps()[0], ["start"], values, at)?
+        let mismatched: Option<RunStatus> = try store_step(mut db, mut reports2, pin, 0, "outer", .Branch(move wrong), at)
+        assert mismatched.is_none()
+        let stale = evaluate_branch(mut db, pin.pinned.steps()[0], [], values, std.time.Timestamp { ns: at.ns - 1 })?
+        let wrong_time: Option<RunStatus> = try store_step(mut db, mut reports2, pin, 0, "outer", .Branch(move stale), at)
+        assert wrong_time.is_none()
+        assert store_branch(mut db, mut reports2, pin, 0, "outer", values, at)? == .Running
+        commit_execution(mut db, move reports2)?
+        db.begin()?
+        let reports3 = RunReports.new()
+        let skipped: Option<RunStatus> = try store_step(mut db, mut reports3, pin, 1, "tail", .StartDelay, at)
+        assert skipped.is_none()
+        assert store_step(mut db, mut reports3, pin, 1, "other", .StartDelay, at)? == .Running
+        commit_execution(mut db, move reports3)?
+        db.begin()?
+        let reports4 = RunReports.new()
+        let pending: Option<RunStatus> = try store_step(mut db, mut reports4, pin, 2, "tail", .StartDelay, at)
+        assert pending.is_none()
+        db.execute("UPDATE automation_step_executions SET evidence_json=json_set(evidence_json,'$.outcome','then') WHERE sequence=0", [])?
+        let corrupt: Option<RunStatus> = try store_step(mut db, mut reports4, pin, 1, "other", .FinishDelay(.Elapsed), at)
+        assert corrupt.is_none()
+        db.rollback()?
+        db.batch("CREATE TRIGGER block BEFORE UPDATE ON automation_history BEGIN SELECT RAISE(ABORT,'fault'); END;")?
+        db.begin()?
+        let reports5 = RunReports.new()
+        let blocked: Option<RunStatus> = try store_step(mut db, mut reports5, pin, 1, "other", .FinishDelay(.Stopping), at)
+        assert blocked.is_none()
+        db.rollback()?
+        expect_count(mut db, "SELECT count(*) FROM automation_step_executions WHERE phase='running'", 1)?
+        db.batch("DROP TRIGGER block")?
+        db.begin()?
+        let reports6 = RunReports.new()
+        assert store_step(mut db, mut reports6, pin, 1, "other", .FinishDelay(.Stopping), at)? == .Interrupted
+        commit_execution(mut db, move reports6)?
+        expect_count(mut db, "SELECT count(*) FROM automation_history WHERE run_status='interrupted' AND run_failure_code='core_stopping'", 1)?
+    }
+}
+
+test "a pinned completion needs the durable reservation and seals the final step once" {
+    let counts = hearthd.telemetry.counters()
+    defer { Shared.release_mutex(move counts) }
+    provide { hearthd.telemetry.Completion.Recording(counts), std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("proof.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:01Z")?
+        let pin = storage_fixture(mut db, parse_create(household())?)?
+        let empty = sdk.Object.parse("{}")?
+        let snapshot = BindingSnapshot.new(empty.clone(), empty.clone(), empty.clone(), empty.clone())?
+        let effect = reserve_effect(pin.pinned.steps()[0], snapshot)?
+        let other = reserve_effect(pin.pinned.steps()[0], snapshot)?
+        let .Notification(n) = effect else { fail ExecutionError.Conflict }
+        db.begin()?
+        let reports1 = RunReports.new()
+        assert store_initialization(mut db, mut reports1, pin, .Initialized(empty.clone()), at)? == .Running
+        commit_execution(mut db, move reports1)?
+        db.begin()?
+        let reports2 = RunReports.new()
+        assert store_step(mut db, mut reports2, pin, 0, "notify", .Reserve(effect.clone()), at)? == .Running
+        commit_execution(mut db, move reports2)?
+        let _ = hearthd.core.notifications.start(mut db, n.attempt.id, n.destination, n.title, n.message, at)?
+        let _ = hearthd.core.notifications.complete(mut db, n.attempt.id, .Accepted(.None), at)?
+        let done = StepChange.Complete(effect.reconcile(mut db, .Notification, at)?)
+        let wrong = StepChange.Complete(other.reconcile(mut db, .NoAttempt(.AdmissionClosed), at)?)
+        db.begin()?
+        let reports3 = RunReports.new()
+        let mismatch: Option<RunStatus> = try store_step(mut db, mut reports3, pin, 0, "notify", wrong, at)
+        assert mismatch.is_none()
+        pin.revision = 2
+        let stale: Option<RunStatus> = try store_step(mut db, mut reports3, pin, 0, "notify", done, at)
+        assert stale.is_none()
+        pin.revision = 1
+        assert store_step(mut db, mut reports3, pin, 0, "notify", done, at)? == .Succeeded
+        commit_execution(mut db, move reports3)?
+        db.begin()?
+        let reports4 = RunReports.new()
+        let again: Option<RunStatus> = try store_step(mut db, mut reports4, pin, 0, "notify", done, at)
+        assert again.is_none()
+        db.rollback()?
+        expect_count(mut db, "SELECT count(*) FROM automation_history WHERE run_status='succeeded' AND run_failure_code IS NULL", 1)?
+    }
+    assert hearthd.telemetry.total(counts, "hearth.automation.runs hearth.status=succeeded") == 1
+}
+
+test "initialization failure commits together with the failed parent" {
+    provide { hearthd.telemetry.Completion.Discard, std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("failure.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:01Z")?
+        let pin = storage_fixture(mut db, parse_create(household())?)?
+        let failure = InitialValues.Failed(.Root(.Limit))
+        let reportsOutside = RunReports.new()
+        let outside: Option<RunStatus> = try store_initialization(mut db, mut reportsOutside, pin, failure, at)
+        assert outside.is_none()
+        db.begin()?
+        let reports1 = RunReports.new()
+        assert store_initialization(mut db, mut reports1, pin, failure, at)? == .Failed
+        commit_execution(mut db, move reports1)?
+        expect_count(mut db, """
+            SELECT count(*) FROM automation_history WHERE run_status='failed' AND run_failure_code='expression_limit'
+              AND json_extract(value_initialization_json,'$.kind')='failed'
+            """, 1)?
+    }
+}
+
+test "choose follows the selected prefix and data steps complete atomically" {
+    provide { hearthd.telemetry.Completion.Discard, std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("choose.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:01Z")?
+        let text = encode_definition(path_fixture(true)?).replace(r#"{"id":"leaf","kind":"delay","duration_ms":1}"#,
+            r#"{"id":"leaf","kind":"set_variables","assignments":{"x":0}}"#)
+        let pin = branch_fixture(mut db, parse_create(text)?, true)?
+        db.begin()?
+        let reports1 = RunReports.new()
+        assert store_initialization(mut db, mut reports1, pin, .Initialized(sdk.Object.parse("{}")?), at)? == .Running
+        commit_execution(mut db, move reports1)?
+        let values = store_snapshot()?
+        db.begin()?
+        let reports2 = RunReports.new()
+        assert store_branch(mut db, mut reports2, pin, 0, "outer", values, at)? == .Running
+        commit_execution(mut db, move reports2)?
+        db.begin()?
+        let reports3 = RunReports.new()
+        assert store_branch(mut db, mut reports3, pin, 1, "pick", values, at)? == .Running
+        commit_execution(mut db, move reports3)?
+        db.begin()?
+        let reports4 = RunReports.new()
+        expect_count(mut db, """
+            SELECT count(*) FROM automation_step_executions WHERE sequence=1
+              AND json_extract(evidence_json,'$.selected_branch_id')='one'
+              AND json_extract(evidence_json,'$.evaluations[0].evaluation.nodes[0].matched_trigger_ids[0]')='start'
+            """, 1)?
+        db.execute("UPDATE automation_step_executions SET evidence_json=json_set(evidence_json,'$.evaluations[0].evaluation.nodes[0].matched_trigger_ids',json('[]')) WHERE sequence=1", [])?
+        let corrupt: Option<RunStatus> = try store_step(mut db, mut reports4, pin, 2, "leaf", .Assigned(sdk.Object.parse(r#"{"x":0}"#)?), at)
+        assert corrupt.is_none()
+        db.rollback()?
+        db.begin()?
+        let reports5 = RunReports.new()
+        let skipped: Option<RunStatus> = try store_step(mut db, mut reports5, pin, 2, "defaulted", .StartDelay, at)
+        assert skipped.is_none()
+        assert store_step(mut db, mut reports5, pin, 2, "leaf", .Assigned(sdk.Object.parse(r#"{"x":0}"#)?), at)? == .Running
+        commit_execution(mut db, move reports5)?
+        for i in 0..2 {
+            let id = if i == 0 { "inner" } else { "tail" }
+            db.begin()?
+            let reports6 = RunReports.new()
+            assert store_step(mut db, mut reports6, pin, 3 + i, id, .StartDelay, at)? == .Running
+            commit_execution(mut db, move reports6)?
+            db.begin()?
+            let reports7 = RunReports.new()
+            let status = store_step(mut db, mut reports7, pin, 3 + i, id, .FinishDelay(.Elapsed), at)?
+            if i == 0 { assert status == .Running } else { assert status == .Succeeded }
+            commit_execution(mut db, move reports7)?
+        }
+        expect_count(mut db, "SELECT count(*) FROM automation_step_executions WHERE phase='succeeded'", 5)?
+    }
+}
+
+test "unknown State captured by a reached if fails the Step and Run with the same decision" {
+    provide { hearthd.telemetry.Completion.Discard, std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("unknown.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:01Z")?
+        let site = hearthd.core.devices.garden(mut db, at)?
+        let leaf = snapshot_leaf("check", site.entity.as_str(), "", "4")
+        let text = "{\"name\":\"Unknown\",\"enabled\":false,\"triggers\":[],\"steps\":[{\"id\":\"gate\",\"kind\":\"if\",\"conditions\":$leaf,\"then\":[{\"id\":\"wait\",\"kind\":\"delay\",\"duration_ms\":1}]}]}"
+        let pin = branch_fixture(mut db, parse_create(text)?, false)?
+        db.begin()?
+        let reports1 = RunReports.new()
+        assert store_initialization(mut db, mut reports1, pin, .Initialized(sdk.Object.parse("{}")?), at)? == .Running
+        commit_execution(mut db, move reports1)?
+        db.begin()?
+        let reports2 = RunReports.new()
+        assert store_branch(mut db, mut reports2, pin, 0, "gate", store_snapshot()?, at)? == .Failed
+        commit_execution(mut db, move reports2)?
+        expect_count(mut db, """
+            SELECT count(*) FROM automation_step_executions s JOIN automation_history h ON h.id=s.run_id
+            WHERE s.phase='failed' AND h.run_status='failed' AND h.run_failure_code='branch_condition_unknown'
+              AND json_extract(s.evidence_json,'$.failure_code')=h.run_failure_code
+              AND json_extract(s.evidence_json,'$.outcome')='unknown'
+              AND json_extract(s.evidence_json,'$.evaluations[0].evaluation.nodes[0].unknown_reason')='state_missing'
+            """, 1)?
+    }
+}
+
+pub fn ReadEvidence.output(e: ReadEvidence) -> view sdk.Value { e.output }
+
+pub fn ReadEvidence.reason(e: ReadEvidence) -> Option<UnknownReason> { e.reason }
+
+pub fn EffectCompletion.phase(c: EffectCompletion) -> str {
+    if c.advances() { return "succeeded" }
+    if c.proof is .NoCommand(.Stopping) { return "interrupted" }
+    "failed"
+}
+
+pub fn Selector.pointer(path: str) -> Selector fails { BindingError } {
+    if !valid_pointer(path) { fail .Invalid }
+    let tokens: Vec<str> = []
+    if !path.is_empty() {
+        for part in path[1..path.len()].clone().split("/") {
+            if tokens.len() == 16 { fail .Limit }
+            tokens.push(part.replace("~1", "/").replace("~0", "~"))
+        }
+    }
+    Selector { tokens: move tokens }
+}
+
+pub fn Reference.variable(name: VariableName, selector: Selector) -> Reference {
+    let tokens: Vec<str> = [name.name.clone()]
+    for part in selector.tokens { tokens.push(part.clone()) }
+    Reference { selector: Selector { tokens: move tokens } }
+}
+
+pub fn BindingSnapshot.lookup(snapshot: BindingSnapshot, reference: Reference) -> Option<sdk.Value> {
+    let value = snapshot.env.root("vars") ?? return .None
+    for token in reference.selector.tokens {
+        let next = match value {
+            .Object(o) => o.lookup(token) ?? return .None,
+            .Array(items) => items.get_cloned(binding_index(token) ?? return .None) ?? return .None,
+            _ => return .None,
+        }
+        value = move next
+    }
+    .Some(value.to_sdk() ?? return .None)
+}

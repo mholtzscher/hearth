@@ -1,0 +1,112 @@
+namespace hearthd.core.expr
+
+priv struct Frame {
+    priv budget: Budget,
+    // Bound repeated visits and deep copies independently of VM allocation.
+    priv work: Budget,
+    priv locals: Map<str, Value> = Map.new(),
+    priv item: Value = .Nil,
+    priv acc: Value = .Nil,
+    priv index: u64 = 0,
+    priv skipped: bool = false,
+}
+
+pub fn Program.evaluate(program: Program, env: Environment) -> Value fails { EvalError } {
+    let f = Frame { budget: Budget.new(), work: Budget { left: 8388608 } }
+    let result = eval(program, env, root(program), mut f)?
+    result.validate()?
+    result
+}
+
+priv fn truth(v: Value) -> bool fails { EvalError } {
+    let .Boolean(b) = v else { fail .Runtime }
+    b
+}
+
+priv fn eval(p: Program, env: Environment, id: u64, mut f: Frame) -> Value fails { EvalError } {
+    f.work.charge(1)?
+    let result = evaluate_node(p, env, node(p, id), mut f)?
+    charge_slot(result, 0, mut f.work)?
+    result
+}
+
+priv fn evaluate_node(p: Program, env: Environment, n: Node, mut f: Frame) -> Value fails { EvalError } {
+    match n.form {
+        .Nil => .Nil
+        .Bool => .Boolean(n.token.text == "true")
+        .Integer => .Integer(n.integer)
+        .Float => .Real(n.decimal)
+        .Text => .Text(n.token.text.clone())
+        .Bytes => {
+            let bytes: Vec<Value> = []
+            f.budget.charge(n.bytes.len())?
+            for b in n.bytes { bytes.push(.Integer(b.to_i64())) }
+            .Array(move bytes)
+        }
+        .Name => {
+            if n.token.text == r"$env" {
+                let fields: Map<str, Value> = Map.new()
+                for name in ["run", "trigger", "vars", "steps"] {
+                    if initial_scope(p) && (name == "vars" || name == "steps") { continue }
+                    if env.roots.lookup(name) is .Some(v) { fields.insert(name.clone(), move v) }
+                }
+                return .Object(move fields)
+            }
+            if f.locals.lookup(n.token.text) is .Some(v) { return v }
+            env.root(n.token.text)?
+        }
+        .Pointer => match n.token.text {
+            "index" => .Integer(f.index.to_i64())
+            "acc" => f.acc.clone()
+            _ => f.item.clone()
+        }
+        .Unary => unary(n.token.text, eval(p, env, n.children[0], mut f)?)?
+        .Binary => operation(p, env, n, mut f)?
+        .Conditional => {
+            let cond = eval(p, env, n.children[0], mut f)?
+            let branch: u64 = if truth(cond)? { 1 } else { 2 }
+            if n.children[branch] == n.children[0] { return cond }
+            eval(p, env, n.children[branch], mut f)?
+        }
+        .Sequence => {
+            let last: Value = .Nil
+            for child in n.children { last = eval(p, env, child, mut f)? }
+            last
+        }
+        .Binding => {
+            let value = eval(p, env, n.children[0], mut f)?
+            f.locals.insert(n.token.text.clone(), move value)
+            let body = eval(p, env, n.children[1], mut f)?
+            let _ = f.locals.remove(n.token.text)
+            body
+        }
+        .Array => {
+            f.budget.charge(n.children.len())?
+            let items: Vec<Value> = []
+            for child in n.children { items.push(eval(p, env, child, mut f)?) }
+            .Array(move items)
+        }
+        .Object => {
+            f.budget.charge(n.children.len())?
+            let fields: Map<str, Value> = Map.new()
+            for child in n.children {
+                let pair = node(p, child)
+                let key = eval(p, env, pair.children[0], mut f)?
+                let .Text(name) = move key else { fail .Runtime }
+                let value = eval(p, env, pair.children[1], mut f)?
+                // Expr pops pairs in reverse order.
+                if !fields.contains(name) { fields.insert(move name, move value) }
+            }
+            .Object(move fields)
+        }
+        .Pair => fail .Runtime
+        .Chain => {
+            let v = eval(p, env, n.children[0], mut f)?
+            f.skipped = false
+            v
+        }
+        .Member | .Optional | .Slice => select_value(p, env, n, mut f)?
+        .Call => invoke(p, env, n, mut f)?
+        .Predicate => eval(p, env, n.children[0], mut f)?
+    }
+}

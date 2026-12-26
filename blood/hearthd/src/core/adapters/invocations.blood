@@ -1,0 +1,104 @@
+namespace hearthd.core.adapters
+
+@derive(Copy)
+pub enum InvocationError {
+    InvalidArguments, CatalogChanged, AdapterUnavailable, DeadlineExpired,
+    IdConflict, NotFound, InvalidFilter, AdapterNotFound, Indeterminate
+}
+
+pub struct InvocationAdmission {
+    pub call: sdk.Call
+    pub adapter_id: str
+    pub runtime_id: str
+    pub started_at: std.time.Timestamp
+    pub deadline: std.time.Timestamp
+}
+
+pub struct Invocation {
+    pub id: sdk.InvocationId
+    pub adapter_id: str
+    pub runtime_id: str
+    pub revision: sdk.Revision
+    pub descriptor: sdk.FunctionSpec
+    pub arguments: sdk.CheckedObject
+    pub started_at: std.time.Timestamp
+    pub deadline: std.time.Timestamp
+    pub completion: Option<InvocationCompletion>
+}
+
+pub struct InvocationCompletion { pub at: std.time.Timestamp, pub outcome: sdk.CallOutcome }
+
+pub fn reserve_invocation_id() -> sdk.InvocationId needs { std.sys.Clock, std.sys.Random }
+    fails { std.os.Errno, sdk.IdentityError } {
+    sdk.InvocationId.parse("afi_${std.Uuid.v7()?}")?
+}
+
+/// Caller checks Supervisor eligibility and samples both clocks together.
+/// Only a returned admission authorizes dispatch.
+pub fn start_invocation(mut db: hearthd.storage.Database, id: sdk.InvocationId, function: Function,
+    args: sdk.Object, at: std.time.Timestamp, started_ns: u64) -> InvocationAdmission
+    needs { hearthd.storage.SQLite, hearthd.core.Digest, std.sys.Clock } fails { hearthd.storage.StorageError, InvocationError } {
+    let spec = function.descriptor
+    let span = spec.timeout_ms() * 1000000
+    if started_ns > std.u64.MAX - span || at.ns > std.i64.MAX - span.to_i64() { fail .DeadlineExpired }
+    let until = sdk.Deadline { monotonic_ns: started_ns + span }
+    let deadline = std.time.Timestamp { ns: at.ns + span.to_i64() }
+    let checked = spec.input().check(args.clone()) ?? fail .InvalidArguments
+    let call = sdk.Call.new(id.clone(), function.revision.clone(), spec.clone(), move checked, until) ?? fail .InvalidArguments
+    db.begin()?
+    defer { if db.transaction_open() { db.rollback() ?? fail .Indeterminate } }
+    let collision = false
+    db.query("SELECT 1 FROM adapter_function_invocations WHERE id=?", [.Text(id.as_str().to_owned())]) { _ =>
+        collision = true
+        .Ok(())
+    }?
+    if collision { fail .IdConflict }
+    let current = get_function(mut db, function.adapter_id, spec.key()) catch {
+        DiscoveryError.Storage => fail .InvalidColumn,
+        _ => fail .CatalogChanged,
+    }
+    if current.revision != function.revision || current.runtime_id != function.runtime_id
+        || !current.descriptor.same_descriptor(spec) { fail .CatalogChanged }
+    if !current.callable { fail .AdapterUnavailable }
+    let inserted = false
+    db.query("""
+        INSERT INTO adapter_function_invocations(id,adapter_id,runtime_id,catalog_revision,function_key,
+            descriptor_json,arguments_json,started_at,deadline,status)
+        VALUES (?,?,?,?,?,?,?,?,?,'running') RETURNING id
+        """, [.Text(id.as_str().to_owned()), .Text(function.adapter_id.clone()), .Text(function.runtime_id.clone()),
+            .Text(call.revision().as_str().to_owned()), .Text(call.key().as_str().to_owned()),
+            .Text(encode_descriptor(spec)), .Text(call.arguments().object().normalized()),
+            .Text(hearthd.core.storage_time(at)), .Text(hearthd.core.storage_time(deadline))]) { _ =>
+        inserted = true
+        .Ok(())
+    }?
+    if !inserted { fail .InvalidColumn }
+    if std.sys.Clock.now() >= until.monotonic_ns { fail .DeadlineExpired }
+    finish_invocation_write(db.commit_write())?
+    InvocationAdmission { call: move call, adapter_id: function.adapter_id.clone(),
+        runtime_id: function.runtime_id.clone(), started_at: at, deadline }
+}
+
+priv fn finish_invocation_write(commit: hearthd.storage.Commit) fails { hearthd.storage.StorageError, InvocationError } {
+    match commit {
+        .Committed => (),
+        .RolledBack(error) => fail error,
+        .Indeterminate(_) => fail .Indeterminate,
+    }
+}
+
+priv fn invocation_columns() -> str {
+    "id,adapter_id,runtime_id,catalog_revision,function_key,descriptor_json,arguments_json,started_at,deadline,status,result_json,reason_code,completed_at"
+}
+
+pub fn get_invocation(mut db: hearthd.storage.Database, id: sdk.InvocationId) -> Invocation needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, InvocationError } {
+    let found: Option<Invocation> = .None
+    db.query("SELECT ${invocation_columns()} FROM adapter_function_invocations WHERE id=?",
+        [.Text(id.as_str().to_owned())]) { row =>
+        let .Ok(item) = try invocation_from_row(row) else { return .Err(.InvalidColumn) }
+        found = .Some(move item)
+        .Ok(())
+    }?
+    let .Some(item) = found else { fail .NotFound }
+    move item
+}

@@ -1,0 +1,63 @@
+namespace hearthd.core.automations
+
+priv fn retained_data(step: Step, phase: RunStatus, raw: str, mut reason: Option<str>)
+    -> StepEvidence fails { hearthd.storage.StorageError } {
+    if phase != .Succeeded && phase != .Failed { fail .InvalidColumn }
+    match step.body() {
+        .SetVariables(batch) => {
+            if phase == .Succeeded { return .Assignment(decode_assignment(raw, batch) ?? fail .InvalidColumn) }
+            let failure = decode_assignment_failure(raw, batch) ?? fail .InvalidColumn
+            reason = .Some(failure.code.clone())
+            .ValueFailed(move failure)
+        },
+        .ReadState { .. } => {
+            if phase == .Succeeded { return .Read(decode_read_evidence(raw, step) ?? fail .InvalidColumn) }
+            let failure = decode_read_failure(raw, step) ?? fail .InvalidColumn
+            reason = .Some(failure.code.clone())
+            .ReadFailed(move failure)
+        },
+        _ => fail .InvalidColumn,
+    }
+}
+
+priv fn effect_value_failure(doc: std.json.Cursor, kind: StepKind, output: bool)
+    -> DataFailure fails { hearthd.storage.StorageError } {
+    let failure = doc.field("value_failure") ?? fail .InvalidColumn
+    let keys = payload_fields(failure, ["field", "failure_code"]) ?? fail .InvalidColumn
+    let code = payload_text(failure, "failure_code") ?? fail .InvalidColumn
+    let field = if keys.contains("field") { payload_text(failure, "field") ?? fail .InvalidColumn } else { "" }
+    if !field.is_empty() {
+        let valid = match kind {
+            .Command => field == "parameters",
+            .Function => field == "arguments" && !output,
+            .Notification => field == "title" || field == "message",
+            _ => false,
+        }
+        if !valid { fail .InvalidColumn }
+    }
+    match code {
+        "expression_limit" | "expression_value_invalid" | "run_data_limit" => (),
+        "expression_type" | "expression_missing" | "expression_evaluation" | "resolved_input_invalid" => {
+            if output { fail .InvalidColumn }
+        },
+        _ => fail .InvalidColumn,
+    }
+    DataFailure { code: move code, field: move field }
+}
+
+priv fn history_fragment(doc: std.json.Cursor, key: str) -> sdk.Value fails { hearthd.storage.StorageError } {
+    let fragment = doc.field(key) ?? fail .InvalidColumn
+    let raw = raw_value(fragment) ?? fail .InvalidColumn
+    if raw.len() > 65536 { fail .InvalidColumn }
+    let nodes: u64 = 0
+    let value = binding_value(raw, 1, mut nodes) ?? fail .InvalidColumn
+    check_fragment(value) ?? fail .InvalidColumn
+    move value
+}
+
+priv fn retained_object(doc: std.json.Cursor, key: str) -> sdk.Object fails { hearthd.storage.StorageError } {
+    let inputs = doc.field("inputs") ?? fail .InvalidColumn
+    let _ = payload_fields(inputs, [key.clone()]) ?? fail .InvalidColumn
+    let .Object(value) = history_fragment(inputs, key)? else { fail .InvalidColumn }
+    move value
+}

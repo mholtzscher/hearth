@@ -1,0 +1,237 @@
+namespace hearthd
+
+pub fn prune_admission_history(mut db: storage.Database)
+    needs { storage.SQLite, std.sys.Clock, std.sys.Stdio } fails { config.Error } {
+    provide { std.sys.MemFs(), std.sys.Env.Test } {
+        std.sys.Env.Test.set("HEARTH_OPENAI_API_KEY", "synthetic")
+        let cfg = config.load(["--sqlite-path=proof.db", "--household-timezone=UTC",
+            "--automation-history-retention=192h", "--observation-retention=720h"])?
+        let sweep: Sweep = .Startup
+        for i in 0..2 {
+            assert prune_turn(mut sweep, mut db, true, cfg.observation_retention_ns, cfg.automation_history_retention_ns) == .Worked
+        }
+        assert sweep is .Waiting(_)
+    }
+}
+
+namespace hearthd.core.devices
+
+pub fn retained_reports(mut db: hearthd.storage.Database, site: Garden, button: sdk.EntityId,
+    suffix: str, original: std.time.Timestamp, value: f64)
+    needs { hearthd.telemetry.Completion, hearthd.storage.SQLite, hearthd.core.Digest, std.sys.Random, std.sys.Clock }
+    fails { sdk.IdentityError, sdk.MeasurementError, sdk.EventSupportError, sdk.ReportError, sdk.EventError } {
+    let now = std.sys.Clock.wall()
+    for n in [value, 3.0] {
+        let reading = sdk.Observation.new(
+            sdk.ObservationId.parse("obs_01950000-0000-7000-8000-00000000000$suffix")?,
+            site.entity.clone(), .Numeric(sdk.Category.new(1, 5)?.numeric(.None)?.measure(n)?), original, .None)
+        assert no_fact(project(mut db, "home", site.runtime, move reading, now)?) is .Duplicate
+    }
+    let same = button_event(button, suffix, "press")?
+    assert no_event_fact(record_event(mut db, "home", site.runtime, move same, now)?) is .Duplicate
+    let changed = button_event(button, suffix, "hold")?
+    assert no_event_fact(record_event(mut db, "home", site.runtime, move changed, now)?) is .Conflict
+}
+
+pub fn report_press(mut db: hearthd.storage.Database, site: Garden, button: sdk.EntityId, suffix: str)
+    -> DeviceFact needs { hearthd.storage.SQLite, hearthd.core.Digest, std.sys.Random, std.sys.Clock }
+    fails { sdk.IdentityError, sdk.EventSupportError, sdk.EventError, NotFound } {
+    let event = button_event(button, suffix, "press")?
+    recorded_fact(record_event(mut db, "home", site.runtime, move event, std.sys.Clock.wall())?)?
+}
+
+namespace hearthd.core.automations
+
+priv fn proof_definition(tree: sdk.EntityId, button: sdk.EntityId) -> str {
+    let raw = """
+        {"name":"Retained reports","enabled":true,"triggers":[
+        {"id":"tree-z","kind":"observation","entity_id":"TREE","dispositions":["applied"],"comparisons":[]},
+        {"id":"press-z","kind":"entity_event","entity_id":"BUTTON","event_name":"press"},
+        {"id":"hold","kind":"sequence","stages":[{"entity_id":"TREE","for_seconds":60,
+          "comparisons":[{"value_pointer":"","operator":"gte","operand":4}]}]},
+        {"id":"tree-a","kind":"observation","entity_id":"TREE","dispositions":["applied"],"comparisons":[]},
+        {"id":"press-a","kind":"entity_event","entity_id":"BUTTON","event_name":"press"}],
+        "conditions":{"id":"level","kind":"entity_state","entity_id":"TREE","value_pointer":"","operator":"eq","operand":4},
+        "steps":[{"id":"send","kind":"notification","destination_id":"ndst_01950000-0000-7000-8000-000000000002","title":"","message":"High"}]}
+        """
+    raw.replace("TREE", tree.as_str()).replace("BUTTON", button.as_str())
+}
+
+priv fn captured_progress(mut db: hearthd.storage.Database, revision: i64, cursor: i64) -> Vec<hearthd.storage.Value>
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let saved: Vec<hearthd.storage.Value> = []
+    db.query("""
+        SELECT revision,last_receive_order,started_at,due_at,activated_at,completed_json,deadline,rearming,trigger_id
+        FROM automation_sequences
+        """, []) { row =>
+        assert saved.is_empty() && row[0] == .Integer(revision) && row[1] == .Integer(cursor)
+        assert row[2] is .Text(_) && row[3] is .Text(_) && row[8] == .Text("hold")
+        saved = row.clone()
+        .Ok(())
+    }?
+    assert !saved.is_empty()
+    move saved
+}
+
+priv fn retained_sources(mut db: hearthd.storage.Database) -> Vec<hearthd.storage.Value>
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let saved: Vec<hearthd.storage.Value> = []
+    db.query("""
+        SELECT o.receive_order,o.observation_id,o.state_value_json,o.observed_at,e.event_id,e.name,e.fingerprint,e.recorded_at
+        FROM observations o JOIN entity_events e USING(receive_order)
+        WHERE o.disposition='applied' AND e.disposition='accepted' AND o.receive_order IN (1,2)
+        ORDER BY o.receive_order
+        """, []) { row =>
+        let suffix = if saved.is_empty() { "1" } else { "2" }
+        assert row[1] == .Text("obs_01950000-0000-7000-8000-00000000000$suffix")
+        assert row[2] == .Text(if saved.is_empty() { "4" } else { "5" })
+        assert row[4] == .Text("evt_01950000-0000-7000-8000-00000000000$suffix")
+        assert row[5] == .Text("press") && row[6] is .Blob(bytes) && bytes.len() == 32
+        for column in row { saved.push(column.clone()) }
+        .Ok(())
+    }?
+    assert saved.len() == 16
+    move saved
+}
+
+priv fn execute_report(mut db: hearthd.storage.Database, launches: Vec<Launch>, automation: str, at: std.time.Timestamp)
+    needs { hearthd.telemetry.Completion, hearthd.storage.SQLite, hearthd.storage.AdmissionCommit, hearthd.core.Digest, std.sys.Clock, std.sys.Random }
+    fails { hearthd.storage.StorageError, ExecutionError, AdmissionError, hearthd.core.DigestError, std.os.Errno,
+        sdk.IdentityError, BindingError, HistoryError, hearthd.core.notifications.Error, NotFound } {
+    assert launches.len() == 1
+    let cursor = RunExecution.new(mut db, launches[0].clone())?
+    assert cursor.transition(mut db, .Advance, at, true)? is .Ready
+    let n = next_notification(mut db, mut cursor, at)?
+    assert n.message == "High"
+    start_attempt(mut db, n, at)?
+    let _ = hearthd.core.notifications.complete(mut db, n.attempt.id, .Accepted(.None), at)?
+    assert cursor.transition(mut db, .Receipt(.Notification), at, true)? is .Terminal(.Succeeded)
+    let entry = get_history(mut db, automation, cursor.run_id().as_str().to_owned())?
+    assert entry.summary.kind is .Run(.Succeeded)
+    let .Run(detail) = entry.detail else { fail NotFound {} }
+    assert detail.executions.len() == 1 && detail.executions[0].phase == .Succeeded
+    let .Notification(proof) = detail.executions[0].evidence else { fail NotFound {} }
+    assert proof.outcome is .Some(.Accepted(_))
+}
+
+priv fn accepted_reports(mut db: hearthd.storage.Database, total: i64)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    expect_count(mut db, "SELECT count(*) FROM notification_attempts", total)?
+    expect_count(mut db, "SELECT count(*) FROM notification_attempts WHERE outcome='accepted'", total)?
+}
+
+priv fn no_replayed_work(mut db: hearthd.storage.Database)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    expect_count(mut db, """
+        SELECT (SELECT count(*) FROM automation_history)+(SELECT count(*) FROM automation_step_executions)
+            +(SELECT count(*) FROM commands)
+            +(SELECT count(*) FROM adapter_function_invocations)
+        """, 0)?
+    accepted_reports(mut db, 2)?
+    expect_count(mut db, "SELECT count(*) FROM observations", 3)?
+    expect_count(mut db, "SELECT count(*) FROM entity_events", 2)?
+    expect_count(mut db, "SELECT count(*) FROM entity_states WHERE receive_order=3 AND value_json='5'", 1)?
+}
+
+test "pruning Runs and Condition Skips preserves both report identities across replacement" {
+    provide { hearthd.telemetry.Completion.Discard, std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("proof.db")?, .Create)?
+        defer db.close()?
+        let start = timer_at(1)
+        let site = hearthd.core.devices.garden(mut db, start)?
+        db.execute("UPDATE notification_destinations SET runtime_id=? WHERE runtime_id='run_fixture'", [.Text(site.runtime.clone())])?
+        let key = sdk.EntityKey.parse("button")?
+        let support = sdk.EventSupport.new([sdk.EventName.parse("press")?, sdk.EventName.parse("hold")?])?
+        let spec = sdk.EntitySpec.new(key.clone(), "button", "Button", .EnumEvent(move support), .Some(true))?
+        let binding = sdk.binding(sdk.BindingKey.parse("switch")?, sdk.DeviceSpec.new("Switch", .Some("button-device"))?, [move spec])?
+        let registration = hearthd.core.devices.register(mut db, "home", site.runtime, binding, start)?
+        let button = registration.entities.get(key)?.id.clone()
+        let raw = proof_definition(site.entity, button)
+        let record = create(mut db, parse_create(raw)?, start)?
+        // A second enabled Automation shares the button and destination but only matches a hold.
+        let button_id = button.as_str()
+        let unrelated = """
+            {"name":"Hold only","enabled":true,"triggers":[
+             {"id":"other","kind":"entity_event","entity_id":"$button_id","event_name":"hold"}],
+             "steps":[{"id":"send","kind":"notification","destination_id":"ndst_01950000-0000-7000-8000-000000000002","title":"","message":"Held"}]}
+            """
+        let _ = create(mut db, parse_create(unrelated)?, start)?
+        provide { hearthd.storage.AdmissionCommit.Live } {
+            for suffix in ["1", "2"] {
+                let first = suffix == "1"
+                let at = timer_at(if first { 2 } else { 3 })
+                provide { SequenceClock(at) } {
+                    let reading = hearthd.core.devices.report_tree(mut db, site, suffix, if first { 4.0 } else { 5.0 })?
+                    let runs = admit_since(mut db, move reading, at, start)?
+                    assert runs.len() == (if first { 1 } else { 0 })
+                    if first { execute_report(mut db, runs, record.id, at)? }
+                    let event = hearthd.core.devices.report_press(mut db, site, button, suffix)?
+                    let events = admit_since(mut db, move event, at, start)?
+                    assert events.len() == (if first { 1 } else { 0 })
+                    if first { execute_report(mut db, events, record.id, at)? }
+                }
+            }
+            expect_count(mut db, """
+                SELECT count(*) FROM automation_history WHERE run_status='succeeded' AND condition_result='true'
+                AND ((fact_family='observation' AND run_matched_trigger_ids_json='["tree-z","tree-a"]')
+                  OR (fact_family='entity_event' AND run_matched_trigger_ids_json='["press-z","press-a"]'))
+                """, 2)?
+            expect_count(mut db, """
+                SELECT count(*) FROM automation_history WHERE skip_reason='conditions_false' AND condition_result='false'
+                AND json_extract(condition_decision_json,'$.snapshot.operand')=4
+                AND json_array_length(skip_matched_triggers_json)=2
+                AND json_extract(skip_matched_triggers_json,'$[0].id')=CASE fact_family WHEN 'observation' THEN 'tree-z' ELSE 'press-z' END
+                AND json_extract(skip_matched_triggers_json,'$[1].id')=CASE fact_family WHEN 'observation' THEN 'tree-a' ELSE 'press-a' END
+                """, 2)?
+            expect_count(mut db, "SELECT count(*) FROM automation_history", 4)?
+            accepted_reports(mut db, 2)?
+            let sources = retained_sources(mut db)?
+            let before = captured_progress(mut db, 1, 2)?
+            let day = timer_at(777600)
+            provide { SequenceClock(day) } { hearthd.prune_admission_history(mut db)? }
+            expect_count(mut db, "SELECT count(*) FROM automation_history", 0)?
+            assert retained_sources(mut db)? == sources && captured_progress(mut db, 1, 2)? == before
+            let changed = raw.replace("\"operator\":\"eq\"", "\"operator\":\"gte\"")
+            let updated = replace(mut db, record.id, 1, parse_create(changed)?, day)?
+            assert updated.automation.revision == 2
+            expect_count(mut db, "SELECT count(*) FROM automation_sequences", 0)?
+
+            // Re-establish a live timer without matching an Applied trigger.
+            provide { SequenceClock(timer_at(777601)) } {
+                let anchor = hearthd.core.devices.report_tree(mut db, site, "3", 5.0)?
+                assert admit_since(mut db, move anchor, std.sys.Clock.wall(), start)?.is_empty()
+            }
+            let cursor = captured_progress(mut db, 2, 3)?
+            no_replayed_work(mut db)?
+            provide { SequenceClock(timer_at(777602)) } {
+                hearthd.core.devices.retained_reports(mut db, site, button, "1", timer_at(2), 4.0)?
+                hearthd.core.devices.retained_reports(mut db, site, button, "2", timer_at(3), 5.0)?
+            }
+            no_replayed_work(mut db)?
+            assert retained_sources(mut db)? == sources && captured_progress(mut db, 2, 3)? == cursor
+
+            // The same press now passes the changed Condition against State 5.
+            provide { SequenceClock(timer_at(777603)) } {
+                let event = hearthd.core.devices.report_press(mut db, site, button, "3")?
+                let runs = admit_since(mut db, move event, std.sys.Clock.wall(), start)?
+                assert runs.len() == 1 && captured_progress(mut db, 2, 3)? == cursor
+                execute_report(mut db, runs, record.id, std.sys.Clock.wall())?
+            }
+            provide { SequenceClock(timer_at(777604)) } {
+                let reading = hearthd.core.devices.report_tree(mut db, site, "4", 4.0)?
+                let runs = admit_since(mut db, move reading, std.sys.Clock.wall(), start)?
+                execute_report(mut db, runs, record.id, std.sys.Clock.wall())?
+            }
+            accepted_reports(mut db, 4)?
+            let _ = captured_progress(mut db, 2, 4)?
+            expect_count(mut db, "SELECT count(*) FROM automation_history", 2)?
+            expect_count(mut db, """
+                SELECT count(*) FROM automation_history WHERE kind='run' AND revision=2 AND condition_result='true'
+                AND ((fact_causation_id='evt_01950000-0000-7000-8000-000000000003' AND run_matched_trigger_ids_json='["press-z","press-a"]')
+                  OR (fact_causation_id='obs_01950000-0000-7000-8000-000000000004' AND run_matched_trigger_ids_json='["tree-z","tree-a"]'))
+                """, 2)?
+        }
+    }
+}

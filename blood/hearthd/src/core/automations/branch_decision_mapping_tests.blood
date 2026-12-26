@@ -1,0 +1,28 @@
+namespace hearthd.core.automations
+
+test "Goose 36 selected branch bytes and invalid retained evidence" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("branch.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-10-03T12:00:00Z")?
+        let empty = sdk.Object.parse("{}")?
+        let values = BindingSnapshot.new(empty.clone(), empty.clone(), sdk.Object.parse(r#"{"ok":true,"text":"true"}"#)?, move empty)?
+        let delay = r#"{"id":"wait","kind":"delay","duration_ms":1}"#
+        let first = r#"{"id":"first","conditions":{"id":"match","kind":"trigger","trigger_ids":["a"]},"steps":[DELAY]}"#.replace("DELAY", delay)
+        let second = first.replace("first", "second").replace("wait", "other").replace("\"a\"", "\"b\"")
+        let steps = decode_steps("[{\"id\":\"pick\",\"kind\":\"choose\",\"branches\":[$first,$second]}]")?
+        db.batch("BEGIN")?
+        let decision = evaluate_branch(mut db, steps[0], ["b"], values, at)?
+        let expected = r#"{"evaluations":[{"branch_id":"first","evaluation":{"evaluated_at":"2026-10-03T12:00:00Z","result":"false","nodes":[{"id":"match","kind":"trigger","result":"false","matched_trigger_ids":[]}]}},{"branch_id":"second","evaluation":{"evaluated_at":"2026-10-03T12:00:00Z","result":"true","nodes":[{"id":"match","kind":"trigger","result":"true","matched_trigger_ids":["b"]}]}}],"outcome":"branch","selected_branch_id":"second"}"#
+        assert decision.json() == expected
+        let restored = decode_branch_decision(steps[0], ["b"], at, expected)?
+        assert restored.step_id() == "pick" && restored.evaluated_at().ns == at.ns
+        for bad in [expected.replace("second","first"),expected.replace("false","true"),expected.replace("[]","null"),expected.replace("12:00","12:01"),"{}"] {
+            assert (try decode_branch_decision(steps[0], ["b"], at, bad)).is_err()
+        }
+        assert (try decode_branch_decision(steps[0], ["a"], at, expected)).is_err()
+        db.batch("ROLLBACK")?
+    }
+}

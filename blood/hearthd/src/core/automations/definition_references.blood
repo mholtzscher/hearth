@@ -1,0 +1,95 @@
+namespace hearthd.core.automations
+
+priv fn reference_support(row: Vec<hearthd.storage.Value>) -> sdk.Support fails { hearthd.storage.StorageError } {
+    let .Text(id) = row[0] else { fail .InvalidColumn }
+    let .Text(json) = row[1] else { fail .InvalidColumn }
+    hearthd.core.devices.decode_support(id, json) ?? fail .InvalidColumn
+}
+
+// Only current comparisons depend on the shape of a reported State.
+// Conditions and previous comparisons may reference fields absent today.
+priv fn check_state(mut db: hearthd.storage.Database, entity: sdk.EntityId, current: [ScalarComparison], path: str, step: Option<str>)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, DefinitionFailure } {
+    let exists = false
+    let found = false
+    db.query("""
+        SELECT e.type_id,e.support_json,s.value_json FROM entities e
+        LEFT JOIN entity_states s ON s.entity_id=e.id WHERE e.id=?
+        """, [.Text(entity.as_str().to_owned())]) { row =>
+        exists = true
+        let .Ok(support) = try reference_support(row) else { return .Err(.InvalidColumn) }
+        if support is .EnumEvent(_) { return .Ok(()) }
+        if support is .Setting(.Action(_)) { return .Ok(()) }
+        found = true
+        if row[2] is .Text(raw) {
+            for comparison in current {
+                let .Ok(selected) = try select_pointer(raw, comparison.value_pointer()) else { return .Err(.InvalidColumn) }
+                if selected.is_none() { found = false }
+            }
+        }
+        .Ok(())
+    }?
+    if !exists { fail issue_failure(reference_issue("$path/entity_id", step, .MissingEntity(entity.clone()))) }
+    if !found { fail issue_failure(reference_issue(path, step, .IncompatibleEntity(entity.clone()))) }
+}
+
+priv fn check_event(mut db: hearthd.storage.Database, event: EventRule, path: str)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, DefinitionFailure } {
+    let exists = false
+    let found = false
+    db.query("""
+        SELECT type_id,support_json FROM entities WHERE id=?
+        """, [.Text(event.entity_id.as_str().to_owned())]) { row =>
+        exists = true
+        let .Ok(support) = try reference_support(row) else { return .Err(.InvalidColumn) }
+        if support is .EnumEvent(events) { found = events.contains(event.event_name) }
+        .Ok(())
+    }?
+    if !exists { fail issue_failure(reference_issue("$path/entity_id", .None, .MissingEntity(event.entity_id.clone()))) }
+    if !found { fail issue_failure(reference_issue(path, .None, .IncompatibleEntity(event.entity_id.clone()))) }
+}
+
+priv fn validate_references(mut db: hearthd.storage.Database, d: Definition)
+    needs { hearthd.storage.SQLite, hearthd.core.Digest } fails { hearthd.storage.StorageError, DefinitionFailure } {
+    check_references(mut db, d)?
+}
+
+priv fn validate_event_reference(mut db: hearthd.storage.Database, event: EventRule)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, DefinitionFailure } {
+    check_event(mut db, event, "")?
+}
+
+priv fn check_conditions(mut db: hearthd.storage.Database, tree: ConditionTree, path: str, step: Option<str>)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, DefinitionFailure } {
+    for entity in tree.required_entities() {
+        check_state(mut db, entity, [], path, step) catch {
+            DefinitionFailure.Invalid(group) => {
+                let DefinitionIssues { first, rest } = move group
+                let detail = first
+                let _ = condition_location(tree.root(), entity, path, mut detail)
+                fail .Invalid(DefinitionIssues { first: move detail, rest: move rest })
+            },
+            _ => ?,
+        }
+    }
+}
+
+priv fn check_references(mut db: hearthd.storage.Database, d: Definition)
+    needs { hearthd.storage.SQLite, hearthd.core.Digest } fails { hearthd.storage.StorageError, DefinitionFailure } {
+    for i in 0..d.triggers().len() {
+        let path = "/triggers/$i"
+        match d.triggers()[i].body {
+            .Cron(_) => (),
+            .Observation(rule) => check_state(mut db, rule.entity_id, rule.comparisons(), path, .None)?,
+            .Sequence(rule) => {
+                for j in 0..rule.stages().len() {
+                    let stage = rule.stages()[j]
+                    check_state(mut db, stage.entity_id, stage.comparisons(), "$path/stages/$j", .None)?
+                }
+            },
+            .EntityEvent(event) => check_event(mut db, event, path)?,
+        }
+    }
+    if d.conditions() is .Some(payload) { check_conditions(mut db, payload.tree(), "/conditions", .None)? }
+    validate_step_references(mut db, d.steps(), "/steps")?
+}

@@ -1,0 +1,86 @@
+namespace hearthd.core.agent
+
+// The history reader retains older drafts without applying today's authoring rules.
+pub enum Context { View(std.json.Value), Automation(std.json.Value) }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct ViewDraft {
+    definition: DraftDefinition
+    source_dashboard_id: Option<str>
+    source_revision: Option<i64>
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct DraftDefinition {
+    schema_version: u64
+    catalog_version: str
+    title: str
+    spec: DraftGraph
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct DraftGraph { root: str, elements: Map<str, std.json.Value> }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct AutomationDraft {
+    mode: str
+    focus: Vec<str> = []
+    automation_id: Option<str>
+    expected_revision: Option<i64>
+    definition_json: str
+}
+
+priv fn target_id(id: str) -> bool {
+    (try sdk.BindingKey.parse(id)).is_ok()
+}
+
+priv fn focus_valid(target: str) -> bool {
+    if target == "automation" { return true }
+    let parts = target.split(":")
+    if parts.len() != 2 { return false }
+    if parts[0] == "step" || parts[0] == "trigger" { return target_id(parts[1]) }
+    let branch = parts[1].split("/")
+    parts[0] == "branch" && branch.len() == 2 && target_id(branch[0]) && target_id(branch[1])
+}
+
+priv fn valid_context(c: Context) -> bool {
+    match c {
+        .View(value) => {
+            let .Object { values, .. } = value else { return false }
+            for i in 0..values.len() {
+                if values[i] is .Null { return false }
+            }
+            let .Ok(d) = try std.json.decode<ViewDraft>(std.json.encode(value)) else { return false }
+            // Dashboard catalog and binding checks belong to the dashboard service.
+            let def = d.definition
+            if def.schema_version != 1 || def.catalog_version != "hearth.dashboard/v1" ||
+                def.title.is_empty() || std.json.encode(def).len() > 16384 ||
+                def.spec.elements.len() > 32 || !def.spec.elements.contains(def.spec.root) { return false }
+            if d.source_dashboard_id is .Some(id) {
+                return id.starts_with("dash_") && id.len() == 41 && (try sdk.EntityId.parse("ent_${id[5..41]}")).is_ok() &&
+                    (d.source_revision ?? 0) > 0
+            }
+            d.source_revision.is_none()
+        },
+        .Automation(value) => {
+            let .Object { values, .. } = value else { return false }
+            for i in 0..values.len() {
+                if values[i] is .Null { return false }
+            }
+            let .Ok(d) = try std.json.decode<AutomationDraft>(std.json.encode(value)) else { return false }
+            if d.focus.len() > 16 { return false }
+            for target in d.focus {
+                if !focus_valid(target) { return false }
+            }
+            if d.mode == "replace" {
+                let .Some(id) = d.automation_id else { return false }
+                if !hearthd.core.automations.automation_id_valid(id) || (d.expected_revision ?? 0) < 1 { return false }
+            } else if d.mode != "create" || d.automation_id.is_some() || d.expected_revision.is_some() { return false }
+            (try hearthd.core.automations.parse_create(d.definition_json)).is_ok()
+        },
+    }
+}

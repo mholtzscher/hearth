@@ -1,0 +1,14 @@
+namespace hearthd.core.devices
+
+test "artwork signature and size boundaries reject markup and truncated signatures" {
+    assert artwork_type([137,80,78,71,13,10,26,10]) == .Some("image/png")
+    assert artwork_type([255,216]) == .None
+    assert artwork_type("RIFF1234WEBPV") == .None
+    assert artwork_type("RIFF1234WEBPVP") == .Some("image/webp")
+    assert artwork_type("<svg/>") == .None
+    let image = Vec.filled<u8>(524288, 255)
+    image[1] = 216
+    assert artwork_type(image) == .Some("image/jpeg")
+    image.push(1)
+    assert artwork_type(image) == .None
+}

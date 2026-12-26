@@ -1,0 +1,75 @@
+namespace hearthd.core.devices
+
+priv enum DeviceMatch { New, Existing(sdk.DeviceId), Conflict }
+priv enum EntityMatch { New, Existing(sdk.Registered), Conflict }
+
+priv fn external_device(site: sdk.Binding) -> hearthd.storage.Value {
+    if site.device().external_id() is .Some(value) { return .Text(value.clone()) }
+    .Null
+}
+
+priv fn registration_active(mut db: hearthd.storage.Database, adapter_id: str, run: str)
+    -> bool needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let active = false
+    db.query("""
+        SELECT 1 FROM adapter_instances i
+        JOIN adapter_runtimes r ON r.runtime_id=i.active_runtime_id AND r.adapter_id=i.adapter_id
+        WHERE i.adapter_id=? AND r.runtime_id=? AND i.health_runtime_id=r.runtime_id
+          AND i.retired_at IS NULL AND r.ended_at IS NULL
+        """, [.Text(adapter_id.clone()), .Text(run.clone())]) { row =>
+        active = row[0] == .Integer(1)
+        .Ok(())
+    }?
+    active
+}
+
+/// An external ID can confirm the stable key, never select a different owner.
+priv fn match_device(mut db: hearthd.storage.Database, adapter_id: str, site: sdk.Binding)
+    -> DeviceMatch needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let key = site.key().as_str().to_owned()
+    let found: DeviceMatch = .New
+    db.query("""
+        SELECT binding_key,device_id FROM adapter_bindings
+        WHERE adapter_id=? AND (binding_key=? OR external_device_id=?)
+        """, [.Text(adapter_id.clone()), .Text(key.clone()), external_device(site)]) { row =>
+        if !(found is .New) || row[0] != .Text(key.clone()) {
+            found = .Conflict
+            return .Ok(())
+        }
+        let .Text(raw) = row[1] else { return .Err(.InvalidColumn) }
+        let .Ok(id) = try sdk.DeviceId.parse(raw) else { return .Err(.InvalidColumn) }
+        found = .Existing(move id)
+        .Ok(())
+    }?
+    move found
+}
+
+priv fn match_entity(mut db: hearthd.storage.Database, adapter_id: str, binding: str,
+    device: sdk.DeviceId, spec: sdk.EntitySpec) -> EntityMatch
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let key = spec.key().as_str().to_owned()
+    let found: EntityMatch = .New
+    db.query("""
+        SELECT m.binding_key,m.entity_key,m.entity_id,e.device_id,e.type_id,e.support_json,e.enabled
+        FROM adapter_entity_mappings m JOIN entities e ON e.id=m.entity_id
+        WHERE m.adapter_id=? AND ((m.binding_key=? AND m.entity_key=?) OR m.external_entity_id=?)
+        """, [.Text(adapter_id.clone()), .Text(binding.clone()), .Text(key.clone()),
+              .Text(spec.external_id().to_owned())]) { row =>
+        if !(found is .New) || row[0] != .Text(binding.clone()) || row[1] != .Text(key.clone()) ||
+            row[3] != .Text(device.as_str().to_owned()) || row[4] != .Text(type_id(spec.support())) {
+            found = .Conflict
+            return .Ok(())
+        }
+        let .Text(raw) = row[2] else { return .Err(.InvalidColumn) }
+        let .Ok(id) = try sdk.EntityId.parse(raw) else { return .Err(.InvalidColumn) }
+        let .Text(json) = row[5] else { return .Err(.InvalidColumn) }
+        let .Ok(previous) = try decode_support(type_id(spec.support()), json) else { return .Err(.InvalidColumn) }
+        if !compatible_support(previous, spec.support()) {
+            found = .Conflict
+            return .Ok(())
+        }
+        found = .Existing(sdk.Registered { id: move id, enabled: row[6] == .Integer(1) })
+        .Ok(())
+    }?
+    move found
+}

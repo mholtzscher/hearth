@@ -1,0 +1,109 @@
+namespace hearthd.core.automations
+
+test "event columns retain Core emission for the inclusive stale cutoff and omit observation fields" {
+    provide { std.sys.Host } {
+        let fact = hearthd.core.devices.matching_event(HOME_TREE)?
+        let source = fact_source(fact.body())
+        let _ = hearthd.core.devices.DeviceFact.consume(move fact)
+        assert source.received_at().ns == 300 && source.receive_order() == 4294967297
+        assert !source.stale_at(std.time.Timestamp { ns: 30000000400 })
+        assert source.stale_at(std.time.Timestamp { ns: 30000000401 })
+        let row = fact_bindings(source)
+        assert row[5] is .Null && row[6] is .Null
+        let .Some(snapshot) = fact_from_row(row, 0)? else { fail NotFound {} }
+        assert snapshot.entity == source.entity()
+        assert snapshot.fact_id.as_str() == source.fact_id().as_str()
+        assert snapshot.emitted_at.ns == 400
+        let json = snapshot.json()
+        assert json.ends_with(r#""event_id":"evt_01912345-6789-7abc-8def-0123456789ab","name":"press"}"#)
+        assert !json.contains("value") && !json.contains("cor_")
+        let _ = std.json.Value.parse(json)?
+        row[3] = .Text("bad name")
+        assert (try fact_from_row(row, 0)) is .Err(.InvalidColumn)
+        row[3] = .Text("press")
+        row[6] = .Text("null")
+        assert (try fact_from_row(row, 0)) is .Err(.InvalidColumn)
+    }
+}
+
+test "missing, null and structured values remain distinct through retained evidence" {
+    provide { std.sys.Host } {
+        let cover = sdk.CoverState { position: sdk.CoverPosition(25), motion: .Closing }
+        let r = hearthd.core.devices.matching_reading(HOME_TREE, .Cover(cover), .Present(.Null), .Applied)?
+        let source = fact_source(.Reading(move r))
+        assert source.received_at().ns == 300 && source.emitted_at().ns == 400
+        let row = fact_bindings(source)
+        let .Some(snapshot) = fact_from_row(row, 0)? else { fail NotFound {} }
+        assert snapshot.json().ends_with(r#""value":{"motion":"closing","position":25},"previous_value":null}"#)
+        let .Observation { value, .. } = snapshot.evidence else { fail NotFound {} }
+        assert value.value() == std.json.Value.parse(r#"{"motion":"closing","position":25}"#)?
+        row[6] = .Null
+        row[5] = .Text("null")
+        let .Some(first) = fact_from_row(row, 0)? else { fail NotFound {} }
+        assert first.json().ends_with(r#""value":null}"#)
+        row[5] = .Null
+        assert (try fact_from_row(row, 0)) is .Err(.InvalidColumn)
+        row[5] = .Text("1 2")
+        assert (try fact_from_row(row, 0)) is .Err(.InvalidColumn)
+        row[5] = .Text("5")
+        row[4] = .Text("evt_01912345-6789-7abc-8def-0123456789ab")
+        assert (try fact_from_row(row, 0)) is .Err(.InvalidColumn)
+    }
+}
+
+test "Goose 36 history accepts event bindings in Run column order" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("facts.db")?, .Create)?
+        defer db.close()?
+        let at = std.sys.Clock.wall()
+        let site = hearthd.core.devices.garden(mut db, at)?
+        let entity = site.entity.as_str()
+        let saved = create(mut db, parse_create(household().replace(HOME_TREE, entity))?, at)?
+        let event = hearthd.core.devices.matching_event(entity)?
+        let source = fact_source(event.body())
+        let _ = hearthd.core.devices.DeviceFact.consume(move event)
+        let bindings = fact_bindings(source)
+        bindings.push(.Text(saved.id.clone()))
+        bindings.push(.Text(hearthd.core.storage_time(at)))
+        db.execute("""
+            INSERT INTO automation_history($FACT_PROJECTION,automation_id,recorded_at,id,automation_name,
+                revision,definition_revision,kind,run_source,run_status,run_started_at,
+                run_matched_trigger_ids_json,condition_decision_json,data_evidence)
+            VALUES (?,?,?,?,?,?,?,?,?,?,'arn_01950000-0000-7000-8000-000000000020','High tree pollen',
+                1,1,'run','device_fact','running',?10,'["tree-high"]',
+                '{"mode":"not_configured","bypass_requested":false}','recorded')
+            """, bindings)?
+        let seen = false
+        db.query("SELECT kind,$FACT_PROJECTION FROM automation_history", []) { row =>
+            let .Ok(.Some(snapshot)) = try fact_from_row(row, 1) else { return .Err(.InvalidColumn) }
+            assert snapshot.evidence is .EntityEvent { .. }
+            assert snapshot.fact_id.as_str() == source.fact_id().as_str()
+            seen = true
+            .Ok(())
+        }?
+        assert seen
+    }
+}
+test "non-Fact rows must have no orphan evidence and partial projections fail safely" {
+    let row: Vec<hearthd.storage.Value> = [.Null, .Null, .Null, .Null, .Null, .Null, .Null, .Null]
+    assert fact_from_row(row, 0)?.is_none()
+    assert (try fact_from_row(row, 1)) is .Err(.InvalidColumn)
+    row[6] = .Text("null")
+    assert (try fact_from_row(row, 0)) is .Err(.InvalidColumn)
+}
+
+test "unchanged typed values and retired outlook points survive without a support lookup" {
+    provide { std.sys.Host } {
+        let same = hearthd.core.devices.matching_reading(HOME_TREE, .Power(false), .Present(.Control(.Power(false))), .Unchanged)?
+        let row = fact_bindings(.Reading(move same))
+        let .Some(snapshot) = fact_from_row(row, 0)? else { fail NotFound {} }
+        assert snapshot.json().ends_with(r#""disposition":"unchanged","value":false,"previous_value":false}"#)
+        row[7] = .Text("yesterday")
+        assert (try fact_from_row(row, 0)) is .Err(.InvalidColumn)
+        let outlook = hearthd.core.devices.replaced_outlook(HOME_TREE)?
+        let .Some(old) = fact_from_row(fact_bindings(.Reading(move outlook)), 0)? else { fail NotFound {} }
+        assert old.json().contains(r#""details":{"retired":120},"values":{"retired":4}"#)
+    }
+}

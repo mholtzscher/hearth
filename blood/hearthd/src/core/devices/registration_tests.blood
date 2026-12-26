@@ -1,0 +1,302 @@
+namespace hearthd.core.devices
+
+priv fn sensor(key: str, external: str, enabled: bool) -> sdk.EntitySpec
+    fails { sdk.BindingError, sdk.IdentityError, sdk.MeasurementError } {
+    sdk.EntitySpec.new(sdk.EntityKey.parse(key)?, external, "Pollen",
+        .Numeric(sdk.Category.new(1, 5)?.numeric(.None)?), .Some(enabled))?
+}
+
+priv fn station(key: str, external: str, move entries: Vec<sdk.EntitySpec>)
+    -> sdk.Binding fails { sdk.IdentityError, sdk.BindingError } {
+    sdk.binding(sdk.BindingKey.parse(key)?, sdk.DeviceSpec.new("Station", .Some(external.clone()))?, move entries)?
+}
+
+priv fn expect_number(mut db: hearthd.storage.Database, sql: str, expected: i64)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let seen = false
+    db.query(sql, []) { row =>
+        assert !seen && row[0] == .Integer(expected)
+        seen = true
+        .Ok(())
+    }?
+    assert seen
+}
+
+test "registration creates one stable binding with 64 actual policies and one baseline per entity" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-03-01T00:00:00Z")?
+        let run = hearthd.core.adapters.activate(mut db, "one", "weather", "1", at)?
+        let _ = hearthd.core.adapters.record_health(mut db, "one", run, .Healthy, at, at)?
+        let items: Vec<sdk.EntitySpec> = []
+        for i in 0..64 { items.push(sensor("level-$i", "s/$i", i != 0)?) }
+        let site = station("home", "s", move items)?
+        let initial = register(mut db, "one", run, site, at)?
+        assert sdk.DeviceId.parse(initial.device.as_str().to_owned())? == initial.device
+        assert initial.entities.len() == 64
+        for i in 0..64 {
+            let actual = initial.entities.get(sdk.EntityKey.parse("level-$i")?)?
+            assert actual.enabled == (i != 0)
+            assert sdk.EntityId.parse(actual.id.as_str().to_owned())? == actual.id
+        }
+        let first = initial.entities.get(sdk.EntityKey.parse("level-0")?)?
+        assert read_availability(mut db, first.id)?.status is .Unknown("hearth.awaiting_entity_report")
+        let refresh = station("home", "s2", [sensor("level-0", "new", true)?])?
+        let result = register(mut db, "one", run, refresh, at)?
+        assert result.device == initial.device && result.entities.len() == 1
+        let again = result.entities.get(sdk.EntityKey.parse("level-0")?)?
+        assert again.id == first.id && !again.enabled
+        expect_number(mut db, "SELECT count(*) FROM devices", 1)?
+        expect_number(mut db, "SELECT count(*) FROM adapter_entity_mappings", 64)?
+        expect_number(mut db, "SELECT count(*) FROM adapter_entity_mappings WHERE external_entity_id='new'", 1)?
+        expect_number(mut db, "SELECT count(*) FROM health_transitions WHERE resource_kind='entity'", 64)?
+        expect_number(mut db, "SELECT count(*) FROM entity_states", 0)?
+        expect_number(mut db, "SELECT count(*) FROM observations", 0)?
+    }
+}
+
+test "owner and binding keys fence collisions before any external ID moves" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-03-01T00:00:00Z")?
+        let run = hearthd.core.adapters.activate(mut db, "one", "weather", "1", at)?
+        let other = hearthd.core.adapters.activate(mut db, "two", "weather", "1", at)?
+        let site = station("home", "s", [sensor("a", "first", true)?, sensor("b", "second", true)?])?
+        assert (try register(mut db, "one", other, site, at)) is .Err(.Closed)
+        let first = register(mut db, "one", run, site, at)?
+        let second = register(mut db, "two", other, site, at)?
+        assert first.device != second.device
+        let a = sdk.EntityKey.parse("a")?
+        assert first.entities.get(a)?.id != second.entities.get(a)?.id
+        let bad = [
+            station("away", "s", [sensor("z", "third", true)?])?,
+            station("away", "t", [sensor("a", "first", true)?])?,
+            station("home", "t", [sensor("a", "second", true)?])?,
+            station("home", "t", [sensor("a", "third", true)?, sensor("c", "first", true)?])?,
+            station("home", "t", [sensor("b", "first", true)?, sensor("a", "second", true)?])?,
+        ]
+        for invalid in bad {
+            assert (try register(mut db, "one", run, invalid, at)) is .Err(.InvalidMapping)
+        }
+        expect_number(mut db, "SELECT count(*) FROM adapter_bindings WHERE external_device_id='s'", 2)?
+        expect_number(mut db, "SELECT count(*) FROM adapter_entity_mappings WHERE entity_key='a' AND external_entity_id='first'", 2)?
+        expect_number(mut db, "SELECT count(*) FROM entities", 4)?
+        let away = station("away", "t", [sensor("a", "third", true)?])?
+        let third = register(mut db, "one", run, away, at)?
+        assert third.device != first.device && third.entities.get(a)?.id != first.entities.get(a)?.id
+        let wrong = station("home", "t", [sensor("a", "fourth", false)?])?
+        assert (try register(mut db, "one", run, wrong, at)) is .Err(.InvalidMapping)
+        db.batch("UPDATE adapter_instances SET retired_at='2026-03-01T01:00:00Z' WHERE adapter_id='one'")?
+        assert (try register(mut db, "one", run, site, at)) is .Err(.Closed)
+    }
+}
+
+test "failure on the final baseline rolls back new rows and refreshes together" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-03-01T00:00:00Z")?
+        let run = hearthd.core.adapters.activate(mut db, "one", "weather", "1", at)?
+        let first = sdk.binding(sdk.BindingKey.parse("home")?, sdk.DeviceSpec.new("Original", .Some("s"), .Speaker)?,
+            [sensor("a", "first", true)?])?
+        let saved = register(mut db, "one", run, first, at)?
+        assert list_devices(mut db, .None, 1)?.items[0].kind == "speaker"
+        db.batch("""
+            CREATE TRIGGER reject_last BEFORE INSERT ON health_transitions
+            WHEN NEW.resource_kind='entity' AND (SELECT count(*) FROM entities)=3
+            BEGIN SELECT RAISE(ABORT,'baseline failed'); END;
+            """)?
+        let changed = station("home", "moved", [
+            sensor("a", "renamed", false)?, sensor("b", "second", false)?, sensor("c", "third", true)?,
+        ])?
+        assert (try register(mut db, "one", run, changed, at)) is .Err(.Storage)
+        assert !db.transaction_open()
+        expect_number(mut db, "SELECT count(*) FROM adapter_bindings WHERE external_device_id='s'", 1)?
+        expect_number(mut db, "SELECT count(*) FROM adapter_entity_mappings WHERE external_entity_id='first'", 1)?
+        expect_number(mut db, "SELECT count(*) FROM entities", 1)?
+        expect_number(mut db, "SELECT count(*) FROM health_transitions WHERE resource_kind='entity'", 1)?
+        let retained = list_devices(mut db, .None, 1)?.items[0]
+        assert retained.id == saved.device && retained.kind == "speaker" && retained.adapter_name == "Original"
+        let added = station("away", "t", [sensor("a", "x", true)?, sensor("b", "y", true)?])?
+        assert (try register(mut db, "one", run, added, at)) is .Err(.Storage)
+        expect_number(mut db, "SELECT count(*) FROM devices", 1)?
+        expect_number(mut db, "SELECT count(*) FROM adapter_bindings", 1)?
+        db.batch("DROP TRIGGER reject_last")?
+        assert register(mut db, "one", run, changed, at)?.entities.len() == 3
+        let updated = list_devices(mut db, .None, 1)?.items[0]
+        assert updated.id == saved.device && updated.kind == "sensor" && updated.adapter_name == "Station"
+    }
+}
+
+priv fn seed_registration(mut db: hearthd.storage.Database) needs { hearthd.storage.SQLite }
+    fails { hearthd.storage.StorageError } {
+    // Stored Go descriptors and observation anchors, independent of SDK encoding.
+    db.batch("""
+        INSERT INTO labels VALUES('lbl_area','Garden','garden','area','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z');
+        INSERT INTO labels VALUES('lbl_tag','Outdoor','outdoor','tag','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z');
+        INSERT INTO devices(id,kind,name,created_at,updated_at,name_override,area_id)
+        VALUES('dev_01950000-0000-7000-8000-000000000001','sensor','Original station',
+            '2026-01-01T00:00:00Z','2026-01-01T00:00:00Z','Patio','lbl_area');
+        INSERT INTO adapter_bindings SELECT 'one','home',id,'prior',created_at,updated_at FROM devices;
+        INSERT INTO entities(id,device_id,name,type_id,support_json,created_at,updated_at,enabled,name_override,area_id)
+        SELECT 'ent_01950000-0000-7000-8000-000000000002',id,'Original level','hearth.numericsensor/v1',
+            '{"state":{"minimum":0,"maximum":10,"unit":"1"},"operations":{}}',
+            created_at,updated_at,0,'Oak','lbl_area' FROM devices;
+        INSERT INTO adapter_entity_mappings SELECT 'one','home','level',id,'prior/level',created_at,updated_at FROM entities;
+        INSERT INTO device_tags SELECT id,'lbl_tag' FROM devices;
+        INSERT INTO entity_tags SELECT id,'lbl_tag' FROM entities;
+        INSERT INTO health_transitions(resource_kind,adapter_id,entity_id,status,source,reason_code,observed_at)
+        SELECT 'entity','one',id,'unknown','core','hearth.awaiting_health',created_at FROM entities;
+        INSERT INTO observations(observation_id,adapter_id,entity_id,disposition,state_value_json,adapter_received_at,observed_at)
+        SELECT 'obs_01950000-0000-7000-8000-000000000003','one',id,'applied','9',created_at,created_at FROM entities;
+        INSERT INTO entity_states(entity_id,observation_id,value_json,adapter_received_at,observed_at,receive_order)
+        SELECT entity_id,observation_id,state_value_json,adapter_received_at,observed_at,receive_order FROM observations;
+        """)?
+}
+
+test "restart retains Go identities, management policy and State while refreshing interpretation" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let path = dir.join("data.db")?
+        let before = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let after = std.time.parse_rfc3339("2026-01-02T00:00:00Z")?
+        let old = hearthd.storage.Database.boot(path, .Create)?
+        let previous = {
+            defer old.close()?
+            let run = hearthd.core.adapters.activate(mut old, "one", "weather", "1", before)?
+            seed_registration(mut old)?
+            move run
+        }
+        let db = hearthd.storage.Database.boot(path, .Existing)?
+        defer db.close()?
+        hearthd.core.adapters.recover(mut db, after)?
+        let site = station("home", "changed", [sensor("level", "changed/level", true)?])?
+        assert (try register(mut db, "one", previous, site, after)) is .Err(.Closed)
+        let current = hearthd.core.adapters.activate(mut db, "one", "weather", "2", after)?
+        assert (try register(mut db, "one", previous, site, after)) is .Err(.Closed)
+        expect_number(mut db, "SELECT count(*) FROM adapter_bindings WHERE external_device_id='prior'", 1)?
+        let actual = register(mut db, "one", current, site, after)?
+        assert actual.device.as_str() == "dev_01950000-0000-7000-8000-000000000001"
+        let level = actual.entities.get(sdk.EntityKey.parse("level")?)?
+        assert !level.enabled && level.id.as_str() == "ent_01950000-0000-7000-8000-000000000002"
+        expect_number(mut db, """
+            SELECT count(*) FROM devices d JOIN entities e ON e.device_id=d.id
+            JOIN device_tags dt ON dt.device_id=d.id JOIN entity_tags et ON et.entity_id=e.id
+            JOIN adapter_bindings b ON b.device_id=d.id JOIN adapter_entity_mappings m ON m.entity_id=e.id
+            WHERE d.name='Station' AND e.name='Pollen' AND d.name_override='Patio'
+              AND e.name_override='Oak' AND d.area_id='lbl_area' AND e.area_id='lbl_area'
+              AND dt.label_id='lbl_tag' AND et.label_id='lbl_tag'
+              AND b.external_device_id='changed' AND m.external_entity_id='changed/level'
+              AND d.created_at='2026-01-01T00:00:00Z' AND e.updated_at='2026-01-02T00:00:00.000000000Z'
+            """, 1)?
+        let detail = get_device(mut db, actual.device, .None, 1)?
+        assert detail is .Some(_)
+        if detail is .Some(page) {
+            assert page.device.adapter_name == "Station" && page.device.name_override == .Some("Patio")
+            assert page.entities.items[0].adapter_name == "Pollen" && page.entities.items[0].name_override == .Some("Oak")
+        }
+        let support = ""
+        db.query("SELECT support_json FROM entities", []) { row =>
+            let .Text(raw) = row[0] else { return .Err(.InvalidColumn) }
+            support = raw.clone()
+            .Ok(())
+        }?
+        let checked = decode_support("hearth.numericsensor/v1", support)?
+        assert (try decode_state(checked, "9")) is .Err(.InvalidState)
+        assert (try decode_state(checked, "5")).is_ok()
+        assert support.contains("category_level")
+        db.batch("UPDATE entities SET enabled=1")?
+        let disabled = station("home", "changed", [sensor("level", "changed/level", false)?])?
+        let again = register(mut db, "one", current, disabled, after)?
+        assert again.entities.get(sdk.EntityKey.parse("level")?)?.enabled
+        expect_number(mut db, "SELECT count(*) FROM health_transitions WHERE resource_kind='entity'", 1)?
+        expect_number(mut db, """
+            SELECT count(*) FROM entity_states s JOIN observations o ON o.observation_id=s.observation_id
+            WHERE s.receive_order=o.receive_order AND s.value_json='9' AND o.state_value_json='9'
+            """, 1)?
+    }
+}
+
+test "type, unit and established quantity kind cannot change or disappear" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-03-01T00:00:00Z")?
+        let run = hearthd.core.adapters.activate(mut db, "one", "weather", "1", at)?
+        let initial = station("home", "s", [sensor("level", "first", true)?])?
+        let _ = register(mut db, "one", run, initial, at)?
+        let invalid = [
+            decode_support("hearth.dailyoutlook/v1", ALLERGY)?,
+            decode_support("hearth.numericsensor/v1", COUNT)?,
+            decode_support("hearth.numericsensor/v1", r#"{"state":{"minimum":0,"maximum":10,"unit":"1"},"operations":{}}"#)?,
+        ]
+        for support in invalid {
+            let replacement = sdk.EntitySpec.new(sdk.EntityKey.parse("level")?, "changed", "New", support.clone(), .None)?
+            let site = station("home", "t", [sensor("new", "other", true)?, move replacement])?
+            assert (try register(mut db, "one", run, site, at)) is .Err(.InvalidMapping)
+        }
+        expect_number(mut db, "SELECT count(*) FROM entities", 1)?
+        expect_number(mut db, "SELECT count(*) FROM adapter_bindings WHERE external_device_id='s'", 1)?
+        expect_number(mut db, "SELECT count(*) FROM adapter_entity_mappings WHERE external_entity_id='first'", 1)?
+        expect_number(mut db, "SELECT count(*) FROM health_transitions WHERE resource_kind='entity'", 1)?
+    }
+}
+
+test "deferred commit failure returns storage and rolls back the device and baseline" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-03-01T00:00:00Z")?
+        let run = hearthd.core.adapters.activate(mut db, "one", "weather", "1", at)?
+        db.batch("""
+            CREATE TABLE deferred_check(id TEXT REFERENCES devices(id) DEFERRABLE INITIALLY DEFERRED);
+            CREATE TRIGGER reject_commit AFTER INSERT ON devices
+            BEGIN INSERT INTO deferred_check VALUES('missing'); END;
+            """)?
+        let site = station("home", "s", [sensor("a", "first", true)?])?
+        assert (try register(mut db, "one", run, site, at)) is .Err(.Storage)
+        assert !db.transaction_open()
+        expect_number(mut db, "SELECT count(*) FROM devices", 0)?
+        expect_number(mut db, "SELECT count(*) FROM health_transitions WHERE resource_kind='entity'", 0)?
+    }
+}
+
+test "a known quantity cannot change to a different kind using the same unit" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-03-01T00:00:00Z")?
+        let run = hearthd.core.adapters.activate(mut db, "one", "weather", "1", at)?
+        for kind in ["relative_humidity", "cloud_cover"] {
+            let raw = r#"{"state":{"minimum":0,"maximum":100,"unit":"%","quantity_kind":"KIND"},"operations":{}}"#
+            let support = decode_support("hearth.numericsensor/v1", raw.replace("KIND", kind))?
+            let item = sdk.EntitySpec.new(sdk.EntityKey.parse("percent")?, "pct", "Percent", move support, .None)?
+            let site = sdk.binding(sdk.BindingKey.parse("home")?, sdk.DeviceSpec.new("Station", .None)?, [move item])?
+            let result = try register(mut db, "one", run, site, at)
+            if kind == "relative_humidity" {
+                assert result?.entities.get(sdk.EntityKey.parse("percent")?)?.enabled
+            } else {
+                assert result is .Err(.InvalidMapping)
+            }
+        }
+        expect_number(mut db, "SELECT count(*) FROM adapter_bindings WHERE external_device_id IS NULL", 1)?
+        expect_number(mut db, """
+            SELECT count(*) FROM entities WHERE json_extract(support_json,'$.state.quantity_kind')='relative_humidity'
+            """, 1)?
+    }
+}

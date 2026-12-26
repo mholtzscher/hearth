@@ -1,0 +1,7 @@
+namespace hearthd.core.automations
+
+test "step kinds use the persisted discriminators" {
+    let kinds: Vec<StepKind> = [.Command, .Notification, .Function, .SubAutomation, .Delay, .SetVariables, .ReadState, .If, .Choose]
+    let names = ["command", "notification", "function", "sub_automation", "delay", "set_variables", "read_state", "if", "choose"]
+    for i in 0..names.len() { assert kinds[i].as_str() == names[i] }
+}

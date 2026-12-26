@@ -1,0 +1,89 @@
+namespace hearthd.core.automations
+
+test "presentation checks paused and enabled drafts and revisions on a query-only connection" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("presentation.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:01Z")?
+        let site = hearthd.core.devices.garden(mut db, at)?
+        let text = household().replace(HOME_TREE, site.entity.as_str())
+        let saved = create(mut db, parse_create(text)?, at)?
+        db.batch("PRAGMA query_only=ON")?
+        assert present_automation(mut db, .Reference(saved.id.clone()))? is .Reference(_)
+        let paused = text.replace("true", "false").replace("\"name\":\"High", "\"name\":  \"  High")
+            .replace("\"operand\":4", "\"operand\":4.000")
+        let .Create(json) = present_automation(mut db, .Create(paused.clone()))? else { fail DefinitionError.Invalid }
+        assert json == paused
+        let missing = "aut_01950000-0000-7000-8000-000000000003"
+        for input in [Presentation.Reference(missing.clone()),
+            Presentation.Replace { automation_id: missing.clone(), expected_revision: 1, definition_json: paused.clone() }] {
+            assert try {
+                let _ = present_automation(mut db, input)?
+                false
+            } catch { PresentationError.NotFound => true, _ => ? }
+        }
+        assert try {
+            let _ = present_automation(mut db, .Replace { automation_id: saved.id.clone(), expected_revision: 0, definition_json: text.clone() })?
+            false
+        } catch { PresentationError.InvalidArguments => true, _ => ? }
+        for source in [text.clone(), paused.clone()] {
+            assert try {
+                let _ = present_automation(mut db, .Create(source.replace("000000000002", "000000000003")))?
+                false
+            } catch {
+                PresentationError.InvalidDefinition(group) => {
+                    let issue = group.first
+                    issue.path == "/steps/0/destination_id" && issue.step_id == .Some("notify") &&
+                        issue.reference is .Some(.MissingDestination(_))
+                },
+                _ => ?,
+            }
+        }
+        let condition = text.replace("\"steps\":", r#""conditions":{"id":"gate","kind":"entity_state","entity_id":"ent_01950000-0000-7000-8000-000000000003","value_pointer":"","operator":"eq","operand":1},"steps":"#)
+        assert try {
+            let _ = present_automation(mut db, .Create(condition))?
+            false
+        } catch {
+            PresentationError.InvalidDefinition(group) => {
+                let issue = group.first
+                issue.condition_id == .Some("gate") && issue.path == "/conditions/entity_id" &&
+                    issue.reference is .Some(.MissingEntity(_))
+            },
+            _ => ?,
+        }
+        let head = get(mut db, saved.id, at)?
+        assert head.automation.revision == 1 && head.automation.definition.enabled()
+        assert list(mut db, .None, 10)?.items.len() == 1
+    }
+}
+
+test "a draft preserves its original revision and JSON but saving cannot overwrite a newer head" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("replacement.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:01Z")?
+        let site = hearthd.core.devices.garden(mut db, at)?
+        let text = household().replace(HOME_TREE, site.entity.as_str())
+        let original = create(mut db, parse_create(text)?, at)?
+        let newer = replace(mut db, original.id, original.revision, parse_create(text.replace("true", "false"))?, at)?
+        assert newer.automation.revision == 2
+        let source = text.replace("\"name\":\"High", "\"name\":  \"  High").replace("\"operand\":4", "\"operand\":4.000")
+        db.batch("PRAGMA query_only=ON")?
+        let draft = present_automation(mut db, .Replace {
+            automation_id: original.id.clone(), expected_revision: original.revision, definition_json: source.clone(),
+        })?
+        let .Replace { automation_id, expected_revision, definition_json } = draft else { fail DefinitionError.Invalid }
+        assert automation_id == original.id && expected_revision == 1 && definition_json == source
+        db.batch("PRAGMA query_only=OFF")?
+        assert try {
+            let _ = replace(mut db, automation_id, expected_revision, parse_create(definition_json)?, at)?
+            false
+        } catch { ManagementError.RevisionConflict => true, _ => ? }
+        let head = get(mut db, original.id, at)?
+        assert head.automation.revision == 2 && !head.automation.definition.enabled()
+    }
+}

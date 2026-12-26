@@ -1,0 +1,76 @@
+namespace hearthd.core.agent
+
+test "only a shown question in the latest SQLite reply accepts an answer once" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("questions.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let c = create_conversation(mut db, at)?
+        let answer = Answer { call_id: "q", selected: ["lamps"] }
+        let call = ToolCall { id: "q", name: "ask_user", arguments: LAMPS }
+        let asked = Message.Assistant(Response { text: "", calls: [move call], continuation: .Some(.Responses("[{}]")) })
+        let shown = ask_user(LAMPS).tool_message("q")
+        assert open_question([shown.clone()], "q").is_none()
+        let _ = append_message(mut db, c.id, user_message("Lights", .None, .None, .OpenAI)?, at)?
+        let _ = append_message(mut db, c.id, asked, at)?
+        assert try {
+            check_question_answer(mut db, c.id, .Some(answer.clone()))?
+            false
+        } catch {
+            AnswerError.Closed => true,
+            _ => ?,
+        }
+        for failed in [Message.Tool { name: "ask_user", call_id: "q", content: ASK_USER_RESULT, modeled_failure: true },
+            Message.Tool { name: "ask_user", call_id: "q", content: "failed", modeled_failure: false }] {
+            let _ = append_message(mut db, c.id, failed, at)?
+            assert open_question(latest_reply(mut db, c.id)?, "q").is_none()
+        }
+        let _ = append_message(mut db, c.id, shown, at)?
+        for invalid in [Answer { call_id: "other", selected: ["lamps"] }, Answer { call_id: "q", selected: ["other"] },
+            Answer { call_id: "q", selected: ["all", "all"] }, Answer { call_id: "q", selected: ["all", "lamps"] }] {
+            assert try {
+                check_question_answer(mut db, c.id, .Some(invalid.clone()))?
+                false
+            } catch {
+                AnswerError.Closed => invalid.call_id == "other",
+                AnswerError.Invalid => invalid.call_id == "q",
+                _ => ?,
+            }
+        }
+        let settings = model_settings()?
+        let id = ConversationId.parse(c.id)?
+        let now = std.sys.Clock.now()
+        let cap = sdk.Deadline { monotonic_ns: now + 30000000000 }
+        // Model execution requires an AdmittedTurn. Neither rejection can issue one.
+        for key in ["stale", "q"] {
+            for choices in [r#"["all","all"]"#, r#"["unknown"]"#, r#"[null]"#] {
+                let body = r#"{"text":"Lights","answer":{"call_id":"KEY","selected":IDS}}"#.replace("KEY", key).replace("IDS", choices)
+                let input = parse_turn_input(body)?
+                assert try {
+                    let _ = admit_turn(mut db, settings, id, move input, cap, now)?
+                    false
+                } catch {
+                    AnswerError.Closed => key == "stale",
+                    AnswerError.Invalid => key == "q",
+                    _ => ?,
+                }
+                assert list_messages(mut db, c.id)?.len() == 5
+            }
+        }
+        check_question_answer(mut db, c.id, .Some(answer.clone()))?
+        let user = user_message("Lamps only", .None, .Some(answer.clone()), .OpenAI)?
+        let _ = append_message(mut db, c.id, user, at)?
+        assert try {
+            check_question_answer(mut db, c.id, .Some(answer.clone()))?
+            false
+        } catch {
+            AnswerError.Closed => true,
+            _ => ?,
+        }
+        let rows = list_messages(mut db, c.id)?
+        let .User { answer: .Some(saved), .. } = transcript_row(rows[5]).body else { fail InputError.InvalidAnswer }
+        assert saved.call_id == "q" && saved.selected[0] == "lamps"
+    }
+}

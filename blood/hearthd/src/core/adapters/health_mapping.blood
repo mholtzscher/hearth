@@ -1,0 +1,29 @@
+namespace hearthd.core.adapters
+
+/// SQL constrains status/reason pairs and positive revisions. Check the active
+/// pointer against the evidence generation and decode retained RFC3339 times.
+priv fn health_from_row(row: Vec<hearthd.storage.Value>) -> Health fails { hearthd.storage.StorageError } {
+    let generation: Option<str> = match row[0] {
+        .Null => .None,
+        .Text(run) => .Some(run.clone()),
+        _ => fail .InvalidColumn,
+    }
+    let online = !(row[1] is .Null)
+    if online && row[1] != row[0] { fail .InvalidColumn }
+    let status: Status = match row[2] {
+        .Text("unknown") => {
+            let .Text(code) = row[3] else { fail .InvalidColumn }
+            .Unknown(code.clone())
+        },
+        .Text("healthy") => .Healthy,
+        .Text("unhealthy") => {
+            let .Text(code) = row[3] else { fail .InvalidColumn }
+            .Unhealthy(code.clone())
+        },
+        _ => fail .InvalidColumn,
+    }
+    let .Text(text) = row[4] else { fail .InvalidColumn }
+    let .Ok(since) = try std.time.parse_rfc3339(text) else { fail .InvalidColumn }
+    let .Integer(revision) = row[5] else { fail .InvalidColumn }
+    Health { generation: move generation, online, status: move status, since, revision }
+}

@@ -1,0 +1,166 @@
+namespace hearthd.core.devices
+
+priv fn read_availability(mut db: hearthd.storage.Database, entity: sdk.EntityId) -> EffectiveAvailability
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let .Some(item) = get_entity(mut db, entity)? else { fail .InvalidColumn }
+    move item.availability
+}
+
+priv fn seed_entity(mut db: hearthd.storage.Database, at: std.time.Timestamp) -> sdk.EntityId
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, sdk.IdentityError } {
+    let entity = sdk.EntityId.parse("ent_01950000-0000-7000-8000-000000000001")?
+    db.begin()?
+    db.batch("""
+        INSERT INTO devices(id,kind,name,created_at,updated_at)
+        VALUES('dev_01950000-0000-7000-8000-000000000001','weather','Station','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z');
+        INSERT INTO entities(id,device_id,name,type_id,support_json,created_at,updated_at,enabled)
+        SELECT 'ent_01950000-0000-7000-8000-000000000001',id,'Temp','hearth.numericsensor/v1',
+          '{"state":{"unit":"Cel","quantity_kind":"temperature","minimum":-50,"maximum":60},"operations":{}}',
+          created_at,updated_at,0 FROM devices;
+        INSERT INTO adapter_bindings(adapter_id,binding_key,device_id,external_device_id,created_at,updated_at)
+        SELECT 'one','station',id,'station',created_at,updated_at FROM devices;
+        INSERT INTO adapter_entity_mappings(adapter_id,binding_key,entity_key,entity_id,external_entity_id,created_at,updated_at)
+        SELECT 'one','station','temp',id,'temp',created_at,updated_at FROM entities;
+        """)?
+    establish_availability(mut db, entity, at)?
+    db.commit()?
+    move entity
+}
+
+priv fn evidence(entity: sdk.EntityId, suffix: str, at: std.time.Timestamp) -> sdk.Availability
+    fails { sdk.IdentityError, sdk.AvailabilityValueError } {
+    let id = sdk.AvailabilityId.parse("avl_01950000-0000-7000-8000-00000000000$suffix")?
+    sdk.Availability.new(move id, [sdk.AvailabilityEntry {
+        entity: entity.clone(), status: .Available, source_observed_at: at,
+    }])?
+}
+
+test "retained Go request bytes preserve order, fractional UTC time and optional reason" {
+    provide { hearthd.core.Digest } {
+        let first = sdk.EntityId.parse("ent_01950000-0000-7000-8000-000000000001")?
+        let second = sdk.EntityId.parse("ent_01950000-0000-7000-8000-000000000002")?
+        let a = std.time.parse_rfc3339("2026-01-01T00:00:00.120000000Z")?
+        let b = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let batch = sdk.Availability.new(sdk.AvailabilityId.parse("avl_01950000-0000-7000-8000-000000000001")?, [
+            sdk.AvailabilityEntry { entity: move first, status: .Unavailable(sdk.HealthReason.parse("adapter.down")?), source_observed_at: a },
+            sdk.AvailabilityEntry { entity: move second, status: .Available, source_observed_at: b },
+        ])?
+        // internal/modules/devices/sqlite/availability.go: availabilityRequestFingerprint.
+        let expected = "{\"adapter_id\":\"one\",\"runtime_id\":\"run_01950000-0000-7000-8000-000000000001\",\"reports\":[{\"entity_id\":\"ent_01950000-0000-7000-8000-000000000001\",\"status\":\"unavailable\",\"source_observed_at\":\"2026-01-01T00:00:00.12Z\",\"reason_code\":\"adapter.down\"},{\"entity_id\":\"ent_01950000-0000-7000-8000-000000000002\",\"status\":\"available\",\"source_observed_at\":\"2026-01-01T00:00:00Z\"}]}"
+        assert request_digest("one", "run_01950000-0000-7000-8000-000000000001", batch)? == hearthd.core.sha256_hex(expected)?
+    }
+}
+
+test "disabled evidence survives enablement; retries retain first receipt and stale writes lose" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+        defer db.close()?
+        let a = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let b = std.time.parse_rfc3339("2026-01-02T00:00:00Z")?
+        let c = std.time.parse_rfc3339("2026-01-03T00:00:00Z")?
+        let run = hearthd.core.adapters.activate(mut db, "one", "weather", "1", a)?
+        let rev = sdk.HealthRevision.new(hearthd.core.adapters.record_health(mut db, "one", run, .Healthy, a, a)?)?
+        let entity = seed_entity(mut db, a)?
+        let batch = evidence(entity, "1", a)?
+        let receipt = report_availability(mut db, "one", run, rev, batch, b)?
+        assert receipt.reported_at() == b && receipt.count() == 1
+        db.batch("UPDATE entities SET enabled=1")?
+        assert read_availability(mut db, entity)?.status is .Available
+        let repeated = evidence(entity, "2", b)?
+        let _ = report_availability(mut db, "one", run, rev, repeated, c)?
+        let current = read_availability(mut db, entity)?
+        assert current.since == b && current.evidence_at == c
+        db.query("""
+            SELECT count(*), (SELECT current_since FROM entity_availability_current),
+                (SELECT source_observed_at FROM entity_availability_current)
+            FROM health_transitions WHERE resource_kind='entity'
+            """, []) { row =>
+            assert row[0] == .Integer(2)
+            assert row[1] == .Text(hearthd.core.storage_time(b))
+            assert row[2] == .Text(hearthd.core.storage_time(b))
+            .Ok(())
+        }?
+        let changed = try report_availability(mut db, "one", run, rev, evidence(entity, "1", c)?, c)
+        assert changed is .Err(.Conflict(id)) && id == batch.id().to_owned()
+        assert (try report_availability(mut db, "one", "wrong", rev, evidence(entity, "3", c)?, c)) is .Err(.StaleGeneration)
+        assert hearthd.core.adapters.record_health(mut db, "one", run, .Unhealthy("adapter.down"), c, c)? == 3
+        assert read_availability(mut db, entity)?.status is .Unavailable("adapter.down")
+        assert report_availability(mut db, "one", run, rev, batch, c)?.reported_at() == b
+        assert (try report_availability(mut db, "one", run, sdk.HealthRevision.new(3)?, evidence(entity, "3", c)?, c)) is .Err(.StaleRevision)
+        assert hearthd.core.adapters.record_health(mut db, "one", run, .Healthy, c, c)? == 4
+        assert (try report_availability(mut db, "one", run, rev, evidence(entity, "3", c)?, c)) is .Err(.StaleRevision)
+        assert read_availability(mut db, entity)?.status is .Unknown("hearth.awaiting_entity_report")
+        let _ = report_availability(mut db, "one", run, sdk.HealthRevision.new(4)?, evidence(entity, "3", c)?, c)?
+        assert read_availability(mut db, entity)?.since == c
+        assert availability_history(mut db, entity, .None, 20)?.len() == 5
+    }
+}
+
+test "foreign owner and receipt failure roll back the whole batch; restart fences old evidence" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+        defer db.close()?
+        let a = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let b = std.time.parse_rfc3339("2026-01-02T00:00:00Z")?
+        let c = std.time.parse_rfc3339("2026-01-03T00:00:00Z")?
+        let run = hearthd.core.adapters.activate(mut db, "one", "weather", "1", a)?
+        let rev = sdk.HealthRevision.new(hearthd.core.adapters.record_health(mut db, "one", run, .Healthy, a, a)?)?
+        let entity = seed_entity(mut db, a)?
+        let missing = sdk.EntityId.parse("ent_01950000-0000-7000-8000-000000000003")?
+        db.begin()?
+        assert (try establish_availability(mut db, missing, a)) is .Err(.InvalidInput)
+        db.rollback()?
+        let _ = hearthd.core.adapters.activate(mut db, "two", "weather", "1", a)?
+        db.batch("""
+            INSERT INTO devices(id,kind,name,created_at,updated_at)
+            SELECT 'dev_01950000-0000-7000-8000-000000000002',kind,name,created_at,updated_at FROM devices;
+            INSERT INTO entities(id,device_id,name,type_id,support_json,created_at,updated_at)
+            SELECT 'ent_01950000-0000-7000-8000-000000000002',id,'Temp','temperature','{}',created_at,updated_at FROM devices WHERE id LIKE '%2';
+            INSERT INTO adapter_bindings SELECT 'two','station',id,'station',created_at,updated_at FROM devices WHERE id LIKE '%2';
+            INSERT INTO adapter_entity_mappings SELECT 'two','station','temp',id,'temp',created_at,updated_at FROM entities WHERE id LIKE '%2';
+            """)?
+        let other = sdk.EntityId.parse("ent_01950000-0000-7000-8000-000000000002")?
+        let batch = sdk.Availability.new(sdk.AvailabilityId.parse("avl_01950000-0000-7000-8000-000000000001")?, [
+            sdk.AvailabilityEntry { entity: entity.clone(), status: .Available, source_observed_at: a },
+            sdk.AvailabilityEntry { entity: other.clone(), status: .Available, source_observed_at: a },
+        ])?
+        let result = try report_availability(mut db, "one", run, rev, batch, b)
+        assert result is .Err(.UnknownEntity(_))
+        assert read_availability(mut db, entity)?.status is .Unknown("hearth.awaiting_entity_report")
+        db.batch("CREATE TRIGGER reject_receipt BEFORE INSERT ON entity_availability_receipts BEGIN SELECT RAISE(ABORT,'fail'); END")?
+        let valid = evidence(entity, "1", a)?
+        assert (try report_availability(mut db, "one", run, rev, valid, b)) is .Err(.Storage)
+        assert availability_history(mut db, entity, .None, 20)?.len() == 1
+        assert read_availability(mut db, entity)?.status is .Unknown("hearth.awaiting_entity_report")
+        db.batch("""
+            DROP TRIGGER reject_receipt;
+            CREATE TABLE deferred_failure(id TEXT REFERENCES entities(id) DEFERRABLE INITIALLY DEFERRED);
+            CREATE TRIGGER reject_commit AFTER INSERT ON entity_availability_receipts
+            BEGIN INSERT INTO deferred_failure VALUES('missing'); END;
+            """)?
+        assert (try report_availability(mut db, "one", run, rev, valid, b)) is .Err(.Storage)
+        assert availability_history(mut db, entity, .None, 20)?.len() == 1
+        db.batch("DROP TRIGGER reject_commit")?
+        let _ = report_availability(mut db, "one", run, rev, valid, b)?
+        assert hearthd.core.adapters.record_health(mut db, "one", run, .Unhealthy("adapter.down"), b, b)? == 3
+        assert hearthd.core.adapters.record_health(mut db, "one", run, .Healthy, b, b)? == 4
+        db.batch("CREATE TRIGGER reject_history BEFORE INSERT ON health_transitions WHEN NEW.resource_kind='entity' BEGIN SELECT RAISE(ABORT,'fail'); END")?
+        let fresh = evidence(entity, "2", b)?
+        assert (try report_availability(mut db, "one", run, sdk.HealthRevision.new(4)?, fresh, c)) is .Err(.Storage)
+        assert read_availability(mut db, entity)?.status is .Unknown("hearth.awaiting_entity_report")
+        hearthd.core.adapters.recover(mut db, c)?
+        assert read_availability(mut db, entity)?.status is .Unavailable("hearth.core_restarted")
+        let replacement = hearthd.core.adapters.activate(mut db, "one", "weather", "1", c)?
+        assert read_availability(mut db, entity)?.status is .Unknown("hearth.awaiting_health")
+        assert hearthd.core.adapters.record_health(mut db, "one", replacement, .Healthy, c, c)? == 7
+        db.batch("UPDATE entities SET enabled=1")?
+        assert (try report_availability(mut db, "one", run, rev, fresh, c)) is .Err(.StaleGeneration)
+        assert read_availability(mut db, entity)?.status is .Unknown("hearth.awaiting_entity_report")
+        let history = availability_history(mut db, entity, .None, 20)?
+        assert history.len() == 7 && history[4].status is .Unavailable("adapter.down")
+    }
+}

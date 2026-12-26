@@ -1,0 +1,71 @@
+namespace hearthd.core.agent
+
+test "restart preserves row order, provider continuation and the latest reply" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let path = dir.join("history.db")?
+        let (c, first, at, user, answer) = {
+            let db = hearthd.storage.Database.boot(path, .Create)?
+            defer db.close()?
+            let at = std.time.parse_rfc3339("2026-01-01T00:00:00.123456789Z")?
+            let c = create_conversation(mut db, at)?
+            let user = user_message("hi", .None, .None, .OpenAI)?
+            let first = append_message(mut db, c.id, user, at)?
+            let answer = Message.Assistant(Response { text: "yes", continuation: .Some(.Responses("[{}]")) })
+            let second = append_message(mut db, c.id, answer, at)?
+            assert second > first
+            (move c, first, at, move user, move answer)
+        }
+        let reopened = hearthd.storage.Database.boot(path, .Existing)?
+        defer reopened.close()?
+        let rows = list_messages(mut reopened, c.id)?
+        assert rows.len() == 2 && rows[0].id == first && rows[1].created_at == at
+        let reply = latest_reply(mut reopened, c.id)?
+        assert reply.len() == 1 && encode_message(reply[0])? == encode_message(answer)?
+        let history = load_history(mut reopened, c.id, .OpenAI)?
+        let input = prepare_turn_input(history, user)?
+        assert input.len() == 3 && encode_message(input[1])? == encode_message(answer)?
+        let _ = append_message(mut reopened, c.id, user, at)?
+        assert latest_reply(mut reopened, c.id)?.is_empty()
+    }
+}
+
+test "current input displaces a whole prior turn without orphaning the assistant" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("budget.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let c = create_conversation(mut db, at)?
+        let user = user_message("hi", .None, .None, .OpenAI)?
+        let _ = append_message(mut db, c.id, user, at)?
+        db.execute("""
+            INSERT INTO agent_messages(conversation_id,role,message_json,created_at)
+            VALUES(?,'assistant',json_object('role','assistant','content',printf('%0261900d',0)),?)
+            """, [.Text(c.id.clone()), .Text(hearthd.core.storage_time(at))])?
+        let history = load_history(mut db, c.id, .OpenAI)?
+        assert prepare_turn_input(history, user)?.len() == 3
+        let long = ""
+        for i in 0..500 { long.push("x") }
+        assert prepare_turn_input(history, user_message(long, .None, .None, .OpenAI)?)?.len() == 1
+        let _ = append_message(mut db, c.id, user, at)?
+        let latest = load_history(mut db, c.id, .OpenAI)?
+        assert prepare_turn_input(latest, user_message(long, .None, .None, .OpenAI)?)?.len() == 2
+    }
+}
+
+test "prepared draft expansion counts toward the exact byte limit" {
+    let raw = r#"{"role":"user","content":"help","extra":{"hearth_view_context_v1":{"definition":{"title":"Kitchen"}}}}"#
+    let draft = prepare_message("user", raw)?
+    assert draft.bytes > raw.len()
+    let .User { text, context, .. } = draft.message else { fail hearthd.storage.StorageError.InvalidColumn }
+    assert text.contains("Selected view draft") && text.contains("Kitchen") && context.is_none()
+    let user = user_message("new", .None, .None, .OpenAI)?
+    let size = prepare_message("user", encode_message(user)?)?.bytes
+    let history = History { newest_first: [Prepared { message: draft.message, bytes: HISTORY_BYTES - size }], complete: 1 }
+    assert prepare_turn_input(history, user)?.len() == 2
+    history.newest_first[0].bytes += 1
+    assert prepare_turn_input(history, user)?.len() == 1
+}

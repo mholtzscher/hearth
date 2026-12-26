@@ -1,0 +1,144 @@
+namespace hearthd.core.automations
+
+priv const UPGRADE_DEFINITION_ID: str = "aut_01a2b07e-b3ac-7b33-bdff-f9feb7517543"
+priv const UPGRADE_HISTORY_DEFINITION_ID: str = "aut_01950000-0000-7000-8000-000000000002"
+priv const UPGRADE_STALE_FINGERPRINT: str = "sha256-v1:1e7e7e5ab787a0ff230c59ebad4a0448c8f4e237c55267340a7e647838b2debc"
+priv const UPGRADE_CHANGED_FINGERPRINT: str = "sha256-v1:80e261c79f66f4bc27c1f9e10bb7199dcc8609153fd5121150e7af54ac844f0b"
+
+priv fn upgrade_function_step(fingerprint: str) -> str {
+    let prefix = r#"{"id":"inspect","kind":"function","adapter_id":"sim-functions","function_key":"inspect","contract_fingerprint":""#
+    let suffix = r#"","arguments":{"n":42}}"#
+    "$prefix$fingerprint$suffix"
+}
+
+priv fn upgrade_definition(step: str) -> str {
+    let prefix = r#"{"name":"Inspect simulator arguments","enabled":true,"triggers":[],"steps":["#
+    "$prefix$step]}"
+}
+
+priv fn upgrade_nested_definition(step: str) -> str {
+    let prefix = r#"{"name":"Nested simulator arguments","enabled":false,"triggers":[],"steps":[{"id":"gate","kind":"if","conditions":{"id":"gate","kind":"expression","expr":"true"},"then":["#
+    "$prefix$step]}]}"
+}
+
+priv fn upgrade_insert_definition(mut db: hearthd.storage.Database, id: str, revision: i64, json: str)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    db.execute("""
+        INSERT INTO automation_definition_revisions(automation_id,revision,definition_json)
+        VALUES (?,?,?)
+        """, [.Text(id.clone()), .Integer(revision), .Text(json.clone())])?
+}
+
+priv fn upgrade_clear_definitions(mut db: hearthd.storage.Database)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    db.execute("DELETE FROM automations", [])?
+    db.execute("DELETE FROM automation_definition_revisions", [])?
+}
+
+priv fn upgrade_definitions_rejected(mut db: hearthd.storage.Database) -> bool
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    try {
+        validate_retained_definitions(mut db)?
+        false
+    } catch {
+        hearthd.storage.StorageError.InvalidColumn => true,
+        _ => ?,
+    }
+}
+
+priv fn upgrade_definition_total_changes(mut db: hearthd.storage.Database) -> i64
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let total: i64 = 0
+    db.query("SELECT total_changes()", []) { row =>
+        let .Integer(value) = row[0] else { return .Err(.InvalidColumn) }
+        total = value
+        .Ok(())
+    }?
+    total
+}
+
+priv fn upgrade_definition_bytes(mut db: hearthd.storage.Database) -> str
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let found = ""
+    db.query("""
+        SELECT group_concat(automation_id||'|'||revision||'|'||definition_json, char(30)) FROM
+            (SELECT automation_id,revision,definition_json FROM automation_definition_revisions
+             ORDER BY automation_id,revision)
+        """, []) { row =>
+        if row[0] is .Text(text) { found = text.clone() }
+        .Ok(())
+    }?
+    found
+}
+
+test "retained definitions validate stale nested and historical pins without byte changes" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("definitions.db")?, .Create)?
+        defer db.close()?
+        validate_retained_definitions(mut db)?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let run = hearthd.core.adapters.activate(mut db, "sim-functions", "simulator", "0.46.0", at)?
+        let input = sdk.ObjectSchema.parse(r#"{"additionalProperties":true,"type":"object"}"#)?
+        let output = sdk.ObjectSchema.parse(r#"{"additionalProperties":true,"type":"object"}"#)?
+        let key = sdk.FunctionKey.parse("inspect")?
+        let spec = sdk.FunctionSpec.new(key, "Echo the invocation arguments as the successful result.",
+            input, output, 1001)?
+        let _ = hearthd.core.adapters.register_catalog(mut db, "sim-functions", run,
+            sdk.Catalog.new([move spec])?, at)?
+        hearthd.core.adapters.fence(mut db, "sim-functions", run, .Stopped, at)?
+        let current = hearthd.core.adapters.get_function(mut db, "sim-functions",
+            sdk.FunctionKey.parse("inspect")?)?
+        assert current.fingerprint.as_str() == UPGRADE_CHANGED_FINGERPRINT
+        upgrade_insert_definition(mut db, UPGRADE_DEFINITION_ID, 1,
+            upgrade_definition(upgrade_function_step(UPGRADE_STALE_FINGERPRINT)))?
+        upgrade_insert_definition(mut db, UPGRADE_DEFINITION_ID, 2,
+            upgrade_nested_definition(upgrade_function_step(UPGRADE_CHANGED_FINGERPRINT)))?
+        db.execute("""
+            INSERT INTO automations(id,revision,created_at,updated_at)
+            VALUES (?,2,'2026-01-01T00:00:00.000000000Z','2026-01-01T00:00:00.000000000Z')
+            """, [.Text(UPGRADE_DEFINITION_ID.clone())])?
+        let changes = upgrade_definition_total_changes(mut db)?
+        let bytes = upgrade_definition_bytes(mut db)?
+        validate_retained_definitions(mut db)?
+        assert upgrade_definition_total_changes(mut db)? == changes
+        assert upgrade_definition_bytes(mut db)? == bytes
+    }
+}
+
+test "malformed saved Function pins fail at top level nested and historical revisions" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("badpins.db")?, .Create)?
+        defer db.close()?
+        let bad_pins = [
+            UPGRADE_STALE_FINGERPRINT.replace("sha256-v1:", "sha256:"),
+            UPGRADE_STALE_FINGERPRINT.replace("1e7e", "1E7e"),
+            "sha256-v1:abcd",
+        ]
+        for pin in bad_pins {
+            upgrade_insert_definition(mut db, UPGRADE_DEFINITION_ID, 1,
+                upgrade_definition(upgrade_function_step(pin)))?
+            assert upgrade_definitions_rejected(mut db)?
+            upgrade_clear_definitions(mut db)?
+        }
+        let wrong = UPGRADE_STALE_FINGERPRINT.replace("1e7e", "1E7e")
+        upgrade_insert_definition(mut db, UPGRADE_DEFINITION_ID, 1,
+            upgrade_nested_definition(upgrade_function_step(wrong)))?
+        assert upgrade_definitions_rejected(mut db)?
+        upgrade_clear_definitions(mut db)?
+        upgrade_insert_definition(mut db, UPGRADE_HISTORY_DEFINITION_ID, 1,
+            upgrade_definition(upgrade_function_step(wrong)))?
+        upgrade_insert_definition(mut db, UPGRADE_HISTORY_DEFINITION_ID, 2,
+            upgrade_definition(upgrade_function_step(UPGRADE_STALE_FINGERPRINT)))?
+        db.execute("""
+            INSERT INTO automations(id,revision,created_at,updated_at)
+            VALUES (?,2,'2026-01-01T00:00:00.000000000Z','2026-01-01T00:00:00.000000000Z')
+            """, [.Text(UPGRADE_HISTORY_DEFINITION_ID.clone())])?
+        assert upgrade_definitions_rejected(mut db)?
+        upgrade_clear_definitions(mut db)?
+        validate_retained_definitions(mut db)?
+    }
+}

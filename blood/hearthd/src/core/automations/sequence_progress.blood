@@ -1,0 +1,106 @@
+namespace hearthd.core.automations.sequence
+
+@derive(Copy)
+pub enum Error { Definition, Progress, Timestamp, Evidence }
+
+@derive(Copy)
+pub struct Timer { pub started_at: std.time.Timestamp, pub due_at: std.time.Timestamp }
+
+@derive(Copy)
+pub struct Confirmation { pub timer: Timer, pub confirmed_at: std.time.Timestamp }
+
+@derive(Copy)
+pub enum Phase { Waiting, Timing(Timer), Rearming }
+
+pub struct Progress {
+    pub activated_at: std.time.Timestamp,
+    pub completed: Vec<Confirmation>,
+    pub deadline: Option<std.time.Timestamp>,
+    pub cursor: i64,
+    pub phase: Phase,
+}
+
+pub struct Sequence {
+    priv seconds: Vec<i64>,
+    priv window: Option<i64>,
+    priv position: Progress,
+}
+
+pub fn Progress.initial(at: std.time.Timestamp) -> Progress {
+    Progress { activated_at: at, completed: [], deadline: .None, cursor: 0, phase: .Waiting }
+}
+
+priv fn later(at: std.time.Timestamp, seconds: i64) -> std.time.Timestamp fails { Error } {
+    let delta = seconds * 1000000000
+    if at.ns > std.i64.MAX - delta { fail .Timestamp }
+    std.time.Timestamp { ns: at.ns + delta }
+}
+
+/// Validate the entire retained prefix before startup discards timers.
+pub fn Sequence.restore(move seconds: Vec<i64>, window: Option<i64>, updated: std.time.Timestamp,
+    move p: Progress) -> Sequence fails { Error } {
+    if seconds.is_empty() || seconds.len() > 8 { fail .Definition }
+    for n in seconds {
+        if n < 1 || n > 2592000 { fail .Definition }
+    }
+    if window is .Some(w) {
+        if seconds.len() == 1 || w < 1 || w > 2592000 { fail .Definition }
+    }
+    let count = p.completed.len()
+    if count >= seconds.len() || p.activated_at.ns < updated.ns || p.cursor < 0 { fail .Progress }
+    let previous = updated
+    for i in 0..count {
+        let stage = p.completed[i]
+        let due = later(stage.timer.started_at, seconds[i])?
+        if stage.timer.started_at.ns <= previous.ns || due.ns != stage.timer.due_at.ns ||
+            stage.confirmed_at.ns < due.ns { fail .Progress }
+        previous = stage.confirmed_at
+    }
+    if count > 0 && previous.ns != p.activated_at.ns { fail .Progress }
+    if count > 0 && window is .Some(w) {
+        let .Some(end) = p.deadline else { fail .Progress }
+        if end.ns != later(p.completed[0].confirmed_at, w)?.ns || previous.ns >= end.ns { fail .Progress }
+    } else if p.deadline.is_some() { fail .Progress }
+    match p.phase {
+        .Waiting => (),
+        .Rearming => {
+            if count != 0 || p.cursor == 0 { fail .Progress }
+        },
+        .Timing(t) => {
+            if p.cursor == 0 || t.started_at.ns <= p.activated_at.ns ||
+                t.due_at.ns != later(t.started_at, seconds[count])?.ns { fail .Progress }
+        },
+    }
+    Sequence { seconds: move seconds, window: window, position: move p }
+}
+
+pub fn Sequence.progress(s: Sequence) -> view Progress { s.position }
+
+/// One-based predicate for a report, including expiry and final-stage release.
+pub fn Sequence.predicate(s: Sequence, at: std.time.Timestamp) -> u64 {
+    if s.position.phase is .Rearming { return s.seconds.len() }
+    if s.position.deadline is .Some(end) {
+        if at.ns >= end.ns { return 1 }
+    }
+    s.position.completed.len() + 1
+}
+
+pub fn Sequence.next_due(s: Sequence) -> Option<std.time.Timestamp> {
+    if s.position.phase is .Timing(t) {
+        if s.position.deadline is .Some(end) {
+            if end.ns <= t.due_at.ns { return .Some(end) }
+        }
+        return .Some(t.due_at)
+    }
+    s.position.deadline
+}
+
+pub fn Sequence.expire(mut s: Sequence, at: std.time.Timestamp) -> bool {
+    if s.position.deadline is .Some(end) {
+        if at.ns >= end.ns {
+            s.position = Progress.initial(end)
+            return true
+        }
+    }
+    false
+}

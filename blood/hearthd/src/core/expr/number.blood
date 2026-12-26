@@ -1,0 +1,95 @@
+namespace hearthd.core.expr
+
+priv fn sdk_number(text: str) -> sdk.Value fails { EvalError } {
+    let .Ok(n) = try sdk.NumberLiteral.parse(text) else { fail .InvalidValue }
+    .Number(move n)
+}
+
+priv fn real_token(text: str) -> bool {
+    text.contains(".") || text.contains("e") || text.contains("E")
+}
+
+priv fn decimal_number(text: str, ingress: bool) -> Value fails { EvalError } {
+    if !real_token(text) {
+        let parsed: Option<i64> = try std.num.parse_i64(text)
+        let .Some(n) = parsed else { fail .InvalidValue }
+        return .Integer(n)
+    }
+    let .Ok(n) = try std.num.parse_f64(text) else { fail .InvalidValue }
+    if n - n != 0.0 { fail .InvalidValue }
+    if ingress && n == 0.0 {
+        for i in 0..text.len() {
+            let c = text.byte(i)
+            if c == 'e' || c == 'E' { break }
+            if c >= '1' && c <= '9' { fail .InvalidValue }
+        }
+    }
+    .Real(n)
+}
+
+/// One lexed Expr numeric token before unary operators.
+priv fn literal_number(token: str) -> Value fails { EvalError } {
+    let text = token.replace("_", "")
+    let base: i64 = if text.starts_with("0x") || text.starts_with("0X") { 16 }
+        else if text.starts_with("0o") || text.starts_with("0O") { 8 }
+        else if text.starts_with("0b") || text.starts_with("0B") { 2 }
+        else { 10 }
+    if base == 10 { return decimal_number(text, false)? }
+    if text.len() == 2 { fail .InvalidValue }
+    let n: i64 = 0
+    for i in 2..text.len() {
+        let c = text.byte(i)
+        let d: i64 = if c >= '0' && c <= '9' { (c - '0').to_i64() }
+            else if c >= 'a' && c <= 'f' { (c - 'a').to_i64() + 10 }
+            else if c >= 'A' && c <= 'F' { (c - 'A').to_i64() + 10 }
+            else { fail .InvalidValue }
+        if d >= base || n > (std.i64.MAX - d) / base { fail .InvalidValue }
+        n = n * base + d
+    }
+    .Integer(n)
+}
+
+
+// Blood and Go use shortest round-tripping digits but choose different
+// decimal points. Go switches to scientific notation outside [1e-6, 1e21).
+priv fn real_size(x: f64) -> u64 fails { EvalError } {
+    if x - x != 0.0 { fail .InvalidValue }
+    let text = "$x"
+    let sign: i64 = if text.starts_with("-") { 1 } else { 0 }
+    if x == 0.0 { return (sign + 1).to_u64() }
+    let digits: i64 = 0
+    let first: i64 = -1
+    let last: i64 = 0
+    let point: i64 = -1
+    let exponent: i64 = 0
+    for i in sign.to_u64()..text.len() {
+        let c = text.byte(i)
+        if c == 'e' || c == 'E' {
+            let start = if text.byte(i + 1) == '+' { i + 2 } else { i + 1 }
+            let parsed: Option<i64> = try std.num.parse_i64(text[start..text.len()])
+            let .Some(e) = parsed else { fail .InvalidValue }
+            exponent = e
+            break
+        }
+        if c == '.' {
+            point = digits
+            continue
+        }
+        if c != '0' {
+            if first < 0 { first = digits }
+            last = digits
+        }
+        digits += 1
+    }
+    if point < 0 { point = digits }
+    let width = last - first + 1
+    let order = point + exponent - first - 1
+    if order < -6 || order >= 21 {
+        let magnitude = if order < 0 { -order } else { order }
+        let dot: i64 = if width > 1 { 1 } else { 0 }
+        return (sign + width + dot + 2).to_u64() + "$magnitude".len()
+    }
+    if order < 0 { return (sign + 1 - order + width).to_u64() }
+    if order + 1 >= width { return (sign + order + 1).to_u64() }
+    (sign + width + 1).to_u64()
+}

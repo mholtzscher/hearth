@@ -1,0 +1,80 @@
+namespace hearthd.core.automations
+
+test "manual and child definitions require an explicit Trigger array" {
+    let text = r#"{"name":"Reusable","enabled":false,"triggers":[],"steps":[{"id":"wait","kind":"delay","duration_ms":1}]}"#
+    for valid in [text.clone(), text.replace("false", "true")] {
+        assert encode_definition(parse_create(valid)?) == valid
+        assert encode_definition(decode_definition(valid, 131424)?) == valid
+    }
+    for bad in [text.replace("\"triggers\":[],", ""), text.replace("[]", "null"), text.replace("[]", "{}"),
+        text.replace("[]", "[null]"), text.replace("[]", "[],\"triggers\":[]")] {
+        assert (try parse_create(bad)) is .Err(.Invalid)
+        assert (try decode_definition(bad, 131424)) is .Err(.Invalid)
+    }
+}
+
+test "previous, current and sequence comparisons require explicit root pointers and exact operands" {
+    let c = r#"{"value_pointer":"","operator":"lt","operand":1e999}"#
+    let obs = "{\"id\":\"a\",\"kind\":\"observation\",\"entity_id\":\"$HOME_TREE\",\"dispositions\":[\"unchanged\"],\"previous_comparisons\":[$c],\"comparisons\":[$c]}"
+    let seq = "{\"id\":\"b\",\"kind\":\"sequence\",\"stages\":[{\"entity_id\":\"$HOME_TREE\",\"comparisons\":[$c],\"for_seconds\":10}]}"
+    let text = "{\"name\":\"Wide\",\"enabled\":true,\"triggers\":[$obs,$seq],\"steps\":[{\"id\":\"wait\",\"kind\":\"delay\",\"duration_ms\":1}]}"
+    assert encode_definition(parse_create(text)?) == text
+    for field in ["\"previous_comparisons\":[$c]", "\"comparisons\":[$c]}", "\"comparisons\":[$c],\"for_seconds\""] {
+        for invalid in [c.replace("\"value_pointer\":\"\",", ""), c.replace("\"\"", "null"),
+            c.replace("1e999", "\"1e999\""), c.replace("1e999", "1e-")] {
+            assert (try parse_create(text.replace(field, field.replace(c, invalid)))) is .Err(.Invalid)
+        }
+    }
+    let equality = text.replace("\"lt\"", "\"eq\"")
+    for value in ["null", "false", "\"1e999\"", "1e1000"] {
+        let valid = equality.replace("1e999", value)
+        assert encode_definition(parse_create(valid)?) == valid
+    }
+}
+
+test "literal and expression alternatives are exclusive even on triggerless writes" {
+    let text = r#"{"name":"Manual","enabled":true,"triggers":[],"steps":[{"id":"n","kind":"notification","destination_id":"ndst_01950000-0000-7000-8000-000000000002","title":"","message":"ok"}]}"#
+    let expr = "\"message_expr\":\"run.id\""
+    let dynamic = text.replace("\"message\":\"ok\"", expr)
+    assert encode_definition(parse_create(dynamic)?) == dynamic
+    for bad in [text.replace("\"message\":", "$expr,\"message\":"), dynamic.replace(",$expr", ""),
+        dynamic.replace(expr, "\"message_expr\":null"), text.replace("\"title\":", "\"title_expr\":\"run.id\",\"title\":")] {
+        assert (try parse_create(bad)) is .Err(.Invalid)
+    }
+}
+
+test "raw bytes include whitespace and only stored definitions get the migration allowance" {
+    let text = household()
+    let write = "${std.text.join(Vec.filled<str>(131072 - text.len(), " "), "")}$text"
+    let stored = "${std.text.join(Vec.filled<str>(352, " "), "")}$write"
+    assert encode_definition(parse_create(write)?) == text
+    assert (try parse_create(" $write")) is .Err(.Invalid)
+    assert encode_definition(decode_definition(stored, 131424)?) == text
+    assert (try decode_definition(" $stored", 131424)) is .Err(.Invalid)
+}
+
+// Each ampersand becomes six bytes in Go's JSON encoding.
+priv fn expanded_definition(size: u64) -> str {
+    let steps: Vec<str> = []
+    let full = std.text.join(Vec.filled<str>(1950, "&"), "")
+    for i in 0..12 {
+        let message = if i == 11 { "TAIL" } else { full[0..full.len()] }
+        steps.push("{\"id\":\"n$i\",\"kind\":\"notification\",\"destination_id\":\"ndst_01950000-0000-7000-8000-000000000002\",\"title\":\"\",\"message\":\"$message\"}")
+    }
+    let text = "{\"name\":\"Size\",\"enabled\":true,\"triggers\":[],\"steps\":[${std.text.join(steps, ",")}]}"
+    let remaining = size - (text.len() - 4 + 11 * 1950 * 5)
+    let escaped = std.text.join(Vec.filled<str>(remaining / 6, "&"), "")
+    let plain = std.text.join(Vec.filled<str>(remaining % 6, "a"), "")
+    text.replace("TAIL", "$escaped$plain")
+}
+
+test "normalized bytes enforce each limit even when the input fits" {
+    let write = expanded_definition(131072)
+    assert encode_definition(parse_create(write)?).len() == 131072
+    let overflow = expanded_definition(131073)
+    assert overflow.len() < 131072
+    assert (try parse_create(overflow)) is .Err(.Invalid)
+    assert encode_definition(decode_definition(overflow, 131424)?).len() == 131073
+    assert encode_definition(decode_definition(expanded_definition(131424), 131424)?).len() == 131424
+    assert (try decode_definition(expanded_definition(131425), 131424)) is .Err(.Invalid)
+}

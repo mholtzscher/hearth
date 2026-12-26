@@ -1,0 +1,38 @@
+namespace hearthd.core.agent
+
+test "sidebar uses first user text, latest draft and stable ties without exposing private metadata" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("sidebar.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let c = create_conversation(mut db, at)?
+        assert c.id.starts_with("aconv_") && c.id.len() == 38
+        let empty = create_conversation(mut db, at)?
+        db.execute("""
+            INSERT INTO agent_messages(conversation_id,role,message_json,created_at) VALUES
+            (?,'user','{"role":"user","content":"  hello   here ","extra":{"private":"secret"}}',?),
+            (?,'user','{"role":"user","content":"later","extra":{"hearth_automation_context_v1":{"definition_json":"{\\"name\\":\\"Lights\\"}"}}}',?)
+            """, [.Text(c.id.clone()), .Text(hearthd.core.storage_time(at)), .Text(c.id.clone()), .Text(hearthd.core.storage_time(at))])?
+        let rows = list_conversations(mut db)?
+        assert rows.len() == 2 && rows[0].conversation.id > rows[1].conversation.id
+        for s in rows {
+            if s.conversation.id == empty.id {
+                assert s.message_count == 0 && s.last_message_at.is_none() && s.preview == ""
+            } else {
+                assert s.preview == "hello here" && s.message_count == 2
+                let .Some(label) = s.automation else { fail hearthd.storage.StorageError.InvalidColumn }
+                assert label.name == "Lights"
+            }
+        }
+    }
+}
+
+test "preview counts Unicode scalars after collapsing whitespace" {
+    let text = ""
+    for i in 0..80 { text.push("😃") }
+    assert preview("$text  ") == text
+    assert preview("${text}x") == "$text…"
+}
+

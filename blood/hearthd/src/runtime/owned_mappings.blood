@@ -1,0 +1,27 @@
+namespace hearthd.runtime
+
+pub layer CoreSender.Mappings(sender: view CoreSender): sdk.OwnedMappings needs { std.sys.Clock } {
+    fn page(after: Option<sdk.MappingCursor>, until: sdk.Deadline) -> sdk.MappingPage fails { sdk.MappingError } {
+        let cell = std.sync.Channel.new<Result<sdk.MappingPage, sdk.MappingError>>(1)
+        defer {
+            cell.close()
+            std.sync.Channel.release(move cell)
+        }
+        match handoff(sender, until, .Mappings { after: after.clone(), sink: cell.sink() }) {
+            .Expired => fail .Deadline
+            .Full => fail .Busy
+            .Closed => fail .Closed
+            .Sent => {}
+        }
+        let now = std.sys.Clock.now()
+        if now >= until.monotonic_ns { fail .Deadline }
+        let answer = cell.recv_timeout(until.monotonic_ns - now)
+        if std.sys.Clock.now() >= until.monotonic_ns { fail .Deadline }
+        match move answer {
+            .Err(.Timeout) => fail .Deadline
+            .Err(.Closed) => fail .Closed
+            .Ok(.Ok(page)) => move page
+            .Ok(.Err(error)) => fail error
+        }
+    }
+}

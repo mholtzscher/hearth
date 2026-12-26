@@ -1,0 +1,56 @@
+namespace hearthd.core.automations
+
+// Only schema names and bounded array offsets may contribute to a shape path.
+priv fn invalid_at(path: str) -> DefinitionDiagnostic {
+    definition_issue(path, .None)
+}
+
+priv fn issue_with_code(path: str, code: str) -> DefinitionDiagnostic {
+    let issue = definition_issue(path, .None)
+    issue.code = code.clone()
+    move issue
+}
+
+priv fn select_kind(mut scan: DiagnosticScan, object: DiagnosticObject, path: str, kinds: Vec<str>)
+    -> Option<str> {
+    if scan.stopped { return .None }
+    let .Some(cursor_raw) = object_field(object, "kind") else {
+        let issue = issue_with_code("$path/kind", "missing_property")
+        issue.allowed = kinds.clone()
+        scan_push(mut scan, move issue)
+        return .None
+    }
+    let cursor = std.json.Cursor.new(cursor_raw)
+    let name = cursor.as_str() ?? {
+        let issue = issue_with_code("$path/kind", "unknown_kind")
+        issue.allowed = kinds.clone()
+        scan_push(mut scan, move issue)
+        return .None
+    }
+    if kinds.contains(name) { return .Some(name.clone()) }
+    let issue = issue_with_code("$path/kind", "unknown_kind")
+    issue.allowed = kinds.clone()
+    scan_push(mut scan, move issue)
+    .None
+}
+
+priv fn select_trigger_kind(mut scan: DiagnosticScan, object: DiagnosticObject, path: str) -> Option<str> {
+    select_kind(mut scan, object, path, ["observation", "entity_event", "sequence", "cron"])
+}
+
+priv fn select_step_kind(mut scan: DiagnosticScan, object: DiagnosticObject, path: str) -> Option<str> {
+    select_kind(mut scan, object, path, [
+        "command", "if", "choose", "delay", "notification",
+        "function", "set_variables", "read_state", "sub_automation",
+    ])
+}
+
+priv fn select_branch_condition_kind(mut scan: DiagnosticScan, object: DiagnosticObject, path: str)
+    -> Option<str> {
+    select_kind(mut scan, object, path, ["expression", "entity_state", "trigger", "all", "any", "not"])
+}
+
+priv fn select_root_condition_kind(mut scan: DiagnosticScan, object: DiagnosticObject, path: str)
+    -> Option<str> {
+    select_kind(mut scan, object, path, ["entity_state", "all", "any", "not"])
+}

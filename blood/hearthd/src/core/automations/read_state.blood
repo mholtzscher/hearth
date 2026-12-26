@@ -1,0 +1,121 @@
+namespace hearthd.core.automations
+
+pub struct ReadEvidence {
+    priv at: std.time.Timestamp
+    priv observation: Option<ConditionObservation>
+    priv reason: Option<UnknownReason>
+    priv output: sdk.Value
+}
+
+pub fn ReadEvidence.read_at(e: ReadEvidence) -> std.time.Timestamp { e.at }
+pub fn ReadEvidence.observation(e: ReadEvidence) -> view Option<ConditionObservation> { e.observation }
+
+pub enum ReadError {
+    ReadFailed,
+    Corrupt,
+    Value(BindingError),
+    Unusable(ReadEvidence),
+}
+
+priv fn read_age(age: Option<u64>, observed: u64, at: u64) -> Option<UnknownReason> {
+    let .Some(limit) = age else { return .None }
+    if observed > at { return .Some(.EvidenceInFuture) }
+    if at - observed > limit * 1000000000 { return .Some(.EvidenceExpired) }
+    .None
+}
+
+priv fn state_selection(full: sdk.Value, path: str) -> Option<sdk.Value> {
+    let current = full.clone()
+    if !path.is_empty() {
+        for part in path[1..path.len()].clone().split("/") {
+            let token = part.replace("~1", "/").replace("~0", "~")
+            let next = match current {
+                .Object(o) => {
+                    let .Some(item) = o.lookup(token) else { return .None }
+                    item.to_owned()
+                },
+                .Items(items) => items.get_cloned(binding_index(token) ?? return .None) ?? return .None,
+                _ => return .None,
+            }
+            current = move next
+        }
+    }
+    .Some(move current)
+}
+
+// SDK parsing intentionally collapses duplicate keys and unrepresentable
+// numbers. Inspect structure only on that error path, before applying policy.
+priv fn diagnose_state(doc: std.json.Cursor, depth: u64) fails { ReadError } {
+    if depth > 16 { fail .Value(.Limit) }
+    let raw = raw_value(doc) ?? fail .Corrupt
+    let cursor = doc
+    if raw.starts_with("{") {
+        let keys: Set<str> = Set.new()
+        loop {
+            let .Some(field) = cursor.next_field() ?? fail .Corrupt else { break }
+            let name = field.key_str() ?? fail .Corrupt
+            if !keys.insert(move name) { fail .Corrupt }
+            if keys.len() > 128 { fail .Value(.Limit) }
+            diagnose_state(field.value, depth + 1)?
+        }
+    } else if raw.starts_with("[") {
+        loop {
+            let .Some(item) = cursor.next_elem() ?? fail .Corrupt else { break }
+            diagnose_state(item, depth + 1)?
+        }
+    }
+}
+
+priv fn capture_read(row: Vec<hearthd.storage.Value>, path: str, age: Option<u64>, at: std.time.Timestamp) -> ReadEvidence fails { ReadError } {
+    let result = ReadEvidence { at, observation: .None, reason: .None, output: .Null }
+    if row.is_empty() { result.reason = .Some(.EntityMissing); return result }
+    if row[0] is .Null { result.reason = .Some(.StateMissing); return result }
+    let .Text(key) = row[1] else { fail .Corrupt }
+    let .Text(time) = row[2] else { fail .Corrupt }
+    let .Text(raw) = row[3] else { fail .Corrupt }
+    let id = sdk.ObservationId.parse(key) ?? fail .Corrupt
+    let observed = std.time.parse_rfc3339(time) ?? fail .Corrupt
+    if observed.ns < 0 || hearthd.core.storage_time(observed) != time { fail .Corrupt }
+    result.observation = .Some(ConditionObservation { id: move id, observed_at_ns: observed.ns.to_u64() })
+    if raw.len() > 65536 { fail .Value(.Limit) }
+    check_document(raw) ?? fail .Corrupt
+    let nodes: u64 = 0
+    let full = match try binding_value(raw.trim(), 1, mut nodes) {
+        .Ok(v) => v.clone(),
+        .Err(.Invalid) => {
+            diagnose_state(std.json.Cursor.new(raw), 1)?
+            fail .Value(.Invalid)
+        },
+        .Err(e) => fail .Value(e),
+    }
+    let normalized = match try run_fragment(full) {
+        .Ok(v) => v.clone(),
+        .Err(e) => fail .Value(e),
+    }
+    result.reason = read_age(age, observed.ns.to_u64(), at.ns.to_u64())
+    if result.reason.is_none() {
+        if state_selection(normalized, path) is .Some(v) { result.output = v.clone() }
+        else { result.reason = .Some(.PointerMissing) }
+    }
+    result
+}
+
+pub fn read_state(mut db: hearthd.storage.Database, values: RunValues, step: Step, at: std.time.Timestamp) -> ValueCandidate<ReadEvidence>
+    needs { hearthd.storage.SQLite } fails { ReadError } {
+    let .ReadState { entity_id, value_pointer, max_age_seconds, on_unusable } = step.body() else { fail .Corrupt }
+    if at.ns < 0 || !valid_pointer(value_pointer) { fail .Corrupt }
+    let captured: Vec<hearthd.storage.Value> = []
+    db.query("""
+        SELECT s.entity_id,s.observation_id,s.observed_at,s.value_json
+        FROM entities e LEFT JOIN entity_states s ON s.entity_id=e.id WHERE e.id=?
+        """, [.Text(entity_id.as_str().to_owned())]) { row =>
+        captured = row.clone()
+        .Ok(())
+    } ?? fail .ReadFailed
+    let evidence = capture_read(captured, value_pointer, max_age_seconds, at)?
+    if evidence.reason.is_some() && on_unusable == .Fail { fail .Unusable(move evidence) }
+    match try values.with_output(step.id(), evidence.output) {
+        .Ok(candidate) => ValueCandidate { next: candidate.next.clone(), evidence: move evidence },
+        .Err(e) => fail .Value(e),
+    }
+}

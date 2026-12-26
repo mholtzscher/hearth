@@ -1,0 +1,204 @@
+namespace hearthd.telemetry
+
+priv fn vit_sample(adapter_id: str, status: HealthStatus) -> HealthSample {
+    HealthSample { adapter_id: adapter_id.clone(), status: status }
+}
+
+priv fn vit_gauge_count(counts: Shared<Mutex<Counts>>) -> u64 {
+    counts.with { lock => lock.with { state => state.gauges.len() } }
+}
+
+priv fn vit_point_with(points: [Point], name: str, key: str, text: str) -> Option<Point> {
+    for item in points {
+        if item.name != name { continue }
+        for attribute in item.attributes {
+            if attribute.key != key { continue }
+            match attribute.value {
+                .Text(value) => if value == text { return .Some(item.clone()) },
+                _ => {},
+            }
+        }
+    }
+    .None
+}
+
+priv fn vit_health_point_for(points: [Point], adapter_id: str, status: str) -> Option<Point> {
+    for item in points {
+        if item.name != "hearth.adapter.health" { continue }
+        let id_match = false
+        let status_match = false
+        for attribute in item.attributes {
+            if attribute.key == "hearth.adapter.id" {
+                match attribute.value {
+                    .Text(value) => if value == adapter_id { id_match = true },
+                    _ => {},
+                }
+            }
+            if attribute.key == "hearth.adapter.health.status" {
+                match attribute.value {
+                    .Text(value) => if value == status { status_match = true },
+                    _ => {},
+                }
+            }
+        }
+        if id_match && status_match { return .Some(item.clone()) }
+    }
+    .None
+}
+
+priv fn vit_assert_health(points: [Point], adapter_id: str, status: str, want: u64) {
+    let .Some(item) = vit_health_point_for(points, adapter_id, status) else {
+        assert false
+        return
+    }
+    assert item.unit == "1"
+    assert item.kind == .Gauge
+    assert item.value == want
+    assert item.attributes.len() == 2
+}
+
+test "vitals publishes readiness and one-hot adapter health gauges" {
+    let counts = counters()
+    defer { Shared.release_mutex(move counts) }
+    enable(counts, always_sampler())
+    let adapters: Vec<HealthSample> = []
+    adapters.push(vit_sample("zigbee", .Healthy))
+    adapters.push(vit_sample("zwave", .Unhealthy))
+    adapters.push(vit_sample("homekit", .Unknown))
+    provide { Vitals.Live(counts, true) } {
+        assert Vitals.enabled()
+        Vitals.update(true, adapters)
+    }
+    let points = take_batch(counts, true).points
+    assert points.len() == 10
+    let .Some(ready) = vit_point_with(points, "hearth.core.ready", "hearth.readiness.reason", "ready") else {
+        assert false
+        return
+    }
+    assert ready.unit == "1"
+    assert ready.kind == .Gauge
+    assert ready.value == 1
+    assert ready.attributes.len() == 1
+    assert ready.attributes[0].key == "hearth.readiness.reason"
+    assert ready.attributes[0].value is .Text("ready")
+    vit_assert_health(points, "zigbee", "healthy", 1)
+    vit_assert_health(points, "zigbee", "unhealthy", 0)
+    vit_assert_health(points, "zigbee", "unknown", 0)
+    vit_assert_health(points, "zwave", "healthy", 0)
+    vit_assert_health(points, "zwave", "unhealthy", 1)
+    vit_assert_health(points, "zwave", "unknown", 0)
+    vit_assert_health(points, "homekit", "healthy", 0)
+    vit_assert_health(points, "homekit", "unhealthy", 0)
+    vit_assert_health(points, "homekit", "unknown", 1)
+}
+
+test "vitals uses only approved labels and readiness never carries ids" {
+    let counts = counters()
+    defer { Shared.release_mutex(move counts) }
+    enable(counts, always_sampler())
+    let adapters: Vec<HealthSample> = []
+    adapters.push(vit_sample("zigbee", .Healthy))
+    provide { Vitals.Live(counts, true) } {
+        Vitals.update(false, adapters)
+    }
+    let points = take_batch(counts, true).points
+    assert points.len() == 4
+    let .Some(ready) = vit_point_with(points, "hearth.core.ready", "hearth.readiness.reason", "not_ready") else {
+        assert false
+        return
+    }
+    assert ready.unit == "1"
+    assert ready.value == 0
+    assert ready.attributes.len() == 1
+    assert ready.attributes[0].key == "hearth.readiness.reason"
+    assert ready.attributes[0].value is .Text("not_ready")
+    for item in points {
+        match item.name {
+            "hearth.core.ready" => {
+                assert item.attributes.len() == 1
+                assert item.attributes[0].key == "hearth.readiness.reason"
+            },
+            "hearth.adapter.health" => {
+                assert item.attributes.len() == 2
+                for attribute in item.attributes {
+                    assert attribute.key == "hearth.adapter.id"
+                        || attribute.key == "hearth.adapter.health.status"
+                }
+            },
+            _ => assert false,
+        }
+    }
+}
+
+test "vitals replaces the whole snapshot when readiness changes and adapters retire" {
+    let counts = counters()
+    defer { Shared.release_mutex(move counts) }
+    enable(counts, always_sampler())
+    let first: Vec<HealthSample> = []
+    first.push(vit_sample("zigbee", .Healthy))
+    first.push(vit_sample("zwave", .Unhealthy))
+    provide { Vitals.Live(counts, true) } {
+        Vitals.update(true, first)
+        let before = take_batch(counts, true).points
+        assert before.len() == 7
+        vit_assert_health(before, "zigbee", "healthy", 1)
+        vit_assert_health(before, "zwave", "unhealthy", 1)
+
+        let second: Vec<HealthSample> = []
+        second.push(vit_sample("zwave", .Unknown))
+        Vitals.update(false, second)
+        let after = take_batch(counts, true).points
+        assert after.len() == 4
+        assert vit_health_point_for(after, "zigbee", "healthy").is_none()
+        vit_assert_health(after, "zwave", "healthy", 0)
+        vit_assert_health(after, "zwave", "unhealthy", 0)
+        vit_assert_health(after, "zwave", "unknown", 1)
+        let .Some(ready) = vit_point_with(after, "hearth.core.ready", "hearth.readiness.reason", "not_ready") else {
+            assert false
+            return
+        }
+        assert ready.value == 0
+        assert vit_point_with(after, "hearth.core.ready", "hearth.readiness.reason", "ready").is_none()
+
+        let offline: Vec<HealthSample> = []
+        Vitals.update(false, offline)
+        let offline_points = take_batch(counts, true).points
+        assert offline_points.len() == 1
+        let .Some(ready_offline) = vit_point_with(
+            offline_points, "hearth.core.ready", "hearth.readiness.reason", "not_ready") else {
+            assert false
+            return
+        }
+        assert ready_offline.value == 0
+        for item in offline_points {
+            assert item.name == "hearth.core.ready"
+        }
+    }
+}
+
+test "vitals discard and disabled measurement write no gauges" {
+    let counts = counters()
+    defer { Shared.release_mutex(move counts) }
+    enable(counts, always_sampler())
+    let adapters: Vec<HealthSample> = []
+    adapters.push(vit_sample("zigbee", .Healthy))
+    provide { Vitals.Discard } {
+        assert !Vitals.enabled()
+        Vitals.update(true, adapters)
+    }
+    assert vit_gauge_count(counts) == 0
+
+    provide { Vitals.Live(counts, false) } {
+        assert !Vitals.enabled()
+        Vitals.update(true, adapters)
+    }
+    assert vit_gauge_count(counts) == 0
+
+    let disabled = counters()
+    defer { Shared.release_mutex(move disabled) }
+    provide { Vitals.Live(disabled, true) } {
+        assert !Vitals.enabled()
+        Vitals.update(true, adapters)
+    }
+    assert vit_gauge_count(disabled) == 0
+}

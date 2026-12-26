@@ -1,0 +1,94 @@
+namespace hearthd.core.expr
+
+priv fn run_expr(source: str) -> Value fails { EvalError } {
+    let roots: Map<str, Value> = Map.new()
+    roots.insert("vars", .Object(Map.new()))
+    roots.insert("steps", .Object(Map.new()))
+    let program = Program.compile(source, false) ?? fail .InvalidValue
+    program.evaluate(Environment.new(roots)?)?
+}
+
+test "optional chains stop before missing descendants" {
+    assert run_expr("steps.forecast?.output.hours ?? 3")? is .Integer(3)
+    assert run_expr("false && vars.missing")? is .Boolean(false)
+    assert run_expr("'abc' matches '^a'")? is .Boolean(true)
+    assert run_expr("map([5,7], {#index + #})[-1]")? is .Integer(8)
+}
+test "native lazy control and missing membership" {
+    assert run_expr("true or vars.missing.deep")? is .Boolean(true)
+    assert run_expr("true ? 2 : vars.missing.deep")? is .Integer(2)
+    assert run_expr("false ?? vars.missing.deep")? is .Boolean(false)
+    assert run_expr("'x' in {x:nil} && 'y' not in {x:nil}")? is .Boolean(true)
+    assert run_expr("vars.missing != true")? is .Boolean(true)
+    assert run_expr("vars.missing?.[vars.bad.key].x")? is .Nil
+    assert (try run_expr("vars.missing.deep")) is .Err(.Runtime)
+}
+
+test "initial lets do not expose hidden roots through dynamic env" {
+    let roots: Map<str, Value> = Map.new()
+    roots.insert("vars", .Integer(42))
+    let env = Environment.new(roots)?
+    let program = Program.compile(r"let vars = 1; let k = 'vars'; vars + ($env[k] ?? 2)", true)?
+    assert program.evaluate(env)? is .Integer(3)
+}
+
+test "native examples and pipeline" {
+    assert run_expr("int(min(100, max(0, (steps.temperature?.output ?? 20) * 2)))")? is .Integer(40)
+    assert run_expr("let hours = steps.forecast?.output?.hours ?? []; map(filter(hours, {.rain}), {.temperature}) | len()")? is .Integer(0)
+    assert run_expr("map(filter([{rain:true, temperature:4}, {rain:false, temperature:7}], {.rain}), {.temperature})[0]")? is .Integer(4)
+    assert run_expr("let k = 'a'; {(k): '\\u0062'}.a == 'b'")? is .Boolean(true)
+    assert run_expr("9223372036854775807 + 1")? is .Integer(x) && x == std.i64.MIN
+    assert run_expr("(1..6)[-4:-1] | reverse() | first()")? is .Integer(5)
+}
+
+test "nested predicates restore item index and accumulator and capture lets" {
+    assert run_expr("map([5,7], {let outer = #; reduce([1,2], {#acc + # + outer}, #index) + # + #index})[1]")? is .Integer(26)
+    assert run_expr("reduce([2,3], {reduce([1], {#acc + #}, #acc) + #acc + # + #index}, 0)")? is .Integer(11)
+    assert run_expr("reduce([7,8], {#acc + #index})")? is .Integer(8)
+    assert (try run_expr("reduce([], {#acc})")) is .Err(.Runtime)
+}
+
+test "predicate results preserve order and stop at decisive elements" {
+    assert run_expr("all([1,2], {# > 0}) && none([], {false}) && one([true,false], {#})")? is .Boolean(true)
+    assert run_expr("any([true,nil], {#})")? is .Boolean(true)
+    assert run_expr("find([2,3], {# > 1})")? is .Integer(2)
+    assert run_expr("findLast([2,3], {# > 1})")? is .Integer(3)
+    assert run_expr("findIndex([2,3], {# > 5})")? is .Nil
+    assert run_expr("findLastIndex([2,3], {# > 1})")? is .Integer(1)
+    assert run_expr("count([true,false,true]) + sum([2,3])")? is .Integer(7)
+    assert run_expr("groupBy(['a','b','a'], {#}).a | len()")? is .Integer(2)
+    assert run_expr("sortBy([3,1,4,2], {# % 2}, 'desc')[1]")? is .Integer(1)
+}
+
+test "regex and conversion errors are contained" {
+    assert run_expr("'abc' not matches '^z'")? is .Boolean(true)
+    assert (try Program.compile("'x' matches '['", false)) is .Err(_)
+    assert (try run_expr("int('bad')")) is .Err(.Runtime)
+    assert (try run_expr("1 % 0")) is .Err(.Runtime)
+}
+
+test "runtime patterns use Go syntax for each environment" {
+    let program = Program.compile("'abc' matches vars.pattern", false)?
+    for pattern in ["[", "(?!x)", "^a", "^z"] {
+        let vars: Map<str, Value> = Map.new()
+        vars.insert("pattern", .Text(pattern.clone()))
+        let roots: Map<str, Value> = Map.new()
+        roots.insert("vars", .Object(move vars))
+        let env = Environment.new(roots)?
+        match pattern {
+            "^a" => { assert program.evaluate(env)? is .Boolean(true) }
+            "^z" => { assert program.evaluate(env)? is .Boolean(false) }
+            _ => { assert (try program.evaluate(env)) is .Err(.Runtime) }
+        }
+    }
+}
+
+test "each evaluation has a fresh budget and validates only its final result" {
+    let program = Program.compile("len(1..70000)", false)?
+    let env = Environment.new(Map.new())?
+    assert program.evaluate(env)? is .Integer(70000)
+    assert program.evaluate(env)? is .Integer(70000)
+    assert (try run_expr("len(1..131072)")) is .Err(.Limit)
+    assert (try run_expr("len(map(1..70000, {#}))")) is .Err(.Limit)
+    assert (try run_expr("1..129")) is .Err(.Limit)
+}

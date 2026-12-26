@@ -1,0 +1,157 @@
+namespace hearthd.core.automations
+
+test "matched branch publishes committed assignments and State through a delay and drains the reserved attempt" {
+    provide { hearthd.telemetry.Completion.Discard, std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest, hearthd.storage.AdmissionCommit.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("nested.db")?, .Create)?
+        defer db.close()?
+        let at = std.sys.Clock.wall()
+        let site = hearthd.core.devices.garden(mut db, at)?
+        db.execute("UPDATE notification_destinations SET runtime_id=? WHERE runtime_id='run_fixture'", [.Text(site.runtime.clone())])?
+        let fact = hearthd.core.devices.report_tree(mut db, site, "1", 4.0)?
+        let _ = hearthd.core.devices.DeviceFact.consume(move fact)
+        let entity = site.entity.as_str()
+        let branch = """
+            {"id":"gate","kind":"if","conditions":{"id":"hit","kind":"trigger","trigger_ids":["tree-high"]},
+             "then":[{"id":"assign","kind":"set_variables","assignments_expr":{"text":"vars.seed"}},
+                     {"id":"sensor","kind":"read_state","entity_id":"$entity","value_pointer":"","on_unusable":"fail"},
+                     {"id":"pause","kind":"delay","duration_ms":12}]}
+            """
+        let text = household().replace("\"name\":", "\"variables\":{\"seed\":\"Good\"},\"name\":")
+            .replace("\"steps\":[", "\"steps\":[$branch,")
+            .replace("\"message\":\"Tree pollen is high today\"", "\"message_expr\":\"vars.text\"")
+            .replace("\"title\":\"High tree pollen\"", "\"title_expr\":\"string(steps.sensor.output)\"")
+        let def = parse_create(text)?
+        let run = execution_fixture(mut db, "23", encode_definition(def))?
+        let cursor = initialized_cursor(mut db, run, def, at)?
+        assert cursor.transition(mut db, .Advance, at, true)? is .Ready
+        db.batch("CREATE TRIGGER block BEFORE INSERT ON automation_step_executions BEGIN SELECT RAISE(ABORT,'fault'); END;")?
+        let blocked: Option<ExecutionProgress> = try cursor.transition(mut db, .Advance, at, true)
+        assert blocked.is_none()
+        db.batch("DROP TRIGGER block")?
+        assert cursor.transition(mut db, .Advance, at, true)? is .Ready
+        assert cursor.transition(mut db, .Advance, at, true)? is .Ready
+        assert cursor.transition(mut db, .Advance, at, true)? is .WaitingDelay(12)
+        let later = std.time.Timestamp { ns: at.ns + 12000000 }
+        assert cursor.transition(mut db, .DelayElapsed, later, true)? is .Ready
+        let n = next_notification(mut db, mut cursor, later)?
+        assert n.message == "Good" && n.title == "4"
+        assert !db.transaction_open()
+        start_attempt(mut db, n, later)?
+        let _ = hearthd.core.notifications.complete(mut db, n.attempt.id, .Accepted(.None), later)?
+        assert cursor.transition(mut db, .Receipt(.Notification), later, false)? is .Terminal(.Interrupted)
+        expect_count(mut db, "SELECT count(*) FROM automation_step_executions WHERE phase='succeeded'", 5)?
+    }
+}
+
+test "child completion follows its link and delay interruption commits before the parent stops" {
+    provide { hearthd.telemetry.Completion.Discard, std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest, hearthd.storage.AdmissionCommit.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("links.db")?, .Create)?
+        defer db.close()?
+        let at = std.sys.Clock.wall()
+        let target = create(mut db, paused_definition()?, at)?
+        let parent = create(mut db, calling(target.id)?, at)?
+        let .Launch(root) = admit_manual(mut db, parent.id, false, at)? else { fail NotFound {} }
+        let cursor = RunExecution.new(mut db, move root)?
+        assert cursor.transition(mut db, .Advance, at, true)? is .Ready
+        let .LaunchedChild(item) = cursor.transition(mut db, .Advance, at, true)? else { fail NotFound {} }
+        let child = RunExecution.new(mut db, move item)?
+        assert child.transition(mut db, .Advance, at, true)? is .Ready
+        assert child.transition(mut db, .Advance, at, true)? is .WaitingDelay(1)
+        assert child.transition(mut db, .Advance, at, false)? is .Terminal(.Interrupted)
+        assert cursor.transition(mut db, .ChildCompleted(child.run_id().to_owned()), at, false)? is .Terminal(.Interrupted)
+        expect_count(mut db, "SELECT count(*) FROM automation_history WHERE run_failure_code='core_stopping'", 2)?
+        let entry = get_history(mut db, parent.id, cursor.run_id().as_str().to_owned())?
+        let .Run(detail) = entry.detail else { fail NotFound {} }
+        assert detail.executions.len() == 1 && detail.executions[0].phase == .Interrupted
+        assert detail.executions[0].evidence is .Child(.Reached(link)) && link == child.run_id()
+        let retained = get_history(mut db, target.id, child.run_id().as_str().to_owned())?
+        assert retained.summary.kind is .Run(.Interrupted) && retained.summary.failure_code == .Some("core_stopping")
+    }
+}
+
+test "failed message resolution and stopping before reservation never dispatch" {
+    provide { hearthd.telemetry.Completion.Discard, std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest, hearthd.storage.AdmissionCommit.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("inputs.db")?, .Create)?
+        defer db.close()?
+        let at = std.sys.Clock.wall()
+        let text = household().replace("\"message\":\"Tree pollen is high today\"", "\"message_expr\":\"vars.missing\"")
+        let run = execution_fixture(mut db, "35", text)?
+        let cursor = initialized_cursor(mut db, run, parse_create(text)?, at)?
+        assert cursor.transition(mut db, .Advance, at, true)? is .Terminal(.Failed)
+        let other = execution_fixture(mut db, "36", household())?
+        let stopped = initialized_cursor(mut db, other, parse_create(household())?, at)?
+        assert stopped.transition(mut db, .Advance, at, false)? is .Terminal(.Interrupted)
+        expect_count(mut db, "SELECT count(*) FROM automation_step_executions", 1)?
+        expect_count(mut db, "SELECT count(*) FROM automation_step_executions WHERE json_extract(evidence_json,'$.value_failure.field')='message'", 1)?
+    }
+}
+
+test "drain retains reserved success and interrupts its unreserved successor" {
+    let counts = hearthd.telemetry.counters()
+    defer { Shared.release_mutex(move counts) }
+    provide { hearthd.telemetry.Completion.Recording(counts), std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest, hearthd.storage.AdmissionCommit.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("cut.db")?, .Create)?
+        defer db.close()?
+        let at = std.sys.Clock.wall()
+        let text = household().replace("today\"}]}", "today\"},{\"id\":\"later\",\"kind\":\"delay\",\"duration_ms\":1}]}")
+        let run = execution_fixture(mut db, "45", text)?
+        let cursor = initialized_cursor(mut db, run, parse_create(text)?, at)?
+        let n = next_notification(mut db, mut cursor, at)?
+        start_attempt(mut db, n, at)?
+        let _ = hearthd.core.notifications.complete(mut db, n.attempt.id, .Accepted(.None), at)?
+        assert cursor.transition(mut db, .Receipt(.Notification), at, false)? is .Terminal(.Interrupted)
+        expect_count(mut db, "SELECT count(*) FROM automation_step_executions", 1)?
+        expect_count(mut db, """
+            SELECT count(*) FROM automation_step_executions s JOIN automation_history h ON h.id=s.run_id
+            WHERE s.phase='succeeded' AND h.run_failure_code='core_stopping'
+            """, 1)?
+    }
+    assert hearthd.telemetry.total(counts, "hearth.automation.runs hearth.status=interrupted hearth.failure_code=core_stopping") == 1
+}
+
+test "a verified Function output reaches the next input only after the Step commits" {
+    provide { hearthd.telemetry.Completion.Discard, std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest, hearthd.storage.AdmissionCommit.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("effects.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let run = hearthd.core.adapters.activate(mut db, "bridge", "bridge", "1", at)?
+        let schema = sdk.ObjectSchema.parse(r#"{"type":"object"}"#)?
+        let key = sdk.FunctionKey.parse("inspect")?
+        let spec = sdk.FunctionSpec.new(key.clone(), "Inspect", schema.clone(), schema.clone(), 60000)?
+        let catalog = sdk.Catalog.new([spec.clone()])?
+        let _ = hearthd.core.adapters.register_catalog(mut db, "bridge", run, catalog, at)?
+        let f = hearthd.core.adapters.get_function(mut db, "bridge", key)?
+        let fingerprint = hearthd.core.adapters.fingerprint(spec)?
+        let call = """
+            {"id":"inspect","kind":"function","adapter_id":"bridge","function_key":"inspect",
+             "contract_fingerprint":"${fingerprint.as_str()}","arguments":{}}
+            """
+        let text = household().replace("\"steps\":[", "\"steps\":[$call,")
+            .replace("\"message\":\"Tree pollen is high today\"", "\"message_expr\":\"steps.inspect.output.text\"")
+        let pinned = parse_create(text)?
+        let root = execution_fixture(mut db, "65", encode_definition(pinned))?
+        let cursor = initialized_cursor(mut db, root, pinned, at)?
+        let .Reserved(.Function(effect)) = cursor.transition(mut db, .Advance, at, true)? else { fail NotFound {} }
+        let start = hearthd.core.adapters.start_invocation(mut db, effect.id, f, effect.arguments, at, std.sys.Clock.now())?
+        let result = schema.check(sdk.Object.parse(r#"{"text":"confirmed"}"#)?)?
+        let _ = hearthd.core.adapters.complete_invocation(mut db, start.call, .Succeeded(move result), at)?
+        db.batch("CREATE TRIGGER block BEFORE UPDATE ON automation_step_executions BEGIN SELECT RAISE(ABORT,'fault'); END;")?
+        let receipt = ExecutionInput.Receipt(.Function(f.revision.clone()))
+        let blocked: Option<ExecutionProgress> = try cursor.transition(mut db, receipt, at, true)
+        assert blocked.is_none()
+        db.batch("DROP TRIGGER block")?
+        assert cursor.transition(mut db, receipt, at, true)? is .Ready
+        let n = next_notification(mut db, mut cursor, at)?
+        assert n.message == "confirmed"
+    }
+}

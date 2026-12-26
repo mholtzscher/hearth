@@ -1,0 +1,40 @@
+namespace hearthd.runtime
+
+/// One producer, one generation. A pending Gap already requests a full read.
+priv fn publish_change(b: Bridge, change: sdk.BridgeChange) -> bool {
+    b.state.with { lock => lock.with { s =>
+        if s.closed { return false }
+        if change is .Refresh && s.refresh { return true }
+        s.change_id += 1
+        if s.changes.len() >= 64 || change is .Gap {
+            s.changes = Map.new()
+            s.changes.insert(s.change_id, .Gap)
+            s.refresh = true
+        } else {
+            if change is .Refresh { s.refresh = true }
+            s.changes.insert(s.change_id, change.clone())
+        }
+        true
+    } }
+}
+
+priv fn take_change(b: Bridge) -> Result<Option<sdk.BridgeChange>, sdk.BridgeClosed> {
+    b.state.with { lock => lock.with { s =>
+        if s.closed { return .Err(.Closed) }
+        if s.changes.len() == 0 { return .Ok(.None) }
+        let key = s.changes.keys_view()[0]
+        let item = s.changes.shift_remove(key)
+        if item is .Some(.Refresh) || item is .Some(.Gap) { s.refresh = false }
+        .Ok(move item)
+    } }
+}
+
+pub fn Worker.bridge_enabled(worker: Worker) -> bool {
+    worker.bridge.is_some() && worker.routes(worker.generation)
+}
+
+pub fn Worker.publish_bridge(worker: Worker, generation: u64, change: sdk.BridgeChange) -> bool {
+    if !worker.routes(generation) { return false }
+    if worker.bridge is .Some(b) { return publish_change(b, change) }
+    false
+}

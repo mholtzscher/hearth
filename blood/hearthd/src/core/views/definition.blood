@@ -1,0 +1,59 @@
+namespace hearthd.core.views
+
+@derive(Copy, Eq)
+pub enum DefinitionError {
+    Size, Schema, Nodes, Graph, Unreachable, Resources, Field, Kind, Words, Bounds, Scale,
+    Compare, Thresholds, Timeline, Toggles, Gauges, Purifier, Outlook, Ranking, Series, Week, Totals, Metric
+}
+
+/// Structurally valid v1 content. Callers must still check current resources.
+pub struct Definition {
+    priv json: str
+    priv references: Vec<Reference>
+}
+
+pub fn Definition.normalized(d: Definition) -> view str { d.json }
+pub fn Definition.references(d: Definition) -> [Reference] { d.references.view_of() }
+
+pub fn parse_definition(raw: str) -> Definition fails { DefinitionError } {
+    if raw.len() > 16384 { fail .Size }
+    let doc = sdk.Object.parse(raw) ?? fail .Schema
+    fields(doc, ["schema_version", "catalog_version", "title", "spec"], [])?
+    integer(doc, "schema_version", 1, 1)?
+    if text(doc, "catalog_version")? != "hearth.dashboard/v1" { fail .Schema }
+    let title = text(doc, "title")?
+    length(title, 80)?
+    let spec = obj(doc, "spec")?
+    let normalized = normalize(title, spec)?
+    if normalized.len() > 16384 { fail .Size }
+    let refs = graph(spec)?
+    Definition { json: move normalized, references: move refs }
+}
+
+pub fn DefinitionError.reason(e: DefinitionError) -> str {
+    match e {
+        .Size => "a definition is at most 16 KiB"
+        .Schema => "does not match the view schema"
+        .Nodes => "a view has 1 to 32 elements"
+        .Graph => "root and every child must name an existing element, each used once, at most 8 levels deep"
+        .Unreachable => "every element must be reachable from root"
+        .Resources => "a view references at most 16 distinct Entities and Devices"
+        .Field => "the field is not a State field of the entity_type"
+        .Kind => "Metric and TimeSeries need a numeric field; State and StateTimeline need a yes/no or text field"
+        .Words => "words need a yes/no field"
+        .Bounds => "range needs a numeric field that declares bounds"
+        .Scale => "Gauge and GaugeList need a numeric field whose Entity type can declare a scale"
+        .Compare => "compare needs exactly one series over a 24h window"
+        .Thresholds => "TimeInRange thresholds must be finite and strictly ascending"
+        .Timeline => "a StateTimeline shows each Entity field once"
+        .Toggles => "a ToggleList shows each power Entity once"
+        .Gauges => "a GaugeList shows each Entity field once"
+        .Purifier => "each AirPurifier role must name a different Entity"
+        .Outlook => "an Outlook shows each series once"
+        .Ranking => "a Ranking compares distinct Entity fields in one unit"
+        .Series => "a TimeSeries charts distinct Entity fields in one unit over one window"
+        .Week => "WeekPattern needs a yes/no field"
+        .Totals => "PeriodTotals needs a yes/no field"
+        .Metric => "ToggleTile metrics and details need numeric State fields"
+    }
+}

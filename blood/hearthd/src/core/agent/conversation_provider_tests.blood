@@ -1,0 +1,36 @@
+namespace hearthd.core.agent
+
+test "first legacy user pins OpenAI outside the 200 row replay suffix" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("pin.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let c = create_conversation(mut db, at)?
+        assert conversation_provider(mut db, c.id)?.is_none()
+        db.execute("""
+            WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i<200)
+            INSERT INTO agent_messages(conversation_id,role,message_json,created_at)
+            SELECT ?,'user',CASE WHEN i=0 THEN '{"role":"user","content":"legacy"}'
+              ELSE json_object('role','user','content',cast(i AS TEXT),'extra',json_object('hearth_model_provider','fireworks')) END,'2026-01-01T00:00:00Z' FROM n
+            """, [.Text(c.id.clone())])?
+        assert conversation_provider(mut db, c.id)? is .Some(.OpenAI)
+        let other = user_message("new", .None, .None, .Fireworks)?
+        let mismatch = try {
+            let _ = append_message(mut db, c.id, other, at)?
+            false
+        } catch {
+            DialogError.ProviderChanged => true,
+            _ => ?,
+        }
+        assert mismatch
+        assert list_messages(mut db, c.id)?.len() == 201
+        let history = load_history(mut db, c.id, .OpenAI)?
+        let input = prepare_turn_input(history, user_message("now", .None, .None, .OpenAI)?)?
+        assert input.len() == 201
+        let .User { text, .. } = input[0] else { fail hearthd.storage.StorageError.InvalidColumn }
+        assert text == "1"
+    }
+}
+

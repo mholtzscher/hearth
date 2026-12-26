@@ -1,0 +1,165 @@
+namespace hearthd.runtime
+
+priv fn queue_call(until: sdk.Deadline) -> sdk.Call {
+    loop {
+        let result: Option<sdk.Call> = try {
+            let id = sdk.InvocationId.parse("afi_01912345-1234-7123-8123-123456789abc")?
+            let rev = sdk.Revision.parse("afc_01912345-1234-7123-8123-123456789abc")?
+            let schema = sdk.ObjectSchema.parse(r#"{"type":"object"}"#)?
+            let spec = sdk.FunctionSpec.new(sdk.FunctionKey.parse("refresh")?, "Refresh", schema.clone(), schema.clone(), 1000)?
+            let args = schema.check(sdk.Object.parse("{}")?)?
+            sdk.Call.new(move id, move rev, move spec, move args, until)?
+        }
+        match move result {
+            .Some(request) => break move request
+            .None => { assert false }
+        }
+    }
+}
+
+priv fn submit_call(queue: WorkQueue, until: sdk.Deadline) -> Pending<sdk.CallOutcome> needs { std.sys.Clock } {
+    loop {
+        let result = try admit_call(queue, queue_call(until))
+        match move result {
+            .Ok(p) => break move p
+            .Err(_) => { assert false }
+        }
+    }
+}
+
+priv fn take_call(rx: Reader, until: sdk.Deadline) -> sdk.CallReply needs { std.sys.Clock } {
+    loop {
+        let result = try receive(rx, until)
+        match move result {
+            .Err(_) => { assert false }
+            .Ok(job) => match move job {
+                .Notification { request: _, reply } => { let _ = sdk.discard_send(move reply); assert false }
+                .Command { request: _, reply } => { let _ = sdk.discard_command(move reply); assert false }
+                .Function { request, reply } => {
+                    assert request.key().as_str() == "refresh"
+                    break move reply
+                }
+            }
+        }
+    }
+}
+
+priv fn call_refusal(queue: WorkQueue, until: sdk.Deadline) -> AdmissionError needs { std.sys.Clock } {
+    let result = try admit_call(queue, queue_call(until))
+    match move result {
+        .Err(reason) => reason
+        .Ok(p) => { cancel(move p); assert false; .Busy }
+    }
+}
+
+test "calls, commands and notifications share sixteen slots and return independently" {
+    provide { std.sys.Clock.Test } {
+        let until = deadline(std.sys.Clock.now() + 1000000)
+        let failure = sdk.CallFailure.parse("offline")?
+        let queue = WorkQueue.new(1)
+        let rx = reader(queue)
+        let held = submit_call(queue, until)
+        let calls = Vec.new_linear<Pending<sdk.CallOutcome>>()
+        let commands = Vec.new_linear<Pending<sdk.CommandAnswer>>()
+        let sends = Vec.new_linear<Pending<sdk.SendOutcome>>()
+        for i in 0..5 {
+            sends.push_linear(submit(queue, "item $i", until))
+            commands.push_linear(submit_command(queue, until))
+            calls.push_linear(submit_call(queue, until))
+        }
+        assert command_refusal(queue, 1, until) is .Busy
+        assert refused(queue, until) is .Busy
+        assert call_refusal(queue, until) is .Busy
+        close(queue)
+        let last = take_call(rx, until)
+        for i in 0..5 {
+            let first = take(rx, "item $i", until)
+            let second = take_command(rx, until)
+            assert sdk.finish_call(take_call(rx, until), .Failed(failure.clone())) is .Submitted
+            assert (try sdk.answer(move second, .Rejected(.EntityUnavailable))) is .Ok(.Complete)
+            assert sdk.discard_send(move first) is .Submitted
+        }
+        assert unavailable(rx, until) is .Closed
+        assert sdk.discard_call(move last) is .Submitted
+        std.sys.Clock.Test.advance(std.time.nanos(1000000))
+        assert ended(collect(move held, 1)) is .Discarded
+        Vec.drain_with(move calls) { move p =>
+            let result = collect(move p, 1)
+            match move result {
+                .Answer(answer) => { assert answer is .Failed(reason) && reason.as_str() == "offline" }
+                .Waiting(left) => { cancel(move left); assert false }
+                .Discarded | .Stopped | .Expired | .Fenced | .Unavailable | .UnstartedExpired => { assert false }
+            }
+        }
+        Vec.drain_with(move commands) { move p =>
+            let result = collect(move p, 1)
+            match move result {
+                .Answer(answer) => { assert answer is .Rejected(.EntityUnavailable) }
+                .Waiting(left) => { cancel(move left); assert false }
+                .Discarded | .Stopped | .Expired | .Fenced | .Unavailable | .UnstartedExpired => { assert false }
+            }
+        }
+        Vec.drain_with(move sends) { move p => assert ended(collect(move p, 1)) is .Discarded }
+        release(move rx)
+        drain(move queue)
+    }
+}
+
+test "calls can occupy every slot and drain stops every queued reservation" {
+    provide { std.sys.Clock.Test } {
+        let until = deadline(std.sys.Clock.now() + 1000000)
+        let queue = WorkQueue.new(1)
+        let rx = reader(queue)
+        let old = submit_call(queue, until)
+        assert sdk.discard_call(take_call(rx, until)) is .Submitted
+        assert ended(collect(move old, 2)) is .Fenced
+        let cancelled = submit_call(queue, until)
+        let held = take_call(rx, until)
+        cancel(move cancelled)
+        assert sdk.discard_call(move held) is .Stopped
+        let calls = Vec.new_linear<Pending<sdk.CallOutcome>>()
+        for i in 0..16 { calls.push_linear(submit_call(queue, until)) }
+        assert refused(queue, until) is .Busy
+        assert command_refusal(queue, 1, until) is .Busy
+        assert call_refusal(queue, until) is .Busy
+        close(queue)
+        assert call_refusal(queue, until) is .Closed
+        drain(move queue)
+        Vec.drain_with(move calls) { move p => assert ended(collect(move p, 1)) is .Unavailable }
+        release(move rx)
+    }
+}
+
+test "native worker preflight counts all three kinds against one generation limit" {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        let core = Ingress.new()
+        let worker = start_worker(core, "one", "held") { move context =>
+            provide { std.sys.Clock.Live } { await_stop(context.control) }
+            WorkerContext.release(move context)
+        }
+        let until = deadline(std.sys.Clock.now() + 10000000000)
+        assert (try worker.can_enqueue(2)) is .Err(.Closed)
+        cancel(queued(mut worker))
+        for i in 0..5 {
+            assert (try worker.can_enqueue(1)).is_ok()
+            cancel(queued(mut worker))
+            assert (try worker.can_enqueue(1)).is_ok()
+            let call = worker.enqueue_call(queue_call(until))
+            match move call {
+                .Accepted(p) => cancel(move p)
+                .Ended(_) | .Refused(_) => { assert false }
+            }
+            assert (try worker.can_enqueue(1)).is_ok()
+            let result = worker.enqueue_command(stop_command(1, until))
+            match move result {
+                .Accepted(p) => cancel(move p)
+                .Ended(_) | .Refused(_) => { assert false }
+            }
+        }
+        assert (try worker.can_enqueue(1)) is .Err(.Busy)
+        let _ = worker.shutdown(std.sys.Clock.now())
+        assert (try worker.can_enqueue(1)) is .Err(.Closed)
+        let _ = join_worker(move worker)
+        Ingress.drain(move core)
+    }
+}

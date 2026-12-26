@@ -1,0 +1,194 @@
+namespace hearthd.telemetry
+
+priv fn valid_command(status: str, code: Option<str>) -> bool {
+    match status {
+        "satisfied" | "dispatched" => code.is_none(),
+        "rejected" => code == .Some("upstream_rejected"),
+        "entity_disabled" | "adapter_unhealthy" | "entity_unavailable" | "outcome_timeout" => code == .Some(status.clone()),
+        "internal_failure" => code == .Some("internal_error"),
+        "interrupted" => code == .Some("core_restarted"),
+        _ => false,
+    }
+}
+
+priv fn valid_attempt(status: str, code: Option<str>) -> bool {
+    let .Some(reason) = code else { return status == "accepted" }
+    match status {
+        "rejected" => rejection(reason).is_some(),
+        "not_sent" => unsent(reason).is_some(),
+        "unknown" => uncertain(reason).is_some(),
+        _ => false,
+    }
+}
+
+priv fn rejection(reason: str) -> Option<sdk.SendReason> {
+    match reason {
+        "destination_unknown" => .Some(.DestinationUnknown),
+        "invalid_message" => .Some(.InvalidMessage),
+        "provider_forbidden" => .Some(.ProviderForbidden),
+        "provider_rate_limited" => .Some(.ProviderRateLimited),
+        "provider_rejected" => .Some(.ProviderRejected),
+        _ => .None,
+    }
+}
+
+priv fn unsent(reason: str) -> Option<sdk.NoSend> {
+    match reason {
+        "destination_unavailable" => .Some(.DestinationUnavailable),
+        "adapter_busy" => .Some(.AdapterBusy),
+        "deadline_expired" => .Some(.DeadlineExpired),
+        _ => .None,
+    }
+}
+
+priv fn uncertain(reason: str) -> Option<sdk.SendUncertainty> {
+    match reason {
+        "outcome_timeout" => .Some(.OutcomeTimeout),
+        "invalid_response" => .Some(.InvalidResponse),
+        "transport_error" => .Some(.TransportError),
+        "core_restarted" => .Some(.CoreRestarted),
+        "provider_error" => .Some(.ProviderError),
+        _ => .None,
+    }
+}
+
+// SDK Function reason parsers validate syntax only. Bound each outcome to
+// known provider labels, including Discord's notification outcome mapping.
+priv fn valid_invocation(status: str, code: Option<str>) -> bool {
+    let .Some(reason) = code else { return status == "succeeded" }
+    match status {
+        "failed" => function_failure(reason),
+        "not_executed" => not_executed(reason),
+        "unknown" => function_unknown(reason),
+        _ => false,
+    }
+}
+
+priv fn valid_run(status: str, code: Option<str>) -> bool {
+    let .Some(reason) = code else { return status == "succeeded" }
+    match status {
+        "interrupted" => reason == "core_restarted" || reason == "core_stopping" || reason == "executor_fault",
+        "failed" => run_failure(reason),
+        _ => false,
+    }
+}
+
+priv fn command_failure(reason: str) -> bool {
+    match reason {
+        "upstream_rejected" => true,
+        "entity_disabled" => true,
+        "adapter_unhealthy" => true,
+        "entity_unavailable" => true,
+        "outcome_timeout" => true,
+        "internal_error" => true,
+        "core_restarted" => true,
+        _ => false,
+    }
+}
+
+priv fn player_state(reason: str) -> bool {
+    match reason {
+        "player_unavailable" => true,
+        "player_grouped_or_unsupported" => true,
+        "player_state_incomplete" => true,
+        "player_muted" => true,
+        _ => false,
+    }
+}
+
+priv fn function_failure(reason: str) -> bool {
+    match reason {
+        "discovery_read_failed" => true,
+        "invalid_response" => true,
+        "volume_rejected" => true,
+        "playback_rejected" => true,
+        "provider_unavailable" => true,
+        "provider_throttled" => true,
+        "provider_authentication" => true,
+        "reload_failed" => true,
+        "provider.error-1" => true,
+        _ => rejection(reason).is_some(),
+    }
+}
+
+priv fn not_executed(reason: str) -> bool {
+    match reason {
+        "catalog_changed" => true,
+        "function_unavailable" => true,
+        "invalid_input" => true,
+        "adapter_unavailable" => true,
+        "invalid_arguments" => true,
+        "canceled" => true,
+        "provider_unavailable" => true,
+        "provider_throttled" => true,
+        "invalid_message" => true,
+        "destination_unknown" => true,
+        "media_read_failed" => true,
+        "media_unavailable" => true,
+        "player_busy" => true,
+        "player_read_failed" => true,
+        "entity_unavailable" => true,
+        "refresh_unsupported" => true,
+        "invalid_entity_id" => true,
+        "bridge_busy" => true,
+        "core_unreachable" => true,
+        "device_not_found" => true,
+        "kind_incompatible" => true,
+        "roles_unresolved" => true,
+        "result_too_large" => true,
+        "store_write_failed" => true,
+        "entity_not_on_device" => true,
+        "entity_type_mismatch" => true,
+        "duplicate_role" => true,
+        "capacity_reached" => true,
+        _ => unsent(reason).is_some() || player_state(reason),
+    }
+}
+
+priv fn function_unknown(reason: str) -> bool {
+    match reason {
+        "handler_panic" => true,
+        "adapter_stopping" => true,
+        "mutation_unconfirmed" => true,
+        "volume_unconfirmed" => true,
+        "playback_unconfirmed" => true,
+        "refresh_outcome_unknown" => true,
+        "store_write_failed" => true,
+        "bridge_mutation_interrupted" => true,
+        _ => uncertain(reason).is_some() || player_state(reason),
+    }
+}
+
+priv fn run_failure(reason: str) -> bool {
+    match reason {
+        "adapter_not_found" => true,
+        "automation_busy" => true,
+        "automation_not_found" => true,
+        "automation_run_failed" => true,
+        "automation_run_interrupted" => true,
+        "branch_condition_unknown" => true,
+        "branch_snapshot_incomplete" => true,
+        "branch_state_corrupt" => true,
+        "branch_state_read_failed" => true,
+        "destination_not_found" => true,
+        "entity_not_found" => true,
+        "expression_evaluation" => true,
+        "expression_limit" => true,
+        "expression_missing" => true,
+        "expression_type" => true,
+        "expression_value_invalid" => true,
+        "function_admission_closed" => true,
+        "function_contract_changed" => true,
+        "function_not_found" => true,
+        "invalid_command" => true,
+        "invalid_function_arguments" => true,
+        "notification_admission_closed" => true,
+        "read_state_corrupt" => true,
+        "read_state_read_failed" => true,
+        "read_state_snapshot_incomplete" => true,
+        "read_state_unusable" => true,
+        "resolved_input_invalid" => true,
+        "run_data_limit" => true,
+        _ => command_failure(reason) || function_failure(reason) || not_executed(reason) || function_unknown(reason),
+    }
+}

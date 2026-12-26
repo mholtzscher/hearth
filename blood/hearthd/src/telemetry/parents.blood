@@ -1,0 +1,33 @@
+namespace hearthd.telemetry
+
+priv const MAX_PARENTS: u64 = 256
+
+priv fn valid_effect_id(id: str) -> bool {
+    canonical(id, "cmd_") || canonical(id, "arn_") || canonical(id, "ntf_") ||
+    canonical(id, "afi_") || valid_conversation_id(id)
+}
+
+/// Retain a validated Core effect parent only while telemetry is enabled.
+/// None clears the previous parent; capacity evicts the oldest entry.
+priv fn correlate_parent(counts: Shared<Mutex<Counts>>, id: str, parent: Option<Context>) {
+    if !valid_effect_id(id) { return }
+    counts.with { lock => lock.with { state =>
+        if state.sampler.is_none() { return }
+        let _ = state.parents.shift_remove(id.clone())
+        let .Some(context) = parent else { return }
+        if state.parents.len() >= MAX_PARENTS {
+            let oldest = state.parents.keys_view()[0].clone()
+            let _ = state.parents.shift_remove(oldest)
+        }
+        state.parents.insert(id.clone(), context)
+    } }
+}
+
+/// Remove one correlated parent so a completion consumes it at most once.
+priv fn pop_parent(counts: Shared<Mutex<Counts>>, id: str) -> Option<Context> {
+    counts.with { lock => lock.with { state => state.parents.shift_remove(id.clone()) } }
+}
+
+priv fn parent_count(counts: Shared<Mutex<Counts>>) -> u64 {
+    counts.with { lock => lock.with { state => state.parents.len() } }
+}

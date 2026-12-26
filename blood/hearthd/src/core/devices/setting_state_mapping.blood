@@ -1,0 +1,75 @@
+namespace hearthd.core.devices
+
+priv fn setting_lock(name: str) -> sdk.LockState fails { MappingError } {
+    match name {
+        "locked" => .Locked,
+        "unlocked" => .Unlocked,
+        "locking" => .Locking,
+        "unlocking" => .Unlocking,
+        "jammed" => .Jammed,
+        "unknown" => .Unknown,
+        _ => fail .InvalidState,
+    }
+}
+
+priv fn setting_lock_name(state: sdk.LockState) -> str {
+    match state {
+        .Locked => "locked",
+        .Unlocked => "unlocked",
+        .Locking => "locking",
+        .Unlocking => "unlocking",
+        .Jammed => "jammed",
+        .Unknown => "unknown",
+    }
+}
+
+/// Retained observations may predate current bounds or choice lists.
+priv fn decode_setting_state(s: sdk.SettingSupport, json: str) -> sdk.SettingState fails { MappingError } {
+    let doc = std.json.Cursor.new(json)
+    match s {
+        .Lock(_) => .Lock(setting_lock(std.json.decode<str>(json) ?? fail .InvalidState)?),
+        .Enumeration(_) => {
+            let label = std.json.decode<str>(json) ?? fail .InvalidState
+            .Enumeration(sdk.SettingLabel.new(label) ?? fail .InvalidState)
+        },
+        .Action(_) => {
+            let _ = members(doc, []) ?? fail .InvalidState
+            .Stateless
+        },
+        .Numeric(_) => {
+            let keys = members(doc, ["mode", "value", "choice"]) ?? fail .InvalidState
+            if keys.len() != 2 { fail .InvalidState }
+            match text(doc, "mode") ?? fail .InvalidState {
+                "value" => {
+                    let n = number(doc, "value") ?? fail .InvalidState
+                    .Value(sdk.SettingNumber.new(n) ?? fail .InvalidState)
+                },
+                "choice" => {
+                    let c = text(doc, "choice") ?? fail .InvalidState
+                    .Choice(sdk.SettingLabel.new(c) ?? fail .InvalidState)
+                },
+                _ => fail .InvalidState,
+            }
+        },
+    }
+}
+
+priv fn encode_setting_state(value: sdk.SettingState) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    match value {
+        .Lock(v) => return std.json.encode(setting_lock_name(v)),
+        .Enumeration(c) => return std.json.encode(c.value()),
+        .Stateless => (),
+        .Value(n) => {
+            w.field_str("mode", "value")
+            write_number(mut w, "value", n.value())
+        },
+        .Choice(c) => {
+            w.field_str("choice", c.value())
+            w.field_str("mode", "choice")
+        },
+    }
+    w.end_object()
+    w.finish()
+}

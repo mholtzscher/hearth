@@ -1,0 +1,442 @@
+namespace hearthd.core.automations
+
+priv enum TypedDiagnosis {
+    Continue,
+    Generic,
+    Detail(DefinitionDiagnostic),
+}
+
+priv fn typed_maps_overlap(object: DiagnosticObject, left_key: str, right_key: str) -> bool {
+    let .Some(left_cursor_raw) = object_field(object, left_key) else { return false }
+    let left_cursor = std.json.Cursor.new(left_cursor_raw)
+    let .Some(right_cursor_raw) = object_field(object, right_key) else { return false }
+    let right_cursor = std.json.Cursor.new(right_cursor_raw)
+    if !raw_is_object(left_cursor) || !raw_is_object(right_cursor) { return false }
+    let .Some(left) = read_object_view(left_cursor) else { return false }
+    let .Some(right) = read_object_view(right_cursor) else { return false }
+    for i in 0..left.keys.len() {
+        if right.keys.contains(left.keys[i]) { return true }
+    }
+    false
+}
+
+priv fn typed_step_overlaps_sequence(cursor: std.json.Cursor, path: str) -> Option<DefinitionDiagnostic> {
+    if !raw_is_array(cursor) { return .None }
+    let items = cursor
+    for i in 0..32 {
+        let item_next_0 = items.next_elem() ?? return .None
+        let .Some(item) = item_next_0 else { return .None }
+        if !raw_is_object(item) { continue }
+        let .Some(object) = read_object_view(item) else { continue }
+        let at = "$path/$i"
+        if typed_maps_overlap(object, "assignments", "assignments_expr") {
+            return .Some(definition_issue("$at/assignments_expr", .None))
+        }
+        for key in ["then", "else", "default"] {
+            let .Some(child_cursor_raw) = object_field(object, key) else { continue }
+            let child_cursor = std.json.Cursor.new(child_cursor_raw)
+            if typed_step_overlaps_sequence(child_cursor, "$at/$key") is .Some(issue) { return .Some(issue) }
+        }
+        let .Some(branches_cursor_raw) = object_field(object, "branches") else { continue }
+        let branches_cursor = std.json.Cursor.new(branches_cursor_raw)
+        if !raw_is_array(branches_cursor) { continue }
+        let branches = branches_cursor
+        for j in 0..32 {
+            let branch_cursor_next_1 = branches.next_elem() ?? return .None
+            let .Some(branch_cursor) = branch_cursor_next_1 else { return .None }
+            if !raw_is_object(branch_cursor) { continue }
+            let .Some(branch) = read_object_view(branch_cursor) else { continue }
+            let .Some(steps_cursor_raw) = object_field(branch, "steps") else { continue }
+            let steps_cursor = std.json.Cursor.new(steps_cursor_raw)
+            if typed_step_overlaps_sequence(steps_cursor, "$at/branches/$j/steps") is .Some(issue) {
+                return .Some(issue)
+            }
+        }
+    }
+    .None
+}
+
+priv fn typed_root_overlap(root: DiagnosticObject) -> Option<DefinitionDiagnostic> {
+    if typed_maps_overlap(root, "variables", "variables_expr") {
+        return .Some(definition_issue("/variables_expr", .None))
+    }
+    .None
+}
+
+priv fn typed_triggers(root: DiagnosticObject, mut ids: Vec<str>) -> TypedDiagnosis {
+    let .Some(cursor_raw) = object_field(root, "triggers") else { return .Continue }
+    let cursor = std.json.Cursor.new(cursor_raw)
+    if !raw_is_array(cursor) { return .Continue }
+    let items = cursor
+    for _i in 0..32 {
+        let item_next_2 = items.next_elem() ?? return .Continue
+        let .Some(item) = item_next_2 else { return .Continue }
+        let .Some(raw) = diagnostic_raw(item) else { return .Generic }
+        let trigger = match try decode_trigger(raw) {
+            .Ok(value) => move value,
+            .Err(_) => return .Generic,
+        }
+        if ids.contains(trigger.id) { return .Detail(definition_issue("/triggers", .None)) }
+        ids.push(trigger.id.clone())
+    }
+    .Continue
+}
+
+priv fn invalid_condition_issue(path: str, step: Option<str>, condition_id: Option<str>) -> DefinitionDiagnostic {
+    let issue = definition_issue(path, step)
+    issue.code = "invalid_condition"
+    issue.condition_id = condition_id.clone()
+    move issue
+}
+
+priv fn typed_condition_node(
+    cursor: std.json.Cursor,
+    base: str,
+    rel: str,
+    step: Option<str>,
+    trigger_ids: Vec<str>,
+    mut ids: Vec<str>,
+) -> Option<DefinitionDiagnostic> {
+    if !raw_is_object(cursor) { return .None }
+    let raw = diagnostic_raw(cursor) ?? return .None
+    let .Some(object) = read_object_view(cursor) else { return .None }
+    let path = if rel.is_empty() { base.clone() } else { "$base/$rel" }
+    let id_value = object_text(object, "id")
+    let condition_id: Option<str> = if slug_valid(id_value) { .Some(id_value.clone()) } else { .None }
+    if ids.contains(id_value) {
+        return .Some(invalid_condition_issue(path, step, condition_id))
+    }
+    ids.push(id_value.clone())
+    let kind = object_text(object, "kind")
+    match kind {
+        "expression" => {
+            let .Some(source_cursor_raw) = object_field(object, "expr") else { return .None }
+            let source_cursor = std.json.Cursor.new(source_cursor_raw)
+            let source = source_cursor.as_str() ?? { return .None }
+            expression_diagnostic(source, false, "$path/expr", step, condition_id)
+        },
+        "trigger" => {
+            let .Some(trigger_cursor_raw) = object_field(object, "trigger_ids") else { return .None }
+            let trigger_cursor = std.json.Cursor.new(trigger_cursor_raw)
+            if !raw_is_array(trigger_cursor) { return .None }
+            let cursor_items = trigger_cursor
+            for _i in 0..32 {
+                let item_next_3 = cursor_items.next_elem() ?? return .None
+                let .Some(item) = item_next_3 else { return .None }
+                let name = item.as_str() ?? { return .None }
+                if !trigger_ids.contains(name) {
+                    return .Some(invalid_condition_issue(path, step, condition_id))
+                }
+            }
+            .None
+        },
+        "entity_state" => {
+            if (try decode_condition_payload(raw)).is_err() {
+                .Some(invalid_condition_issue(path, step, condition_id))
+            } else {
+                .None
+            }
+        },
+        "not" => {
+            let .Some(child_raw) = object_field(object, "child") else { return .None }
+            let child = std.json.Cursor.new(child_raw)
+            let next_rel = if rel.is_empty() { "child" } else { "$rel/child" }
+            typed_condition_node(child, base, next_rel, step, trigger_ids, mut ids)
+        },
+        "all" | "any" => {
+            let .Some(children_raw) = object_field(object, "children") else { return .None }
+            let children = std.json.Cursor.new(children_raw)
+            if !raw_is_array(children) { return .None }
+            let items = children
+            for i in 0..63 {
+                let child_next_4 = items.next_elem() ?? return .None
+                let .Some(child) = child_next_4 else { return .None }
+                let next_rel = if rel.is_empty() { "children/$i".clone() } else { "$rel/children/$i" }
+                let child_issue = typed_condition_node(
+                    child, base, next_rel, step, trigger_ids, mut ids,
+                )
+                if child_issue is .Some(issue) { return .Some(issue) }
+            }
+            .None
+        },
+        _ => .None,
+    }
+}
+
+priv fn typed_step_sequence(
+    cursor: std.json.Cursor,
+    path: str,
+    depth: u64,
+    trigger_ids: Vec<str>,
+    mut ids: Vec<str>,
+) -> TypedDiagnosis {
+    if !raw_is_array(cursor) { return .Continue }
+    let items = cursor
+    for i in 0..32 {
+        let item_next_5 = items.next_elem() ?? return .Continue
+        let .Some(item) = item_next_5 else { return .Continue }
+        let result = typed_step(item, "$path/$i", depth, trigger_ids, mut ids)
+        match result {
+            .Continue => (),
+            .Generic => return .Generic,
+            .Detail(issue) => return .Detail(move issue),
+        }
+    }
+    .Continue
+}
+
+priv fn typed_step_expressions(
+    object: DiagnosticObject,
+    key: str,
+    path: str,
+    step_id: str,
+) -> TypedDiagnosis {
+    if !object_has(object, key) { return .Continue }
+    let .Some(cursor_raw) = object_field(object, key) else { return .Continue }
+    let cursor = std.json.Cursor.new(cursor_raw)
+    let source = cursor.as_str() ?? { return .Continue }
+    match expression_diagnostic(source, false, path, .Some(step_id.clone()), .None) {
+        .Some(issue) => .Detail(move issue),
+        .None => .Continue,
+    }
+}
+
+priv fn typed_step(
+    cursor: std.json.Cursor,
+    path: str,
+    depth: u64,
+    trigger_ids: Vec<str>,
+    mut ids: Vec<str>,
+) -> TypedDiagnosis {
+    if !raw_is_object(cursor) { return .Continue }
+    let .Some(object) = read_object_view(cursor) else { return .Continue }
+    let step_id = object_text(object, "id")
+    if ids.contains(step_id) { return .Detail(definition_issue("/steps", .None)) }
+    ids.push(step_id.clone())
+    let kind = object_text(object, "kind")
+    match kind {
+        "command" => {
+            let .Some(entity_cursor_raw) = object_field(object, "entity_id") else { return .Continue }
+            let entity_cursor = std.json.Cursor.new(entity_cursor_raw)
+            let entity_text = entity_cursor.as_str() ?? { return .Continue }
+            if (try sdk.EntityId.parse(entity_text)).is_err() { return .Generic }
+            let result = typed_step_expressions(object, "parameters_expr", "$path/parameters_expr", step_id)
+            match result {
+                .Continue => .Continue,
+                .Detail(issue) => .Detail(move issue),
+                .Generic => .Generic,
+            }
+        },
+        "notification" => {
+            let title_result = typed_step_expressions(object, "title_expr", "$path/title_expr", step_id)
+            match title_result {
+                .Continue => (),
+                .Detail(issue) => return .Detail(move issue),
+                .Generic => return .Generic,
+            }
+            let message_result = typed_step_expressions(object, "message_expr", "$path/message_expr", step_id)
+            match message_result {
+                .Continue => (),
+                .Detail(issue) => return .Detail(move issue),
+                .Generic => return .Generic,
+            }
+            if object_has(object, "title") {
+                let .Some(cursor_raw) = object_field(object, "title") else { return .Generic }
+                let title_cursor = std.json.Cursor.new(cursor_raw)
+                let text = title_cursor.as_str() ?? { return .Generic }
+                if !fits(text, 256) { return .Generic }
+            }
+            if object_has(object, "message") {
+                let .Some(cursor_raw) = object_field(object, "message") else { return .Generic }
+                let message_cursor = std.json.Cursor.new(cursor_raw)
+                let text = message_cursor.as_str() ?? { return .Generic }
+                if !fits(text, 2000) || trimmed(text).is_empty() { return .Generic }
+            }
+            .Continue
+        },
+        "function" => {
+            let result = typed_step_expressions(object, "arguments_expr", "$path/arguments_expr", step_id)
+            match result {
+                .Continue => .Continue,
+                .Detail(issue) => .Detail(move issue),
+                .Generic => .Generic,
+            }
+        },
+        "set_variables" => {
+            let .Some(expressions_raw) = object_field(object, "assignments_expr") else { return .Continue }
+            let expressions = std.json.Cursor.new(expressions_raw)
+            if !raw_is_object(expressions) { return .Continue }
+            let .Some(fields) = read_object_view(expressions) else { return .Continue }
+            for i in 0..fields.keys.len() {
+                let name = fields.keys[i].clone()
+                let raw = fields.raws[i].clone()
+                let value = std.json.Cursor.new(raw)
+                let source = value.as_str() ?? { return .Continue }
+                let issue = expression_diagnostic(
+                    source, false, "$path/assignments_expr/$name", .Some(step_id.clone()), .None,
+                )
+                if issue is .Some(found) { return .Detail(found) }
+            }
+            .Continue
+        },
+        "read_state" => {
+            let .Some(entity_cursor_raw) = object_field(object, "entity_id") else { return .Continue }
+            let entity_cursor = std.json.Cursor.new(entity_cursor_raw)
+            let entity_text = entity_cursor.as_str() ?? { return .Continue }
+            if (try sdk.EntityId.parse(entity_text)).is_err() { return .Generic }
+            let .Some(pointer_cursor_raw) = object_field(object, "value_pointer") else { return .Continue }
+            let pointer_cursor = std.json.Cursor.new(pointer_cursor_raw)
+            let pointer = pointer_cursor.as_str() ?? { return .Continue }
+            if !valid_pointer(pointer) { return .Generic }
+            .Continue
+        },
+        "if" => {
+            if object_has(object, "conditions") {
+                let .Some(conditions_raw) = object_field(object, "conditions") else { return .Continue }
+                let conditions = std.json.Cursor.new(conditions_raw)
+                let condition_ids: Vec<str> = []
+                let condition_issue = typed_condition_node(
+                    conditions, "$path/conditions", "", .Some(step_id.clone()), trigger_ids, mut condition_ids,
+                )
+                if condition_issue is .Some(issue) { return .Detail(issue) }
+            }
+            if object_has(object, "then") {
+                let .Some(then_steps_raw) = object_field(object, "then") else { return .Continue }
+                let then_steps = std.json.Cursor.new(then_steps_raw)
+                let result = typed_step_sequence(then_steps, "$path/then", depth + 1, trigger_ids, mut ids)
+                match result {
+                    .Continue => (),
+                    .Generic => return .Generic,
+                    .Detail(issue) => return .Detail(move issue),
+                }
+            }
+            if object_has(object, "else") {
+                let .Some(otherwise_raw) = object_field(object, "else") else { return .Continue }
+                let otherwise = std.json.Cursor.new(otherwise_raw)
+                let result = typed_step_sequence(otherwise, "$path/else", depth + 1, trigger_ids, mut ids)
+                match result {
+                    .Continue => (),
+                    .Generic => return .Generic,
+                    .Detail(issue) => return .Detail(move issue),
+                }
+            }
+            .Continue
+        },
+        "choose" => {
+            let .Some(branches_cursor_raw) = object_field(object, "branches") else { return .Continue }
+            let branches_cursor = std.json.Cursor.new(branches_cursor_raw)
+            if !raw_is_array(branches_cursor) { return .Continue }
+            let branch_ids: Vec<str> = []
+            let branch_items = branches_cursor
+            for i in 0..32 {
+                let branch_cursor_next_6 = branch_items.next_elem() ?? return .Continue
+                let .Some(branch_cursor) = branch_cursor_next_6 else { return .Continue }
+                if !raw_is_object(branch_cursor) { continue }
+                let .Some(branch) = read_object_view(branch_cursor) else { continue }
+                let branch_id = object_text(branch, "id")
+                if branch_ids.contains(branch_id) {
+                    return .Detail(definition_issue("/steps", .None))
+                }
+                branch_ids.push(branch_id.clone())
+                if object_has(branch, "conditions") {
+                    let .Some(conditions_raw) = object_field(branch, "conditions") else { continue }
+                    let conditions = std.json.Cursor.new(conditions_raw)
+                    let condition_ids: Vec<str> = []
+                    let branch_issue = typed_condition_node(
+                        conditions, "$path/branches/$i/conditions", "", .Some(step_id.clone()),
+                        trigger_ids, mut condition_ids,
+                    )
+                    if branch_issue is .Some(issue) { return .Detail(issue) }
+                }
+                if object_has(branch, "steps") {
+                    let .Some(children_raw) = object_field(branch, "steps") else { continue }
+                    let children = std.json.Cursor.new(children_raw)
+                    let result = typed_step_sequence(
+                        children, "$path/branches/$i/steps", depth + 1, trigger_ids, mut ids,
+                    )
+                    match result {
+                        .Continue => (),
+                        .Generic => return .Generic,
+                        .Detail(issue) => return .Detail(move issue),
+                    }
+                }
+            }
+            if object_has(object, "default") {
+                let .Some(fallback_raw) = object_field(object, "default") else { return .Continue }
+                let fallback = std.json.Cursor.new(fallback_raw)
+                let result = typed_step_sequence(fallback, "$path/default", depth + 1, trigger_ids, mut ids)
+                match result {
+                    .Continue => (),
+                    .Generic => return .Generic,
+                    .Detail(issue) => return .Detail(move issue),
+                }
+            }
+            .Continue
+        },
+        _ => .Continue,
+    }
+}
+
+priv fn typed_root_variables(root: DiagnosticObject) -> TypedDiagnosis {
+    let .Some(cursor_raw) = object_field(root, "variables_expr") else { return .Continue }
+    let cursor = std.json.Cursor.new(cursor_raw)
+    if !raw_is_object(cursor) { return .Continue }
+    let .Some(fields) = read_object_view(cursor) else { return .Continue }
+    for i in 0..fields.keys.len() {
+        let name = fields.keys[i].clone()
+        let raw = fields.raws[i].clone()
+        let value = std.json.Cursor.new(raw)
+        let source = value.as_str() ?? { return .Continue }
+        let issue = expression_diagnostic(source, true, "/variables_expr/$name", .None, .None)
+        if issue is .Some(found) { return .Detail(found) }
+    }
+    .Continue
+}
+
+priv fn diagnose_typed_definition(text: str) -> TypedDiagnosis {
+    let cursor = std.json.Cursor.new(text)
+    let .Some(root) = read_object_view(cursor) else { return .Generic }
+    if typed_root_overlap(root) is .Some(issue) { return .Detail(issue) }
+    if object_has(root, "steps") {
+        let .Some(steps_cursor_raw) = object_field(root, "steps") else { return .Generic }
+        let steps_cursor = std.json.Cursor.new(steps_cursor_raw)
+        if typed_step_overlaps_sequence(steps_cursor, "/steps") is .Some(issue) {
+            return .Detail(issue)
+        }
+    }
+    if object_has(root, "name") {
+        let .Some(name_cursor_raw) = object_field(root, "name") else { return .Generic }
+        let name_cursor = std.json.Cursor.new(name_cursor_raw)
+        let raw_name = name_cursor.as_str() ?? { return .Generic }
+        if !fits(raw_name, 200) || trimmed(raw_name).is_empty() {
+            return .Detail(definition_issue("/name", .None))
+        }
+    }
+    let trigger_ids: Vec<str> = []
+    match typed_triggers(root, mut trigger_ids) {
+        .Continue => (),
+        .Generic => return .Generic,
+        .Detail(issue) => return .Detail(move issue),
+    }
+    if object_has(root, "conditions") {
+        let .Some(conditions_raw) = object_field(root, "conditions") else { return .Generic }
+        let conditions = std.json.Cursor.new(conditions_raw)
+        let condition_ids: Vec<str> = []
+        let condition_issue = typed_condition_node(
+            conditions, "/conditions", "", .None, trigger_ids, mut condition_ids,
+        )
+        if condition_issue is .Some(issue) { return .Detail(issue) }
+    }
+    if object_has(root, "steps") {
+        let .Some(steps_cursor_raw) = object_field(root, "steps") else { return .Generic }
+        let steps_cursor = std.json.Cursor.new(steps_cursor_raw)
+        let step_ids: Vec<str> = []
+        let result = typed_step_sequence(steps_cursor, "/steps", 1, trigger_ids, mut step_ids)
+        match result {
+            .Continue => (),
+            .Generic => return .Generic,
+            .Detail(issue) => return .Detail(move issue),
+        }
+    }
+    typed_root_variables(root)
+}

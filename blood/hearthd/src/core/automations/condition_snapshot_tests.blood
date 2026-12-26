@@ -1,0 +1,105 @@
+namespace hearthd.core.automations
+
+priv fn snapshot_leaf(id: str, entity: str, pointer: str, operand: str) -> str {
+    "{\"id\":\"$id\",\"kind\":\"entity_state\",\"entity_id\":\"$entity\",\"value_pointer\":\"$pointer\",\"operator\":\"eq\",\"operand\":$operand,\"max_age_seconds\":1}"
+}
+
+test "one State read distinguishes unresolved null and incompatible selections after a false leaf" {
+    provide { hearthd.telemetry.Completion.Discard, std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("conditions.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:01Z")?
+        let site = hearthd.core.devices.garden(mut db, at)?
+        let key = site.entity.as_str()
+        let a = snapshot_leaf("a", key, "/a~1b/~0/0", "9007199254740992")
+        let b = snapshot_leaf("b", key, "/a~1b/~0/1", "null")
+        let c = snapshot_leaf("c", key, "/a~1b/~0/01", "null")
+        let d = snapshot_leaf("d", key, "/a~1b/~0", "true")
+        let e = snapshot_leaf("e", key, "/a~1b/~0/1", "true")
+        let payload = decode_condition_payload("{\"id\":\"root\",\"kind\":\"all\",\"children\":[$a,$b,$c,$d,$e]}")?
+        let missing = evaluate_persisted_conditions(mut db, payload.tree(), at)?
+        assert missing.result == .Unknown && missing.nodes[0].reason == .Some(.StateMissing)
+        let fact = hearthd.core.devices.report_tree(mut db, site, "1", 4.0)?
+        let _ = hearthd.core.devices.DeviceFact.consume(move fact)
+        db.batch("""
+            UPDATE entity_states SET observed_at='2026-01-01T00:00:00.000000000Z',
+                value_json='{"a/b":{"~":[9007199254740993,null]}}'
+            """)?
+        let decision = evaluate_condition_payload(mut db, payload, at)?
+        let result = decision.evaluation
+        assert result.result == .False && result.nodes.len() == 5
+        assert result.nodes[0].result == .False && result.nodes[1].result == .True
+        assert result.nodes[2].reason == .Some(.PointerMissing)
+        assert result.nodes[3].reason == .Some(.TypeMismatch)
+        assert result.nodes[4].reason == .Some(.TypeMismatch)
+        assert decision.json.contains("\"selected_value\":9007199254740993}")
+        assert decision.json.contains("\"selected_value\":[9007199254740993,null]}")
+        let later = std.time.Timestamp { ns: at.ns + 1 }
+        let expired = evaluate_persisted_conditions(mut db, payload.tree(), later)?
+        assert expired.nodes[0].reason == .Some(.EvidenceExpired)
+    }
+}
+
+test "decision matches legacy bytes and corrupted rows remain distinct from SQL failure" {
+    provide { hearthd.telemetry.Completion.Discard, std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("decision.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:01.123Z")?
+        let site = hearthd.core.devices.garden(mut db, at)?
+        let leaf = snapshot_leaf("a", site.entity.as_str(), "", "4")
+        let payload = decode_condition_payload(leaf)?
+        let absent = decode_condition_tree(snapshot_leaf("b", "ent_01950000-0000-7000-8000-000000000003", "", "4"))?
+        let missing = evaluate_persisted_conditions(mut db, absent, at)?
+        assert missing.nodes[0].reason == .Some(.EntityMissing)
+        let fact = hearthd.core.devices.report_tree(mut db, site, "1", 4.0)?
+        let _ = hearthd.core.devices.DeviceFact.consume(move fact)
+        db.batch("UPDATE entity_states SET observed_at='2026-01-01T00:00:01.000000000Z'")?
+        let decision = evaluate_condition_payload(mut db, payload, at)?
+        let node = "{\"id\":\"a\",\"kind\":\"entity_state\",\"result\":\"true\",\"observation_id\":\"obs_01950000-0000-7000-8000-000000000001\",\"observed_at\":\"2026-01-01T00:00:01Z\",\"selected_value\":4}"
+        let evaluation = "{\"evaluated_at\":\"2026-01-01T00:00:01.123Z\",\"result\":\"true\",\"nodes\":[$node]}"
+        assert encode_condition_evaluation(decision.evaluation) == evaluation
+        assert decision.json == "{\"mode\":\"evaluated\",\"bypass_requested\":false,\"snapshot\":$leaf,\"evaluation\":$evaluation}"
+        db.batch("PRAGMA ignore_check_constraints=ON; UPDATE entity_states SET value_json='{'")?
+        let corrupt: Result<ConditionEvaluation, hearthd.storage.StorageError> = try evaluate_persisted_conditions(mut db, payload.tree(), at)
+        assert corrupt is .Err(.InvalidColumn)
+        db.batch("ALTER TABLE entity_states RENAME TO unavailable_states")?
+        let unavailable: Result<ConditionEvaluation, hearthd.storage.StorageError> = try evaluate_persisted_conditions(mut db, payload.tree(), at)
+        assert unavailable is .Err(.SQLiteCode(_))
+    }
+}
+
+test "empty reference tokens and escaped tildes resolve literally" {
+    assert select_pointer("{\"\":null}", "/")? == .Some("null")
+    assert select_pointer("{\"~1\":{\"\":2}}", "/~01/")? == .Some("2")
+    assert select_pointer("[3]", "/-")?.is_none()
+    assert select_pointer("[3]", "/18446744073709551616")?.is_none()
+}
+
+test "selected nested object is sorted in SQLite evidence and replays after State changes" {
+    provide { hearthd.telemetry.Completion.Discard, std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("container.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:01Z")?
+        let site = hearthd.core.devices.garden(mut db, at)?
+        let leaf = snapshot_leaf("x", site.entity.as_str(), "/a~1b/~0/0", r#"{"a":null,"z":[10e399,0.1e-10000]}"#)
+        let conditions: Option<ConditionPayload> = .Some(decode_condition_payload(leaf)?)
+        let fact = hearthd.core.devices.report_tree(mut db, site, "1", 4.0)?
+        let _ = hearthd.core.devices.DeviceFact.consume(move fact)
+        db.batch("""
+            CREATE TEMP TABLE decisions(mode TEXT,bypass INTEGER,result TEXT,doc TEXT);
+            UPDATE entity_states SET observed_at='2026-01-01T00:00:01.000000000Z',
+                value_json='{"a/b":{"~":[{"z":[1e400,1e-10001],"a":null}]}}'
+            """)?
+        let run = decide_conditions(mut db, conditions, at, false, false)?
+        assert run.allows()
+        assert run.json().contains(r#""selected_value":{"a":null,"z":[1e400,1e-10001]}"#)
+        db.batch("UPDATE entity_states SET value_json='null'")?
+        retained_decision(mut db, run, conditions, at, false, .None)?
+    }
+}

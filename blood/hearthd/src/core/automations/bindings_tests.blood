@@ -1,0 +1,27 @@
+namespace hearthd.core.automations
+
+test "variable names reserve only the Hearth prefix and enforce ASCII length" {
+    let name = "_"
+    for _ in 0..62 { name.push("9") }
+    assert VariableName.parse(name)?.as_str() == name
+    for bad in ["", "9abc", "x-y", "é", "__hearth_x", "${name}a"] {
+        assert (try VariableName.parse(bad)).is_err()
+    }
+}
+
+test "initial expressions see only Run and Trigger and reject invalid selectors" {
+    let _ = ValueBinding.expression("trigger.kind", true)?
+    let _ = ValueBinding.expression(r"$env.run.id", true)?
+    for bad in ["vars.target", "steps.read.output", r"$env.vars.x", "run.", "run..a", "run[0]x", "unknown.id", " "] {
+        assert (try ValueBinding.expression(bad, true)).is_err()
+    }
+    for bad in ["x", "/~", "/bad~2"] { assert (try Selector.pointer(bad)).is_err() }
+}
+
+test "binding diagnostics preserve compile classes and original source" {
+    assert (try ValueBinding.expression("vars.", false)) is .Err(.WrongType)
+    assert (try ValueBinding.expression(" ", false)) is .Err(.Invalid)
+    assert (try ValueBinding.expression(std.text.join(Vec.filled<str>(4097, "x"), ""), false)) is .Err(.Limit)
+    let binding = ValueBinding.expression("  run.id ?? 'fallback'  ", true)?
+    assert encode_binding(binding) == r#""  run.id ?? 'fallback'  ""#
+}

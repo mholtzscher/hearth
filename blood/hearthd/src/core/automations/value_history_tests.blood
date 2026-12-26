@@ -1,0 +1,66 @@
+namespace hearthd.core.automations
+
+test "historic values retain old precision and reject wrong owners and legacy captures" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("values.db")?, .Create)?
+        defer db.close()?
+        seed_history(mut db)?
+        let id = RunId.parse("arn_01950000-0000-7000-8000-000000000020")?
+        let pinned = trace_fixture(r#"{"id":"set","kind":"set_variables","assignments":{"x":1}},{"id":"r","kind":"read_state","entity_id":"ent_01950000-0000-7000-8000-000000000001","value_pointer":"/a","on_unusable":"null"}"#)?
+        let init = trace_init(pinned)?
+        let raw = r#"{"values":{"x":9007199254740993}}"#
+        let state = r#"{"output":null,"read_at":"2026-10-11T10:00:00Z","unusable_reason":"entity_missing"}"#
+        db.batch("""
+            UPDATE automation_step_executions SET step_id='set',kind='set_variables',phase='succeeded',completed_at=started_at,evidence_json='$raw';
+            INSERT INTO automation_step_executions SELECT run_id,'r',1,'read_state',phase,started_at,completed_at,'$state' FROM automation_step_executions;
+            """)?
+        let rows = read_run_steps(mut db, id, pinned, [], .Succeeded, .None, init)?
+        assert rows[0].evidence_json() == raw && rows[1].evidence is .Read(_)
+        assert (try read_run_steps(mut db, id, pinned, [], .Succeeded, .None, .Legacy)).is_err()
+        db.batch("UPDATE automation_step_executions SET evidence_json='{\"values\":{\"y\":1}}' WHERE sequence=0")?
+        assert (try read_run_steps(mut db, id, pinned, [], .Succeeded, .None, init)).is_err()
+    }
+}
+
+
+test "failed initialization stops before any reach and preserves its parent reason" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("init.db")?, .Create)?
+        defer db.close()?
+        seed_history(mut db)?
+        let id = RunId.parse("arn_01950000-0000-7000-8000-000000000020")?
+        let pinned = trace_fixture(r#"{"id":"notify","kind":"delay","duration_ms":1}"#)?
+        let raw = r#"{"kind":"failed","recorded_at":"2026-10-11T10:00:00Z","failure":{"field":"trigger","failure_code":"run_data_limit"}}"#
+        let init = decode_run_initialization(pinned, "recorded", .Some(raw.clone()))?
+        assert (try decode_run_initialization(pinned, "legacy_unavailable", .Some(raw.clone()))).is_err()
+        let code: Option<str> = .Some("run_data_limit")
+        assert (try read_run_steps(mut db, id, pinned, [], .Failed, code, init)).is_err()
+        db.batch("DELETE FROM automation_step_executions")?
+        assert read_run_steps(mut db, id, pinned, [], .Failed, code, init)?.is_empty()
+        assert (try read_run_steps(mut db, id, pinned, [], .Failed, .Some("expression_type"), init)).is_err()
+    }
+}
+
+test "pre-reservation input failure belongs to its step and has no attempt" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("inputs.db")?, .Create)?
+        defer db.close()?
+        seed_history(mut db)?
+        let id = RunId.parse("arn_01950000-0000-7000-8000-000000000020")?
+        let pinned = trace_fixture(r#"{"id":"notify","kind":"notification","destination_id":"ndst_01950000-0000-7000-8000-000000000002","title":"","message_expr":"vars.text"}"#)?
+        let init = trace_init(pinned)?
+        let raw = r#"{"value_failure":{"field":"message","failure_code":"expression_missing"}}"#
+        let code: Option<str> = .Some("expression_missing")
+        db.batch("UPDATE automation_step_executions SET phase='failed',completed_at=started_at,evidence_json='$raw'")?
+        assert read_run_steps(mut db, id, pinned, [], .Failed, code, init)?[0].evidence is .ValueFailed(_)
+        assert (try read_run_steps(mut db, id, pinned, [], .Failed, code, .Legacy)).is_err()
+        db.batch("UPDATE automation_step_executions SET evidence_json=replace(evidence_json,'message','parameters')")?
+        assert (try read_run_steps(mut db, id, pinned, [], .Failed, code, init)).is_err()
+    }
+}

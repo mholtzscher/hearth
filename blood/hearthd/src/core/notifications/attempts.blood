@@ -1,0 +1,139 @@
+namespace hearthd.core.notifications
+
+pub enum Evidence {
+    Accepted(Option<str>),
+    Rejected(sdk.SendReason),
+    NotSent(sdk.NoSend),
+    Unknown(sdk.SendUncertainty),
+}
+
+pub enum State { Running, Terminal { completed_at: std.time.Timestamp, evidence: Evidence } }
+
+pub struct Attempt {
+    pub id: str,
+    pub destination_id: str,
+    pub destination_name: str,
+    pub adapter_id: str,
+    pub local_key: str,
+    pub runtime_id: str,
+    pub title: str,
+    pub message: str,
+    pub started_at: std.time.Timestamp,
+    pub deadline: std.time.Timestamp,
+    pub state: State,
+}
+
+pub struct Admission { pub attempt: Attempt, pub available: bool }
+
+pub fn reserve_attempt_id() -> str needs { std.sys.Clock, std.sys.Random } fails { std.os.Errno } {
+    "ntf_${std.Uuid.v7()?}"
+}
+
+priv fn valid_id(text: str, prefix: str) -> bool {
+    if prefix == "ntf_" { return (try sdk.AttemptId.parse(text)).is_ok() }
+    if text.len() != 40 || !text.starts_with(prefix) { return false }
+    // Runtime and destination IDs share the SDK’s canonical UUIDv7 suffix contract.
+    (try sdk.DestinationId.parse("ndst_${text[4..40]}")).is_ok()
+}
+
+/// Reserve one ID per invocation. Only dispatch a committed, available
+/// admission, using its pinned route. Complete unavailable admissions locally.
+pub fn start(mut db: hearthd.storage.Database, id: str, destination: sdk.DestinationId,
+    title: str, message: str, at: std.time.Timestamp) -> Admission
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, Error } {
+    if !valid_id(id, "ntf_") { fail Error.InvalidInput }
+    let timeout_ns: i64 = 10000000000
+    if at.ns > std.i64.MAX - timeout_ns { fail Error.InvalidInput }
+    let deadline = std.time.Timestamp { ns: at.ns + timeout_ns }
+    db.begin()?
+    let committed = false
+    defer { if !committed { db.rollback()? } }
+    let snapshot: Option<Vec<hearthd.storage.Value>> = .None
+    db.query("${destination_query()} WHERE d.id=?", [.Text(destination.as_str().to_owned())]) { row =>
+        snapshot = .Some(row.clone())
+        .Ok(())
+    }?
+    let .Some(route) = snapshot else { fail .DestinationNotFound }
+    let target = destination_from_row(route)?
+    let adapter = text_at(route, 3)?
+    let key = text_at(route, 4)?
+    let run = text_at(route, 5)?
+    if !valid_id(run, "run_") || (try sdk.DestinationKey.parse(key)).is_err()
+        || (try sdk.DestinationKey.parse(adapter)).is_err() { fail .InvalidColumn }
+    // Only validate the payload here. The caller owns the live monotonic deadline.
+    if (try sdk.SendContent.new(key, title, message)).is_err() { fail Error.InvalidInput }
+    let inserted = false
+    db.query("""
+        INSERT INTO notification_attempts(id,destination_id,destination_name,adapter_id,local_key,
+            runtime_id,title,message,started_at,deadline) VALUES (?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(id) DO NOTHING RETURNING id
+        """, [.Text(id.clone()), .Text(destination.as_str().to_owned()), .Text(target.name.clone()),
+              .Text(adapter), .Text(key), .Text(run), .Text(title.clone()), .Text(message.clone()),
+              .Text(hearthd.core.storage_time(at)), .Text(hearthd.core.storage_time(deadline))]) { row =>
+        inserted = row.len() == 1
+        .Ok(())
+    }?
+    if !inserted { fail .AttemptIdConflict }
+    let attempt = get_attempt(mut db, id)?
+    db.commit()?
+    committed = true
+    Admission { attempt: move attempt, available: target.available }
+}
+
+priv fn attempt_columns() -> str {
+    "id,destination_id,destination_name,adapter_id,local_key,runtime_id,title,message,started_at,deadline,completed_at,outcome,reason_code,receipt"
+}
+
+pub fn get_attempt(mut db: hearthd.storage.Database, id: str) -> Attempt
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, Error } {
+    if !valid_id(id, "ntf_") { fail Error.InvalidInput }
+    let result: Option<Attempt> = .None
+    db.query("SELECT ${attempt_columns()} FROM notification_attempts WHERE id=?", [.Text(id.clone())]) { row =>
+        let .Ok(item) = try attempt_from_row(row) else { return .Err(.InvalidColumn) }
+        result = .Some(move item)
+        .Ok(())
+    }?
+    let .Some(item) = result else { fail .AttemptNotFound }
+    move item
+}
+
+pub struct Position { pub started_at: std.time.Timestamp, pub id: str }
+
+pub fn list_attempts(mut db: hearthd.storage.Database, destination: Option<sdk.DestinationId>,
+    before: Option<Position>, limit: i64) -> Vec<Attempt>
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, Error } {
+    if limit < 1 || limit > 200 { fail Error.InvalidInput }
+    let filter = match destination { .None => "", .Some(d) => d.as_str().to_owned() }
+    let time = match before { .None => "", .Some(p) => hearthd.core.storage_time(p.started_at) }
+    let id = match before { .None => "", .Some(p) => p.id.clone() }
+    let items: Vec<Attempt> = []
+    db.query("""
+        SELECT ${attempt_columns()} FROM notification_attempts
+        WHERE (?1='' OR destination_id=?1) AND (?2='' OR (started_at,id)<(?2,?3))
+        ORDER BY started_at DESC,id DESC LIMIT ?4
+        """, [.Text(filter), .Text(time), .Text(id), .Integer(limit)]) { row =>
+        let .Ok(item) = try attempt_from_row(row) else { return .Err(.InvalidColumn) }
+        items.push(move item)
+        .Ok(())
+    }?
+    move items
+}
+
+pub fn recover(mut db: hearthd.storage.Database, at: std.time.Timestamp)
+    needs { hearthd.telemetry.Completion, hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    db.begin()?
+    let committed = false
+    defer { if !committed { db.rollback()? } }
+    let reports: Vec<Option<hearthd.telemetry.Published>> = []
+    db.query("""
+        UPDATE notification_attempts SET outcome='unknown',reason_code='core_restarted',completed_at=?
+        WHERE outcome='' RETURNING ${attempt_columns()}
+        """, [.Text(hearthd.core.storage_time(at))]) { row =>
+        if (try attempt_from_row(row)).is_err() { return .Err(.InvalidColumn) }
+        reports.push(attempt_report_from_row(row))
+        .Ok(())
+    }?
+    db.commit()?
+    committed = true
+    for report in reports { publish_attempt(report) }
+}

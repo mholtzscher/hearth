@@ -1,0 +1,106 @@
+namespace hearthd.core.expr
+
+pub struct Environment { priv roots: Map<str, Value> }
+
+priv fn step_size(v: Value) -> u64 fails { EvalError } {
+    if v is .Object(entry) && entry.len() == 1 {
+        if entry.get_view("output") is .Some(output) {
+            return 11 + fragment_size(output)?
+        }
+    }
+    fragment_size(v)?
+}
+
+priv fn root_size(fields: Map<str, Value>, steps: bool) -> u64 fails { EvalError } {
+    let total = punctuation(fields.len())?
+    for key in fields.keys_view() {
+        let .Some(v) = fields.get_view(key) else { fail .InvalidValue }
+        total += quoted_size(key)? + 1
+        total += if steps { step_size(v)? } else { fragment_size(v)? }
+        if total > 262144 { fail .Limit }
+    }
+    total
+}
+
+/// Validate every fragment, including hidden execution roots during initialization.
+pub fn Environment.automation(run: Map<str, Value>, trigger: Map<str, Value>,
+    vars: Map<str, Value>, steps: Map<str, Value>, initial: bool) -> Environment fails { EvalError } {
+    if vars.len() > 64 { fail .Limit }
+    let size = r#"{"run":,"trigger":,"vars":,"steps":}"#.len()
+    size += root_size(run, false)?
+    size += root_size(trigger, false)?
+    size += root_size(vars, false)?
+    size += root_size(steps, true)?
+    if size > 262144 { fail .Limit }
+    let roots: Map<str, Value> = Map.new()
+    roots.insert("run", .Object(run.clone()))
+    roots.insert("trigger", .Object(trigger.clone()))
+    if !initial {
+        roots.insert("vars", .Object(vars.clone()))
+        roots.insert("steps", .Object(steps.clone()))
+    }
+    Environment { roots: move roots }
+}
+
+pub fn Environment.root(env: Environment, name: str) -> Value fails { EvalError } {
+    let .Some(v) = env.roots.lookup(name) else { fail .Runtime }
+    v
+}
+
+priv fn index_number(v: Value) -> i64 fails { EvalError } {
+    match v {
+        .Integer(n) => n
+        .Real(x) if x >= -9223372036854775808.0 && x < 9223372036854775808.0 => x.to_i64()
+        _ => fail .Runtime
+    }
+}
+
+priv fn offset(n: i64, length: u64) -> i64 {
+    if n < 0 { length.to_i64() + n } else { n }
+}
+
+priv fn position(key: Value, length: u64) -> u64 fails { EvalError } {
+    let n = offset(index_number(key)?, length)
+    if n < 0 || n >= length.to_i64() { fail .Runtime }
+    n.to_u64()
+}
+
+pub fn Value.fetch(v: Value, key: Value, optional: bool) -> Value fails { EvalError } {
+    match v {
+        .Nil if optional => .Nil
+        .Object(fields) => {
+            let name: str = match key {
+                .Text(s) => s.clone()
+                .Nil => ""
+                _ => fail .Runtime
+            }
+            fields.lookup(name) ?? .Nil
+        }
+        .Array(xs) => xs[position(key, xs.len())?].clone()
+        .Text(s) => .Integer(s.byte(position(key, s.len())?).to_i64())
+        _ => fail .Runtime
+    }
+}
+
+priv fn bound(key: Option<Value>, length: u64, fallback: u64) -> u64 fails { EvalError } {
+    let .Some(v) = key else { return fallback }
+    std.num.clamp(offset(index_number(v)?, length), 0, length.to_i64()).to_u64()
+}
+
+pub fn Value.slice(v: Value, start: Option<Value>, end: Option<Value>) -> Value fails { EvalError } {
+    let length = match v {
+        .Array(xs) => xs.len()
+        .Text(s) => s.len()
+        _ => fail .Runtime
+    }
+    let hi = bound(end, length, length)?
+    let lo = std.num.min(bound(start, length, 0)?, hi)
+    match v {
+        .Array(xs) => .Array(xs.slice(lo, hi))
+        .Text(s) => {
+            if !s.is_char_boundary(lo) || !s.is_char_boundary(hi) { fail .InvalidValue }
+            .Text(s[lo..hi].clone())
+        }
+        _ => fail .Runtime
+    }
+}

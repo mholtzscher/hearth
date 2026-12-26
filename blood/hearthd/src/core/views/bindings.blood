@@ -1,0 +1,118 @@
+namespace hearthd.core.views
+
+priv struct Card { priv kind: str, priv key: str }
+
+priv enum Source {
+    Numeric, Discrete, AnyScalar, History, Whole(str), Forecast, Outlook
+}
+
+priv fn select_field(source: Source, id: str, mut path: str) -> Field fails { DefinitionError } {
+    if id.contains(":") { fail .Schema }
+    match source {
+        .Forecast => {
+            if !path.is_empty() || (id != "hearth.hourlyforecast/v1" && id != "hearth.dailyforecast/v1") { fail .Schema }
+            return Field { reading: .Forecast }
+        }
+        .Outlook => {
+            if !path.is_empty() || id != "hearth.dailyoutlook/v1" { fail .Schema }
+            return Field { reading: .Outlook }
+        }
+        .Whole(name) => {
+            if !path.is_empty() || id != "hearth.$name/v1" { fail .Schema }
+            path = match name {
+                "cover" => "/position"
+                "thermostat" => "/mode"
+                "mediaplayer" => "/playback"
+                _ => ""
+            }
+        }
+        .Numeric | .Discrete | .AnyScalar | .History => ()
+    }
+    let field = state_field(id, path)?
+    if (source is .Numeric || source is .History) && field.reading != .Number { fail .Kind }
+    if source is .Discrete && field.reading == .Number { fail .Kind }
+    field
+}
+
+priv fn bind(card: Card, o: sdk.Object, source: Source) -> Binding fails { DefinitionError } {
+    let span = if source is .History {
+        fields(o, ["kind", "entity_id", "entity_type", "window"], ["field"])?
+        if text(o, "kind")? != "entity-series" { fail .Schema }
+        window(o, "window")?
+    } else {
+        fields(o, ["kind", "entity_id", "entity_type"], ["field"])?
+        if text(o, "kind")? != "entity-state" { fail .Schema }
+        ""
+    }
+    let id = sdk.EntityId.parse(text(o, "entity_id")?) ?? fail .Schema
+    let entity_type = text(o, "entity_type")?
+    let path = optional_text(o, "field")?
+    let f = select_field(source, entity_type, mut path)?
+    let scale = card.kind == "Gauge" || card.kind == "GaugeList"
+    if scale && entity_type != "hearth.numericsensor/v1" { fail .Scale }
+    if f.reading != .Boolean {
+        if card.kind == "WeekPattern" { fail .Week }
+        if card.kind == "PeriodTotals" { fail .Totals }
+    }
+    Binding {
+        id: move id, entity_type: move entity_type, field: move path, reading: f.reading,
+        element: card.key.clone(), component: card.kind.clone(), window: move span,
+        fixed_unit: f.unit.clone(), with_scale: scale
+    }
+}
+
+priv fn row_binding(card: Card, row: sdk.Object, source: Source) -> Binding fails { DefinitionError } {
+    let b = bind(card, obj(row, "source")?, source)?
+    if row.lookup("words").is_some() && b.reading != .Boolean { fail .Words }
+    b
+}
+
+priv fn append_read(mut refs: Vec<Reference>, move b: Binding, trend: str) {
+    if trend.is_empty() {
+        refs.push(.Entity(move b))
+        return
+    }
+    refs.push(.Entity(b.clone()))
+    b.window = trend.clone()
+    b.with_range = false
+    refs.push(.Entity(move b))
+}
+
+priv fn rows(card: Card, p: sdk.Object, source: Source, min_rows: u64, max_rows: u64, mut refs: Vec<Reference>) fails { DefinitionError } {
+    let key = if source is .History { "series" } else { "rows" }
+    let list = items(p, key, min_rows, max_rows)?
+    let identities: Vec<str> = []
+    let unit = ""
+    let span = ""
+    for item in list {
+        let .Object(row) = item else { fail .Schema }
+        if source is .Discrete || source is .AnyScalar {
+            fields(row, ["source"], ["label", "words"])?
+        } else {
+            fields(row, ["source"], ["label"])?
+        }
+        labels(row)?
+        let b = row_binding(card, row, source)?
+        let identity = "${b.id.as_str()}:${b.field}"
+        let duplicate = identities.contains(identity)
+        identities.push(move identity)
+        match card.kind {
+            "ReadingList" => ()
+            "ToggleList" => { if duplicate { fail .Toggles } }
+            "GaugeList" => { if duplicate { fail .Gauges } }
+            "StateTimeline" => { if duplicate { fail .Timeline } }
+            "TimeSeries" | "Ranking" => {
+                if duplicate || (!span.is_empty() && span != b.window) ||
+                    (!unit.is_empty() && !b.fixed_unit.is_empty() && unit != b.fixed_unit) {
+                    if source is .History { fail .Series }
+                    fail .Ranking
+                }
+                if !b.fixed_unit.is_empty() { unit = b.fixed_unit.clone() }
+                span = b.window.clone()
+                if p.lookup("compare").is_some() && (list.len() != 1 || span != "24h") { fail .Compare }
+            }
+            _ => fail .Schema
+        }
+        refs.push(.Entity(move b))
+    }
+}

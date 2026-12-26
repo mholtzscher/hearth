@@ -1,0 +1,56 @@
+namespace hearthd.core.devices
+
+priv struct HistoryTotals {
+    priv count: i64 = 0
+    priv gap: bool = false
+    priv invalid: bool = false
+    priv sum: str = "0"
+    priv low: hearthd.storage.Value = .Null
+    priv high: hearthd.storage.Value = .Null
+}
+
+priv fn merge_history_cell(mut total: HistoryTotals, row: Vec<hearthd.storage.Value>)
+    fails { hearthd.storage.StorageError } {
+    let .Integer(count) = row[3] else { fail .InvalidColumn }
+    let .Integer(nulls) = row[4] else { fail .InvalidColumn }
+    let .Integer(invalid) = row[5] else { fail .InvalidColumn }
+    if count < 0 || count > std.i64.MAX - total.count || nulls < 0 || invalid < 0 { fail .InvalidColumn }
+    total.gap = total.gap || nulls > 0
+    total.invalid = total.invalid || invalid > 0
+    let cell = stored_sum(history_text(row, 6)?)?
+    if count == 0 { return }
+    let prior = stored_sum(total.sum)?
+    total.sum = combine(mut prior, mut cell)
+    total.count += count
+    if !numeric_column(row[7])?.is_finite() || !numeric_column(row[8])?.is_finite() { fail .InvalidColumn }
+    total.low = extremum(total.low, row[7], true)?
+    total.high = extremum(total.high, row[8], false)?
+}
+
+// One SQLite statement keeps the catalog and cells in the same snapshot.
+priv fn history_cells(mut db: hearthd.storage.Database, q: HistoryQuery, plan: HistoryPlan, mut totals: Vec<HistoryTotals>)
+    -> Option<sdk.Support> needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let support: Option<sdk.Support> = .None
+    db.query("""
+        SELECT e.type_id,e.support_json,c.cell_start,c.sample_count,c.null_count,
+               c.invalid_count,c.sum_value,c.min_value,c.max_value
+        FROM entities e LEFT JOIN observation_rollups c ON c.entity_id=e.id
+          AND c.field_path=? AND c.cell_start>=? AND c.cell_start<?
+        WHERE e.id=? ORDER BY c.cell_start
+        """, [.Text(q.field.clone()), .Integer(plan.first_second), .Integer(plan.end_second),
+              .Text(q.entity.as_str().to_owned())]) { row =>
+        if support.is_none() {
+            let .Text(kind) = row[0] else { return .Err(.InvalidColumn) }
+            let .Text(raw) = row[1] else { return .Err(.InvalidColumn) }
+            let .Ok(source) = try decode_support(kind, raw) else { return .Err(.InvalidColumn) }
+            support = .Some(move source)
+        }
+        if row[2] is .Null { return .Ok(()) }
+        let .Integer(at) = row[2] else { return .Err(.InvalidColumn) }
+        if at % 60 != 0 { return .Err(.InvalidColumn) }
+        let index: u64 = if plan.width_seconds == 0 { 0 } else { ((at - plan.first_second) / plan.width_seconds).to_u64() }
+        if index >= totals.len() { return .Err(.InvalidColumn) }
+        try merge_history_cell(mut totals[index], row)
+    }?
+    move support
+}

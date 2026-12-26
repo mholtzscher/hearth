@@ -1,0 +1,135 @@
+namespace hearthd.core.devices
+
+priv linear struct PendingProjection {
+    priv projection: Projection,
+    priv report: PendingCommand,
+}
+
+/// The only handoff is the return from a known commit. A lost commit result
+/// retains the original report identity but grants no permission to dispatch.
+// Generation zero is unbound: ordinary projection can never authorize proof.
+pub fn project_for_generation(mut db: hearthd.storage.Database, adapter_id: str, run: str, generation: u64,
+    move reading: sdk.Observation, received: std.time.Timestamp, accepting: bool)
+    -> Projection needs { hearthd.storage.SQLite, std.sys.Random, std.sys.Clock, hearthd.telemetry.Completion } fails { sdk.ReportError } {
+    let .Ok(_) = try db.begin() else { fail .Storage }
+    let pending = write_observation(mut db, adapter_id, run, generation, move reading, received, accepting) catch {
+        Drain.Closed => { rollback_projection(mut db)?; fail .Closed },
+        hearthd.storage.StorageError.Create(_) | hearthd.storage.StorageError.InvalidInput
+        | hearthd.storage.StorageError.SQLiteCode(_) | hearthd.storage.StorageError.Parameters
+        | hearthd.storage.StorageError.InvalidColumn | hearthd.storage.StorageError.Configuration => {
+            rollback_projection(mut db)?
+            fail .Storage
+        },
+    }
+    finish_projection(move pending, db.commit_write())?
+}
+
+priv fn rollback_projection(mut db: hearthd.storage.Database) needs { hearthd.storage.SQLite } fails { sdk.ReportError } {
+    if db.transaction_open() {
+        let .Ok(_) = try db.rollback() else { fail .Storage }
+    }
+}
+
+priv fn finish_projection(move pending: PendingProjection, commit: hearthd.storage.Commit)
+    -> Projection needs { hearthd.telemetry.Completion } fails { sdk.ReportError } {
+    let PendingProjection { projection, report } = move pending
+    if commit is .Committed {
+        publish_command(report)
+        return move projection
+    }
+    let Projection { receipt, fact } = move projection
+    match move fact {
+        .None => (),
+        .Some(item) => { let _ = DeviceFact.consume(move item) },
+    }
+    if commit is .Indeterminate(_) { fail .Indeterminate(receipt.id().to_owned()) }
+    fail .Storage
+}
+
+priv fn reject_observation(mut db: hearthd.storage.Database, adapter_id: str, runtime: hearthd.storage.Value,
+    move reading: sdk.Observation, received: std.time.Timestamp, code: sdk.RejectionCode)
+    -> PendingProjection needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let _ = insert_observation(mut db, adapter_id, runtime, reading, received, .Rejected(code))?
+    PendingProjection { projection: rejected_projection(move reading.id, code), report: .None }
+}
+
+@derive(Copy)
+priv enum Drain { Closed }
+
+// An action's empty descriptor example is never a reportable State.
+priv fn observation_value(support: sdk.Support, value: sdk.StateValue) -> sdk.StateValue fails { MappingError } {
+    if support is .Setting(.Action(_)) { fail .InvalidState }
+    normalize_state(support, value)?
+}
+
+priv fn write_observation(mut db: hearthd.storage.Database, adapter_id: str, run: str,
+    generation: u64, move reading: sdk.Observation, received: std.time.Timestamp, accepting: bool)
+    -> PendingProjection needs { hearthd.storage.SQLite, std.sys.Clock, std.sys.Random } fails { hearthd.storage.StorageError, Drain } {
+    let duplicate = false
+    db.query("SELECT 1 FROM observations WHERE observation_id=?", [.Text(reading.id.as_str().to_owned())]) { _ =>
+        duplicate = true
+        .Ok(())
+    }?
+    if duplicate && !accepting { fail .Closed }
+    if duplicate { return PendingProjection { projection: duplicate_projection(move reading.id), report: .None } }
+
+    let runtime: hearthd.storage.Value = .Null
+    let active = false
+    db.query("""
+        SELECT r.runtime_id,i.active_runtime_id,r.ended_at,i.retired_at FROM adapter_runtimes r
+        JOIN adapter_instances i ON i.adapter_id=r.adapter_id
+        WHERE r.adapter_id=? AND r.runtime_id=?
+        """, [.Text(adapter_id.clone()), .Text(run.clone())]) { row =>
+        runtime = row[0].clone()
+        active = row[1] == row[0] && row[2] is .Null && row[3] is .Null
+        .Ok(())
+    }?
+    if !active {
+        if !accepting { fail .Closed }
+        return reject_observation(mut db, adapter_id, runtime, move reading, received, .StaleRuntime)?
+    }
+    let result = observation_snapshot(mut db, adapter_id, reading.entity)?
+    let snapshot = match move result {
+        .Err(code) => {
+            if !accepting { fail .Closed }
+            return reject_observation(mut db, adapter_id, runtime, move reading, received, code)?
+        },
+        .Ok(view) => move view,
+    }
+    let link = linked_command(mut db, adapter_id, run, generation, reading, received)?
+    if !accepting && link.is_none() { fail .Closed }
+    if !snapshot.enabled && link.is_none() {
+        return reject_observation(mut db, adapter_id, runtime, move reading, received, .Disabled)?
+    }
+    let .Ok(value) = try observation_value(snapshot.support, reading.value) else {
+        if !accepting { fail .Closed }
+        return reject_observation(mut db, adapter_id, runtime, move reading, received, .UnsupportedValue)?
+    }
+    let matches = link is .Some(command) && command.operation.satisfies(value)
+    if !matches && !accepting { fail .Closed }
+    if !matches && !snapshot.enabled {
+        return reject_observation(mut db, adapter_id, runtime, move reading, received, .Disabled)?
+    }
+    let prior = predecessor(snapshot)?
+    let disposition: AcceptedDisposition = .Applied
+    if prior is .Present(old) && equal_retained(old, value) { disposition = .Unchanged }
+    let order = insert_observation(mut db, adapter_id, runtime, reading, received,
+        .Accepted(disposition, encode_state(value)))?
+    record_rollups(mut db, reading.entity, snapshot.support, value, received)?
+    advance_state(mut db, order)?
+    if disposition == .Applied {
+        record_state_change(mut db, order, prior, value)?
+    }
+    let report: PendingCommand = .None
+    if matches && link is .Some(item) {
+        if !satisfy_pinned(mut db, item.identity, reading.entity, adapter_id, run, reading.id, received, item.operation)? {
+            fail .InvalidColumn
+        }
+        let stored: Option<CommandRecord> = try get_command(mut db, item.identity.id)
+        report = if stored is .Some(record) { command_report(record) } else { .Skipped }
+    }
+    reading.value = move value
+    let projection = accepted_projection(move reading, move prior, disposition, adapter_id, run, order,
+        received, std.sys.Clock.wall()) ?? fail .InvalidInput
+    PendingProjection { projection: move projection, report: move report }
+}

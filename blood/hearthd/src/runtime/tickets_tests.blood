@@ -1,0 +1,359 @@
+namespace hearthd.runtime
+
+pub fn cancel<T: std.Portable>(move pending: Pending<T>) { let _ = release_pending(move pending) }
+
+pub fn receive(reader: Reader, until: sdk.Deadline) -> sdk.AdapterWork needs { std.sys.Clock } fails { sdk.ReceiveError } {
+    receive_with(reader, until) { false }?
+}
+
+priv layer Inbox.Bound(move reader: Reader): sdk.Inbox needs { std.sys.Clock } {
+    defer release(move reader)
+    fn receive(until: sdk.Deadline) -> sdk.AdapterWork fails { sdk.ReceiveError } {
+        hearthd.runtime.receive(reader, until)?
+    }
+}
+
+priv fn deadline(ns: u64) -> sdk.Deadline { sdk.Deadline { monotonic_ns: ns } }
+
+priv fn send(text: str, until: sdk.Deadline) -> sdk.Send {
+    loop {
+        let .Ok(attempt) = try sdk.AttemptId.parse("ntf_01912345-1234-7123-8123-123456789abc") else { assert false; continue }
+        let result = try sdk.Send.new(attempt, "room", "", text, until, std.time.Timestamp { ns: 1777687200000000123 })
+        match move result {
+            .Ok(item) => break move item
+            .Err(_) => { assert false }
+        }
+    }
+}
+
+priv fn submit(queue: WorkQueue, text: str, until: sdk.Deadline) -> Pending<sdk.SendOutcome> needs { std.sys.Clock } {
+    loop {
+        let result = try admit(queue, send(text, until))
+        match move result {
+            .Ok(item) => break move item
+            .Err(_) => { assert false }
+        }
+    }
+}
+
+priv fn take(reader: Reader, text: str, until: sdk.Deadline) -> sdk.SendReply needs { std.sys.Clock } {
+    loop {
+        let result = try receive(reader, until)
+        match move result {
+            .Err(_) => { assert false }
+            .Ok(job) => match move job {
+                .Command { request: _, reply } => { let _ = sdk.discard_command(move reply); assert false }
+                .Function { request: _, reply } => { let _ = sdk.discard_call(move reply); assert false }
+                .Notification { request, reply } => {
+                    assert request.id().as_str() == "ntf_01912345-1234-7123-8123-123456789abc"
+                    assert request.message() == text
+                    break move reply
+                }
+            }
+        }
+    }
+}
+
+test "two independent returns arrive in reverse dequeue order" {
+    provide { std.sys.Clock.Test } {
+        let until = deadline(std.sys.Clock.now() + 1000000000)
+        let queue = WorkQueue.new(4)
+        let rx = reader(queue)
+        let first = submit(queue, "one", until)
+        let second = submit(queue, "two", until)
+        let a = take(rx, "one", until)
+        let b = take(rx, "two", until)
+        let delivery = sdk.finish_send(move b, .Rejected(.ProviderForbidden))
+        assert delivery is .Submitted
+        let got = collect(move second, 4)
+        match move got {
+            .Answer(result) => { assert result is .Rejected(.ProviderForbidden) }
+            .Waiting(p) => { cancel(move p); assert false }
+            .Discarded | .Stopped | .Expired | .Fenced | .Unavailable | .UnstartedExpired => { assert false }
+        }
+        let waiting = collect(move first, 4)
+        assert sdk.finish_send(move a, .Accepted(.None)) is .Submitted
+        match move waiting {
+            .Waiting(p) => {
+                let answer = collect(move p, 4)
+                match move answer {
+                    .Answer(value) => { assert value is .Accepted(.None) }
+                    .Waiting(left) => { cancel(move left); assert false }
+                    .Discarded | .Stopped | .Expired | .Fenced | .Unavailable | .UnstartedExpired => { assert false }
+                }
+            }
+            .Answer(_) | .Discarded | .Stopped | .Expired | .Fenced | .Unavailable | .UnstartedExpired => { assert false }
+        }
+        release(move rx)
+        drain(move queue)
+    }
+}
+
+@derive(Copy, Eq)
+priv enum End { Discarded, Stopped, Expired, Fenced, Unavailable, UnstartedExpired }
+
+priv fn ended<T: std.Portable>(move result: Collection<T>) -> End {
+    match move result {
+        .Discarded => .Discarded
+        .Unavailable => .Unavailable
+        .UnstartedExpired => .UnstartedExpired
+        .Stopped => .Stopped
+        .Expired => .Expired
+        .Fenced => .Fenced
+        .Waiting(p) => {
+            cancel(move p)
+            assert false
+            .Stopped
+        }
+        .Answer(_) => {
+            assert false
+            .Stopped
+        }
+    }
+}
+
+priv fn refused(queue: WorkQueue, until: sdk.Deadline) -> AdmissionError needs { std.sys.Clock } {
+    let result = try admit(queue, send("extra", until))
+    match move result {
+        .Err(reason) => reason
+        .Ok(p) => {
+            cancel(move p)
+            assert false
+            .Busy
+        }
+    }
+}
+
+priv fn unavailable(rx: Reader, until: sdk.Deadline) -> sdk.ReceiveError needs { std.sys.Clock } {
+    failed_receive(try receive(rx, until))
+}
+
+priv fn failed_receive(move result: Result<sdk.AdapterWork, sdk.ReceiveError>) -> sdk.ReceiveError needs { std.sys.Clock } {
+    match move result {
+        .Err(reason) => reason
+        .Ok(job) => match move job {
+            .Command { request: _, reply } => { let _ = sdk.discard_command(move reply); assert false; .Closed }
+            .Function { request: _, reply } => { let _ = sdk.discard_call(move reply); assert false; .Closed }
+            .Notification { request: _, reply } => {
+                let _ = sdk.discard_send(move reply)
+                assert false
+                .Closed
+            }
+        }
+    }
+}
+
+test "sixteen FIFO slots reject overflow and close preserves admitted work" {
+    provide { std.sys.Clock.Test } {
+        let until = deadline(std.sys.Clock.now() + 1000000000)
+        let queue = WorkQueue.new(1)
+        let rx = reader(queue)
+        let pending = Vec.new_linear<Pending<sdk.SendOutcome>>()
+        for i in 0..16 {
+            pending.push_linear(submit(queue, "item $i", until))
+        }
+        assert refused(queue, until) is .Busy
+        close(queue)
+        for i in 0..16 {
+            let reply = take(rx, "item $i", until)
+            assert sdk.discard_send(move reply) is .Submitted
+        }
+        assert refused(queue, until) is .Closed
+        assert unavailable(rx, until) is .Closed
+        Vec.drain_with(move pending) { move p =>
+            assert ended(collect(move p, 1)) is .Discarded
+        }
+        release(move rx)
+        drain(move queue)
+    }
+}
+
+test "cancel skips queued work and stops an outstanding reply; drain closes untouched cells" {
+    provide { std.sys.Clock.Test } {
+        let until = deadline(std.sys.Clock.now() + 1000000000)
+        let queue = WorkQueue.new(2)
+        let rx = reader(queue)
+        cancel(submit(queue, "skip", until))
+        let live = submit(queue, "live", until)
+        let queued = submit(queue, "queued", until)
+        let reply = take(rx, "live", until)
+        cancel(move live)
+        assert sdk.finish_send(move reply, .Accepted(.None)) is .Stopped
+        drain(move queue)
+        assert ended(collect(move queued, 2)) is .Unavailable
+        assert unavailable(rx, until) is .Closed
+        release(move rx)
+    }
+}
+
+test "replacement generation cannot collect an already submitted reply" {
+    provide { std.sys.Clock.Test } {
+        let until = deadline(std.sys.Clock.now() + 1000000000)
+        let queue = WorkQueue.new(7)
+        let rx = reader(queue)
+        let p = submit(queue, "old", until)
+        let reply = take(rx, "old", until)
+        assert sdk.finish_send(move reply, .Accepted(.None)) is .Submitted
+        assert ended(collect(move p, 8)) is .Fenced
+        release(move rx)
+        drain(move queue)
+    }
+}
+
+test "timely answers and discards survive collection after cutoff" {
+    provide { std.sys.Clock.Test } {
+        let until = deadline(std.sys.Clock.now() + 1000000)
+        let queue = WorkQueue.new(3)
+        let rx = reader(queue)
+        let early = submit(queue, "early", until)
+        let abandoned = submit(queue, "abandoned", until)
+        let a = take(rx, "early", until)
+        let b = take(rx, "abandoned", until)
+        std.sys.Clock.Test.advance(std.time.nanos(999999))
+        assert sdk.finish_send(move a, .Accepted(.None)) is .Submitted
+        assert sdk.discard_send(move b) is .Submitted
+        std.sys.Clock.Test.advance(std.time.nanos(2))
+        assert std.sys.Clock.now() > until.monotonic_ns
+        let result = collect(move early, 3)
+        match move result {
+            .Answer(value) => { assert value is .Accepted(.None) }
+            .Waiting(left) => { cancel(move left); assert false }
+            .Discarded | .Stopped | .Expired | .Fenced | .Unavailable | .UnstartedExpired => { assert false }
+        }
+        assert ended(collect(move abandoned, 3)) is .Discarded
+        release(move rx)
+        drain(move queue)
+    }
+}
+
+test "exact cutoff expires missing responses and rejects admission dequeue and publication" {
+    provide { std.sys.Clock.Test } {
+        let start = std.sys.Clock.now()
+        let until = deadline(start + 1000000)
+        let later = deadline(start + 1000000000)
+        let queue = WorkQueue.new(3)
+        let rx = reader(queue)
+        let missing = submit(queue, "missing", until)
+        let live = submit(queue, "live", until)
+        let queued = submit(queue, "queued", until)
+        let next = submit(queue, "next", later)
+        let a = take(rx, "missing", later)
+        let b = take(rx, "live", later)
+        std.sys.Clock.Test.advance(std.time.nanos(1000000))
+        assert std.sys.Clock.now() == until.monotonic_ns
+        assert ended(collect(move missing, 3)) is .Expired
+        assert sdk.discard_send(move a) is .Late
+        assert refused(queue, until) is .Expired
+        assert unavailable(rx, until) is .Timeout
+        assert sdk.finish_send(move b, .Accepted(.None)) is .Late
+        let c = take(rx, "next", later)
+        assert sdk.discard_send(move c) is .Submitted
+        assert ended(collect(move next, 3)) is .Discarded
+        assert ended(collect(move live, 3)) is .Expired
+        assert ended(collect(move queued, 3)) is .UnstartedExpired
+        release(move rx)
+        drain(move queue)
+    }
+}
+
+priv fn answer(request: sdk.Send, move reply: sdk.SendReply) -> bool needs { std.sys.Clock } {
+    let text = ""
+    text.push(request.message())
+    let parsed = try sdk.ProviderReceipt.parse(text)
+    match move parsed {
+        .Ok(receipt) => sdk.finish_send(move reply, .Accepted(.Some(move receipt))) is .Submitted
+        .Err(_) => {
+            let _ = sdk.discard_send(move reply)
+            false
+        }
+    }
+}
+
+priv fn respond(move result: Result<sdk.AdapterWork, sdk.ReceiveError>) -> bool needs { std.sys.Clock } {
+    match move result {
+        .Err(_) => false
+        .Ok(job) => match move job {
+            .Command { request: _, reply } => { let _ = sdk.discard_command(move reply); assert false; false }
+            .Function { request: _, reply } => { let _ = sdk.discard_call(move reply); assert false; false }
+            .Notification { request, reply } => {
+                answer(request, move reply)
+            }
+        }
+    }
+}
+
+test "dedicated thread matches SDK work and returns provider receipt" {
+    provide { std.sys.Clock.Live, std.sys.Threads.Live } {
+        let queue = WorkQueue.new(9)
+        let p = submit(queue, "7919", deadline(std.sys.Clock.now() + 10000000000))
+        let spawned = std.sys.Thread.spawn(reader(queue)) { move rx =>
+            let ok = provide { std.sys.Clock.Live } {
+                let result = try receive(rx, deadline(std.sys.Clock.now() + 10000000000))
+                respond(move result)
+            }
+            release(move rx)
+            ok
+        }
+        close(queue)
+        match move spawned {
+            .Ok(thread) => { assert std.sys.Thread.join(move thread) }
+            .Err(error) => {
+                let std.sys.Thread.SpawnError { arg, error: _ } = move error
+                release(move arg)
+                assert false
+            }
+        }
+        drain(move queue)
+        let result = collect(move p, 9)
+        match move result {
+            .Waiting(left) => { cancel(move left); assert false }
+            .Answer(value) => {
+                if value is .Accepted(.Some(receipt)) {
+                    assert receipt.as_str() == "7919"
+                } else {
+                    assert false
+                }
+            }
+            .Discarded | .Stopped | .Expired | .Fenced | .Unavailable | .UnstartedExpired => { assert false }
+        }
+    }
+}
+
+test "bound service consumes the generation reader" {
+    provide { std.sys.Clock.Test } {
+        let queue = WorkQueue.new(1)
+        let until = deadline(std.sys.Clock.now() + 1000000000)
+        let p = submit(queue, "7919", until)
+        provide { Inbox.Bound(reader(queue)) } {
+            let result = try sdk.Inbox.receive(until)
+            assert respond(move result)
+        }
+        cancel(move p)
+        drain(move queue)
+    }
+}
+
+test "a fence between dequeue and handoff prevents provider work" {
+    provide { std.sys.Clock.Test } {
+        let until = deadline(std.sys.Clock.now() + 1000000)
+        let queue = WorkQueue.new(1)
+        let rx = reader(queue)
+        let held: Option<Pending<sdk.SendOutcome>> = .Some(submit(queue, "skip", until))
+        close(queue)
+        let result = try receive_with(rx, until) {
+            let current = std.mem.replace(mut held, .None)
+            match move current {
+                .Some(p) => { assert ended(Pending.fence(move p)) is .Unavailable }
+                .None => { assert false }
+            }
+            false
+        }
+        assert failed_receive(move result) is .Closed
+        match move held {
+            .Some(p) => { cancel(move p); assert false }
+            .None => {}
+        }
+        release(move rx)
+        drain(move queue)
+    }
+}

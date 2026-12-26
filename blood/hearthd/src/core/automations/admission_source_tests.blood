@@ -1,0 +1,31 @@
+namespace hearthd.core.automations
+
+test "manual bypass and child condition Skip retain distinct sources without Fact evidence" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("sources.db")?, .Create)?
+        defer db.close()?
+        let at = timer_at(1)
+        let site = hearthd.core.devices.garden(mut db, at)?
+        let leaf = snapshot_leaf("check", site.entity.as_str(), "", "5")
+        let raw = household().replace(HOME_TREE, site.entity.as_str()).replace("\"steps\":", "\"conditions\":$leaf,\"steps\":")
+        let parent = create(mut db, parse_create(raw)?, at)?
+        let child = create(mut db, parse_create(raw.replace("High tree pollen", "Child"))?, at)?
+        db.begin()?
+        let run = RunId.parse("arn_01950000-0000-7000-8000-000000000001")?
+        let bypass = decide_conditions(mut db, parent.definition.conditions(), at, true, false)?
+        insert_run(mut db, parent, .Manual, at, run, bypass)?
+        let source: AdmissionSource = .Invocation(AdmissionParent { automation_id: parent.id.clone(), run: move run, step_id: "child" })
+        let decision = decide_conditions(mut db, child.definition.conditions(), at, false, false)?
+        insert_skip(mut db, child, source, at, "ask_01950000-0000-7000-8000-000000000002", decision, "conditions_unknown")?
+        db.commit()?
+        expect_count(mut db, """
+            SELECT count(*) FROM automation_history p JOIN automation_history c
+            ON p.id=c.parent_run_id AND p.automation_id=c.parent_automation_id
+            WHERE p.run_source='manual' AND p.condition_bypassed=1 AND p.run_matched_trigger_ids_json='[]'
+            AND c.parent_step_id='child' AND c.skip_source='invocation' AND c.skip_matched_triggers_json='[]'
+            AND c.condition_result='unknown' AND p.fact_id IS NULL AND c.fact_id IS NULL
+            """, 1)?
+    }
+}

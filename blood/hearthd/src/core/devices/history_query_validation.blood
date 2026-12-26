@@ -1,0 +1,49 @@
+namespace hearthd.core.devices
+
+priv struct HistoryPlan {
+    priv labels: Vec<str>
+    priv ranges: Vec<HistoryRange>
+    priv first_second: i64
+    priv end_second: i64
+    priv width_seconds: i64
+}
+
+priv fn history_selector(path: str) -> bool {
+    if path.is_empty() { return true }
+    if path.len() < 2 || path.len() > 64 || !path.starts_with("/") { return false }
+    for i in 1..path.len() {
+        let c = path.byte(i)
+        if c >= 'a' && c <= 'z' { continue }
+        if i == 1 || (c != '_' && (c < '0' || c > '9')) { return false }
+    }
+    true
+}
+
+priv fn history_plan(q: HistoryQuery, now: std.time.Timestamp) -> HistoryPlan fails { HistoryQueryError } {
+    let minute: i64 = 60000000000
+    let start = q.range.start.ns
+    let end = q.range.end.ns
+    if start >= end || end > now.ns || start % minute != 0 { fail .InvalidQuery("range") }
+    if !history_selector(q.field) { fail .InvalidQuery("select_field") }
+    if q.metrics.is_empty() || q.metrics.len() > 16 || q.metrics.contains("") { fail .InvalidQuery("result.metrics") }
+    let labels: Vec<str> = []
+    for label in q.metrics.keys_view() { labels.push(label.clone()) }
+    labels.sort()
+    let ranges: Vec<HistoryRange> = []
+    if q.bucket_ns is .Some(width) {
+        if width <= 0 || width % minute != 0 { fail .InvalidQuery("result.bucket") }
+        let at = start
+        while at < end {
+            if ranges.len() == 1000 { fail .QueryLimit("result.bucket") }
+            let next = if at > std.i64.MAX - width { end } else { std.num.min(at + width, end) }
+            ranges.push(HistoryRange { start: std.time.Timestamp { ns: at }, end: std.time.Timestamp { ns: next } })
+            at = next
+        }
+    } else { ranges.push(q.range) }
+    // Truncation toward zero already rounds a fractional negative end up.
+    let stop = end / minute + (if end % minute > 0 { 1 } else { 0 })
+    HistoryPlan {
+        labels: move labels, ranges: move ranges, first_second: start / 1000000000,
+        end_second: stop * 60, width_seconds: (q.bucket_ns ?? 0) / 1000000000,
+    }
+}

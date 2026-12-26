@@ -1,0 +1,39 @@
+namespace hearthd.core.agent
+
+test "transcript keeps row IDs and native calls but excludes provider fields" {
+    let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+    let user = user_message("question", .None, .Some(Answer { call_id: "q", selected: ["tea"] }), .OpenAI)?
+    let raw = r#"{"role":"assistant","content":"checking","reasoning_content":"private","extra":{"metadata":{"raw":true},"hearth_responses_output":"[{\"private\":true}]"},"tool_calls":[{"id":"c","function":{"name":"read","arguments":"{}"}}]}"#
+    let rows = [
+        StoredMessage { id: 1, message: user.clone(), created_at: at },
+        StoredMessage { id: 9, message: move user, created_at: at },
+        StoredMessage { id: 17, message: decode_message("assistant", raw)?, created_at: at },
+    ]
+    let history: Vec<TranscriptRow> = []
+    for row in rows { history.push(transcript_row(row)) }
+    assert history.len() == 3 && history[0].message_id == 1
+    assert history[1].message_id == 9 && history[2].message_id == 17
+    assert history[1].body is .User { answer: .Some(a), .. } && a.call_id == "q" && a.selected[0] == "tea"
+    assert history[2].body is .Assistant { content, calls } && content == "checking" && calls.len() == 1 && calls[0].arguments == "{}"
+}
+
+test "repair adds missing parallel outcomes only in model input" {
+    let calls: Vec<ToolCall> = [ToolCall { id: "a", name: "one", arguments: "{}" }, ToolCall { id: "b", name: "two", arguments: "{}" }]
+    let messages: Vec<Message> = [
+        .Assistant(Response { text: "", calls: move calls }),
+        .Tool { call_id: "b", name: "two", content: FAILED_TOOL_OUTCOME, modeled_failure: false },
+        user_message("next", .None, .None, .OpenAI)?,
+    ]
+    let repaired = repair_history(messages)
+    assert messages.len() == 3 && repaired.len() == 4
+    assert repaired[1] is .Tool { content, .. } && content.starts_with("error: agent tool call failed")
+    assert repaired[2] is .Tool { call_id, content, .. } && call_id == "a" && content.contains("no result was retained")
+    assert repair_history(repaired).len() == 4
+}
+
+test "event result cuts on a UTF8 boundary only on overflow" {
+    let text = ""
+    for i in 0..3999 { text.push("a") }
+    assert event_result("${text}x") == "${text}x"
+    assert event_result("${text}界") == "${text}…[truncated]"
+}

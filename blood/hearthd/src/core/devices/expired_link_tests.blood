@@ -1,0 +1,54 @@
+namespace hearthd.core.devices
+
+test "expired proof and terminal rejection allow ordinary State changes without Command privileges" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.telemetry.Completion.Discard } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("link.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.Timestamp { ns: 100 }
+        let run = projection_seed(mut db, at)?
+        db.batch("""
+            UPDATE entities SET type_id='hearth.power/v1',support_json='{"state":{},"operations":{"set":{}}}'
+            """)?
+        let entity = observation("1", 4.0)?.entity
+        let route: Option<str> = .Some(run.clone())
+        let pending = start_command(mut db, reserve_command_identity()?, entity, .PowerSet(true), route, at)?
+        let rejected = start_command(mut db, reserve_command_identity()?, entity, .PowerSet(true), route, at)?
+        provide { std.sys.Clock.Test } {
+            // Accepted by the SDK, still Requested in Core. Only the proof expires.
+            let expired = proof_reading(pending, "1", true)?
+            let disabled = proof_reading(pending, "4", true)?
+            std.sys.Clock.Test.advance(std.time.seconds(1))
+            let first = accepted_reading(project_for_generation(mut db, "one", run, 7, move expired, at, true)?)?
+            assert first.disposition() == .Applied && first.value() is .Power(true)
+            assert get_command(mut db, pending.identity.id)?.state is .Requested
+            let independent = sdk.Observation.new(observation("2", 4.0)?.id.clone(), entity.clone(), .Power(false), at, .None)
+            assert independent.evidence().is_none()
+            let reversal = accepted_reading(project_for_generation(mut db, "one", run, 7, move independent, at, true)?)?
+            assert reversal.disposition() == .Applied && reversal.value() is .Power(false)
+
+            // Model stale proof reaching a terminal Core record. An SDK rejection
+            // never grants proof for readings held before the answer.
+            let stale = proof_reading(rejected, "3", true)?
+            let draining = proof_reading(rejected, "5", true)?
+            assert fail_command(mut db, rejected.identity.id, .Rejected, at)?.state is .Failed(.Rejected)
+            let last = accepted_reading(project_for_generation(mut db, "one", run, 7, move stale, at, true)?)?
+            assert last.disposition() == .Applied && last.value() is .Power(true)
+            assert last.previous() is .Present(v) && equal_retained(v, reversal.value())
+            let result = try project_for_generation(mut db, "one", run, 7, move draining, at, false)
+            match move result {
+                .Ok(p) => { let _ = no_fact(move p); assert false }
+                .Err(e) => assert e is .Closed
+            }
+            db.batch("UPDATE entities SET enabled=0")?
+            assert no_fact(project_for_generation(mut db, "one", run, 7, move disabled, at, true)?) is .Rejected(.Disabled)
+            expect_projection_row(mut db, """
+                SELECT observation_id,receive_order,(SELECT count(*) FROM observations),
+                    (SELECT count(*) FROM observations WHERE disposition='applied') FROM entity_states
+                """, [.Text(last.id().as_str().to_owned()), .Integer(3), .Integer(4), .Integer(3)])?
+            assert get_command(mut db, rejected.identity.id)?.state is .Failed(.Rejected)
+            assert get_command(mut db, pending.identity.id)?.state is .Requested
+        }
+    }
+}

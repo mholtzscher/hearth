@@ -1,0 +1,56 @@
+namespace hearthd.core.automations
+
+test "weekday names and stepped ranges retain their lower bounds" {
+    let s = Schedule.parse(" 5-35/15\t7-11/2 * * mon-FrI/2 ")?
+    assert s.expression() == "5-35/15 7-11/2 * * mon-FrI/2"
+    let z = ScheduleZone.utc()
+    let m = ScheduleMinute.parse(std.time.parse_rfc3339("2026-10-02T09:20:00Z")?)?
+    assert s.matches(z.local(m))
+    assert !Schedule.parse("20 9 * * MON-THU")?.matches(z.local(m))
+    assert Schedule.parse("5/15 1/4 * * 0,5")?.matches(z.local(m))
+    assert !Schedule.parse("*/7 * * * *")?.matches(z.local(m))
+}
+
+test "invalid cron components and calendar constraints fail closed" {
+    for rule in ["", "* * * *", "@daily", "60 * * * *", "* 24 * * *", "* * 1 * *", "* * * JAN *",
+        "* * * * 7", "* * * * fri-mon", "* * * * Mo", "*/0 * * * *", "1,,2 * * * *", "2- * * * *",
+        "*/ * * * *", "*/2/3 * * * *", "+1 * * * *", "* * * * SUN,", "* * * * */9223372036854775808"] {
+        assert (try Schedule.parse(rule)) is .Err(.InvalidRule)
+    }
+}
+
+test "activation consumes its minute and forward jumps admit only the current minute" {
+    let boot = std.time.parse_rfc3339("2026-10-02T09:20:01Z")?
+    assert (try ScheduleMinute.parse(boot)) is .Err(.InvalidMinute)
+    let last = ScheduleMinute.activate(.None, boot)?
+    assert last.due(boot)?.is_none()
+    let now = std.time.parse_rfc3339("2026-10-02T09:30:59Z")?
+    let current = last.due(now)? ?? fail ScheduleError.InvalidMinute
+    assert current.at().ns == std.time.parse_rfc3339("2026-10-02T09:30:00Z")?.ns
+    assert current.eligible(true, boot)
+    assert !current.eligible(false, boot)
+    assert !current.eligible(true, current.at())
+    assert current.due(now)?.is_none()
+    assert current.due(boot)?.is_none()
+    assert ScheduleMinute.activate(.Some(current), boot)?.at().ns == current.at().ns
+}
+
+test "steps restart each hour and normalized rules enforce the raw byte limit" {
+    let schedule = Schedule.parse("*/7 * * * *")?
+    assert schedule.expression() == "*/7 * * * *"
+    let zone = ScheduleZone.utc()
+    for at in ["2026-10-02T07:56:00Z", "2026-10-02T08:00:00Z"] {
+        assert schedule.matches(zone.local(ScheduleMinute.parse(std.time.parse_rfc3339(at)?)?))
+    }
+    let rule = "* * * * *"
+    while rule.len() < 512 { rule.push(" ") }
+    assert (try Schedule.parse(rule)).is_ok()
+    rule.push(" ")
+    assert (try Schedule.parse(rule)) is .Err(.InvalidRule)
+}
+
+test "pre-epoch samples floor toward the preceding complete UTC minute" {
+    let m = ScheduleMinute.activate(.None, std.time.Timestamp { ns: -1 })?
+    assert m.at().ns == -60000000000
+    assert Schedule.parse("59 23 * * WED")?.matches(ScheduleZone.utc().local(m))
+}

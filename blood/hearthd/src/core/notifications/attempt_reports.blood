@@ -1,0 +1,19 @@
+namespace hearthd.core.notifications
+
+priv fn attempt_report_from_row(row: Vec<hearthd.storage.Value>) -> Option<hearthd.telemetry.Published> {
+    let id = text_at(row, 0) ?? return .None
+    let status = text_at(row, 11) ?? return .None
+    let reason = text_at(row, 12) ?? return .None
+    let code: Option<str> = if reason.is_empty() { .None } else { .Some(move reason) }
+    let start = time_at(row, 8) ?? return .None
+    let end = time_at(row, 10) ?? return .None
+    let report = hearthd.telemetry.attempt(id, status, code, start, end) ?? return .None
+    .Some(move report)
+}
+
+priv fn publish_attempt(report: Option<hearthd.telemetry.Published>) needs { hearthd.telemetry.Completion } {
+    match report {
+        .Some(record) => hearthd.telemetry.Completion.publish(record),
+        .None => hearthd.telemetry.Completion.skipped(),
+    }
+}

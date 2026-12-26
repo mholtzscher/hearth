@@ -1,0 +1,73 @@
+namespace hearthd.core.devices
+
+// SQL enforces terminal time, observation presence and failure code per status.
+priv fn command_from_row(row: Vec<hearthd.storage.Value>) -> CommandRecord fails { hearthd.storage.StorageError } {
+    if row.len() != 14 { fail .InvalidColumn }
+    let id = sdk.CommandId.parse(entity_text(row[0])?) ?? fail .InvalidColumn
+    let correlation = sdk.CorrelationId.parse(entity_text(row[1])?) ?? fail .InvalidColumn
+    let entity = sdk.EntityId.parse(entity_text(row[2])?) ?? fail .InvalidColumn
+    let runtime: Option<str> = if row[4] is .Null { .None } else { .Some(entity_text(row[4])?) }
+    let op = stored_operation(entity_text(row[13])?, entity_text(row[5])?, entity_text(row[6])?) ?? fail .InvalidColumn
+    let accepted = entity_time(row[9])?
+    let state: CommandState = match row[11] {
+        .Text("requested") => {
+            if accepted.is_some() { fail .InvalidColumn }
+            .Requested
+        },
+        .Text("accepted") => {
+            if accepted.is_none() { fail .InvalidColumn }
+            .Accepted
+        },
+        .Text("satisfied") => {
+            if op.policy().outcome != .Observed { fail .InvalidColumn }
+            .Satisfied(sdk.ObservationId.parse(entity_text(row[12])?) ?? fail .InvalidColumn)
+        },
+        .Text("dispatched") => {
+            if accepted.is_none() || op.policy().outcome != .Dispatched { fail .InvalidColumn }
+            .Dispatched
+        },
+        .Text("entity_disabled") => .EntityDisabled,
+        .Text("interrupted") => .Interrupted,
+        .Text("adapter_unhealthy") => .Failed(.AdapterUnhealthy),
+        .Text("entity_unavailable") => .Failed(.EntityUnavailable),
+        .Text("rejected") => .Failed(.Rejected),
+        .Text("outcome_timeout") => .Failed(.OutcomeTimeout),
+        .Text("internal_failure") => .Failed(.InternalFailure),
+        _ => fail .InvalidColumn,
+    }
+    if runtime.is_none() && !(state is .EntityDisabled || state is .Failed(.AdapterUnhealthy)) { fail .InvalidColumn }
+    CommandRecord {
+        identity: CommandIdentity { id: move id, correlation: move correlation }, entity: move entity,
+        adapter_id: entity_text(row[3])?, runtime_id: move runtime, operation: move op,
+        requested_at: instant(row[7])?, deadline: instant(row[8])?, accepted_at: accepted,
+        completed_at: entity_time(row[10])?, state: move state,
+    }
+}
+
+priv struct FailureColumns { pub status: str, pub code: str }
+
+priv fn failure_columns(reason: CommandFailure) -> FailureColumns {
+    match reason {
+        .Rejected => FailureColumns { status: "rejected", code: "upstream_rejected" },
+        .AdapterUnhealthy => FailureColumns { status: "adapter_unhealthy", code: "adapter_unhealthy" },
+        .EntityUnavailable => FailureColumns { status: "entity_unavailable", code: "entity_unavailable" },
+        .OutcomeTimeout => FailureColumns { status: "outcome_timeout", code: "outcome_timeout" },
+        .InternalFailure => FailureColumns { status: "internal_failure", code: "internal_error" },
+    }
+}
+
+// Recovery only needs the metadata returned by the interrupted rows.
+// A malformed retained value must not abort the recovery transaction.
+priv fn recovered_command_from_row(row: Vec<hearthd.storage.Value>) -> PendingCommand {
+    if row.len() != 6 { return .Skipped }
+    let .Text(raw_id) = row[0] else { return .Skipped }
+    let .Text(raw_entity) = row[1] else { return .Skipped }
+    let id = sdk.CommandId.parse(raw_id) ?? return .Skipped
+    let entity = sdk.EntityId.parse(raw_entity) ?? return .Skipped
+    let .Text(status) = row[2] else { return .Skipped }
+    let .Text(code) = row[3] else { return .Skipped }
+    let start = instant(row[4]) ?? return .Skipped
+    let end = instant(row[5]) ?? return .Skipped
+    let record = hearthd.telemetry.command(id, entity, status, .Some(code.clone()), start, .Some(end)) ?? return .Skipped
+    .Ready(move record)
+}

@@ -1,0 +1,53 @@
+namespace hearthd.core.adapters
+
+@derive(Copy)
+pub enum RetirementError { OwnsDevices, Active, FunctionRunning, Indeterminate(hearthd.storage.StorageError) }
+
+/// One writer turn. Device ownership may predate the first runtime claim.
+pub fn retire_adapter(mut db: hearthd.storage.Database, id: str, at: std.time.Timestamp)
+    -> std.time.Timestamp needs { hearthd.storage.SQLite }
+    fails { hearthd.storage.StorageError, InstanceError, RetirementError } {
+    if !valid_adapter_id(id) { fail .InvalidId }
+    db.begin()?
+    let writing = true
+    defer { if writing { db.rollback()? } }
+    let retired: Option<std.time.Timestamp> = .None
+    let conflict: Option<RetirementError> = .None
+    let found = false
+    db.query("""
+        SELECT EXISTS (SELECT 1 FROM adapter_bindings WHERE adapter_id=?1)
+            OR EXISTS (SELECT 1 FROM adapter_entity_mappings WHERE adapter_id=?1),
+            i.adapter_id, i.retired_at,
+            i.active_runtime_id IS NOT NULL OR EXISTS (
+                SELECT 1 FROM adapter_runtimes WHERE adapter_id=?1 AND ended_at IS NULL),
+            EXISTS (SELECT 1 FROM adapter_function_invocations WHERE adapter_id=?1 AND status='running')
+        FROM (SELECT ?1 AS id) target LEFT JOIN adapter_instances i ON i.adapter_id=target.id
+        """, [.Text(id.clone())]) { row =>
+        found = !(row[1] is .Null)
+        if row[0] is .Integer(1) {
+            conflict = .Some(.OwnsDevices)
+        } else if found {
+            if !(row[2] is .Null) {
+                let .Ok(original) = try evidence_time(row[2]) else { return .Err(.InvalidColumn) }
+                retired = .Some(original)
+            } else if row[3] is .Integer(1) {
+                conflict = .Some(.Active)
+            } else if row[4] is .Integer(1) {
+                conflict = .Some(.FunctionRunning)
+            }
+        }
+        .Ok(())
+    }?
+    if conflict is .Some(reason) { fail reason }
+    if !found { fail .NotFound }
+    if retired.is_none() {
+        db.execute("UPDATE adapter_instances SET retired_at=? WHERE adapter_id=?",
+            [.Text(hearthd.core.storage_time(at)), .Text(id.clone())])?
+    }
+    writing = false
+    match db.commit_write() {
+        .Committed => retired ?? at,
+        .RolledBack(error) => fail error,
+        .Indeterminate(error) => fail .Indeterminate(error),
+    }
+}

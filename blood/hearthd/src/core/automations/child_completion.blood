@@ -1,0 +1,79 @@
+namespace hearthd.core.automations
+
+priv struct ChildOutcome { reason: Option<str>, json: str }
+
+priv fn child_outcome(child: RunId, row: Vec<hearthd.storage.Value>) -> ChildOutcome
+    fails { hearthd.storage.StorageError } {
+    let _ = history_time(history_text(row, 2)?)?
+    let status = history_text(row, 0)?
+    if status == "succeeded" && row[1] is .Null {
+        return ChildOutcome { reason: .None, json: child_json(child) }
+    }
+    let reason = match status {
+        "failed" => "automation_run_failed",
+        "interrupted" => "automation_run_interrupted",
+        _ => fail .InvalidColumn,
+    }
+    let code = history_text(row, 1)?
+    if code.is_empty() || (status == "interrupted" && !interruption(code)) { fail .InvalidColumn }
+    ChildOutcome { reason: .Some(reason.clone()), json: child_failure_json(child, reason, status, code) }
+}
+
+pub fn complete_child(mut db: hearthd.storage.Database, run: RunId, index: u64, id: str, child: RunId,
+    at: std.time.Timestamp) -> Decision needs { hearthd.telemetry.Completion, hearthd.storage.SQLite } fails { hearthd.storage.StorageError, ExecutionError } {
+    let reports = RunReports.new()
+    db.begin()?
+    defer { if db.transaction_open() { db.rollback()? } }
+    let pos = child_position(mut db, run, index, id, true)?
+    let now = hearthd.core.storage_time(at)
+    let item = write_child_result(mut db, pos, run, index, id, child, now, false)?
+    let decision: Decision = if item.reason.is_some() || pos.last {
+        close_parent(mut db, mut reports, run, item.reason, now)?
+        if item.reason.is_some() { .Failed } else { .Succeeded }
+    } else { .Next(index + 1) }
+    commit_execution(mut db, move reports)?
+    decision
+}
+
+priv fn stop_linked_child(mut db: hearthd.storage.Database, pin: RunPin, index: u64, id: str, child: RunId,
+    at: std.time.Timestamp) needs { hearthd.telemetry.Completion, hearthd.storage.SQLite } fails { hearthd.storage.StorageError, ExecutionError } {
+    let reports = RunReports.new()
+    db.begin()?
+    defer { if db.transaction_open() { db.rollback()? } }
+    let pos = child_position(mut db, pin.run, index, id, true)?
+    let _ = write_child_result(mut db, pos, pin.run, index, id, child, hearthd.core.storage_time(at), true)?
+    seal_run(mut db, mut reports, pin, .Interrupted, .Some("core_stopping"), at)?
+    commit_execution(mut db, move reports)?
+}
+
+// Even a local stop must prove the reciprocal link and terminal child.
+priv fn write_child_result(mut db: hearthd.storage.Database, pos: ChildPosition, run: RunId, index: u64,
+    id: str, child: RunId, now: str, stopping: bool) -> ChildOutcome
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, ExecutionError } {
+    let outcome: Option<ChildOutcome> = .None
+    db.query("""
+        SELECT run_status,run_failure_code,run_completed_at FROM automation_history
+        WHERE id=? AND kind='run' AND run_source='invocation' AND automation_id=?
+          AND parent_automation_id=? AND parent_run_id=? AND parent_step_id=? AND run_completed_at IS NOT NULL
+        """, [.Text(child.text.clone()), .Text(pos.target.clone()), .Text(pos.parent.automation_id.clone()),
+            .Text(run.text.clone()), .Text(id.clone())]) { row =>
+        let .Ok(item) = try child_outcome(child, row) else { return .Err(.InvalidColumn) }
+        outcome = .Some(move item)
+        .Ok(())
+    }?
+    let .Some(item) = outcome else { fail .Conflict }
+    let phase = if stopping { "interrupted" } else if item.reason.is_some() { "failed" } else { "succeeded" }
+    let evidence = if stopping { stopped_child_json(child) } else { item.json.clone() }
+    let changed = false
+    db.query("""
+        UPDATE automation_step_executions SET phase=?,completed_at=?,evidence_json=?
+        WHERE run_id=? AND step_id=? AND sequence=? AND kind='sub_automation' AND phase='running'
+          AND completed_at IS NULL AND evidence_json=? RETURNING step_id
+        """, [.Text(phase), .Text(now.clone()), .Text(move evidence), .Text(run.text.clone()),
+            .Text(id.clone()), .Integer(index.to_i64()), .Text(child_json(child))]) { _ =>
+        changed = true
+        .Ok(())
+    }?
+    if !changed { fail .Conflict }
+    move item
+}

@@ -1,0 +1,65 @@
+namespace hearthd.core.views
+
+/// Current catalog facts, supplied by the caller from the same snapshot.
+pub struct ComposeEntity {
+    pub id: sdk.EntityId
+    pub entity_type: str
+    pub display: Vec<DisplayField> = []
+}
+
+/// The read-side transform is display = canonical * scale + offset.
+/// Omit identity transforms.
+pub struct DisplayField {
+    pub field: str
+    pub scale: f64
+    pub offset: f64 = 0.0
+}
+
+pub enum ComposeError {
+    Argument { path: str, reason: str }
+    Definition(DefinitionError)
+}
+
+priv struct Compiler {
+    priv nodes: Map<str, sdk.Value> = Map.new()
+    priv resources: Vec<str> = []
+    priv count: u64 = 0
+}
+
+priv fn argument(path: str, move reason: str) -> ComposeError {
+    .Argument { path: path.clone(), reason: move reason }
+}
+
+priv fn packed(properties: Map<str, sdk.Value>) -> sdk.Value fails { ComposeError } {
+    .Object(sdk.Object.from_map(properties) ?? fail .Definition(.Size))
+}
+
+priv fn author_text(o: sdk.Object, key: str) -> str fails { ComposeError } {
+    optional_text(o, key) ?? fail .Definition(.Schema)
+}
+
+priv fn copy_text(o: sdk.Object, mut p: Map<str, sdk.Value>, keys: Vec<str>) fails { ComposeError } {
+    for key in keys {
+        let value = author_text(o, key)?
+        if !value.is_empty() { p.insert(key.clone(), .Text(move value)) }
+    }
+}
+
+priv fn copy_value(o: sdk.Object, mut p: Map<str, sdk.Value>, key: str) {
+    if o.lookup(key) is .Some(v) { p.insert(key.clone(), v.to_owned()) }
+}
+
+/// Compile a create layout after Agent schema admission. Dynamic binding
+/// checks remain with the caller, using the returned references.
+pub fn compose_view(name: str, layout: std.json.Value, entities: [ComposeEntity]) -> Definition fails { ComposeError } {
+    let title = std.json.encode(name)
+    let compiler = Compiler {}
+    let root = add_node(mut compiler, entities, layout, "/layout", 1)?
+    let elements = sdk.Object.from_map(compiler.nodes) ?? fail .Definition(.Size)
+    let spec = "{\"root\":\"$root\",\"elements\":${elements.normalized()}}"
+    let raw = "{\"schema_version\":1,\"catalog_version\":\"hearth.dashboard/v1\",\"title\":$title,\"spec\":$spec}"
+    match try parse_definition(raw) {
+        .Ok(d) => d
+        .Err(e) => fail .Definition(e)
+    }
+}

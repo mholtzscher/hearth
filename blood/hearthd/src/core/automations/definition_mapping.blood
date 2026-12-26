@@ -1,0 +1,21 @@
+namespace hearthd.core.automations
+
+pub fn encode_definition(d: Definition) -> str {
+    let triggers: Vec<str> = []
+    for t in d.triggers() { triggers.push(encode_trigger(t)) }
+    let conditions = if d.conditions() is .Some(payload) { ",\"conditions\":${payload.encode()}" } else { "" }
+    let variables = if d.variables() is .Some(batch) { "${encode_variable_bindings(batch, true)}," } else { "" }
+    let json = "{$variables\"name\":${std.json.encode(d.name())},\"enabled\":${d.enabled()},\"triggers\":[${std.text.join(triggers, ",")}]$conditions,\"steps\":${encode_steps(d.steps())}}"
+    json.replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e")
+        .replace(" ", "\\u2028").replace(" ", "\\u2029")
+}
+
+priv fn definition_from_row(row: Vec<hearthd.storage.Value>) -> Automation fails { hearthd.storage.StorageError } {
+    let .Text(id) = row[0] else { fail .InvalidColumn }
+    let .Integer(revision) = row[1] else { fail .InvalidColumn }
+    let .Text(json) = row[2] else { fail .InvalidColumn }
+    // SQL establishes the prefix and length; require a canonical v7 suffix.
+    if (try sdk.EntityId.parse("ent_${id[4..id.len()]}")).is_err() { fail .InvalidColumn }
+    let .Ok(definition) = try decode_definition(json, 131424) else { fail .InvalidColumn }
+    Automation { id: id.clone(), revision, definition: move definition }
+}

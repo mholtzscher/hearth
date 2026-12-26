@@ -1,0 +1,47 @@
+namespace hearthd.core.agent
+
+test "whole conversation pruning stops at fifty and retains exact cutoff activity" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("retention.db")?, .Create)?
+        defer db.close()?
+        let now = std.time.parse_rfc3339("2026-01-02T00:00:00Z")?
+        db.batch("""
+            WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i<51)
+            INSERT INTO agent_conversations SELECT 'aconv_'||i,'2025-01-01T00:00:00.000000000Z' FROM n;
+            INSERT INTO agent_messages(conversation_id,role,message_json,created_at)
+            SELECT id,'user','{"role":"user","content":"hi"}',CASE WHEN id='aconv_0'
+              THEN '2026-01-01T00:00:00.000000000Z' ELSE '2025-12-31T23:59:59.999999999Z' END FROM agent_conversations;
+            """)?
+        assert (try prune_history(mut db, now, 0, [])) is .Err(.InvalidInput)
+        assert prune_history(mut db, now, 86_400_000_000_000, [])? == 50
+        assert prune_history(mut db, now, 86_400_000_000_000, [])? == 1
+        assert list_messages(mut db, "aconv_0")?.len() == 1
+        db.query("SELECT count(*) FROM agent_messages", []) { row =>
+            assert row[0] == .Integer(1)
+            .Ok(())
+        }?
+    }
+}
+
+test "active conversations are excluded before limiting and retention cannot join a writer transaction" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("protected.db")?, .Create)?
+        defer db.close()?
+        let now = std.time.parse_rfc3339("2026-01-02T00:00:00Z")?
+        db.batch("""
+            WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i<50)
+            INSERT INTO agent_conversations SELECT 'aconv_'||i,'2025-01-01T00:00:00.000000000Z' FROM n;
+            """)?
+        db.begin()?
+        assert (try prune_history(mut db, now, 86_400_000_000_000, [])) is .Err(.InvalidInput)
+        assert db.transaction_open()
+        db.rollback()?
+        assert prune_history(mut db, now, 86_400_000_000_000, ["aconv_0"])? == 50
+        assert list_messages(mut db, "aconv_0")?.is_empty()
+        assert prune_history(mut db, now, 86_400_000_000_000, [])? == 1
+    }
+}

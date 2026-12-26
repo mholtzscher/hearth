@@ -1,0 +1,76 @@
+namespace hearthd.core.devices
+
+priv fn media_target(name: str) -> sdk.PlaybackTarget fails { MappingError } {
+    match name {
+        "idle" => .Idle,
+        "playing" => .Playing,
+        "paused" => .Paused,
+        _ => fail .InvalidSupport,
+    }
+}
+
+priv fn media_target_name(target: sdk.PlaybackTarget) -> str {
+    match target {
+        .Idle => "idle",
+        .Playing => "playing",
+        .Paused => "paused",
+    }
+}
+
+priv fn media_actions() -> Vec<sdk.MediaAction> {
+    [.NextTrack, .PreviousTrack, .Seek, .SetMuted, .SetPlayback, .SetVolume]
+}
+
+priv fn decode_media_support(id: str, json: str) -> sdk.MediaSupport fails { MappingError } {
+    if id != sdk.MEDIA_TYPE { fail .UnknownType }
+    let doc = std.json.Cursor.new(json)
+    let _ = members(doc, ["state", "operations"])?
+    let state = doc.field("state") ?? fail .InvalidSupport
+    let _ = members(state, [])?
+    let operations = doc.field("operations") ?? fail .InvalidSupport
+    let names: Vec<str> = []
+    for action in media_actions() { names.push(action.name()) }
+    let fields = members(operations, names)?
+    let actions: Vec<sdk.MediaAction> = []
+    let targets: Vec<sdk.PlaybackTarget> = []
+    for action in media_actions() {
+        if !fields.contains(action.name()) { continue }
+        actions.push(action)
+        let entry = operations.field(action.name()) ?? fail .InvalidSupport
+        if action == .SetPlayback {
+            let _ = members(entry, ["states"])?
+            let states = entry.field("states") ?? fail .InvalidSupport
+            loop {
+                let .Some(item) = states.next_elem() ?? fail .InvalidSupport else { break }
+                if targets.len() == 3 { fail .InvalidSupport }
+                targets.push(media_target(item.as_str() ?? fail .InvalidSupport)?)
+            }
+        } else {
+            let _ = members(entry, [])?
+        }
+    }
+    sdk.MediaSupport.new(move actions, move targets) ?? fail .InvalidSupport
+}
+
+priv fn encode_media_support(s: sdk.MediaSupport) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.key("state")
+    w.begin_object()
+    w.end_object()
+    w.key("operations")
+    w.begin_object()
+    for action in s.actions() {
+        w.key(action.name())
+        w.begin_object()
+        if action == .SetPlayback {
+            let names: Vec<str> = []
+            for target in s.targets() { names.push(media_target_name(target)) }
+            w.field("states", names)
+        }
+        w.end_object()
+    }
+    w.end_object()
+    w.end_object()
+    w.finish()
+}

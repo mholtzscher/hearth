@@ -1,0 +1,53 @@
+namespace hearthd.core.automations
+
+// One worker owns the live roots. Candidates are detached; consume only
+// after the matching evidence transaction succeeds, discard on uncertainty.
+pub struct RunValues {
+    priv run: Map<str, hearthd.core.expr.Value>
+    priv trigger: Map<str, hearthd.core.expr.Value>
+    priv vars: Map<str, hearthd.core.expr.Value>
+    priv steps: Map<str, hearthd.core.expr.Value>
+}
+
+pub struct ValueCandidate<T> {
+    priv next: RunValues
+    priv evidence: T
+}
+
+pub fn ValueCandidate.evidence<T>(candidate: ValueCandidate<T>) -> view T { candidate.evidence }
+
+pub fn ValueCandidate.after_commit<T>(move candidate: ValueCandidate<T>) -> RunValues {
+    candidate.next
+}
+
+pub fn RunValues.snapshot(values: RunValues) -> BindingSnapshot fails { BindingError } {
+    binding_snapshot(values, false)?
+}
+
+priv fn binding_snapshot(values: RunValues, initial: bool) -> BindingSnapshot fails { BindingError } {
+    match try hearthd.core.expr.Environment.automation(values.run, values.trigger, values.vars, values.steps, initial) {
+        .Ok(env) => BindingSnapshot { env: move env },
+        .Err(error) => fail evaluation_error(error),
+    }
+}
+
+priv fn checked_values(move values: RunValues) -> RunValues fails { BindingError } {
+    let _ = values.snapshot()?
+    values
+}
+
+// Function outputs and State captures have identical expression visibility.
+pub fn RunValues.with_output(values: RunValues, id: str, output: sdk.Value) -> ValueCandidate<sdk.Value> fails { BindingError } {
+    let value = typed_fragment(output)?
+    let owned = value.to_sdk() ?? fail .Limit
+    let steps = values.steps.clone()
+    if id.is_empty() || steps.contains(id) { fail .Invalid }
+    let entry: Map<str, hearthd.core.expr.Value> = Map.new()
+    entry.insert("output", move value)
+    steps.insert(id.clone(), .Object(move entry))
+    let next = checked_values(RunValues {
+        run: values.run.clone(), trigger: values.trigger.clone(), vars: values.vars.clone(),
+        steps: move steps,
+    })?
+    ValueCandidate { next: move next, evidence: move owned }
+}

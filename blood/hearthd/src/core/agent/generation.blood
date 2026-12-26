@@ -1,0 +1,61 @@
+namespace hearthd.core.agent
+
+@derive(Copy, Eq)
+pub enum GenerationError { Timeout, Transport, TooLarge, Status(u64), Model(ModelError) }
+
+@derive(Copy)
+priv enum Phase { Streaming, Waiting(u64), Finished }
+
+pub linear struct Generation {
+    priv active: Vec<transport.ModelStream>
+    priv phase: Phase
+    priv request: ModelRequest
+    priv key: hearthd.config.Secret
+    priv session: transport.ModelSession
+    priv deadline: sdk.Deadline
+    priv decoder: ModelStream
+    priv retryable: bool
+    priv artifacts: bool
+    priv announced: Set<str>
+}
+
+/// Compute once at admission. Pass this same deadline to every model step.
+pub fn turn_deadline(settings: hearthd.config.Agent, admitted_ns: u64, caller: sdk.Deadline) -> sdk.Deadline {
+    let budget: u64 = if settings.turn_timeout_ns == 0 { 300000000000 } else { settings.turn_timeout_ns }
+    let end = admitted_ns + std.num.min(budget, std.u64.MAX - admitted_ns)
+    sdk.Deadline { monotonic_ns: std.num.min(end, caller.monotonic_ns) }
+}
+
+priv fn open_model(request: ModelRequest, key: hearthd.config.Secret, session: transport.ModelSession,
+    deadline: sdk.Deadline, now: u64) -> transport.ModelStream needs { transport.ModelIO } fails { GenerationError } {
+    if now >= deadline.monotonic_ns { fail .Timeout }
+    let timeout_ms = (deadline.monotonic_ns - now - 1) / 1000000 + 1
+    transport.ModelIO.start(request.url, key.expose().to_owned(), session, request.body, timeout_ms) ?? fail .Transport
+}
+
+pub fn Generation.start(settings: hearthd.config.Agent, system: str, history: [Message], tools: [ModelTool],
+    deadline: sdk.Deadline, conversation: str, has_artifacts: bool) -> Generation
+    needs { transport.ModelIO, std.sys.Clock } fails { GenerationError } {
+    let request = model_request(settings, system, history, tools) catch { reason => fail .Model(reason) }
+    let session: transport.ModelSession = match settings.provider {
+        .OpenAI => .None,
+        .OpenCodeGo => .OpenCodeGo(conversation.clone()),
+        .Fireworks => .Fireworks(conversation.clone()),
+    }
+    let stream = open_model(request, settings.api_key, session, deadline, std.sys.Clock.now())?
+    let active = Vec.new_linear<transport.ModelStream>()
+    active.push_linear(move stream)
+    Generation { active: move active, phase: .Streaming, request: move request, key: settings.api_key.clone(),
+        session: move session, deadline, decoder: ModelStream.new(settings.provider),
+        retryable: true, artifacts: has_artifacts, announced: Set.new() }
+}
+
+priv fn release_streams(move streams: Vec<transport.ModelStream>) needs { transport.ModelIO } {
+    Vec.drain_with(move streams) { move stream => transport.ModelIO.close(move stream) }
+}
+
+/// Consume on cancellation or after the single terminal result.
+pub fn Generation.close(move g: Generation) needs { transport.ModelIO } {
+    let Generation { active, .. } = move g
+    release_streams(move active)
+}

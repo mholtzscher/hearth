@@ -1,0 +1,142 @@
+namespace hearthd.core.automations
+
+@derive(Copy)
+pub enum ManagementError { NotFound, RevisionConflict, InvalidPosition }
+
+pub struct Record {
+    pub automation: Automation,
+    pub created_at: std.time.Timestamp,
+    pub updated_at: std.time.Timestamp,
+    pub sequence_statuses: Vec<SequenceStatus>,
+}
+
+pub struct AutomationPage { pub items: Vec<Record>, pub more: bool }
+
+pub struct SequenceStatus {
+    pub trigger_id: str,
+    pub stage: u64,
+    pub rearming: bool,
+    pub due_at: Option<std.time.Timestamp>,
+    pub deadline: Option<std.time.Timestamp>,
+}
+
+// Project expiry in the same snapshot as the head, without advancing timers.
+pub fn get(mut db: hearthd.storage.Database, id: str, at: std.time.Timestamp) -> Record
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, ManagementError } {
+    db.begin()?
+    let committed = false
+    defer { if !committed { db.rollback()? } }
+    let record = current_head(mut db, id)?
+    if record.automation.definition.enabled() {
+        record.sequence_statuses = sequence_statuses(mut db, record.automation, at)?
+    }
+    db.commit()?
+    committed = true
+    move record
+}
+
+priv fn sequence_statuses(mut db: hearthd.storage.Database, head: Automation, at: std.time.Timestamp) -> Vec<SequenceStatus>
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let statuses: Vec<SequenceStatus> = []
+    let ids: Vec<str> = []
+    for trigger in head.definition.triggers() {
+        if trigger.body is .Sequence(_) {
+            ids.push(trigger.id.clone())
+            let key = SequenceKey { automation_id: head.id.clone(), revision: head.revision, trigger_id: trigger.id.clone() }
+            let state = load_sequence(mut db, key)?
+            let _ = state.expire(at)
+            let p = state.progress()
+            let due: Option<std.time.Timestamp> = if p.phase is .Timing(timer) { .Some(timer.due_at) } else { .None }
+            statuses.push(SequenceStatus {
+                trigger_id: trigger.id.clone(), stage: p.completed.len() + 1,
+                rearming: p.phase is .Rearming, due_at: due, deadline: p.deadline,
+            })
+        }
+    }
+    if !ids.is_empty() {
+        let keys = sequence_keys(mut db, "SELECT automation_id,revision,trigger_id FROM automation_sequences WHERE automation_id=?",
+            [.Text(head.id.clone())])?
+        for key in keys {
+            if key.revision != head.revision || !ids.contains(key.trigger_id) { fail .InvalidColumn }
+        }
+    }
+    move statuses
+}
+
+priv fn current_head(mut db: hearthd.storage.Database, id: str) -> Record
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, ManagementError } {
+    let .Some(record) = read_head(mut db, id)? else { fail .NotFound }
+    move record
+}
+
+pub fn list(mut db: hearthd.storage.Database, after: Option<str>, limit: u64) -> AutomationPage
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, ManagementError } {
+    if limit > 200 { fail .InvalidPosition }
+    if after is .Some(id) && !automation_id_valid(id) { fail .InvalidPosition }
+    let size = if limit == 0 { 50 } else { limit }
+    let items: Vec<Record> = []
+    let more = false
+    db.query("${head_query()} WHERE a.id>? ORDER BY a.id LIMIT ?",
+        [.Text(after.clone() ?? ""), .Integer(size.to_i64() + 1)]) { row =>
+        if items.len() == size { more = true }
+        else {
+            let .Ok(record) = try record_from_row(row) else { return .Err(.InvalidColumn) }
+            items.push(move record)
+        }
+        .Ok(())
+    }?
+    AutomationPage { items: move items, more }
+}
+
+priv fn check_revision(mut db: hearthd.storage.Database, id: str, expected: i64)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, ManagementError } {
+    let head = current_head(mut db, id)?
+    if expected != head.automation.revision { fail .RevisionConflict }
+}
+
+priv fn require_changed_head(mut db: hearthd.storage.Database)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, ManagementError } {
+    let changed = false
+    db.query("SELECT changes()", []) { row =>
+        let .Integer(n) = row[0] else { return .Err(.InvalidColumn) }
+        changed = n == 1
+        .Ok(())
+    }?
+    if !changed { fail .RevisionConflict }
+}
+
+// Existing parents can outlive children. Cycles are resolved by busy
+// admission when a Step is reached, so only check submitted references.
+pub fn replace(mut db: hearthd.storage.Database, id: str, expected: i64, move definition: Definition,
+    at: std.time.Timestamp) -> Record
+    needs { hearthd.storage.SQLite, hearthd.core.Digest } fails { hearthd.storage.StorageError, DefinitionFailure, ManagementError } {
+    db.batch("BEGIN IMMEDIATE")?
+    let committed = false
+    defer { if !committed { db.rollback()? } }
+    validate_references(mut db, definition)?
+    check_revision(mut db, id, expected)?
+    if expected == std.i64.MAX { fail .InvalidColumn }
+    db.execute("INSERT INTO automation_definition_revisions(automation_id,revision,definition_json) VALUES (?,?,?)",
+        [.Text(id.clone()), .Integer(expected + 1), .Text(encode_definition(definition))])?
+    db.execute("UPDATE automations SET revision=revision+1, updated_at=? WHERE id=? AND revision=?",
+        [.Text(hearthd.core.storage_time(at)), .Text(id.clone()), .Integer(expected)])?
+    require_changed_head(mut db)?
+    db.execute("DELETE FROM automation_sequences WHERE automation_id=?", [.Text(id.clone())])?
+    let record = current_head(mut db, id)?
+    db.commit()?
+    committed = true
+    move record
+}
+
+pub fn delete(mut db: hearthd.storage.Database, id: str, expected: i64)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, ManagementError } {
+    db.batch("BEGIN IMMEDIATE")?
+    let committed = false
+    defer { if !committed { db.rollback()? } }
+    check_revision(mut db, id, expected)?
+    // Sequence progress cascades; retention owns immutable revisions.
+    db.execute("DELETE FROM automations WHERE id=? AND revision=?", [.Text(id.clone()), .Integer(expected)])?
+    require_changed_head(mut db)?
+    db.commit()?
+    committed = true
+}

@@ -1,0 +1,28 @@
+namespace hearthd.storage
+
+@derive(Copy, Eq)
+pub enum Commit { Committed, RolledBack(StorageError), Indeterminate(StorageError) }
+
+/// Check before starting a separate cleanup transaction after an uncertain write.
+pub fn Database.transaction_open(db: Database) -> bool needs { SQLite } {
+    SQLite.autocommit(db.raw) == 0
+}
+
+/// Preserve the original commit error. Autocommit alone cannot prove rollback.
+pub fn Database.commit_write(mut db: Database) -> Commit needs { SQLite } {
+    if (try db.commit()) is .Err(error) {
+        if db.transaction_open() && (try db.rollback()).is_ok() {
+            return .RolledBack(error)
+        }
+        return .Indeterminate(error)
+    }
+    .Committed
+}
+
+pub service AdmissionCommit {
+    fn finish(mut db: Database) -> Commit;
+}
+
+pub layer AdmissionCommit.Live: AdmissionCommit needs { SQLite } {
+    fn finish(mut db: Database) -> Commit { db.commit_write() }
+}

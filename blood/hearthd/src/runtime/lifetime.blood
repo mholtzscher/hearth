@@ -1,0 +1,77 @@
+namespace hearthd.runtime
+
+@derive(Copy)
+pub enum EndReason { Stalled, Exited, Stopped, CoreRestarted }
+
+pub fn EndReason.code(reason: EndReason) -> str {
+    match reason {
+        .Stalled => "hearth.worker_stalled",
+        .Exited => "hearth.worker_exited",
+        .Stopped => "stopped",
+        .CoreRestarted => "hearth.core_restarted",
+    }
+}
+
+@derive(Copy)
+priv enum Phase { Idle, Due(u64), Joining, Joined }
+
+@derive(Copy)
+pub struct Lifetime { priv generation: u64, priv phase: Phase }
+
+pub fn Lifetime.start(generation: u64) -> Lifetime {
+    Lifetime { generation, phase: .Idle }
+}
+
+pub fn Lifetime.routes(worker: Lifetime, generation: u64) -> bool {
+    worker.generation == generation && (worker.phase is .Idle || worker.phase is .Due(_))
+}
+
+@derive(Copy)
+pub enum WorkerEvent { Queued, TimerDue(u64), Check, Exit, Shutdown }
+
+/// Sampling may happen long after the last dequeue. Only outstanding
+/// demand can stall; a fenced generation cannot be revived by progress.
+priv fn dequeued(mut worker: Lifetime, now_ns: u64, more: bool) {
+    if worker.phase is .Due(since) {
+        // A partial dequeue cannot defer an already overdue backlog.
+        if !more {
+            worker.phase = .Idle
+        } else if !overdue(now_ns, since) {
+            worker.phase = .Due(now_ns)
+        }
+    }
+}
+
+priv fn overdue(now_ns: u64, due_ns: u64) -> bool {
+    now_ns >= due_ns && now_ns - due_ns >= 15_000_000_000
+}
+
+/// TimerDue is a snapshot of the worker's current deadline. Never retain it
+/// in the queue phase: the worker may replace or clear it between checks.
+pub fn Lifetime.observe(mut worker: Lifetime, generation: u64, now_ns: u64, event: WorkerEvent) -> Option<EndReason> {
+    if !worker.routes(generation) { return .None }
+    if event is .Exit {
+        worker.phase = .Joining
+        return .Some(.Exited)
+    }
+    if event is .Shutdown {
+        worker.phase = .Joining
+        return .Some(.Stopped)
+    }
+    if event is .Queued && worker.phase is .Idle { worker.phase = .Due(now_ns) }
+    if event is .TimerDue(at) && overdue(now_ns, at) {
+        worker.phase = .Joining
+        return .Some(.Stalled)
+    }
+    if worker.phase is .Due(since) && overdue(now_ns, since) {
+        worker.phase = .Joining
+        return .Some(.Stalled)
+    }
+    .None
+}
+
+pub fn Lifetime.joined(mut worker: Lifetime, generation: u64) {
+    if generation == worker.generation && worker.phase is .Joining {
+        worker.phase = .Joined
+    }
+}

@@ -1,0 +1,67 @@
+namespace hearthd.core.devices
+
+test "catalog dispatch preserves typed snapshots and distinguishes identical scalar encodings" {
+    let empty = r#"{"state":{},"operations":{}}"#
+    let ids = ["hearth.brightness/v1", "hearth.temperature/v1", "hearth.mediaplayer/v1",
+        "hearth.enumevent/v1", "hearth.hourlyforecast/v1", "hearth.lock/v1", "hearth.thermostat/v1"]
+    let declarations = [r#"{"state":{},"operations":{"set":{}}}"#, empty.clone(), empty.clone(),
+        r#"{"state":{},"operations":{},"events":{"names":["press"]}}"#, empty.clone(), empty.clone(), CLIMATE_EXAMPLE]
+    let states = ["75", "75", r#"{"grouping":"unknown","playback":"unknown"}"#, "{}",
+        r#"{"periods":[{"starts_at":"2026-11-09T19:00:00Z","humidity":0,"temperature":6}]}"#,
+        r#""locked""#, r#"{"mode":"heat"}"#]
+    for i in 0..ids.len() {
+        let s = decode_support(ids[i], declarations[i])?
+        assert type_id(s) == ids[i]
+        assert encode_support(s) == declarations[i]
+        let incoming = decode_state(s, states[i])?
+        assert encode_state(normalize_state(s, incoming)?) == states[i]
+        let previous = entity_value(s, states[i])?
+        assert equal_retained(previous, incoming)
+        assert encode_retained(previous) == states[i]
+        let other = decode_support(ids[(i + 1) % ids.len()], declarations[(i + 1) % ids.len()])?
+        assert !compatible_support(s, other)
+        assert (try normalize_state(other, incoming)) is .Err(.InvalidState)
+    }
+}
+
+test "removed choices stay readable but cannot be reported again" {
+    let raw = r#"{"state":{"choices":["day"]},"operations":{"set":{}}}"#
+    let old = decode_support("hearth.enumsetting/v1", raw)?
+    let next = decode_support("hearth.enumsetting/v1", raw.replace("day", "night"))?
+    assert compatible_support(old, next)
+    let day = r#""day""#
+    let value = decode_state(old, day)?
+    assert (try normalize_state(next, value)) is .Err(.InvalidState)
+    assert (try decode_state(next, day)) is .Err(.InvalidState)
+    assert equal_retained(entity_value(next, day)?, value)
+    assert !equal_persisted(next, day, decode_state(next, r#""night""#)?)?
+    assert retained_value(next, "null")? is .Null
+    assert (try entity_value(next, "null")) is .Err(.InvalidColumn)
+}
+
+test "forecast comparison ignores metric order and preserves explicit zero" {
+    let s = decode_support("hearth.dailyforecast/v1", r#"{"state":{},"operations":{}}"#)?
+    let raw = r#"{"periods":[{"starts_at":"2026-11-09T06:00:00Z","humidity":0,"pressure":1000,"date":"2026-11-09"}]}"#
+    let a = decode_state(s, raw)?
+    assert equal_persisted(s, raw.replace(r#""humidity":0,"pressure":1000"#, r#""pressure":1000,"humidity":0"#), a)?
+    assert !equal_persisted(s, raw.replace(r#""humidity":0,"#, ""), a)?
+}
+
+test "light bounds and thermostat modes apply only to new reports" {
+    let temp = r#"{"state":{"maximum":500,"minimum":153},"operations":{"set":{"step":10}}}"#
+    let cold = r#"{"active":false,"value":152}"#
+    let mode = r#"{"mode":"cool"}"#
+    let ids = ["hearth.colortemp/v1", "hearth.thermostat/v1"]
+    let declarations = [temp.clone(), CLIMATE_EXAMPLE]
+    let earlier = [temp.replace("153", "150"), CLIMATE_EXAMPLE.replace("heat", "cool")]
+    let reports = [cold, mode]
+    for i in 0..ids.len() {
+        let old = decode_support(ids[i], earlier[i])?
+        let next = decode_support(ids[i], declarations[i])?
+        assert compatible_support(old, next)
+        let incoming = decode_state(old, reports[i])?
+        assert (try normalize_state(next, incoming)) is .Err(.InvalidState)
+        assert (try decode_state(next, reports[i])) is .Err(.InvalidState)
+        assert equal_retained(entity_value(next, reports[i])?, incoming)
+    }
+}

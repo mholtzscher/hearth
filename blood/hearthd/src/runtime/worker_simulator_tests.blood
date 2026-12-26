@@ -1,0 +1,72 @@
+namespace hearthd.runtime
+
+priv fn hold_control(move context: WorkerContext<str>) needs { std.sys.Clock } {
+    provide { WorkerControl.Bound(context.control), CoreSender.Bound(context.sender) } {
+        pause_turn()
+        let limit = std.sys.Clock.now() + 5000000000
+        loop {
+            assert std.sys.Clock.now() < limit
+            let next = context.control.try_control()
+            match move next {
+                .None => continue
+                .Some(request) => {
+                    assert request.input is .Invocations
+                    pause_turn()
+                    assert sdk.Turn.cancelled() && request.cancelled()
+                    assert !hearthd.simulator.Request.answer(move request, .Invocations([]))
+                    break
+                }
+            }
+        }
+    }
+    WorkerContext.release(move context)
+}
+
+priv fn controlled(core: Ingress, entry: (move WorkerContext<str>) -> ()) -> Worker needs { std.sys.Threads } {
+    loop {
+        let result = try Worker.spawn(core, "blocked", 1, "sim", .SimulatorControl, entry)
+        match move result {
+            .Ok(worker) => break move worker
+            .Err(_) => { assert false }
+        }
+    }
+}
+
+priv fn submit_sim(mut worker: Worker, move input: hearthd.simulator.Input) -> hearthd.simulator.ControlPending needs { std.sys.Clock } {
+    loop {
+        let sent = try worker.submit_control(move input, deadline(std.sys.Clock.now() + 60000000000))
+        match move sent {
+            .Ok(p) => break move p
+            .Err(_) => { assert false }
+        }
+    }
+}
+
+test "cancelled and claimed controls leave no idle demand but a waiting control fences the generation" {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        let core = Ingress.new()
+        let worker = controlled(core) { move ctx => provide { std.sys.Clock.Live } { hold_control(move ctx) } }
+        let ready = barrier(core)
+        let skipped = submit_sim(mut worker, .Entities)
+        hearthd.simulator.ControlPending.cancel(move skipped)
+        let held = submit_sim(mut worker, .Invocations)
+        CoreReply.discard(move ready)
+        let reply = barrier(core)
+        assert worker.check(std.sys.Clock.now() + 16000000000).is_none()
+        let queued = submit_sim(mut worker, .Destinations)
+        let since = worker.demand.since
+        assert worker.check(since + 14999999999).is_none()
+        assert worker.check(since + 15000000000) is .Some(.Stalled)
+        assert !worker.controls_enabled()
+        let result = hearthd.simulator.ControlPending.poll(move held)
+        match move result {
+            .Waiting(p) => { hearthd.simulator.ControlPending.cancel(move p); assert false }
+            .Closed => {}
+            .Expired | .Answer(_) => { assert false }
+        }
+        hearthd.simulator.ControlPending.cancel(move queued)
+        CoreReply.discard(move reply)
+        let _ = join_worker(move worker)
+        Ingress.drain(move core)
+    }
+}

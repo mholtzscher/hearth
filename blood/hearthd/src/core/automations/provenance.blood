@@ -1,0 +1,34 @@
+namespace hearthd.core.automations
+
+// v0.46 stores individual columns. SQL NULL means absent, text "null" means
+// an observed null. Only the two State columns contain JSON.
+pub struct FactColumns {
+    pub fact_id: str,
+    pub fact_family: str,
+    pub fact_entity_id: str,
+    pub fact_variant: str,
+    pub fact_causation_id: str,
+    pub fact_value_json: str,
+    pub fact_previous_value_json: Option<str>,
+    pub fact_emitted_at: str,
+}
+
+pub fn fact_columns(reading: hearthd.core.devices.Reading) -> FactColumns {
+    let previous: Option<str> = match reading.previous() {
+        .Absent => .None,
+        .Present(value) => .Some(hearthd.core.devices.encode_retained(value)),
+    }
+    FactColumns {
+        fact_id: reading.fact_id().as_str().to_owned(),
+        fact_family: "observation",
+        fact_entity_id: reading.entity().as_str().to_owned(),
+        fact_variant: match reading.disposition() {
+            .Applied => "applied",
+            .Unchanged => "unchanged",
+        },
+        fact_causation_id: reading.id().as_str().to_owned(),
+        fact_value_json: hearthd.core.devices.encode_state(reading.value()),
+        fact_previous_value_json: move previous,
+        fact_emitted_at: hearthd.core.storage_time(reading.emitted_at()),
+    }
+}

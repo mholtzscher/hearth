@@ -1,0 +1,19 @@
+namespace hearthd.core.expr
+
+priv fn base64_text(s: str, encode: bool, mut budget: Budget) -> Value fails { EvalError } {
+    if encode {
+        budget.charge(std.enc.base64_encoded_len(s.len(), .Standard) - s.len())?
+        return .Text(std.enc.base64_str(s, .Standard))
+    }
+    let clean = s.replace("\r", "").replace("\n", "")
+    if clean.len() % 4 != 0 { fail .Runtime }
+    let pad: u64 = if clean.ends_with("==") { 2 } else if clean.ends_with("=") { 1 } else { 0 }
+    for i in 0..(clean.len() - pad) {
+        let c = clean.byte(i)
+        if !std.text.is_ascii_digit(c) && !std.text.is_ascii_upper(c) && !std.text.is_ascii_lower(c) &&
+            c != '+' && c != '/' { fail .Runtime }
+    }
+    let .Ok(bytes) = try std.enc.base64_decode_vec_with(clean, .Standard, .Lenient) else { fail .Runtime }
+    let .Ok(text) = try std.text.from_utf8(bytes) else { fail .Runtime }
+    .Text(move text)
+}

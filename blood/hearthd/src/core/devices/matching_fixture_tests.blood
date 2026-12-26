@@ -1,0 +1,34 @@
+namespace hearthd.core.devices
+
+pub fn matching_reading(entity: str, move value: sdk.StateValue, move previous: Previous,
+    disposition: AcceptedDisposition) -> Reading needs { std.sys.Random, std.sys.Clock }
+    fails { sdk.IdentityError, std.os.Errno, NotFound } {
+    let observation = sdk.Observation.new(
+        sdk.ObservationId.parse("obs_01912345-6789-7abc-8def-0123456789ab")?,
+        sdk.EntityId.parse(entity)?, move value,
+        std.time.Timestamp { ns: 200 },
+        .Some(std.time.Timestamp { ns: 100 }))
+    let projection = accepted_projection(move observation, move previous, disposition,
+        "accuweather-home", "run_01912345-6789-7abc-8def-0123456789ad", 4294967297,
+        std.time.Timestamp { ns: 300 }, std.time.Timestamp { ns: 400 })?
+    let Projection { receipt, fact } = move projection
+    let _ = receipt
+    match move fact {
+        .Some(item) => {
+            let body = DeviceFact.consume(move item)
+            match move body {
+                .Reading(r) => move r,
+                .Occurrence(_) => fail std.NotFound {},
+            }
+        },
+        .None => fail std.NotFound {},
+    }
+}
+
+pub fn replaced_outlook(entity: str) -> Reading needs { std.sys.Random, std.sys.Clock }
+    fails { sdk.IdentityError, std.os.Errno, NotFound, MappingError, hearthd.storage.StorageError } {
+    let support = decode_support("hearth.dailyoutlook/v1", ALLERGY)?
+    let old = retained_value(support, r#"{"periods":[{"date":"2026-05-01","details":{"retired":120},"values":{"retired":4}},{"date":"2026-05-02","details":{},"values":{}},{"date":"2026-05-03","values":{}}]}"#)?
+    let current = decode_state(support, r#"{"periods":[{"date":"2026-05-01","values":{"tree_pollen":5}}]}"#)?
+    matching_reading(entity, move current, .Present(move old), .Applied)?
+}

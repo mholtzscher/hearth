@@ -1,0 +1,101 @@
+namespace hearthd.core.views
+
+priv fn compile_card(mut c: Compiler, entities: [ComposeEntity], o: sdk.Object, kind: str, path: str, mut p: Map<str, sdk.Value>) fails { ComposeError } {
+    match kind {
+        "Heading" | "Note" => copy_text(o, mut p, ["text"])?
+        "TimeSeries" | "Ranking" | "GaugeList" | "ReadingList" | "StateTimeline" | "ToggleList" => {
+            compile_rows(mut c, entities, o, kind, path, mut p)?
+        }
+        "Device" => {
+            let id = author_text(o, "device_id")?
+            if (try sdk.DeviceId.parse(id)).is_err() {
+                fail argument("$path/device_id", "device_id must be a canonical Device ID")
+            }
+            record_resource(mut c, id, "$path/device_id")?
+            let device: Map<str, sdk.Value> = Map.new()
+            device.insert("kind", .Text("device"))
+            device.insert("device_id", .Text(move id))
+            p.insert("device", packed(device)?)
+            copy_text(o, mut p, ["label"])?
+        }
+        "State" | "WeekPattern" | "PeriodTotals" | "Metric" | "Gauge" | "WeekGrid" | "TimeInRange" => {
+            let s = scalar_source(mut c, entities, o, path, "")?
+            p.insert("source", source_value(entities[s.index], s.field, "")?)
+            copy_text(o, mut p, ["label"])?
+            match kind {
+                "Metric" => {
+                    copy_text(o, mut p, ["trend"])?
+                    true_flag(o, mut p, "range")?
+                }
+                "TimeInRange" => {
+                    copy_text(o, mut p, ["window"])?
+                    p.insert("thresholds", thresholds(o, entities[s.index], s.field, "$path/thresholds")?)
+                }
+                "State" | "WeekPattern" | "PeriodTotals" => {
+                    copy_value(o, mut p, "words")
+                    if kind == "PeriodTotals" { copy_text(o, mut p, ["period", "style"])? }
+                }
+                _ => ()
+            }
+        }
+        _ => compile_control(mut c, entities, o, kind, path, mut p)?
+    }
+}
+
+priv fn true_flag(o: sdk.Object, mut p: Map<str, sdk.Value>, key: str) fails { ComposeError } {
+    if o.lookup(key) is .Some(value) {
+        let .Boolean(flag) = value else { fail .Definition(.Schema) }
+        if flag { p.insert(key.clone(), .Boolean(true)) }
+    }
+}
+
+priv fn compile_rows(mut c: Compiler, entities: [ComposeEntity], o: sdk.Object, kind: str, path: str, mut p: Map<str, sdk.Value>) fails { ComposeError } {
+    let history = kind == "TimeSeries"
+    let key = if history { "series" } else { "rows" }
+    let fallback = if history { author_text(o, "field")? } else { "" }
+    let span = if history { author_text(o, "window")? } else { "" }
+    let list = items(o, key, 0, 1024) ?? fail .Definition(.Schema)
+    let rows: Vec<sdk.Value> = []
+    let seen: Vec<str> = []
+    let unit = ""
+    for value in list {
+        let .Object(item) = value else { fail .Definition(.Schema) }
+        let at = "$path/$key/${rows.len()}"
+        let row: Map<str, sdk.Value> = Map.new()
+        copy_text(item, mut row, ["label"])?
+        if kind == "ToggleList" {
+            role(mut c, entities, item, at, mut row, "entity_id", "source", "power")?
+        } else {
+            let s = scalar_source(mut c, entities, item, at, fallback)?
+            if history || kind == "Ranking" {
+                let identity = "${s.index}:${s.field}"
+                if seen.contains(identity) { fail argument("$at/entity_id", "a $kind needs distinct Entity fields") }
+                seen.push(move identity)
+                if !s.unit.is_empty() {
+                    if !unit.is_empty() && unit != s.unit {
+                        let reason = if history { "a TimeSeries charts series that share one unit" } else { "a Ranking compares readings that share one unit" }
+                        fail argument("$at/entity_id", move reason)
+                    }
+                    unit = s.unit.clone()
+                }
+            }
+            row.insert("source", source_value(entities[s.index], s.field, span)?)
+            if kind == "ReadingList" || kind == "StateTimeline" { copy_value(item, mut row, "words") }
+        }
+        rows.push(packed(row)?)
+    }
+    copy_text(o, mut p, ["title"])?
+    match kind {
+        "ToggleList" => true_flag(o, mut p, "all_off")?
+        "StateTimeline" => copy_text(o, mut p, ["style", "window"])?
+        "Ranking" => copy_text(o, mut p, ["range"])?
+        "TimeSeries" => {
+            copy_text(o, mut p, ["compare"])?
+            if p.contains("compare") && (rows.len() != 1 || span != "24h") {
+                fail argument("$path/compare", "compare needs exactly one series over a 24h window")
+            }
+        }
+        _ => ()
+    }
+    p.insert(move key, .Items(move rows))
+}

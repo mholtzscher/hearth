@@ -1,0 +1,293 @@
+namespace hearthd.core.devices
+
+@derive(Copy, Eq)
+pub enum MappingError { UnknownType, InvalidSupport, UnsupportedScale, InvalidState, IncompatibleSupport, UnsupportedOperation, InvalidParameters }
+
+priv const POWER: str = "hearth.power/v1"
+priv const COVER: str = "hearth.cover/v1"
+priv const NUMERIC: str = "hearth.numericsensor/v1"
+priv const OUTLOOK: str = "hearth.dailyoutlook/v1"
+
+priv const EVENT_ID: str = "hearth.enumevent/v1"
+
+pub fn type_id(support: sdk.Support) -> str {
+    match support {
+        .Light(s) => s.type_id(),
+        .Climate(s) => s.type_id(),
+        .Media(s) => s.type_id(),
+        .Setting(s) => s.type_id(),
+        .Sensor(s) => s.type_id(),
+        .Forecast(s) => s.type_id(),
+        .EnumEvent(_) => EVENT_ID,
+        .Power => POWER,
+        .Cover(_) => COVER,
+        .Numeric(_) => NUMERIC,
+        .DailyOutlook(_) => OUTLOOK,
+    }
+}
+
+priv fn concern_name(c: sdk.Concern) -> str {
+    match c {
+        .Neutral => "neutral",
+        .Normal => "normal",
+        .Elevated => "elevated",
+        .High => "high",
+    }
+}
+
+priv fn integral(n: f64) -> bool {
+    n >= -9007199254740991.0 && n <= 9007199254740991.0 && n.to_i64().to_f64() == n
+}
+
+priv fn write_number(mut w: std.json.Writer, key: str, n: f64) {
+    if integral(n) { w.field(key, n.to_i64()) } else { w.field(key, n) }
+}
+
+priv fn write_scale(mut w: std.json.Writer, scale: sdk.Scale) {
+    w.key("scale")
+    w.begin_object()
+    if scale.standard() is .Some(standard) {
+        w.field_str("standard", standard.as_str())
+        w.end_object()
+        return
+    }
+    w.key("bands")
+    w.begin_array()
+    for band in scale.bands() {
+        w.begin_object()
+        w.field_str("concern", concern_name(band.concern()))
+        write_number(mut w, "from", band.start())
+        w.field_str("words", band.words())
+        w.end_object()
+    }
+    w.end_array()
+    w.field_str("kind", if scale.kind() == .Category { "category" } else { "continuous" })
+    w.end_object()
+}
+
+priv fn write_quantity(mut w: std.json.Writer, q: sdk.Quantity, name: str, scale: Option<sdk.Scale>) {
+    write_number(mut w, "maximum", q.maximum())
+    write_number(mut w, "minimum", q.minimum())
+    if !name.is_empty() { w.field_str("name", name) }
+    if q.kind() is .Some(kind) { w.field_str("quantity_kind", kind.as_str()) }
+    if scale is .Some(s) { write_scale(mut w, s) }
+    w.field_str("unit", q.unit())
+}
+
+pub fn encode_support(support: sdk.Support) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.key("state")
+    w.begin_object()
+    match support {
+        .Light(s) => return encode_light_support(s),
+        .Climate(s) => return encode_climate_support(s),
+        .Media(s) => return encode_media_support(s),
+        .Setting(s) => return encode_setting_support(s),
+        .Sensor(s) => return encode_sensor_support(s),
+        .Forecast(s) => return encode_forecast_support(s),
+        .EnumEvent(s) => return encode_event_support(s),
+        .Power => (),
+        .Cover(_) => (),
+        .Numeric(n) => write_quantity(mut w, n.quantity(), "", n.scale()),
+        .DailyOutlook(o) => {
+            w.key("series")
+            w.begin_array()
+            for series in o.series() {
+                w.begin_object()
+                if series.detail() is .Some(d) {
+                    w.key("detail")
+                    w.begin_object()
+                    write_quantity(mut w, d.quantity(), d.name(), .None)
+                    w.end_object()
+                }
+                w.field_str("key", series.key().as_str())
+                write_quantity(mut w, series.support().quantity(), series.name(), series.support().scale())
+                w.end_object()
+            }
+            w.end_array()
+        },
+    }
+    w.end_object()
+    w.key("operations")
+    w.begin_object()
+    if support is .Power || (support is .Cover(c) && c.set) {
+        w.key("set")
+        w.begin_object()
+        w.end_object()
+    }
+    if support is .Cover(c) && c.stop {
+        w.key("stop")
+        w.begin_object()
+        w.end_object()
+    }
+    w.end_object()
+    w.end_object()
+    w.finish()
+}
+
+priv fn members(doc: std.json.Cursor, allowed: Vec<str>) -> Vec<str> fails { MappingError } {
+    let cursor = doc
+    let seen: Vec<str> = []
+    loop {
+        let .Some(field) = cursor.next_field() ?? fail .InvalidSupport else { break }
+        let key = field.key_str() ?? fail .InvalidSupport
+        if !allowed.contains(key) || seen.contains(key) { fail .InvalidSupport }
+        seen.push(move key)
+    }
+    if doc.offset() == 0 && !cursor.at_end() { fail .InvalidSupport }
+    seen
+}
+
+priv fn text(doc: std.json.Cursor, key: str) -> str fails { MappingError } {
+    let value = doc.field(key) ?? fail .InvalidSupport
+    value.as_str() ?? fail .InvalidSupport
+}
+
+priv fn number(doc: std.json.Cursor, key: str) -> f64 fails { MappingError } {
+    let value = doc.field(key) ?? fail .InvalidSupport
+    value.as_f64() ?? fail .InvalidSupport
+}
+
+priv fn read_scale(doc: std.json.Cursor, unit: str) -> sdk.Scale fails { MappingError } {
+    let fields = members(doc, ["kind", "bands", "standard"])?
+    if fields.contains("standard") {
+        if fields.len() != 1 { fail .InvalidSupport }
+        let name = text(doc, "standard")?
+        let standard = sdk.StandardScale.parse(name) ?? fail .UnsupportedScale
+        return standard.resolve(unit) ?? fail .InvalidSupport
+    }
+    let kind: sdk.ScaleKind = match text(doc, "kind")? {
+        "category" => .Category,
+        "continuous" => .Continuous,
+        _ => fail .InvalidSupport,
+    }
+    let items = doc.field("bands") ?? fail .InvalidSupport
+    let bands: Vec<sdk.Band> = []
+    loop {
+        let .Some(b) = items.next_elem() ?? fail .InvalidSupport else { break }
+        if bands.len() == 8 { fail .InvalidSupport }
+        let _ = members(b, ["from", "words", "concern"])?
+        let concern: sdk.Concern = match text(b, "concern")? {
+            "normal" => .Normal,
+            "neutral" => .Neutral,
+            "elevated" => .Elevated,
+            "high" => .High,
+            _ => fail .InvalidSupport,
+        }
+        let start = number(b, "from")?
+        let words = text(b, "words")?
+        bands.push(sdk.Band.new(start, words, concern) ?? fail .InvalidSupport)
+    }
+    sdk.Scale.new(kind, move bands) ?? fail .InvalidSupport
+}
+
+priv fn read_numeric(doc: std.json.Cursor, fields: Vec<str>) -> sdk.NumericSupport fails { MappingError } {
+    let kind: Option<sdk.QuantityKind> = .None
+    if fields.contains("quantity_kind") {
+        let name = text(doc, "quantity_kind")?
+        kind = .Some(sdk.QuantityKind.parse(name) ?? fail .InvalidSupport)
+    }
+    let unit = text(doc, "unit")?
+    let low = number(doc, "minimum")?
+    let high = number(doc, "maximum")?
+    let scale: Option<sdk.Scale> = .None
+    if fields.contains("scale") {
+        let raw = doc.field("scale") ?? fail .InvalidSupport
+        scale = .Some(read_scale(raw, unit)?)
+    }
+    sdk.NumericSupport.sensor(kind, unit, low, high, move scale) ?? fail .InvalidSupport
+}
+
+priv fn read_series(doc: std.json.Cursor) -> sdk.Series fails { MappingError } {
+    let fields = members(doc, ["key", "name", "minimum", "maximum", "unit", "quantity_kind", "scale", "detail"])?
+    let n = read_numeric(doc, fields)?
+    let name = text(doc, "name")?
+    let raw = text(doc, "key")?
+    let key = sdk.SeriesKey.parse(raw) ?? fail .InvalidSupport
+    let detail: Option<sdk.Detail> = .None
+    if fields.contains("detail") {
+        let d = doc.field("detail") ?? fail .InvalidSupport
+        let keys = members(d, ["minimum", "maximum", "unit", "quantity_kind", "name"])?
+        let q = read_numeric(d, keys)?.quantity().to_owned()
+        let label = text(d, "name")?
+        detail = .Some(sdk.Detail.new(label, move q) ?? fail .InvalidSupport)
+    }
+    sdk.Series.new(move key, name, move n, move detail) ?? fail .InvalidSupport
+}
+
+pub fn decode_support(id: str, json: str) -> sdk.Support fails { MappingError } {
+    if id == EVENT_ID { return .EnumEvent(decode_event_support(json)?) }
+    if id == sdk.CLIMATE_TYPE { return .Climate(decode_climate_support(id, json)?) }
+    if id == sdk.MEDIA_TYPE { return .Media(decode_media_support(id, json)?) }
+    if id == sdk.NUMERIC_SETTING || id == sdk.ENUM_SETTING || id == sdk.ENUM_ACTION || id == sdk.LOCK {
+        return .Setting(decode_setting_support(id, json)?)
+    }
+    if id == "hearth.dailyforecast/v1" || id == "hearth.hourlyforecast/v1" {
+        return .Forecast(decode_forecast_support(id, json)?)
+    }
+    if id == "hearth.brightness/v1" || id == "hearth.colorhs/v1" || id == "hearth.colormode/v1" ||
+        id == "hearth.colorrgb/v1" || id == sdk.COLOR_TEMPERATURE_ID || id == "hearth.colorxy/v1" {
+        return .Light(decode_light_support(id, json)?)
+    }
+    if id == "hearth.binarysensor/v1" || id == "hearth.pressure/v1" || id == "hearth.relativehumidity/v1" ||
+        id == "hearth.speed/v1" || id == "hearth.temperature/v1" || id == "hearth.textsensor/v1" {
+        return .Sensor(decode_sensor_support(id, json)?)
+    }
+    if id != NUMERIC && id != OUTLOOK && id != POWER && id != COVER { fail .UnknownType }
+    let doc = std.json.Cursor.new(json)
+    let _ = members(doc, ["state", "operations"])?
+    let operations = doc.field("operations") ?? fail .InvalidSupport
+    let state = doc.field("state") ?? fail .InvalidSupport
+    if id == POWER || id == COVER {
+        let _ = members(state, [])?
+        let fields = members(operations, ["set", "stop"])?
+        for name in fields {
+            let entry = operations.field(name) ?? fail .InvalidSupport
+            let _ = members(entry, [])?
+        }
+        let set = fields.contains("set")
+        let stop = fields.contains("stop")
+        if id == POWER {
+            if !set || stop { fail .InvalidSupport }
+            return .Power
+        }
+        return .Cover(sdk.CoverSupport { set, stop })
+    }
+    let _ = members(operations, [])?
+    if id == NUMERIC {
+        let fields = members(state, ["minimum", "maximum", "unit", "quantity_kind", "scale"])?
+        return .Numeric(read_numeric(state, fields)?)
+    }
+    let _ = members(state, ["series"])?
+    let items = state.field("series") ?? fail .InvalidSupport
+    let series: Vec<sdk.Series> = []
+    loop {
+        let .Some(item) = items.next_elem() ?? fail .InvalidSupport else { break }
+        if series.len() == 8 { fail .InvalidSupport }
+        series.push(read_series(item)?)
+    }
+    .DailyOutlook(sdk.OutlookSupport.new(move series) ?? fail .InvalidSupport)
+}
+
+/// Interpretation is immutable; an unclassified numeric unit may acquire a kind once.
+pub fn compatible_support(previous: sdk.Support, current: sdk.Support) -> bool {
+    match previous {
+        .Light(a) => current is .Light(b) && a.compatible(b),
+        .Climate(a) => current is .Climate(b) && a.compatible(b),
+        .Media(a) => current is .Media(b) && a.compatible(b),
+        .Setting(a) => current is .Setting(b) && a.compatible(b),
+        .Sensor(a) => current is .Sensor(b) && a.compatible(b),
+        .Forecast(a) => current is .Forecast(b) && a.compatible(b),
+        .EnumEvent(_) => current is .EnumEvent(_),
+        .Power => current is .Power,
+        .Cover(_) => current is .Cover(_),
+        .Numeric(a) => {
+            let .Numeric(b) = current else { return false }
+            let old = a.quantity()
+            let next = b.quantity()
+            old.unit() == next.unit() && (old.kind().is_none() || old.kind() == next.kind())
+        },
+        .DailyOutlook(_) => current is .DailyOutlook(_),
+    }
+}

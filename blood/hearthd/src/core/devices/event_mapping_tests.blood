@@ -1,0 +1,40 @@
+namespace hearthd.core.devices
+
+priv const EVENT_SUPPORT_JSON: str = r#"{"state":{},"operations":{},"events":{"names":["press","hold"]}}"#
+
+test "enum event support preserves declaration order and only accepts empty state" {
+    let support = decode_event_support(r#"{"events":{"names":["press","hold"]},"operations":{},"state":{}}"#)?
+    assert encode_event_support(support) == EVENT_SUPPORT_JSON
+    assert !support.contains(sdk.EventName.parse("release")?)
+    decode_event_state(" { } ")?
+    for raw in ["null", "[]", "true", "{} {}", r#"{"name":"press"}"#] {
+        assert (try decode_event_state(raw)) is .Err(.InvalidState)
+    }
+}
+
+test "event support rejects missing duplicate unknown or unsupported members" {
+    let raw = EVENT_SUPPORT_JSON
+    for bad in [
+        "{}", "null", "$raw null", raw.replace("state", "other"),
+        raw.replace("{}", "null"), raw.replace("{}", r#"{"set":{}}"#),
+        raw.replace("operations", "state"), raw.replace("events", "operation"),
+        raw.replace("names", "values"), raw.replace("names", r#"names":[],"names"#),
+        raw.replace("names", r#"extra":true,"names"#),
+    ] {
+        assert (try decode_event_support(bad)) is .Err(.InvalidSupport)
+    }
+}
+
+test "event names enforce key grammar uniqueness and size bounds" {
+    let list = r#"["press","hold"]"#
+    for bad in ["null", "[]", "{}", "[1]", r#"["Bad"]"#, r#"["press","press"]"#,
+        r#"["1234567890123456789012345678901234567890123456789012345678901234"]"#] {
+        assert (try decode_event_support(EVENT_SUPPORT_JSON.replace(list, bad))) is .Err(.InvalidSupport)
+    }
+    let names: Vec<str> = []
+    for i in 0..64 { names.push("press_$i") }
+    let full = EVENT_SUPPORT_JSON.replace(list, std.json.encode(names))
+    assert encode_event_support(decode_event_support(full)?) == full
+    names.push("extra")
+    assert (try decode_event_support(EVENT_SUPPORT_JSON.replace(list, std.json.encode(names)))) is .Err(.InvalidSupport)
+}

@@ -1,0 +1,120 @@
+namespace hearthd.telemetry
+
+priv const MAX_PENDING: u64 = 256
+priv const DROPPED_METRIC: str = "hearth.telemetry.dropped"
+
+priv struct Batch {
+    priv logs: Vec<LogRecord>,
+    priv spans: Vec<Span>,
+    priv points: Vec<Point>,
+}
+
+priv fn enable(counts: Shared<Mutex<Counts>>, sampler: Sampler) {
+    counts.with { lock => lock.with { state => state.sampler = .Some(sampler) } }
+}
+
+priv fn sampling(counts: Shared<Mutex<Counts>>) -> Option<Sampler> {
+    counts.with { lock => lock.with { state => state.sampler } }
+}
+
+priv fn note_drop(mut state: Counts) {
+    let n = state.totals.get(DROPPED_METRIC) ?? 0
+    state.totals.insert(DROPPED_METRIC.clone(), n + 1)
+    if !state.metric_meta.contains(DROPPED_METRIC) {
+        let attributes: Vec<Label> = []
+        state.metric_meta.insert(DROPPED_METRIC.clone(), PointMeta {
+            name: DROPPED_METRIC.clone(),
+            unit: "{record}",
+            kind: .Counter,
+            attributes: move attributes,
+        })
+    }
+}
+
+priv fn queue_log(counts: Shared<Mutex<Counts>>, move record: LogRecord) {
+    let slot: Option<LogRecord> = .Some(move record)
+    counts.with { lock => lock.with { state =>
+        if state.sampler.is_none() { return }
+        if state.logs.len() < MAX_PENDING {
+            let .Some(item) = std.mem.replace(mut slot, .None) else { return }
+            state.logs.push(move item)
+            return
+        }
+        note_drop(mut state)
+    } }
+}
+
+priv fn queue_span(counts: Shared<Mutex<Counts>>, move record: Span) {
+    let sampled = record.context.sampled()
+    let slot: Option<Span> = .Some(move record)
+    counts.with { lock => lock.with { state =>
+        if state.sampler.is_none() || !sampled { return }
+        if state.spans.len() < MAX_PENDING {
+            let .Some(item) = std.mem.replace(mut slot, .None) else { return }
+            state.spans.push(move item)
+            return
+        }
+        note_drop(mut state)
+    } }
+}
+
+priv fn count_point(counts: Shared<Mutex<Counts>>, key: str, move point: Point) {
+    let Point { name, unit, kind, attributes, .. } = move point
+    let name_slot: Option<str> = .Some(move name)
+    let unit_slot: Option<str> = .Some(move unit)
+    let attributes_slot: Option<Vec<Label>> = .Some(move attributes)
+    counts.with { lock => lock.with { state =>
+        let n = state.totals.get(key) ?? 0
+        state.totals.insert(key.clone(), n + 1)
+        let .Some(meta_name) = std.mem.replace(mut name_slot, .None) else { return }
+        let .Some(meta_unit) = std.mem.replace(mut unit_slot, .None) else { return }
+        let .Some(meta_attributes) = std.mem.replace(mut attributes_slot, .None) else { return }
+        state.metric_meta.insert(key.clone(), PointMeta {
+            name: move meta_name,
+            unit: move meta_unit,
+            kind: kind,
+            attributes: move meta_attributes,
+        })
+    } }
+}
+
+priv fn set_gauges(counts: Shared<Mutex<Counts>>, move gauges: Vec<Point>) {
+    let slot: Option<Vec<Point>> = .Some(move gauges)
+    counts.with { lock => lock.with { state =>
+        if state.sampler.is_none() { return }
+        let .Some(next) = std.mem.replace(mut slot, .None) else { return }
+        state.gauges = move next
+    } }
+}
+
+priv fn take_batch(counts: Shared<Mutex<Counts>>, include_metrics: bool) -> Batch {
+    counts.with { lock => lock.with { state =>
+        if state.sampler.is_none() {
+            let empty_logs: Vec<LogRecord> = []
+            let empty_spans: Vec<Span> = []
+            let empty_points: Vec<Point> = []
+            return Batch { logs: move empty_logs, spans: move empty_spans, points: move empty_points }
+        }
+        let logs = std.mem.replace(mut state.logs, [])
+        let spans = std.mem.replace(mut state.spans, [])
+        let points: Vec<Point> = []
+        if include_metrics {
+            for key in state.totals.keys_view() {
+                let value = state.totals.get(key) ?? 0
+                if state.metric_meta.get_view(key) is .Some(meta) {
+                    points.push(Point {
+                        name: meta.name.clone(),
+                        unit: meta.unit.clone(),
+                        kind: meta.kind,
+                        value: value,
+                        attributes: meta.attributes.clone(),
+                    })
+                }
+            }
+            for gauge in state.gauges {
+                points.push(gauge.clone())
+            }
+        }
+        Batch { logs: move logs, spans: move spans, points: move points }
+    } }
+}

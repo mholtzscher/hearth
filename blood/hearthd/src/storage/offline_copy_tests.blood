@@ -1,0 +1,377 @@
+namespace hearthd.storage
+
+priv fn offline_expect(mut db: Database, sql: str, expected: Value) needs { SQLite } fails { StorageError } {
+    let count: u64 = 0
+    db.query(sql, []) { row =>
+        assert row.len() == 1 && row[0] == expected
+        count += 1
+        .Ok(())
+    }?
+    assert count == 1
+}
+
+priv fn plain_source(source: str) needs { SQLite } fails { StorageError } {
+    create_exclusive(source)?
+    let db = Database.open(source, .ReadWrite)?
+    defer db.close()?
+    db.initialize()?
+    db.batch("CREATE TABLE legacy(id INTEGER PRIMARY KEY, name TEXT); INSERT INTO legacy VALUES(1,'one')")?
+}
+
+// Build a stopped synthetic copy with committed changes only in the WAL.
+priv fn stopped_wal_source(source: str) needs { SQLite, std.sys.Fs } fails { StorageError, std.sys.IoError } {
+    let origin = "$source-origin.db"
+    create_exclusive(origin)?
+    let db = Database.open(origin, .ReadWrite)?
+    defer db.close()?
+    db.initialize()?
+    db.batch("""
+        CREATE TABLE legacy_items(id INTEGER PRIMARY KEY, name TEXT);
+        INSERT INTO legacy_items VALUES(1,'one');
+        INSERT INTO legacy_items VALUES(2,'two');
+        PRAGMA wal_checkpoint(TRUNCATE);
+        PRAGMA wal_autocheckpoint=0;
+        UPDATE legacy_items SET name='ONE' WHERE id=1;
+        DELETE FROM legacy_items WHERE id=2;
+        INSERT INTO legacy_items VALUES(3,'three');
+        """)?
+    let main = std.sys.Fs.read(origin)?
+    let wal = std.sys.Fs.read("$origin-wal")?
+    assert !wal.is_empty()
+    std.sys.Fs.write(source, main)?
+    std.sys.Fs.write("$source-wal", wal)?
+    assert !std.sys.Fs.exists("$source-shm")?
+}
+
+priv fn stage_plain(staging: str, value: i64) needs { SQLite } fails { StorageError } {
+    let db = Database.open(staging, .ReadWrite)?
+    defer db.close()?
+    db.initialize()?
+    db.batch("CREATE TABLE fresh(id INTEGER PRIMARY KEY)")?
+    db.execute("INSERT INTO fresh VALUES(?)", [.Integer(value)])?
+}
+
+priv fn scratch_of(backup: str) -> str {
+    let suffix = "/legacy.db"
+    assert backup.ends_with(suffix)
+    backup[0..backup.len() - suffix.len()].clone()
+}
+
+priv fn mode_is(path: str, expected: u32) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    (std.sys.Fs.stat_fd(fd)?.mode & 0o777) == expected
+}
+
+priv fn sql_text(value: str) -> str { value.replace("'", "''") }
+
+priv fn prepare_refusal(source: str, target: str) -> StorageError needs { SQLite } fails { StorageError } {
+    match move (try OfflineCopy.prepare(source, target)) {
+        .Ok(copy) => {
+            OfflineCopy.close(move copy)?
+            .Configuration
+        },
+        .Err(error) => error,
+    }
+}
+
+priv fn publish_refusal(mut copy: OfflineCopy) -> StorageError needs { SQLite } {
+    match try copy.publish() {
+        .Ok(()) => .Configuration,
+        .Err(error) => error,
+    }
+}
+
+test "offline copy snapshots committed WAL into a private backup and cleans scratch" {
+    provide { std.sys.Host, SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let source = dir.join("stopped.db")?
+        let target = dir.join("published.db")?
+        stopped_wal_source(source)?
+        let main_before = std.sys.Fs.read(source)?
+        let wal_before = std.sys.Fs.read("$source-wal")?
+        let scratch_out: str = ""
+        let backup_out: str = ""
+        let staging_out: str = ""
+        {
+            let copy = OfflineCopy.prepare(source, target)?
+            defer OfflineCopy.close(move copy)?
+            let backup = copy.backup_path()
+            let staging = copy.staging_path()
+            let scratch = scratch_of(backup)
+            scratch_out = scratch.clone()
+            backup_out = backup.clone()
+            staging_out = staging.clone()
+            assert staging == "$scratch/staging.db"
+            assert mode_is(scratch, 0o700)?
+            assert std.sys.Fs.read(source)? == main_before
+            assert std.sys.Fs.read("$source-wal")? == wal_before
+            assert !std.sys.Fs.exists("$source-shm")?
+            assert !std.sys.Fs.exists("$source-journal")?
+            assert std.sys.Fs.read(staging)?.is_empty()
+            assert mode_is(backup, 0o600)?
+            assert mode_is(staging, 0o600)?
+            {
+                let db = Database.open(backup, .ReadOnly)?
+                defer db.close()?
+                offline_expect(mut db, "SELECT count(*) FROM legacy_items", .Integer(2))?
+                offline_expect(mut db, "SELECT name FROM legacy_items WHERE id=1", .Text("ONE"))?
+                offline_expect(mut db, "SELECT count(*) FROM legacy_items WHERE id=2", .Integer(0))?
+                offline_expect(mut db, "SELECT name FROM legacy_items WHERE id=3", .Text("three"))?
+            }
+        }
+        assert !std.sys.Fs.exists(scratch_out)?
+        assert !std.sys.Fs.exists(backup_out)?
+        assert !std.sys.Fs.exists(staging_out)?
+        assert !std.sys.Fs.exists(target)?
+        assert std.sys.Fs.read(source)? == main_before
+        assert std.sys.Fs.read("$source-wal")? == wal_before
+    }
+}
+
+test "offline copy refuses invalid paths, hot journals and target conflicts" {
+    provide { std.sys.Host, SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let source = dir.join("source.db")?
+        let target = dir.join("target.db")?
+        plain_source(source)?
+        let main_before = std.sys.Fs.read(source)?
+        for bad in ["", ":memory:", "file:source.db"] {
+            assert (prepare_refusal(bad, target)?) is .InvalidInput
+            assert (prepare_refusal(source, bad)?) is .InvalidInput
+        }
+        let folder = dir.join("folder")?
+        std.sys.Fs.make_dir_all(folder)?
+        assert (prepare_refusal(folder, target)?) is .InvalidInput
+        assert (prepare_refusal(source, "$target/")?) is .InvalidInput
+        let missing = dir.join("missing.db")?
+        assert (prepare_refusal(missing, target)?) is .Create(2)
+
+        let existing = dir.join("existing.db")?
+        std.sys.write_text(existing, "keep")?
+        assert (prepare_refusal(source, existing)?) is .Create(17)
+        assert std.sys.Fs.read_text(existing)? == "keep"
+        assert std.sys.Fs.read(source)? == main_before
+
+        let conflict = dir.join("conflict.db")?
+        std.sys.write_text("$conflict-wal", "sidecar")?
+        let conflict_before = std.sys.Fs.list(dir.path())?.len()
+        assert (prepare_refusal(source, conflict)?) is .Create(17)
+        assert !std.sys.Fs.exists(conflict)?
+        assert std.sys.Fs.read_text("$conflict-wal")? == "sidecar"
+        assert std.sys.Fs.list(dir.path())?.len() == conflict_before
+
+        let hot = dir.join("hot.db")?
+        plain_source(hot)?
+        let hot_before = std.sys.Fs.read(hot)?
+        std.sys.write_text("$hot-journal", "hot")?
+        let hot_target = dir.join("hot-target.db")?
+        let hot_entries = std.sys.Fs.list(dir.path())?.len()
+        assert (prepare_refusal(hot, hot_target)?) is .InvalidInput
+        assert std.sys.Fs.read(hot)? == hot_before
+        assert std.sys.Fs.read_text("$hot-journal")? == "hot"
+        assert std.sys.Fs.list(dir.path())?.len() == hot_entries
+
+        let wal_dir = dir.join("wal_dir.db")?
+        std.sys.write_text(wal_dir, "placeholder")?
+        std.sys.Fs.make_dir_all("$wal_dir-wal")?
+        let wal_target = dir.join("wal-target.db")?
+        assert (prepare_refusal(wal_dir, wal_target)?) is .InvalidInput
+
+        let no_parent = dir.join("absent/target.db")?
+        let no_parent_entries = std.sys.Fs.list(dir.path())?.len()
+        assert (prepare_refusal(source, no_parent)?) is .Create(2)
+        assert std.sys.Fs.list(dir.path())?.len() == no_parent_entries
+
+        let malformed = dir.join("malformed.db")?
+        std.sys.write_text(malformed, "not a database")?
+        let malformed_target = dir.join("malformed-target.db")?
+        let malformed_entries = std.sys.Fs.list(dir.path())?.len()
+        assert (prepare_refusal(malformed, malformed_target)?) is .SQLiteCode(_)
+        assert std.sys.Fs.list(dir.path())?.len() == malformed_entries
+        assert !std.sys.Fs.exists(malformed_target)?
+    }
+}
+
+test "offline copy refuses empty, partial, unclosed and hot-journal stages" {
+    provide { std.sys.Host, SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let source = dir.join("source.db")?
+        plain_source(source)?
+        let scratch: str = ""
+
+        let empty_target = dir.join("empty.db")?
+        {
+            let empty = OfflineCopy.prepare(source, empty_target)?
+            defer OfflineCopy.close(move empty)?
+            scratch = scratch_of(empty.backup_path())
+            assert (publish_refusal(mut empty)) is .SQLiteCode(11)
+            assert !std.sys.Fs.exists(empty_target)?
+        }
+        assert !std.sys.Fs.exists(scratch)?
+        assert !std.sys.Fs.exists(empty_target)?
+
+        let partial_target = dir.join("partial.db")?
+        {
+            let partial = OfflineCopy.prepare(source, partial_target)?
+            defer OfflineCopy.close(move partial)?
+            scratch = scratch_of(partial.backup_path())
+            std.sys.write_text(partial.staging_path(), "partial bytes")?
+            assert (publish_refusal(mut partial)) is .SQLiteCode(_)
+            assert !std.sys.Fs.exists(partial_target)?
+        }
+        assert !std.sys.Fs.exists(scratch)?
+        assert !std.sys.Fs.exists(partial_target)?
+
+        let open_target = dir.join("open.db")?
+        {
+            let open_copy = OfflineCopy.prepare(source, open_target)?
+            defer OfflineCopy.close(move open_copy)?
+            scratch = scratch_of(open_copy.backup_path())
+            let db = Database.open(open_copy.staging_path(), .ReadWrite)?
+            defer db.close()?
+            db.initialize()?
+            db.batch("CREATE TABLE fresh(id INTEGER)")?
+            db.execute("INSERT INTO fresh VALUES(1)", [])?
+            assert (publish_refusal(mut open_copy)) is .SQLiteCode(5)
+            assert !std.sys.Fs.exists(open_target)?
+        }
+        assert !std.sys.Fs.exists(scratch)?
+        assert !std.sys.Fs.exists(open_target)?
+
+        let hot_target = dir.join("hot-stage.db")?
+        {
+            let hot = OfflineCopy.prepare(source, hot_target)?
+            defer OfflineCopy.close(move hot)?
+            scratch = scratch_of(hot.backup_path())
+            let staging = hot.staging_path()
+            stage_plain(staging, 7)?
+            std.sys.write_text("$staging-journal", "interrupted")?
+            assert (publish_refusal(mut hot)) is .InvalidInput
+            assert !std.sys.Fs.exists(hot_target)?
+        }
+        assert !std.sys.Fs.exists(scratch)?
+        assert !std.sys.Fs.exists(hot_target)?
+    }
+}
+
+test "offline copy stages fresh schema with attached backup and publishes it" {
+    provide { std.sys.Host, SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let source = dir.join("legacy-wal.db")?
+        let target = dir.join("new.db")?
+        stopped_wal_source(source)?
+        let scratch: str = ""
+        let staging_out: str = ""
+        let staged: Vec<u8> = []
+        {
+            let copy = OfflineCopy.prepare(source, target)?
+            defer OfflineCopy.close(move copy)?
+            let backup = copy.backup_path()
+            let staging = copy.staging_path()
+            scratch = scratch_of(backup)
+            staging_out = staging.clone()
+            {
+                let db = Database.open(staging, .ReadWrite)?
+                defer db.close()?
+                db.initialize()?
+                db.batch("CREATE TABLE items(id INTEGER PRIMARY KEY, name TEXT)")?
+                db.batch("ATTACH DATABASE '${sql_text(backup)}' AS legacy")?
+                db.batch("INSERT INTO items(id,name) SELECT id,name FROM legacy.legacy_items")?
+                db.batch("DETACH DATABASE legacy")?
+                db.execute("INSERT INTO items VALUES(4,'four')", [])?
+                offline_expect(mut db, "SELECT count(*) FROM items", .Integer(3))?
+            }
+            if std.sys.Fs.exists("$staging-wal")? {
+                assert std.sys.Fs.read("$staging-wal")?.is_empty()
+            }
+            assert !std.sys.Fs.exists("$staging-journal")?
+            staged = std.sys.Fs.read(staging)?
+            assert !staged.is_empty()
+            OfflineCopy.publish(mut copy)?
+            assert std.sys.Fs.read(target)? == staged
+            assert mode_is(target, 0o600)?
+            assert !std.sys.Fs.exists("$target-wal")?
+            assert !std.sys.Fs.exists("$target-shm")?
+            assert !std.sys.Fs.exists("$target-journal")?
+            {
+                let db = Database.open(target, .ReadWrite)?
+                defer db.close()?
+                offline_expect(mut db, "SELECT count(*) FROM items", .Integer(3))?
+                offline_expect(mut db, "SELECT name FROM items WHERE id=1", .Text("ONE"))?
+                offline_expect(mut db, "SELECT name FROM items WHERE id=4", .Text("four"))?
+            }
+        }
+        assert std.sys.Fs.read(target)? == staged
+        assert !std.sys.Fs.exists(scratch)?
+        assert !std.sys.Fs.exists(staging_out)?
+    }
+}
+
+test "offline copy publishes without replacing a conflicting target or sidecar" {
+    provide { std.sys.Host, SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let source = dir.join("source.db")?
+        plain_source(source)?
+        let target = dir.join("race.db")?
+        let first_scratch: str = ""
+        let second_scratch: str = ""
+        let first_bytes: Vec<u8> = []
+        {
+            let first = OfflineCopy.prepare(source, target)?
+            defer OfflineCopy.close(move first)?
+            let second = OfflineCopy.prepare(source, target)?
+            defer OfflineCopy.close(move second)?
+            first_scratch = scratch_of(first.backup_path())
+            second_scratch = scratch_of(second.backup_path())
+            stage_plain(first.staging_path(), 1)?
+            stage_plain(second.staging_path(), 2)?
+            first_bytes = std.sys.Fs.read(first.staging_path())?
+            OfflineCopy.publish(mut first)?
+            assert std.sys.Fs.read(target)? == first_bytes
+            assert (publish_refusal(mut second)) is .Create(17)
+            assert std.sys.Fs.read(target)? == first_bytes
+            assert !std.sys.Fs.exists("$target-wal")?
+            assert !std.sys.Fs.exists("$target-shm")?
+            assert !std.sys.Fs.exists("$target-journal")?
+        }
+        assert std.sys.Fs.read(target)? == first_bytes
+        assert !std.sys.Fs.exists(first_scratch)?
+        assert !std.sys.Fs.exists(second_scratch)?
+
+        let late_target = dir.join("late.db")?
+        let late_scratch: str = ""
+        {
+            let late = OfflineCopy.prepare(source, late_target)?
+            defer OfflineCopy.close(move late)?
+            late_scratch = scratch_of(late.backup_path())
+            stage_plain(late.staging_path(), 3)?
+            std.sys.write_text(late_target, "competitor")?
+            assert (publish_refusal(mut late)) is .Create(17)
+            assert std.sys.Fs.read_text(late_target)? == "competitor"
+        }
+        assert !std.sys.Fs.exists(late_scratch)?
+        assert std.sys.Fs.read_text(late_target)? == "competitor"
+
+        let side_target = dir.join("side.db")?
+        let side_scratch: str = ""
+        {
+            let side = OfflineCopy.prepare(source, side_target)?
+            defer OfflineCopy.close(move side)?
+            side_scratch = scratch_of(side.backup_path())
+            stage_plain(side.staging_path(), 4)?
+            std.sys.write_text("$side_target-wal", "competitor")?
+            assert (publish_refusal(mut side)) is .Create(17)
+            assert !std.sys.Fs.exists(side_target)?
+            assert std.sys.Fs.read_text("$side_target-wal")? == "competitor"
+        }
+        assert !std.sys.Fs.exists(side_scratch)?
+        assert !std.sys.Fs.exists(side_target)?
+        assert std.sys.Fs.read_text("$side_target-wal")? == "competitor"
+    }
+}

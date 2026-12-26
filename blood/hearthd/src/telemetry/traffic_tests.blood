@@ -1,0 +1,371 @@
+namespace hearthd.telemetry
+
+priv fn parent_sampler() -> Sampler {
+    Sampler { mode: .Always, parent_based: true, ratio: 1.0 }
+}
+
+priv fn off_sampler() -> Sampler {
+    Sampler { mode: .Never, parent_based: false, ratio: 0.0 }
+}
+
+priv fn parent_off_sampler() -> Sampler {
+    Sampler { mode: .Never, parent_based: true, ratio: 0.0 }
+}
+
+priv layer NoTrafficEntropy: std.sys.Random {
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        fail std.os.Errno { code: 5 }
+    }
+}
+
+priv fn pending_count(requests: Shared<Mutex<Requests>>) -> u64 {
+    requests.with { lock => lock.with { state => state.active } }
+}
+
+priv fn hex16(value: u64) -> str {
+    let text = ""
+    let alphabet = "0123456789abcdef"
+    for i in 0..16 {
+        let shift = (15 - i) * 4
+        let digit = (value >> shift) & 15
+        text.push(alphabet[digit..digit + 1])
+    }
+    text
+}
+
+priv fn parent_header(index: u64) -> str {
+    let high = hex16(1)
+    let low = hex16(index + 1)
+    let span = hex16(index + 1)
+    "00-${high}${low}-${span}-01"
+}
+
+priv fn attribute(spawned: Span, key: str) -> Option<Label> {
+    for item in spawned.attributes {
+        if item.key == key { return .Some(item.clone()) }
+    }
+    .None
+}
+
+priv fn text_attribute(spawned: Span, key: str, expected: str) -> bool {
+    if attribute(spawned, key) is .Some(found) {
+        if found.value is .Text(value) { value == expected } else { false }
+    } else { false }
+}
+
+priv fn int_attribute(spawned: Span, key: str, expected: i64) -> bool {
+    if attribute(spawned, key) is .Some(found) {
+        if found.value is .Int(value) { value == expected } else { false }
+    } else { false }
+}
+
+priv const WALL_NS: u64 = 1_700_000_000_000_000_000
+
+priv struct EpochClock {
+    mono: Shared<Atomic<u64>>,
+    wall: Shared<Atomic<u64>>,
+}
+
+priv fn epoch_clock(mono_ns: u64, wall_ns: u64) -> EpochClock {
+    EpochClock { mono: Shared.new_atomic(mono_ns), wall: Shared.new_atomic(wall_ns) }
+}
+
+priv fn release_epoch_clock(move clock: EpochClock) {
+    let EpochClock { mono, wall } = move clock
+    Shared.release_atomic(move mono)
+    Shared.release_atomic(move wall)
+}
+
+priv layer EpochClockLayer(move clock: EpochClock): std.sys.Clock {
+    defer release_epoch_clock(move clock)
+    fn now() -> u64 { clock.mono.with { value => value.load(.Acquire) } }
+    fn wall() -> std.time.Timestamp {
+        let ns = clock.wall.with { value => value.load(.Acquire) }
+        std.time.Timestamp { ns: ns.to_i64() }
+    }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 { 0 }
+    fn sleep(_d: std.time.Duration) { assert false }
+}
+
+priv fn set_epoch(mono: Shared<Atomic<u64>>, wall: Shared<Atomic<u64>>, mono_ns: u64, wall_ns: u64) {
+    mono.with { value => value.store(mono_ns, .Release) }
+    wall.with { value => value.store(wall_ns, .Release) }
+}
+
+test "http span timestamps use wall epoch while duration uses monotonic time" {
+    let counts = counters()
+    defer { Shared.release_mutex(move counts) }
+    enable(counts, parent_sampler())
+    let requests = Shared.new_mutex(Requests.new())
+    defer { Shared.release_mutex(move requests) }
+    let clock = epoch_clock(1000, WALL_NS)
+    let mono = clock.mono.share()
+    let wall = clock.wall.share()
+    defer { Shared.release_atomic(move mono) }
+    defer { Shared.release_atomic(move wall) }
+    provide { Traffic.Live(counts, requests), EpochClockLayer(move clock), std.sys.Random.Fixed } {
+        let .Some(context) = Traffic.begin("GET", "/v1/entities/:id", .None) else {
+            assert false
+            return
+        }
+        set_epoch(mono, wall, 1250, WALL_NS)
+        Traffic.finish(context, 200)
+        let batch = take_batch(counts, false)
+        assert batch.spans.len() == 1
+        let record = batch.spans[0].clone()
+        assert record.start_ns == WALL_NS
+        assert record.end_ns == WALL_NS + 250
+    }
+}
+
+test "live traffic continues a W3C parent and emits one server span on finish" {
+    let counts = counters()
+    defer { Shared.release_mutex(move counts) }
+    enable(counts, parent_sampler())
+    let requests = Shared.new_mutex(Requests.new())
+    defer { Shared.release_mutex(move requests) }
+    let .Some(parent) = parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01") else {
+        assert false
+        return
+    }
+    provide { Traffic.Live(counts, requests), std.sys.Clock.Test, std.sys.Random.Fixed } {
+        std.sys.Clock.Test.advance(std.time.nanos(1000))
+        let .Some(context) = Traffic.begin("GET", "/v1/entities/:id", .Some("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")) else {
+            assert false
+            return
+        }
+        assert context.trace_id() == parent.trace_id()
+        assert context.span_id() != parent.span_id()
+        assert context.sampled()
+        assert pending_count(requests) == 1
+
+        std.sys.Clock.Test.advance(std.time.nanos(250))
+        Traffic.finish(context, 200)
+        assert pending_count(requests) == 0
+        let batch = take_batch(counts, false)
+        assert batch.spans.len() == 1
+        let record = batch.spans[0].clone()
+        assert record.context == context
+        assert record.parent is .Some(origin) && origin.span_id() == parent.span_id()
+        assert record.kind == .Server
+        assert record.name == "GET /v1/entities/:id"
+        assert record.start_ns == 1000 && record.end_ns == 1250
+        assert !record.failed
+        assert record.attributes.len() == 3
+        assert text_attribute(record, "http.request.method", "GET")
+        assert text_attribute(record, "http.route", "/v1/entities/:id")
+        assert int_attribute(record, "http.response.status_code", 200)
+
+        Traffic.finish(context, 500)
+        assert take_batch(counts, false).spans.len() == 0
+        assert pending_count(requests) == 0
+    }
+}
+
+test "out-of-order replies use stored request fields and status rules" {
+    let counts = counters()
+    defer { Shared.release_mutex(move counts) }
+    enable(counts, parent_sampler())
+    let requests = Shared.new_mutex(Requests.new())
+    defer { Shared.release_mutex(move requests) }
+    let .Some(first_parent) = parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01") else {
+        assert false
+        return
+    }
+    let .Some(second_parent) = parse_traceparent("00-11111111111111111111111111111111-2222222222222222-01") else {
+        assert false
+        return
+    }
+    provide { Traffic.Live(counts, requests), std.sys.Clock.Test, std.sys.Random.Fixed } {
+        std.sys.Clock.Test.advance(std.time.nanos(5000))
+        let .Some(first) = Traffic.begin("GET", "/v1/entities/:id",
+            .Some("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")) else {
+            assert false
+            return
+        }
+        assert first.sampled()
+        std.sys.Clock.Test.advance(std.time.nanos(1000))
+        let .Some(second) = Traffic.begin("POST", "/v1/entities/:id/commands",
+            .Some("00-11111111111111111111111111111111-2222222222222222-01")) else {
+            assert false
+            return
+        }
+        assert pending_count(requests) == 2
+
+        std.sys.Clock.Test.advance(std.time.nanos(100))
+        Traffic.finish(second, 503)
+        std.sys.Clock.Test.advance(std.time.nanos(100))
+        Traffic.finish(first, 404)
+        let batch = take_batch(counts, false)
+        assert batch.spans.len() == 2
+        let second_span = batch.spans[0].clone()
+        assert second_span.context == second
+        assert second_span.parent is .Some(origin) && origin.span_id() == second_parent.span_id()
+        assert second_span.name == "POST /v1/entities/:id/commands"
+        assert second_span.start_ns == 6000 && second_span.end_ns == 6100
+        assert second_span.failed
+        assert text_attribute(second_span, "http.request.method", "POST")
+        assert text_attribute(second_span, "http.route", "/v1/entities/:id/commands")
+        assert int_attribute(second_span, "http.response.status_code", 503)
+        let first_span = batch.spans[1].clone()
+        assert first_span.context == first
+        assert first_span.parent is .Some(origin) && origin.span_id() == first_parent.span_id()
+        assert first_span.name == "GET /v1/entities/:id"
+        assert first_span.start_ns == 5000 && first_span.end_ns == 6200
+        assert !first_span.failed
+        assert int_attribute(first_span, "http.response.status_code", 404)
+
+        std.sys.Clock.Test.advance(std.time.nanos(1000))
+        let .Some(disconnected) = Traffic.begin("DELETE", "/v1/entities/:id", .None) else {
+            assert false
+            return
+        }
+        std.sys.Clock.Test.advance(std.time.nanos(10))
+        Traffic.finish(disconnected, 0)
+        let disconnect_batch = take_batch(counts, false)
+        assert disconnect_batch.spans.len() == 1
+        let gone = disconnect_batch.spans[0].clone()
+        assert gone.name == "DELETE /v1/entities/:id"
+        assert gone.failed
+        assert gone.attributes.len() == 2
+        assert attribute(gone, "http.response.status_code").is_none()
+        assert pending_count(requests) == 0
+
+        std.sys.Clock.Test.advance(std.time.nanos(10))
+        let .Some(root) = Traffic.begin("PATCH", "/v1/entities/:id", .Some("not-a-traceparent")) else {
+            assert false
+            return
+        }
+        Traffic.finish(root, 204)
+        let root_batch = take_batch(counts, false)
+        assert root_batch.spans.len() == 1
+        assert root_batch.spans[0].parent is .None
+        assert !root_batch.spans[0].failed
+    }
+}
+
+test "backward clock clamps span end to its start" {
+    let counts = counters()
+    defer { Shared.release_mutex(move counts) }
+    enable(counts, parent_sampler())
+    let requests = Shared.new_mutex(Requests.new())
+    defer { Shared.release_mutex(move requests) }
+    let clock = epoch_clock(1000, WALL_NS + 1000)
+    let mono = clock.mono.share()
+    let wall = clock.wall.share()
+    defer { Shared.release_atomic(move mono) }
+    defer { Shared.release_atomic(move wall) }
+    provide { Traffic.Live(counts, requests), EpochClockLayer(move clock), std.sys.Random.Fixed } {
+        let .Some(context) = Traffic.begin("GET", "/v1/entities", .None) else {
+            assert false
+            return
+        }
+        set_epoch(mono, wall, 500, WALL_NS + 500)
+        Traffic.finish(context, 200)
+        let batch = take_batch(counts, false)
+        assert batch.spans.len() == 1
+        assert batch.spans[0].start_ns == WALL_NS + 1000
+        assert batch.spans[0].end_ns == WALL_NS + 1000
+    }
+}
+
+test "disabled, discarded, and unsampled traffic store no spans" {
+    let counts = counters()
+    defer { Shared.release_mutex(move counts) }
+    let requests = Shared.new_mutex(Requests.new())
+    defer { Shared.release_mutex(move requests) }
+    let .Some(parent) = parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01") else {
+        assert false
+        return
+    }
+    provide { Traffic.Live(counts, requests), std.sys.Clock.Test, std.sys.Random.Fixed } {
+        assert Traffic.begin("GET", "/v1/entities", .Some("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")).is_none()
+        assert pending_count(requests) == 0
+        Traffic.finish(parent, 500)
+        assert take_batch(counts, false).spans.len() == 0
+    }
+    provide { Traffic.Discard } {
+        assert Traffic.begin("GET", "/v1/entities", .None).is_none()
+    }
+    enable(counts, off_sampler())
+    provide { Traffic.Live(counts, requests), std.sys.Clock.Test, std.sys.Random.Fixed } {
+        let .Some(unsampled) = Traffic.begin("GET", "/v1/entities", .None) else {
+            assert false
+            return
+        }
+        assert !unsampled.sampled()
+        assert pending_count(requests) == 1
+        Traffic.finish(unsampled, 200)
+        assert pending_count(requests) == 0
+        assert take_batch(counts, false).spans.len() == 0
+    }
+    enable(counts, parent_off_sampler())
+    provide { Traffic.Live(counts, requests), std.sys.Clock.Test, std.sys.Random.Fixed } {
+        let .Some(unsampled_parent) = parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00") else {
+            assert false
+            return
+        }
+        let .Some(child) = Traffic.begin("GET", "/v1/entities",
+            .Some("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00")) else {
+            assert false
+            return
+        }
+        assert child.trace_id() == unsampled_parent.trace_id()
+        assert !child.sampled()
+        Traffic.finish(child, 200)
+        assert take_batch(counts, false).spans.len() == 0
+    }
+}
+
+test "begin omits tracing when entropy is unavailable" {
+    let counts = counters()
+    defer { Shared.release_mutex(move counts) }
+    enable(counts, parent_sampler())
+    let requests = Shared.new_mutex(Requests.new())
+    defer { Shared.release_mutex(move requests) }
+    provide { Traffic.Live(counts, requests), std.sys.Clock.Test, NoTrafficEntropy } {
+        assert Traffic.begin("GET", "/v1/entities", .None).is_none()
+        assert pending_count(requests) == 0
+        assert take_batch(counts, false).spans.len() == 0
+    }
+}
+
+test "request store saturation drops new tracking and reuses freed slots" {
+    let counts = counters()
+    defer { Shared.release_mutex(move counts) }
+    enable(counts, parent_sampler())
+    let requests = Shared.new_mutex(Requests.new())
+    defer { Shared.release_mutex(move requests) }
+    provide { Traffic.Live(counts, requests), std.sys.Clock.Test, std.sys.Random.Fixed } {
+        let contexts: Vec<Context> = []
+        for i in 0..64 {
+            let .Some(context) = Traffic.begin("GET", "/v1/entities/:id", .Some(parent_header(i))) else {
+                assert false
+                return
+            }
+            contexts.push(context)
+        }
+        assert pending_count(requests) == 64
+        assert Traffic.begin("GET", "/v1/entities/:id", .Some(parent_header(64))).is_none()
+        assert pending_count(requests) == 64
+
+        Traffic.finish(contexts[0], 200)
+        assert pending_count(requests) == 63
+        let first = take_batch(counts, false)
+        assert first.spans.len() == 1 && first.spans[0].context == contexts[0]
+
+        let .Some(reused) = Traffic.begin("POST", "/mcp", .Some(parent_header(65))) else {
+            assert false
+            return
+        }
+        assert pending_count(requests) == 64
+        Traffic.finish(reused, 204)
+        assert pending_count(requests) == 63
+        let next = take_batch(counts, false)
+        assert next.spans.len() == 1
+        assert next.spans[0].context == reused
+        assert next.spans[0].name == "POST /mcp"
+        assert !next.spans[0].failed
+        assert int_attribute(next.spans[0], "http.response.status_code", 204)
+    }
+}

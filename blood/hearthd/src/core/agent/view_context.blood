@@ -1,0 +1,14 @@
+namespace hearthd.core.agent
+
+// Preserve the original definition's byte bound and unknown fields before normalization.
+priv fn checked_view(body: [u8], value: std.json.Value) -> Context fails { SubmissionError } {
+    let cursor = std.json.Cursor.new(body)
+    let draft = cursor.field("view_context") ?? fail .InvalidJson
+    let definition = draft.field("definition") ?? fail .InvalidJson
+    let bytes = definition.raw() ?? fail .InvalidJson
+    let raw = std.text.from_utf8_slice(bytes) ?? fail .InvalidJson
+    let _ = hearthd.core.views.parse_definition(raw) ?? fail .InvalidJson
+    let context = Context.View(value.clone())
+    if !valid_context(context) { fail .InvalidJson }
+    move context
+}

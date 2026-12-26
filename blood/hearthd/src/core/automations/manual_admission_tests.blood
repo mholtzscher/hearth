@@ -1,0 +1,20 @@
+namespace hearthd.core.automations
+
+test "disabled manual skips unknown unless bypassed and rejects busy" {
+    provide { hearthd.telemetry.Completion.Discard, std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest, hearthd.storage.AdmissionCommit.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("invoke.db")?, .Create)?
+        defer db.close()?
+        let at = std.sys.Clock.wall()
+        assert admit_manual(mut db, "missing", false, at)? is .Missing
+        let site = hearthd.core.devices.garden(mut db, at)?
+        let leaf = snapshot_leaf("check", site.entity.as_str(), "", "5")
+        let raw = household().replace(HOME_TREE, site.entity.as_str()).replace("true", "false").replace("\"steps\":", "\"conditions\":$leaf,\"steps\":")
+        let saved = create(mut db, parse_create(raw)?, at)?
+        assert admit_manual(mut db, saved.id, false, at)? is .Skip { .. }
+        assert admit_manual(mut db, saved.id, true, at)? is .Launch(_)
+        assert admit_manual(mut db, saved.id, false, at)? is .Busy
+        expect_count(mut db, "SELECT count(*) FROM automation_history WHERE run_source='manual' AND condition_bypassed=1", 1)?
+    }
+}

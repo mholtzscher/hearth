@@ -1,0 +1,73 @@
+namespace hearthd.core.devices
+
+test "light, sensor and setting fields retain native units and missing choice values" {
+    let rgb = quantities(.Light(.Rgb), .Light(.Rgb { active: false, color: sdk.ColorRgb.new(1, 2, 3)? }))
+    assert rgb.len() == 3
+    assert rgb[0].path == "/blue" && rgb[0].sample == .Number(3.0) && rgb[0].unit == .Some("1")
+    assert rgb[1].path == "/green" && rgb[1].sample == .Number(2.0)
+    assert rgb[2].path == "/red" && rgb[2].sample == .Number(1.0)
+    let hs = quantities(.Light(.Hs), .Light(.Hs { active: true, color: sdk.ColorHs.new(180, 70)? }))
+    assert hs[0].unit == .Some("deg") && hs[0].sample == .Number(180.0)
+    assert hs[1].unit == .Some("%") && hs[1].sample == .Number(70.0)
+    let xy = quantities(.Light(.Xy), .Light(.Xy { active: true, color: sdk.ColorXy.new(100, 200)? }))
+    assert xy[1].unit == .Some("10*-4") && xy[1].sample == .Number(200.0)
+    let pressure = quantities(.Sensor(.Pressure), .Sensor(sdk.SensorState.number(.Pressure, 999.25)?))
+    assert pressure[0].unit == .Some("hPa") && pressure[0].sample == .Number(999.25)
+    let cold = quantities(.Sensor(.Temperature), .Sensor(sdk.SensorState.temperature(-1500)?))
+    assert cold[0].unit == .Some("mCel") && cold[0].sample == .Number(-1500.0)
+    let s: sdk.Support = .Setting(sdk.SettingSupport.numeric(0.0, 1.0, .None, .None, ["auto"])?)
+    let manual = quantities(s, .Setting(.Value(sdk.SettingNumber.new(0.0)?)))
+    assert manual[0].sample == .Number(0.0) && manual[0].unit.is_none()
+    assert quantities(s, .Setting(.Choice(sdk.SettingLabel.new("auto")?)))[0].sample == .Missing
+    assert quantities(s, .Null)[0].sample == .Null
+    assert select_quantity(manual, "/choice").is_none()
+}
+
+test "forecast quantity paths retain period indices, Celsius, rates and present zeroes" {
+    let hour = r#"{"periods":[{"starts_at":"2026-11-09T19:00:00Z","precipitation_rate":1.2,"temperature":6.4},{"starts_at":"2026-11-09T20:00:00Z","uv_index":0,"apparent_temperature":-1}]}"#
+    let fields = quantities(.Forecast(.Hourly), .Forecast(decode_forecast_state(.Hourly, hour)?))
+    assert fields.len() == 4
+    assert fields[0].path == "/periods/0/precipitation_rate" && fields[0].unit == .Some("mm/h") && fields[0].sample == .Number(1.2)
+    assert fields[1].unit == .Some("Cel") && fields[1].sample == .Number(6.4)
+    assert fields[2].path == "/periods/1/uv_index" && fields[2].unit == .Some("index") && fields[2].sample == .Number(0.0)
+    assert fields[3].path == "/periods/1/apparent_temperature" && fields[3].sample == .Number(-1.0)
+    assert select_quantity(fields, "/periods/1/temperature").is_none()
+    let day = r#"{"periods":[{"starts_at":"2026-11-09T06:00:00Z","date":"2026-11-09","temperature_max":0}]}"#
+    let daily = quantities(.Forecast(.Daily), .Forecast(decode_forecast_state(.Daily, day)?))
+    assert daily.len() == 1 && daily[0].path == "/periods/0/temperature_max" && daily[0].sample == .Number(0.0)
+    assert numeric_fields(.Forecast(.Daily)).is_empty()
+}
+
+test "outlook series values and detail counts use independent support and paths" {
+    let key = sdk.SeriesKey.parse("tree_pollen")?
+    let scale = sdk.Scale.new(.Category, [sdk.Band.new(1.0, "Low", .Normal)?, sdk.Band.new(2.0, "High", .High)?])?
+    let s = sdk.Category.new(1, 2)?.numeric(.Some(move scale))?
+    let d = sdk.Detail.new("Count", sdk.Quantity.new(.Some(.AllergenConcentration), "/m³", 0.0, 1000000.0)?)?
+    let o = sdk.OutlookSupport.new([sdk.Series.new(key.clone(), "Tree", move s, .Some(move d))?])?
+    let values: Map<sdk.SeriesKey, f64> = Map.new()
+    values.insert(key.clone(), 2.0)
+    let counts: Map<sdk.SeriesKey, f64> = Map.new()
+    counts.insert(move key, 0.0)
+    let first = o.period(sdk.Date.parse("2026-05-01")?, values.clone(), move counts)?
+    let second = o.period(sdk.Date.parse("2026-05-02")?, move values, Map.new())?
+    let fields = quantities(.DailyOutlook(o.clone()), .DailyOutlook(o.forecast([move first, move second])?))
+    assert fields.len() == 3
+    assert fields[0].path == "/periods/0/values/tree_pollen" && fields[0].sample == .Number(2.0) && fields[0].unit == .Some("1")
+    assert fields[1].path == "/periods/0/details/tree_pollen" && fields[1].sample == .Number(0.0) && fields[1].unit == .Some("/m³")
+    assert fields[2].path == "/periods/1/values/tree_pollen"
+}
+
+test "light temperatures, dimmers and fixed sensors use their catalog codes" {
+    let t: sdk.Support = .Light(.Temperature(sdk.ColorTemperatureSupport.new(150, 400, 1)?))
+    let warm = quantities(t, .Light(.Temperature { active: true, value: sdk.Mired(350) }))
+    assert warm[0].path == "/value" && warm[0].unit == .Some("/MK") && warm[0].sample == .Number(350.0)
+    let dimmer = quantities(.Light(.Brightness), .Light(.Brightness(sdk.Brightness(0))))
+    assert dimmer[0].path == "" && dimmer[0].unit == .Some("%") && dimmer[0].sample == .Number(0.0)
+    let humidity = quantities(.Sensor(.RelativeHumidity), .Sensor(sdk.SensorState.number(.RelativeHumidity, 0.5)?))
+    assert humidity[0].unit == .Some("%") && humidity[0].sample == .Number(0.5)
+    let wind = quantities(.Sensor(.Speed), .Sensor(sdk.SensorState.number(.Speed, 12.25)?))
+    assert wind[0].unit == .Some("m/s") && wind[0].sample == .Number(12.25)
+    let s: sdk.Support = .Setting(sdk.SettingSupport.numeric(0.0, 10.0, .Some(.Speed), .Some("m/s"), [])?)
+    let setting = quantities(s, .Setting(.Value(sdk.SettingNumber.new(4.75)?)))
+    assert setting[0].unit == .Some("m/s") && setting[0].kind == .Some(.Speed) && setting[0].sample == .Number(4.75)
+}

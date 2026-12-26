@@ -1,0 +1,63 @@
+namespace hearthd.core.expr
+
+priv struct Sample {
+    priv best: Value
+    priv total: f64
+    priv count: u64
+}
+
+priv fn statistic(name: str, args: [Value], mut budget: Budget) -> Value fails { EvalError } {
+    if (name == "min" || name == "max") && args.len() == 1 && !(args[0] is .Array(_)) {
+        return args[0].clone()
+    }
+    let values: Vec<f64> = []
+    let sample = collect_numbers(name, args, 0, mut values, mut budget)?
+    if name == "min" || name == "max" { return sample.best.clone() }
+    if sample.count == 0 { return .Real(0.0) }
+    if name == "mean" { return .Real(sample.total / sample.count.to_f64()) }
+    values.sort_by { a, b =>
+        if a < b || (a != a && b == b) { .Less }
+        else if a > b || (b != b && a == a) { .Greater }
+        else { .Equal }
+    }
+    let mid = values.len() / 2
+    if values.len() % 2 == 1 { return .Real(values[mid]) }
+    .Real((values[mid - 1] + values[mid]) / 2.0)
+}
+
+priv fn collect_numbers(name: str, args: [Value], depth: u64, mut values: Vec<f64>, mut budget: Budget) -> Sample fails { EvalError } {
+    if depth > 128 { fail .Limit }
+    let s = Sample { best: .Nil, total: 0.0, count: 0 }
+    for v in args {
+        if depth == 0 && v is .Array(xs) {
+            for x in xs { add_number(name, x, depth, mut s, mut values, mut budget)? }
+        } else {
+            add_number(name, v, depth, mut s, mut values, mut budget)?
+        }
+    }
+    s
+}
+
+priv fn add_number(name: str, v: Value, depth: u64, mut s: Sample, mut values: Vec<f64>, mut budget: Budget) fails { EvalError } {
+    if v is .Array(xs) {
+        let nested = collect_numbers(name, xs, depth + 1, mut values, mut budget)?
+        merge_sample(name, nested, mut s, mut budget)?
+        return
+    }
+    let x = as_real(v)?
+    if name == "median" {
+        budget.charge(1)?
+        values.push(x)
+    }
+    merge_sample(name, Sample { best: v.clone(), total: x, count: 1 }, mut s, mut budget)?
+}
+
+priv fn merge_sample(name: str, part: Sample, mut s: Sample, mut budget: Budget) fails { EvalError } {
+    s.total += part.total
+    s.count += part.count
+    if part.count == 0 || name == "mean" || name == "median" { return }
+    let op = if name == "min" { "<" } else { ">" }
+    if s.best is .Nil || binary(op, part.best, s.best, mut budget)? is .Boolean(true) {
+        s.best = part.best.clone()
+    }
+}

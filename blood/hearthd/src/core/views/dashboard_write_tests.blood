@@ -1,0 +1,136 @@
+namespace hearthd.core.views
+
+test "revision guards distinguish missing and stale without changing saved data" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("dash.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-03-01T00:00:00Z")?
+        let raw = dashboard_note()
+        let d = create_dashboard(mut db, raw, at)?
+        assert d.revision == 1
+        let later = std.time.parse_rfc3339("2026-04-01T00:00:00Z")?
+        let saved = save_dashboard(mut db, d.id, 1, raw.replace("Example", "Changed"), later)?
+        assert saved.revision == 2 && saved.created_at == at && saved.updated_at == later
+        let stale_save = try {
+            let _ = save_dashboard(mut db, d.id, 1, raw, at)?
+            false
+        } catch {
+            DashboardError.RevisionConflict => true,
+            _ => ?,
+        }
+        assert stale_save
+        let stale_delete = try {
+            let _ = delete_dashboard(mut db, d.id, 1)?
+            false
+        } catch {
+            DashboardError.RevisionConflict => true,
+            _ => ?,
+        }
+        assert stale_delete
+        let invalid_revision = try {
+            let _ = delete_dashboard(mut db, d.id, 0)?
+            false
+        } catch {
+            DashboardError.InvalidRevision => true,
+            _ => ?,
+        }
+        assert invalid_revision
+        let invalid_definition = try {
+            let _ = save_dashboard(mut db, d.id, 2, "{}", at)?
+            false
+        } catch {
+            DefinitionError.Schema => true,
+            _ => ?,
+        }
+        assert invalid_definition
+        let current = get_dashboard(mut db, d.id)?
+        assert current.revision == 2 && current.definition.title() == "Changed"
+        delete_dashboard(mut db, d.id, 2)?
+        let missing_get = try {
+            let _ = get_dashboard(mut db, d.id)?
+            false
+        } catch {
+            DashboardError.NotFound => true,
+            _ => ?,
+        }
+        assert missing_get
+        let missing_save = try {
+            let _ = save_dashboard(mut db, d.id, 2, raw, at)?
+            false
+        } catch {
+            DashboardError.NotFound => true,
+            _ => ?,
+        }
+        assert missing_save
+        let missing_delete = try {
+            let _ = delete_dashboard(mut db, d.id, 2)?
+            false
+        } catch {
+            DashboardError.NotFound => true,
+            _ => ?,
+        }
+        assert missing_delete
+    }
+}
+
+test "foreign toggle metrics reject both create and replace" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("dash.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-03-01T00:00:00Z")?
+        let run = hearthd.core.adapters.activate(mut db, "one", "weather", "1", at)?
+        let site = view_site("home", .Numeric(sdk.Category.new(1, 5)?.numeric(.None)?))?
+        let switch = view_site("switch", .Power)?
+        let a = view_source(hearthd.core.devices.register(mut db, "one", run, site, at)?, "numericsensor")?
+        let power = view_source(hearthd.core.devices.register(mut db, "one", run, switch, at)?, "power")?
+        let props = "{\"source\":$power,\"metric\":{\"source\":$a,\"window\":\"24h\"}}"
+        let raw = test_view("{\"type\":\"ToggleTile\",\"props\":$props}")
+        let foreign_create = try {
+            let _ = create_dashboard(mut db, raw, at)?
+            false
+        } catch {
+            BindingError.Toggle => true,
+            _ => ?,
+        }
+        assert foreign_create
+        assert list_dashboards(mut db, "", 0)?.items.is_empty()
+        let d = create_dashboard(mut db, dashboard_note(), at)?
+        let foreign_save = try {
+            let _ = save_dashboard(mut db, d.id, 1, raw, at)?
+            false
+        } catch {
+            BindingError.Toggle => true,
+            _ => ?,
+        }
+        assert foreign_save
+        assert get_dashboard(mut db, d.id)?.revision == 1
+    }
+}
+
+test "a failed readback rolls back a revision change" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("dash.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-03-01T00:00:00Z")?
+        let d = create_dashboard(mut db, dashboard_note(), at)?
+        db.batch("UPDATE dashboards SET created_at='invalid'")?
+        let failed = try {
+            let _ = save_dashboard(mut db, d.id, 1, dashboard_note().replace("Example", "Lost"), at)?
+            false
+        } catch {
+            hearthd.storage.StorageError.InvalidColumn => true,
+            _ => ?,
+        }
+        assert failed
+        assert !db.transaction_open()
+        db.batch("UPDATE dashboards SET created_at=updated_at")?
+        let restored = get_dashboard(mut db, d.id)?
+        assert restored.revision == 1 && restored.definition.title() == "Example"
+    }
+}

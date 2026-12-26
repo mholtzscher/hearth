@@ -1,0 +1,65 @@
+namespace hearthd.core.devices
+
+priv fn change_held(raw: str, boolean: bool) -> ChangeHeld fails { hearthd.storage.StorageError } {
+    if raw == "null" { return .Null }
+    if boolean { return .Boolean(std.json.decode<bool>(raw) ?? fail .InvalidColumn) }
+    .Text(std.json.decode<str>(raw) ?? fail .InvalidColumn)
+}
+
+// One statement pins the catalog, predecessor and bounded window to one snapshot.
+priv fn read_changes(mut db: hearthd.storage.Database, q: ChangeQuery, mut scan: ChangeScan)
+    needs { hearthd.storage.SQLite } fails { ChangeError } {
+    let sql = """
+        WITH seed AS (
+          SELECT observed_at,receive_order,value_json FROM state_changes
+          WHERE entity_id=?1 AND field_path=?2 AND observed_at<?3
+          ORDER BY observed_at DESC,receive_order DESC LIMIT 1
+        ), changes AS (
+          SELECT observed_at,receive_order,value_json FROM state_changes
+          WHERE entity_id=?1 AND field_path=?2 AND observed_at>=?3 AND observed_at<?4
+          ORDER BY observed_at,receive_order LIMIT 100001
+        ), evidence AS (SELECT * FROM seed UNION ALL SELECT * FROM changes)
+        SELECT e.type_id,c.observed_at,c.value_json FROM entities e
+        LEFT JOIN evidence c ON 1 WHERE e.id=?1 ORDER BY c.observed_at,c.receive_order
+        """
+    let boolean: Option<bool> = .None
+    let issue: Option<ChangeError> = .None
+    let count: u64 = 0
+    let result = try db.query(sql, [.Text(q.entity.as_str().to_owned()), .Text(q.field.clone()),
+        .Text(hearthd.core.storage_time(q.start)), .Text(hearthd.core.storage_time(q.end))]) { row =>
+        if boolean.is_none() {
+            let .Text(kind) = row[0] else { return .Err(.InvalidColumn) }
+            match try boolean_change(kind, q.field) {
+                .Err(reason) => {
+                    issue = .Some(reason)
+                    return .Err(.InvalidColumn)
+                },
+                .Ok(flag) => {
+                    if !flag && q.bucket_ns.is_some() {
+                        issue = .Some(.ValueType)
+                        return .Err(.InvalidColumn)
+                    }
+                    boolean = .Some(flag)
+                },
+            }
+        }
+        if row[1] is .Null { return .Ok(()) }
+        let .Ok(at) = try history_time(row, 1) else { return .Err(.InvalidColumn) }
+        if at.ns >= q.end.ns || (at.ns < scan.since.ns && (count > 0 || scan.seeded)) {
+            return .Err(.InvalidColumn)
+        }
+        if at.ns >= q.start.ns { count += 1 }
+        if count > 100000 {
+            issue = .Some(.RowLimit)
+            return .Err(.InvalidColumn)
+        }
+        let .Text(raw) = row[2] else { return .Err(.InvalidColumn) }
+        let .Ok(value) = try change_held(raw, boolean ?? false) else { return .Err(.InvalidColumn) }
+        observe_change(mut scan, at, move value)
+        .Ok(())
+    }
+    if issue is .Some(reason) { fail reason }
+    if result is .Err(.SQLiteCode(9)) { fail .Canceled }
+    if result.is_err() { fail .Storage }
+    if boolean.is_none() { fail .Missing }
+}

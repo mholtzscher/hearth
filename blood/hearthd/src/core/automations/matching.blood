@@ -1,0 +1,31 @@
+namespace hearthd.core.automations
+
+pub fn matches_trigger(trigger: Trigger, reading: hearthd.core.devices.Reading) -> bool {
+    let .Observation(rule) = trigger.body else { return false }
+    let disposition: Disposition = match reading.disposition() {
+        .Applied => .Applied,
+        .Unchanged => .Unchanged,
+    }
+    if rule.entity_id != reading.entity() { return false }
+    let accepted = false
+    for item in rule.dispositions() { if item == disposition { accepted = true } }
+    if !accepted { return false }
+    if !rule.previous_comparisons().is_empty() {
+        let .Present(previous) = reading.previous() else { return false }
+        if !matches_comparisons(rule.previous_comparisons(), { pointer => previous_scalar(previous, pointer) }) { return false }
+    }
+    matches_comparisons(rule.comparisons()) { pointer => selected_scalar(reading.value(), pointer) }
+}
+
+pub fn matches_event(trigger: Trigger, entity: sdk.EntityId, name: sdk.EventName) -> bool {
+    let .EntityEvent(rule) = trigger.body else { return false }
+    rule.entity_id == entity && rule.event_name.as_str() == name.as_str()
+}
+
+pub fn matched_triggers(definition: Definition, reading: hearthd.core.devices.Reading) -> Vec<str> {
+    let ids: Vec<str> = []
+    for trigger in definition.triggers() {
+        if matches_trigger(trigger, reading) { ids.push(trigger.id.clone()) }
+    }
+    move ids
+}

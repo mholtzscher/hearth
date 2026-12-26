@@ -1,0 +1,69 @@
+namespace hearthd.core.automations
+
+test "nested alternatives share step ids but have local condition ids" {
+    let condition = "{\"id\":\"match\",\"kind\":\"trigger\",\"trigger_ids\":[\"start\"]}"
+    let leaf = "{\"id\":\"pause\",\"kind\":\"delay\",\"duration_ms\":86400000}"
+    let branch = "{\"id\":\"one\",\"conditions\":$condition,\"steps\":[$leaf]}"
+    let choose = "{\"id\":\"pick\",\"kind\":\"choose\",\"branches\":[$branch]}"
+    let json = "[{\"id\":\"outer\",\"kind\":\"if\",\"conditions\":$condition,\"then\":[$choose]}]"
+    let steps = decode_steps(json)?
+    assert steps[0].id() == "outer"
+    assert steps[0].body() is .If { .. }
+    assert encode_steps(steps) == json
+    for bad in [json.replace("pause", "outer"), json.replace("86400000", "86400001"),
+        json.replace("\"then\"", "\"else\":[],\"then\""), json.replace("\"branches\"", "\"default\":null,\"branches\""),
+        json.replace(branch, "$branch,$branch"), json.replace("\"start\"", "\"start\",\"start\"")] {
+        assert (try decode_steps(bad)).is_err()
+    }
+}
+
+test "each sequence requires one to thirty-two steps and permits depth eight" {
+    let json = "[{\"id\":\"end\",\"kind\":\"delay\",\"duration_ms\":1}]"
+    let condition = "{\"id\":\"match\",\"kind\":\"expression\",\"expr\":\"vars.x\"}"
+    for i in 0..8 {
+        assert encode_steps(decode_steps(json)?) == json
+        json = "[{\"id\":\"s$i\",\"kind\":\"if\",\"conditions\":$condition,\"then\":$json}]"
+    }
+    assert (try decode_steps(json)).is_err()
+    let items: Vec<str> = []
+    for i in 0..32 { items.push("{\"id\":\"s$i\",\"kind\":\"delay\",\"duration_ms\":1}") }
+    let full = std.text.join(items, ",")
+    assert decode_steps("[$full]")?.len() == 32
+    assert (try decode_steps("[$full,{\"id\":\"extra\",\"kind\":\"delay\",\"duration_ms\":1}]")).is_err()
+}
+
+
+test "side effects and step totals span both arms while delays only consume nodes" {
+    let state = "{\"id\":\"state\",\"kind\":\"entity_state\",\"entity_id\":\"ent_01950000-0000-7000-8000-000000000001\",\"value_pointer\":\"\",\"operator\":\"eq\",\"operand\":1.00e2}"
+    let trigger = "{\"id\":\"source\",\"kind\":\"trigger\",\"trigger_ids\":[\"start\"]}"
+    let predicate = "{\"id\":\"all\",\"kind\":\"all\",\"children\":[$state,$trigger]}"
+    let effects: Vec<str> = []
+    let delays: Vec<str> = []
+    for i in 0..32 {
+        effects.push("{\"id\":\"s$i\",\"kind\":\"set_variables\",\"assignments\":{\"x\":0}}")
+        delays.push("{\"id\":\"d$i\",\"kind\":\"delay\",\"duration_ms\":1}")
+    }
+    let head = "[{\"id\":\"fork\",\"kind\":\"if\",\"conditions\":$predicate,\"then\":[${std.text.join(effects, ",")}],\"else\":"
+    let overflow = "$head[${std.text.join(delays, ",")}]}]"
+    assert (try decode_steps(overflow)).is_err()
+    let _ = delays.pop()?
+    let full = "$head[${std.text.join(delays, ",")}]}]"
+    assert encode_steps(decode_steps(full)?) == full
+    assert (try decode_steps(full.replace(delays[0], effects[0].replace("s0", "extra")))).is_err()
+}
+
+test "condition budget spans alternatives but identifiers are local to a predicate" {
+    let nodes: Vec<str> = []
+    for i in 0..63 { nodes.push("{\"id\":\"c$i\",\"kind\":\"trigger\",\"trigger_ids\":[\"start\"]}") }
+    let root = "{\"id\":\"root\",\"kind\":\"any\",\"children\":[${std.text.join(nodes, ",")}]}"
+    let branches: Vec<str> = []
+    for i in 0..5 {
+        branches.push("{\"id\":\"b$i\",\"conditions\":$root,\"steps\":[{\"id\":\"d$i\",\"kind\":\"delay\",\"duration_ms\":1}]}")
+    }
+    let head = "[{\"id\":\"choose\",\"kind\":\"choose\",\"branches\":"
+    assert (try decode_steps("$head[${std.text.join(branches, ",")}]}]")).is_err()
+    let _ = branches.pop()?
+    let full = "$head[${std.text.join(branches, ",")}]}]"
+    assert encode_steps(decode_steps(full)?) == full
+    assert (try decode_steps(full.replace("\"c1\"", "\"c0\""))).is_err()
+}

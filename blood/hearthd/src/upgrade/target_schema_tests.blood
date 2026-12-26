@@ -1,0 +1,99 @@
+namespace hearthd.upgrade
+
+priv fn unmarked_at(path: str)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    hearthd.storage.create_exclusive(path)?
+    let db = hearthd.storage.Database.open(path, .ReadWrite)?
+    defer db.close()?
+    db.initialize()?
+    db.begin()?
+    db.create_unmarked()?
+    db.commit()?
+}
+
+priv fn schema_count(mut db: hearthd.storage.Database, sql: str) -> i64
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let count: i64 = -1
+    db.query(sql, []) { row =>
+        if row.len() != 1 { return .Err(.Configuration) }
+        let .Integer(value) = row[0] else { return .Err(.Configuration) }
+        count = value
+        .Ok(())
+    }?
+    count
+}
+
+test "accepts unmarked staging before publication and ignores legacy attachment" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let path = dir.join("staging.db")?
+        hearthd.storage.create_exclusive(path)?
+        let db = hearthd.storage.Database.open(path, .ReadWrite)?
+        defer db.close()?
+        db.initialize()?
+        db.batch("""
+            ATTACH ':memory:' AS legacy;
+            CREATE TABLE legacy.hearth_schema(version INTEGER);
+            CREATE TABLE legacy.unexpected_schema(id INTEGER);
+            CREATE INDEX legacy.unexpected_idx ON unexpected_schema(id);
+            """)?
+        db.begin()?
+        db.create_unmarked()?
+        check_target_schema(mut db)?
+        assert schema_count(mut db, "SELECT count(*) FROM main.sqlite_schema WHERE name = 'hearth_schema'")? == 0
+        db.publish_schema(0)?
+        assert (try check_target_schema(mut db)) is .Err(.Configuration)
+        db.rollback()?
+    }
+}
+
+test "rejects missing, wrong and extra staging schema objects" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let mutations: Vec<str> = [
+            "DROP TRIGGER automation_schedule_history_update",
+            "DROP INDEX entities_device_id_idx",
+            "CREATE TABLE unexpected_schema(id INTEGER)",
+            "CREATE INDEX unexpected_idx ON entities(device_id)",
+            "DROP INDEX entities_device_id_idx; CREATE INDEX entities_device_id_idx ON entities(device_id)",
+            "ALTER TABLE labels ADD COLUMN extra TEXT",
+            """
+            DROP TRIGGER automation_schedule_history_update;
+            CREATE TRIGGER automation_schedule_history_update BEFORE UPDATE ON automation_history
+            BEGIN SELECT 1; END;
+            """,
+            """
+            PRAGMA foreign_keys = OFF;
+            CREATE TABLE labels_mutated (
+                id TEXT PRIMARY KEY CHECK (substr(id, 1, 4) = 'lbl_'),
+                name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 129),
+                name_key TEXT NOT NULL UNIQUE,
+                kind TEXT NOT NULL CHECK (kind IN ('area', 'tag')),
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            DROP TABLE labels;
+            ALTER TABLE labels_mutated RENAME TO labels;
+            """,
+        ]
+        let i: u64 = 0
+        for sql in mutations {
+            let path = dir.join("mutated-$i.db")?
+            unmarked_at(path)?
+            let db = hearthd.storage.Database.open(path, .ReadWrite)?
+            defer db.close()?
+            db.batch(sql)?
+            assert (try check_target_schema(mut db)) is .Err(.Configuration)
+            i += 1
+        }
+
+        let empty = dir.join("empty.db")?
+        hearthd.storage.create_exclusive(empty)?
+        let db = hearthd.storage.Database.open(empty, .ReadWrite)?
+        defer db.close()?
+        db.initialize()?
+        assert (try check_target_schema(mut db)) is .Err(.Configuration)
+    }
+}

@@ -1,0 +1,140 @@
+namespace hearthd.core.adapters
+
+@derive(Copy)
+pub enum DiscoveryError { InvalidAdapter, AdapterNotFound, FunctionNotFound, Storage }
+
+pub struct Function {
+    pub adapter_id: str
+    pub runtime_id: str
+    pub revision: sdk.Revision
+    pub descriptor: sdk.FunctionSpec
+    pub callable: bool
+    pub fingerprint: ContractFingerprint
+}
+
+pub fn register_catalog(mut db: hearthd.storage.Database, adapter_id: str, runtime_id: str,
+    catalog: sdk.Catalog, at: std.time.Timestamp) -> sdk.Revision
+    needs { hearthd.storage.SQLite, std.sys.Random, std.sys.Clock } fails { sdk.CatalogError } {
+    provide { hearthd.storage.AdmissionCommit.Live } {
+        register_checked(mut db, adapter_id, runtime_id, catalog, at)?
+    }
+}
+
+priv fn register_checked(mut db: hearthd.storage.Database, adapter_id: str, runtime_id: str,
+    catalog: sdk.Catalog, at: std.time.Timestamp) -> sdk.Revision
+    needs { hearthd.storage.SQLite, hearthd.storage.AdmissionCommit, std.sys.Random, std.sys.Clock }
+    fails { sdk.CatalogError } {
+    if (try sdk.FunctionKey.parse(adapter_id)).is_err() || !valid_runtime(runtime_id) { fail .Closed }
+    write_catalog(mut db, adapter_id, runtime_id, catalog, at) catch {
+        Registration.Fenced => fail .Closed,
+        Registration.Changed => fail .Conflict,
+        Registration.Uncertain => fail .Indeterminate,
+        _ => fail .Storage,
+    }
+}
+
+@derive(Copy)
+priv enum Registration { Fenced, Changed, Uncertain }
+
+priv fn write_catalog(mut db: hearthd.storage.Database, id: str, run: str, catalog: sdk.Catalog,
+    at: std.time.Timestamp) -> sdk.Revision needs { hearthd.storage.SQLite, hearthd.storage.AdmissionCommit, std.sys.Random, std.sys.Clock }
+    fails { hearthd.storage.StorageError, Registration, std.os.Errno } {
+    db.begin()?
+    let writing = true
+    defer { if writing { db.rollback()? } }
+    let active = false
+    db.query("""
+        SELECT r.runtime_id FROM adapter_instances i JOIN adapter_runtimes r ON r.runtime_id=i.active_runtime_id
+        WHERE i.adapter_id=? AND r.adapter_id=i.adapter_id AND r.runtime_id=? AND r.ended_at IS NULL
+        """, [.Text(id.clone()), .Text(run.clone())]) { row =>
+        active = row.len() == 1
+        .Ok(())
+    }?
+    if !active { fail .Fenced }
+
+    // A replacement never inherits the previous generation's descriptors.
+    let retained: Option<Retained> = .None
+    db.query("""
+        SELECT catalog_revision, runtime_id, registered_at, functions_json
+        FROM adapter_function_catalogs WHERE adapter_id=? AND runtime_id=?
+        """, [.Text(id.clone()), .Text(run.clone())]) { row =>
+        let .Ok(value) = try catalog_from_row(row) else { return .Err(.InvalidColumn) }
+        retained = .Some(move value)
+        .Ok(())
+    }?
+    if retained is .Some(old) {
+        if !old.catalog.same_descriptors(catalog) { fail .Changed }
+        // No write: close the transaction without changing registered_at.
+        db.commit()?
+        writing = false
+        return old.revision.clone()
+    }
+    let revision = sdk.Revision.parse("afc_${std.Uuid.v7()?}") ?? fail .InvalidColumn
+    let stamp = hearthd.core.storage_time(at)
+    let inserted = false
+    db.query("""
+        INSERT INTO adapter_function_catalogs(adapter_id,catalog_revision,runtime_id,registered_at,functions_json)
+        SELECT ?1,?2,?3,?4,?5 WHERE NOT EXISTS
+            (SELECT 1 FROM adapter_function_catalogs WHERE catalog_revision=?2)
+        ON CONFLICT(adapter_id) DO UPDATE SET catalog_revision=excluded.catalog_revision,
+            runtime_id=excluded.runtime_id, registered_at=excluded.registered_at, functions_json=excluded.functions_json
+        RETURNING catalog_revision
+        """, [.Text(id.clone()), .Text(revision.as_str().to_owned()), .Text(run.clone()),
+            .Text(move stamp), .Text(encode_catalog(catalog))]) { row =>
+        inserted = row.len() == 1
+        .Ok(())
+    }?
+    if !inserted { fail .Changed }
+    writing = false
+    match hearthd.storage.AdmissionCommit.finish(mut db) {
+        .Committed => move revision,
+        .RolledBack(error) => fail error,
+        .Indeterminate(_) => fail .Uncertain,
+    }
+}
+
+// One SQLite statement pins the retained catalog and its runtime evidence.
+// Safe to call inside the Invocation admission transaction.
+pub fn list_functions(mut db: hearthd.storage.Database, adapter_id: str) -> Vec<Function>
+    needs { hearthd.storage.SQLite, hearthd.core.Digest } fails { DiscoveryError } {
+    discover(mut db, adapter_id, "")?
+}
+
+priv fn discover(mut db: hearthd.storage.Database, adapter_id: str, only_key: str) -> Vec<Function>
+    needs { hearthd.storage.SQLite, hearthd.core.Digest } fails { DiscoveryError } {
+    if (try sdk.FunctionKey.parse(adapter_id)).is_err() { fail .InvalidAdapter }
+    let exists = false
+    let active = false
+    let retained: Option<Retained> = .None
+    db.query("""
+        SELECT c.catalog_revision,c.runtime_id,c.registered_at,c.functions_json,r.runtime_id
+        FROM adapter_instances i LEFT JOIN adapter_function_catalogs c ON c.adapter_id=i.adapter_id
+        LEFT JOIN adapter_runtimes r ON r.adapter_id=i.adapter_id AND r.runtime_id=i.active_runtime_id
+            AND r.runtime_id=c.runtime_id AND r.ended_at IS NULL
+        WHERE i.adapter_id=?
+        """, [.Text(adapter_id.clone())]) { row =>
+        exists = true
+        if row[0] is .Null { return .Ok(()) }
+        let .Ok(value) = try catalog_from_row(row) else { return .Err(.InvalidColumn) }
+        active = !(row[4] is .Null)
+        retained = .Some(move value)
+        .Ok(())
+    } ?? fail .Storage
+    if !exists { fail .AdapterNotFound }
+    let result: Vec<Function> = []
+    if retained is .Some(value) {
+        for spec in value.catalog.entries() {
+            if !only_key.is_empty() && spec.key().as_str() != only_key { continue }
+            let digest = fingerprint(spec) ?? fail .Storage
+            result.push(Function { adapter_id: adapter_id.clone(), runtime_id: value.runtime_id.clone(),
+                revision: value.revision.clone(), descriptor: spec.clone(), callable: active, fingerprint: move digest })
+        }
+    }
+    move result
+}
+
+pub fn get_function(mut db: hearthd.storage.Database, adapter_id: str, key: sdk.FunctionKey) -> Function
+    needs { hearthd.storage.SQLite, hearthd.core.Digest } fails { DiscoveryError } {
+    let items = discover(mut db, adapter_id, key.as_str())?
+    items.pop() ?? fail .FunctionNotFound
+}

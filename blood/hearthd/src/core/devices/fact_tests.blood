@@ -1,0 +1,106 @@
+namespace hearthd.core.devices
+
+pub fn Reading.adapter_id(r: Reading) -> view str { r.adapter_id }
+pub fn Reading.runtime_id(r: Reading) -> view str { r.runtime_id }
+
+priv const OBS: str = "obs_01912345-6789-7abc-8def-0123456789ab"
+priv const ENTITY: str = "ent_01912345-6789-7abc-8def-0123456789ac"
+priv const RUN: str = "run_01912345-6789-7abc-8def-0123456789ad"
+
+priv fn sample_observation() -> sdk.Observation fails { sdk.IdentityError, sdk.MeasurementError } {
+    let support = sdk.Category.new(1, 5)?.numeric(.None)?
+    sdk.Observation.new(
+        sdk.ObservationId.parse(OBS)?, sdk.EntityId.parse(ENTITY)?,
+        .Numeric(support.measure(4.0)?),
+        std.time.Timestamp { ns: 200 },
+        .Some(std.time.Timestamp { ns: 100 }))
+}
+
+priv fn check_provenance(r: Reading) {
+    let id = r.fact_id().as_str()
+    assert id.starts_with("fct_")
+    assert id.len() == 40
+    let suffix = id[4..40]
+    assert (try sdk.ObservationId.parse("obs_$suffix")).is_ok()
+    assert r.id().as_str() == OBS
+    assert r.entity().as_str() == ENTITY
+    assert r.adapter_id() == "accuweather-home"
+    assert r.runtime_id() == RUN
+    assert r.receive_order() == 4294967297
+    assert r.observed_at().ns == 300
+    assert r.emitted_at().ns == 400
+    assert r.observation.adapter_received_at.ns == 200
+    if r.observation.source_updated_at is .Some(t) { assert t.ns == 100 } else { assert false }
+    if r.value() is .Numeric(m) { assert m.value() == 4.0 } else { assert false }
+}
+
+test "applied Facts preserve absence separately from a present null predecessor" {
+    provide { std.sys.Host } {
+        for present in [false, true] {
+            let previous: Previous = if present { .Present(.Null) } else { .Absent }
+            let projection = accepted_projection(sample_observation()?, move previous, .Applied,
+                "accuweather-home", RUN, 4294967297, std.time.Timestamp { ns: 300 }, std.time.Timestamp { ns: 400 })?
+            let Projection { receipt, fact } = move projection
+            assert receipt.id().as_str() == OBS
+            assert receipt.decision() is .Applied
+            match move fact {
+                .None => assert false,
+                .Some(item) => {
+                    assert item.body().received_at().ns == 300
+                    assert item.body().receive_order() == 4294967297
+                    assert item.body().entity().as_str() == ENTITY
+                    assert item.body().emitted_at().ns == 400
+                    let id = item.body().fact_id()
+                    let body = DeviceFact.consume(move item)
+                    let .Reading(r) = move body else { fail NotFound {} }
+                    check_provenance(r)
+                    assert r.fact_id() == id
+                    assert r.disposition() == .Applied
+                    if present { assert r.previous() is .Present(.Null) } else { assert r.previous() is .Absent }
+                },
+            }
+        }
+    }
+}
+
+test "first seen unchanged observations still carry the prior reading and exact provenance" {
+    provide { std.sys.Host } {
+        let sample = sample_observation()?
+        let previous: Previous = .Present(.Numeric(4.0))
+        let result = accepted_projection(move sample, move previous, .Unchanged,
+            "accuweather-home", RUN, 4294967297, std.time.Timestamp { ns: 300 }, std.time.Timestamp { ns: 400 })?
+        let Projection { receipt, fact } = move result
+        assert receipt.decision() is .Unchanged
+        match move fact {
+            .None => assert false,
+            .Some(item) => {
+                let body = DeviceFact.consume(move item)
+                let .Reading(r) = move body else { fail NotFound {} }
+                check_provenance(r)
+                assert r.disposition() == .Unchanged
+                if r.previous() is .Present(v) { assert equal_retained(v, r.value()) } else { assert false }
+            },
+        }
+    }
+}
+
+test "duplicates and rejections carry receipts without Facts or identity minting" {
+    for duplicate in [false, true] {
+        let id = sdk.ObservationId.parse(OBS)?
+        let result = if duplicate { duplicate_projection(move id) } else { rejected_projection(move id, .WrongAdapter) }
+        let Projection { receipt, fact } = move result
+        assert receipt.id().as_str() == OBS
+        if duplicate {
+            assert receipt.decision() is .Duplicate
+        } else {
+            assert receipt.decision() is .Rejected(.WrongAdapter)
+        }
+        match move fact {
+            .None => (),
+            .Some(item) => {
+                let _ = DeviceFact.consume(move item)
+                assert false
+            },
+        }
+    }
+}

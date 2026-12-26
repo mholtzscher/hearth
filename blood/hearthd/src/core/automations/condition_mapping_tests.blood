@@ -1,0 +1,14 @@
+namespace hearthd.core.automations
+
+test "condition payload retains numeric lexemes and enforces variant shapes" {
+    let leaf = "{\"id\":\"a\",\"kind\":\"entity_state\",\"entity_id\":\"ent_01950000-0000-7000-8000-000000000001\",\"value_pointer\":\"\",\"operator\":\"eq\",\"operand\":1.00e2,\"max_age_seconds\":3}"
+    let json = "{\"id\":\"b\",\"kind\":\"not\",\"child\":$leaf}"
+    assert decode_condition_payload(json)?.encode() == json
+    assert decode_condition_tree(json)?.node_count() == 2
+    let tree = decode_condition_tree(json)?
+    assert decode_condition_tree(encode_condition_tree(tree))?.node_count() == 2
+    assert encode_unevaluated_decision(.Bypassed(decode_condition_payload(json)?)).contains("\"bypass_requested\":true")
+    for bad in [leaf.replace("3}", "null}"), leaf.replace("3}", "3,\"child\":null}"), leaf.replace("3}", "3,\"id\":\"a\"}"), json.replace("not", "all"), json.replace("not", "expression")] {
+        assert (try decode_condition_payload(bad)).is_err()
+    }
+}

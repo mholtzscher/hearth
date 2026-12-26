@@ -1,0 +1,112 @@
+namespace hearthd.core.devices
+
+pub fn register(mut db: hearthd.storage.Database, adapter_id: str, run: str, site: sdk.Binding,
+    received: std.time.Timestamp) -> sdk.Registration
+    needs { hearthd.storage.SQLite, std.sys.Random, std.sys.Clock } fails { sdk.RegistrationError } {
+    let .Ok(_) = try db.begin() else { fail .Storage }
+    let result = persist_registration(mut db, adapter_id, run, site, received) ?? .Err(.Storage)
+    match move result {
+        .Err(error) => {
+            let .Ok(_) = try db.rollback() else { fail .Storage }
+            fail error
+        }
+        .Ok(registration) => match db.commit_write() {
+            .Committed => move registration
+            .RolledBack(_) => fail .Storage
+            .Indeterminate(_) => fail .Indeterminate
+        }
+    }
+}
+
+priv fn persist_registration(mut db: hearthd.storage.Database, adapter_id: str, run: str,
+    site: sdk.Binding, received: std.time.Timestamp) -> Result<sdk.Registration, sdk.RegistrationError>
+    needs { hearthd.storage.SQLite, std.sys.Random, std.sys.Clock } fails { hearthd.storage.StorageError } {
+    if !registration_active(mut db, adapter_id, run)? { return .Err(.Closed) }
+    let binding = site.key().as_str().to_owned()
+    let now = hearthd.core.storage_time(received)
+    let owner = match_device(mut db, adapter_id, site)?
+    let device = match owner {
+        .Conflict => return .Err(.InvalidMapping)
+        .Existing(id) => id.clone()
+        .New => {
+            let minted: Option<sdk.DeviceId> = try hearthd.core.new_device_id()
+            let .Some(id) = minted else { return .Err(.Storage) }
+            move id
+        }
+    }
+
+    // Resolve all external IDs against the same pre-write mapping set.
+    let entities: Map<sdk.EntityKey, sdk.Registered> = Map.new()
+    let created: Set<sdk.EntityKey> = Set.new()
+    for spec in site.entities() {
+        let found = match_entity(mut db, adapter_id, binding, device, spec)?
+        let actual = match move found {
+            .Conflict => return .Err(.InvalidMapping)
+            .Existing(item) => move item
+            .New => {
+                let minted: Option<sdk.EntityId> = try hearthd.core.new_entity_id()
+                let .Some(id) = minted else { return .Err(.Storage) }
+                let _ = created.insert(spec.key().to_owned())
+                sdk.Registered { id: move id, enabled: spec.initially_enabled() }
+            }
+        }
+        entities.insert(spec.key().to_owned(), move actual)
+    }
+
+    let dev = device.as_str().to_owned()
+    let kind = site.device().kind().as_str()
+    let name = site.device().name().to_owned()
+    if owner is .New {
+        db.execute("""
+            INSERT INTO devices(id,kind,name,created_at,updated_at) VALUES(?1,?2,?3,?4,?4)
+            """, [.Text(dev.clone()), .Text(move kind), .Text(move name), .Text(now.clone())])?
+        db.execute("""
+            INSERT INTO adapter_bindings(adapter_id,binding_key,device_id,external_device_id,created_at,updated_at)
+            VALUES(?1,?2,?3,?4,?5,?5)
+            """, [.Text(adapter_id.clone()), .Text(binding.clone()), .Text(dev.clone()),
+                  external_device(site), .Text(now.clone())])?
+    } else {
+        db.execute("UPDATE devices SET kind=?,name=?,updated_at=? WHERE id=?",
+            [.Text(move kind), .Text(move name), .Text(now.clone()), .Text(dev.clone())])?
+        db.execute("""
+            UPDATE adapter_bindings SET external_device_id=?,updated_at=? WHERE adapter_id=? AND binding_key=?
+            """, [external_device(site), .Text(now.clone()), .Text(adapter_id.clone()), .Text(binding.clone())])?
+    }
+    for spec in site.entities() {
+        let .Some(item) = entities.get_view(spec.key()) else { fail .InvalidInput }
+        if created.contains(spec.key()) {
+            insert_entity(mut db, adapter_id, binding, dev, spec, item, now)?
+            establish_availability(mut db, item.id, received)?
+        } else {
+            refresh_entity(mut db, adapter_id, binding, spec, item.id, now)?
+        }
+    }
+    .Ok(sdk.Registration { device: move device, entities: move entities })
+}
+
+priv fn insert_entity(mut db: hearthd.storage.Database, adapter_id: str, binding: str, device: str,
+    spec: sdk.EntitySpec, item: sdk.Registered, now: str) needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let id = item.id.as_str().to_owned()
+    db.execute("""
+        INSERT INTO entities(id,device_id,name,type_id,support_json,enabled,created_at,updated_at)
+        VALUES(?1,?2,?3,?4,?5,?6,?7,?7)
+        """, [.Text(id.clone()), .Text(device.clone()), .Text(spec.name().to_owned()), .Text(type_id(spec.support())),
+              .Text(encode_support(spec.support())), .Integer(if item.enabled { 1 } else { 0 }), .Text(now.clone())])?
+    db.execute("""
+        INSERT INTO adapter_entity_mappings(adapter_id,binding_key,entity_key,entity_id,external_entity_id,created_at,updated_at)
+        VALUES(?1,?2,?3,?4,?5,?6,?6)
+        """, [.Text(adapter_id.clone()), .Text(binding.clone()), .Text(spec.key().as_str().to_owned()),
+              .Text(move id), .Text(spec.external_id().to_owned()), .Text(now.clone())])?
+}
+
+/// New restrictions govern subsequent observations. Never rewrite retained State.
+priv fn refresh_entity(mut db: hearthd.storage.Database, adapter_id: str, binding: str,
+    spec: sdk.EntitySpec, id: sdk.EntityId, now: str) needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    db.execute("UPDATE entities SET name=?,support_json=?,updated_at=? WHERE id=?",
+        [.Text(spec.name().to_owned()), .Text(encode_support(spec.support())), .Text(now.clone()), .Text(id.as_str().to_owned())])?
+    db.execute("""
+        UPDATE adapter_entity_mappings SET external_entity_id=?,updated_at=?
+        WHERE adapter_id=? AND binding_key=? AND entity_key=?
+        """, [.Text(spec.external_id().to_owned()), .Text(now.clone()), .Text(adapter_id.clone()),
+              .Text(binding.clone()), .Text(spec.key().as_str().to_owned())])?
+}

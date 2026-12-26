@@ -1,0 +1,210 @@
+namespace hearthd.core.automations
+
+@derive(Copy)
+pub enum ValueEvidenceError { Invalid }
+
+pub struct InitializationEvidence {
+    pub recorded_at: std.time.Timestamp
+    pub values: sdk.Object
+}
+
+// Match encoding/json's decimal-point and exponent conventions for binary64.
+// The shortest round-trip digits come from Blood's numeric formatter.
+priv fn persisted_number(n: sdk.NumberLiteral) -> str fails { ValueEvidenceError } {
+    let raw = n.as_str()
+    if !raw.contains(".") && !raw.contains("e") && !raw.contains("E") {
+        if raw == "-0" { return "0" }
+        return raw.to_owned()
+    }
+    let x = std.num.parse_f64(raw) ?? fail .Invalid
+    let sign = if raw.starts_with("-") { "-" } else { "" }
+    let parts = "$x".replace("E", "e").split("e")
+    let mantissa = parts[0].replace("-", "")
+    let digits = mantissa.replace(".", "")
+    let point = (mantissa.find(".") ?? mantissa.len()).to_i64()
+    if parts.len() == 2 { point += std.num.parse_i64(parts[1].replace("+", "")) ?? fail .Invalid }
+    let first: u64 = 0
+    let last = digits.len()
+    while first < last && digits.byte(first) == '0' { first += 1 }
+    if first == last { return "${sign}0" }
+    while digits.byte(last - 1) == '0' { last -= 1 }
+    point -= first.to_i64()
+    let text = digits[first..last].clone()
+    if point < -5 || point > 21 {
+        let exponent = point - 1
+        let plus = if exponent >= 0 { "+" } else { "" }
+        let rest = if text.len() == 1 { "" } else { ".${text[1..text.len()]}" }
+        return "$sign${text[0..1]}${rest}e$plus$exponent"
+    }
+    if point <= 0 {
+        let prefix = "${sign}0."
+        while point < 0 { prefix.push("0"); point += 1 }
+        return "$prefix$text"
+    }
+    let pos = point.to_u64()
+    if pos < text.len() { return "$sign${text[0..pos]}.${text[pos..text.len()]}" }
+    while text.len() < pos { text.push("0") }
+    "$sign$text"
+}
+
+priv fn persisted_value(v: sdk.Value) -> str fails { ValueEvidenceError } {
+    let parts: Vec<str> = []
+    match v {
+        .Number(n) => persisted_number(n)?,
+        .Object(o) => {
+            for m in o.members() {
+                parts.push("${go_json(std.json.encode(m.key()))}:${persisted_value(m.value())?}")
+            }
+            "{${std.text.join(parts, ",")}}"
+        },
+        .Items(items) => {
+            for item in items { parts.push(persisted_value(item)?) }
+            "[${std.text.join(parts, ",")}]"
+        },
+        _ => binding_json(v),
+    }
+}
+
+priv fn assignment_owner(batch: VariableBindings, values: sdk.Object, writing: bool) fails { ValueEvidenceError } {
+    if values.members().len() != batch.entries().len() { fail .Invalid }
+    for entry in batch.entries() {
+        let .Some(actual) = values.lookup(entry.name().as_str()) else { fail .Invalid }
+        if writing && entry.value().body is .Literal(literal) {
+            let expected = run_fragment(literal) ?? fail .Invalid
+            if !expected.equivalent(actual) { fail .Invalid }
+        }
+    }
+}
+
+pub fn encode_assignment(batch: VariableBindings, values: sdk.Object) -> str fails { ValueEvidenceError } {
+    if batch.entries().is_empty() { fail .Invalid }
+    assignment_owner(batch, values, true)?
+    let owned = run_fragment(.Object(values.clone())) ?? fail .Invalid
+    "{\"values\":${persisted_value(owned)?}}"
+}
+
+pub fn encode_initialization(batch: VariableBindings, values: sdk.Object, at: std.time.Timestamp) -> str fails { ValueEvidenceError } {
+    if at.ns < 0 { fail .Invalid }
+    assignment_owner(batch, values, true)?
+    let owned = run_fragment(.Object(values.clone())) ?? fail .Invalid
+    "{\"kind\":\"initialized\",\"recorded_at\":\"${std.time.format_rfc3339(at)}\",\"values\":${persisted_value(owned)?}}"
+}
+
+priv fn retained_time(doc: std.json.Cursor, key: str) -> std.time.Timestamp fails { ValueEvidenceError } {
+    let text = payload_text(doc, key) ?? fail .Invalid
+    let at = std.time.parse_rfc3339(text) ?? fail .Invalid
+    if !text.ends_with("Z") || at.ns < 0 { fail .Invalid }
+    at
+}
+
+priv fn retained_values(doc: std.json.Cursor, batch: VariableBindings) -> sdk.Object fails { ValueEvidenceError } {
+    let data = doc.field("values") ?? fail .Invalid
+    let raw = raw_value(data) ?? fail .Invalid
+    let values = sdk.Object.parse(raw) ?? fail .Invalid
+    check_fragment(.Object(values.clone())) ?? fail .Invalid
+    assignment_owner(batch, values, false)?
+    values
+}
+
+pub fn decode_assignment(raw: str, batch: VariableBindings) -> sdk.Object fails { ValueEvidenceError } {
+    check_document(raw) ?? fail .Invalid
+    let doc = std.json.Cursor.new(raw)
+    let _ = payload_fields(doc, ["values"]) ?? fail .Invalid
+    if batch.entries().is_empty() { fail .Invalid }
+    retained_values(doc, batch)?
+}
+
+pub fn decode_initialization(raw: str, batch: VariableBindings) -> InitializationEvidence fails { ValueEvidenceError } {
+    check_document(raw) ?? fail .Invalid
+    let doc = std.json.Cursor.new(raw)
+    let _ = payload_fields(doc, ["kind", "recorded_at", "values"]) ?? fail .Invalid
+    let kind = payload_text(doc, "kind") ?? fail .Invalid
+    if kind != "initialized" { fail .Invalid }
+    InitializationEvidence { recorded_at: retained_time(doc, "recorded_at")?, values: retained_values(doc, batch)? }
+}
+
+pub struct DataFailure {
+    pub field: str
+    pub code: str
+}
+
+pub struct FailedInitialization {
+    pub recorded_at: std.time.Timestamp
+    pub failure: DataFailure
+}
+
+priv fn binding_failure_code(error: BindingError) -> str {
+    match error {
+        .Limit => "expression_limit",
+        .WrongType => "expression_type",
+        .Invalid => "expression_value_invalid",
+        .Missing => "expression_missing",
+        .Unsupported => "expression_evaluation",
+    }
+}
+
+pub fn AssignmentError.failure(error: AssignmentError, initial: bool) -> DataFailure {
+    let scope = if initial { "variables" } else { "assignments" }
+    match error {
+        .Root(e) => DataFailure { field: if initial { "trigger" } else { "assignments" }, code: binding_failure_code(e) },
+        .Field(name, e) => DataFailure { field: "$scope.$name", code: binding_failure_code(e) },
+        .Batch(e) => DataFailure { field: scope.clone(), code: binding_failure_code(e) },
+    }
+}
+
+priv fn failure_owner(batch: VariableBindings, f: DataFailure, initial: bool) fails { ValueEvidenceError } {
+    match f.code {
+        "expression_limit" | "expression_type" | "expression_missing" | "expression_evaluation" |
+        "expression_value_invalid" | "resolved_input_invalid" | "run_data_limit" => (),
+        _ => fail .Invalid,
+    }
+    let scope = if initial { "variables" } else { "assignments" }
+    if f.field == scope || (initial && f.field == "trigger") || (!initial && f.field.is_empty()) { return }
+    for entry in batch.entries() {
+        if f.field == "$scope.${entry.name().as_str()}" { return }
+    }
+    fail .Invalid
+}
+
+priv fn failure_json(f: DataFailure) -> str {
+    if f.field.is_empty() { return "{\"failure_code\":\"${f.code}\"}" }
+    "{\"field\":\"${f.field}\",\"failure_code\":\"${f.code}\"}"
+}
+
+pub fn encode_initialization_failure(batch: VariableBindings, f: DataFailure, at: std.time.Timestamp) -> str fails { ValueEvidenceError } {
+    if at.ns < 0 { fail .Invalid }
+    failure_owner(batch, f, true)?
+    "{\"kind\":\"failed\",\"recorded_at\":\"${std.time.format_rfc3339(at)}\",\"failure\":${failure_json(f)}}"
+}
+
+pub fn encode_assignment_failure(batch: VariableBindings, f: DataFailure) -> str fails { ValueEvidenceError } {
+    failure_owner(batch, f, false)?
+    "{\"value_failure\":${failure_json(f)}}"
+}
+
+priv fn retained_failure(doc: std.json.Cursor, batch: VariableBindings, initial: bool) -> DataFailure fails { ValueEvidenceError } {
+    let keys = payload_fields(doc, ["field", "failure_code"]) ?? fail .Invalid
+    let field = if keys.contains("field") { payload_text(doc, "field") ?? fail .Invalid } else { "" }
+    let code = payload_text(doc, "failure_code") ?? fail .Invalid
+    let failure = DataFailure { field: move field, code: move code }
+    failure_owner(batch, failure, initial)?
+    failure
+}
+
+pub fn decode_initialization_failure(raw: str, batch: VariableBindings) -> FailedInitialization fails { ValueEvidenceError } {
+    check_document(raw) ?? fail .Invalid
+    let doc = std.json.Cursor.new(raw)
+    let _ = payload_fields(doc, ["kind", "recorded_at", "failure"]) ?? fail .Invalid
+    let kind = payload_text(doc, "kind") ?? fail .Invalid
+    if kind != "failed" { fail .Invalid }
+    let failure = doc.field("failure") ?? fail .Invalid
+    FailedInitialization { recorded_at: retained_time(doc, "recorded_at")?, failure: retained_failure(failure, batch, true)? }
+}
+
+pub fn decode_assignment_failure(raw: str, batch: VariableBindings) -> DataFailure fails { ValueEvidenceError } {
+    check_document(raw) ?? fail .Invalid
+    let doc = std.json.Cursor.new(raw)
+    let _ = payload_fields(doc, ["value_failure"]) ?? fail .Invalid
+    let failure = doc.field("value_failure") ?? fail .Invalid
+    retained_failure(failure, batch, false)?
+}

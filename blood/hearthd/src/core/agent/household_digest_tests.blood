@@ -1,0 +1,54 @@
+namespace hearthd.core.devices
+
+test "starter household reads current availability, rounded household units and recent problems from SQLite" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest, hearthd.telemetry.Completion.Discard } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("digest.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-10-12T10:00:00Z")?
+        let run = hearthd.core.adapters.activate(mut db, "one", "sensor", "1", at)?
+        let id = seed_entity(mut db, at)?
+        db.batch("""
+            UPDATE entities SET enabled=1,name_override='Cabinet',type_id='hearth.temperature/v1',
+              support_json='{"state":{},"operations":{}}';
+            UPDATE devices SET name_override='Hall';
+            """)?
+        let zone = hearthd.core.automations.ScheduleZone.utc()
+        let cache = hearthd.core.agent.StarterCache.new(true)
+        let empty = cache.prepare(mut db, at, zone, "us", .OpenAI)?
+        let .User { text: initial, .. } = empty.history[0] else { fail NotFound {} }
+        assert initial.contains("Entities: none")
+        let rev = sdk.HealthRevision.new(hearthd.core.adapters.record_health(mut db, "one", run, .Healthy, at, at)?)?
+        let _ = report_availability(mut db, "one", run, rev, evidence(id, "1", at)?, at)?
+        let observation = sdk.Observation.new(sdk.ObservationId.parse("obs_01950000-0000-7000-8000-000000000001")?,
+            id.clone(), .Sensor(sdk.SensorState.temperature(21500)?), at, .None)
+        let projection = project(mut db, "one", run, move observation, at)?
+        let fact = projection.into_fact()
+        match move fact {
+            .Some(value) => { let _ = DeviceFact.consume(move value) },
+            .None => fail NotFound {},
+        }
+        hearthd.core.automations.seed_history(mut db)?
+        db.batch("""
+            INSERT INTO automations SELECT automation_id,revision,recorded_at,recorded_at FROM automation_history;
+            UPDATE automation_history SET run_status='interrupted',run_failure_code='executor_fault',
+                run_completed_at=recorded_at;
+            """)?
+        let online = cache.prepare(mut db, at, zone, "us", .OpenAI)?
+        let .User { text, .. } = online.history[0] else { fail NotFound {} }
+        assert text.contains("- Cabinet (temperature) on Hall: 70.7 (value in °F)")
+        assert text.contains("Automations: 1 enabled, 0 disabled")
+        assert text.contains("- High tree pollen: interrupted at Sun 10:00")
+        let later = std.time.parse_rfc3339("2026-10-12T10:00:01Z")?
+        let _ = hearthd.core.adapters.record_health(mut db, "one", run, .Unhealthy("adapter.down"), at, later)?
+        let offline = cache.prepare(mut db, later, zone, "us", .OpenAI)?
+        let .User { text: unavailable, .. } = offline.history[0] else { fail NotFound {} }
+        assert unavailable.contains("Offline Devices (1):\n- Hall (weather)") && !unavailable.contains("Cabinet")
+        assert unavailable.contains("Automation problems in the last 24 hours: none")
+        db.batch("UPDATE entities SET enabled=0")?
+        let disabled = cache.prepare(mut db, later, zone, "us", .OpenAI)?
+        let .User { text: hidden, .. } = disabled.history[0] else { fail NotFound {} }
+        assert hidden.contains("Entities: none") && hidden.contains("Offline Devices: none")
+    }
+}

@@ -1,0 +1,55 @@
+namespace hearthd.core.automations
+
+priv fn rejected_path(text: str, path: str, code: str) -> DefinitionDiagnostic fails { DefinitionFailure } {
+    let .Err(.Invalid(group)) = try parse_proposal(text) else { fail .Invalid(DefinitionIssues.single(definition_issue("", .None))) }
+    assert group.rest.is_empty()
+    let issue = group.first
+    assert issue.path == path && issue.code == code
+    assert issue.step_id.is_none() && issue.condition_id.is_none()
+    move issue
+}
+
+test "sequence schema errors locate stage, comparison, count and single-stage window" {
+    let stage = r#"{"entity_id":"ent_01980000-0000-7000-8000-000000000001","comparisons":[{"value_pointer":"","operator":"eq","operand":true}],"for_seconds":1}"#
+    let doc = r#"{"name":"Cycle","enabled":true,"triggers":[{"id":"cycle","kind":"sequence","stages":[STAGE]}],"steps":[{"id":"wait","kind":"delay","duration_ms":1}]}"#
+    let valid = doc.replace("STAGE", stage)
+    assert (try parse_proposal(valid)).is_ok()
+    let extra = valid.replace("\"entity_id\"", "\"id\":\"bad\",\"entity_id\"")
+    let issue = rejected_path(extra, "/triggers/0/stages/0", "unknown_property")?
+    assert issue.allowed == ["comparisons", "entity_id", "for_seconds"]
+    let _ = rejected_path(valid.replace("\"stages\"", "\"within_seconds\":60,\"stages\""), "/triggers/0/within_seconds", "invalid_definition")?
+    let _ = rejected_path(doc.replace("STAGE", std.text.join(Vec.filled<str>(9, stage.clone()), ",")), "/triggers/0/stages", "invalid_definition")?
+    let _ = rejected_path(valid.replace(",\"operand\":true", ""), "/triggers/0/stages/0/comparisons/0/operand", "missing_property")?
+}
+
+test "choose branches and compound predicates retain each path component" {
+    let doc = r#"{"name":"Route","enabled":false,"triggers":[],"steps":[{"id":"choose","kind":"choose","branches":[{"id":"first","conditions":{"id":"group","kind":"all","children":[{"id":"inverse","kind":"not","child":{"id":"gate","kind":"expression","expr":"true"}}]},"steps":[{"id":"wait","kind":"delay","duration_ms":1}]}]}]}"#
+    assert (try parse_proposal(doc)).is_ok()
+    let unknown = rejected_path(doc.replace("\"expression\"", "\"secret\""), "/steps/0/branches/0/conditions/children/0/child/kind", "unknown_kind")?
+    assert unknown.allowed == ["expression","entity_state","trigger","all","any","not"]
+    let _ = rejected_path(doc.replace(",\"duration_ms\":1", ""), "/steps/0/branches/0/steps/0/duration_ms", "missing_property")?
+}
+
+test "nested notification reports the schema fields and never the rejected operation" {
+    let doc = r#"{"name":"Route","enabled":false,"triggers":[],"steps":[{"id":"route","kind":"if","conditions":{"id":"gate","kind":"expression","expr":"true"},"then":[{"id":"notify","kind":"notification","destination_id":"ndst_01900000-0000-7000-8000-000000000001","title":"Warning","message":"Static message","operation":"set"}]}]}"#
+    let issue = rejected_path(doc, "/steps/0/then/0", "unknown_property")?
+    assert issue.allowed == ["destination_id", "id", "kind", "message", "message_expr", "title", "title_expr"]
+}
+
+test "shape traversal stops at the ninth step sequence and condition level" {
+    let doc = r#"{"name":"Depth","enabled":false,"triggers":[],"steps":[STEP]}"#
+    let branch = r#"{"id":"route","kind":"if","conditions":{"id":"gate","kind":"expression","expr":"true"},"then":[STEP]}"#
+    let step = r#"{"id":"wait","kind":"bad"}"#
+    let condition = r#"{"id":"leaf","kind":"bad"}"#
+    let step_path = "/steps"
+    let condition_path = "/conditions"
+    for i in 0..8 {
+        step = branch.replace("route", "route$i").replace("STEP", step)
+        condition = "{\"id\":\"gate$i\",\"kind\":\"not\",\"child\":$condition}"
+        step_path.push("/0/then")
+        condition_path.push("/child")
+    }
+    let _ = rejected_path(doc.replace("STEP", step), step_path, "invalid_definition")?
+    let root = doc.replace("STEP", r#"{"id":"wait","kind":"delay","duration_ms":1}"#)
+    let _ = rejected_path(root.replace("\"steps\"", "\"conditions\":$condition,\"steps\""), condition_path, "invalid_definition")?
+}

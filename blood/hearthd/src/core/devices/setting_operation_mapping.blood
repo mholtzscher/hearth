@@ -1,0 +1,60 @@
+namespace hearthd.core.devices
+
+priv fn setting_parameter(doc: OperationFields, key: str) -> str fails { MappingError } {
+    parameter_require(doc, [key.clone()])?
+    parameter_string(doc, key) ?? fail .InvalidParameters
+}
+
+priv fn decode_setting_operation(s: sdk.SettingSupport, operation: str, parameters: str)
+    -> sdk.SettingOperation fails { MappingError } {
+    let op = decode_operation(.Setting(s.clone()), operation, parameters)?
+    let .Setting(value) = move op else { fail .InvalidParameters }
+    value
+}
+
+priv fn numeric_parameters(doc: OperationFields) -> sdk.SettingOperation fails { MappingError } {
+    match parameter_string(doc, "mode") ?? fail .InvalidParameters {
+        "value" => {
+            parameter_require(doc, ["mode", "value"])?
+            let n = parameter_real(doc, "value") ?? fail .InvalidParameters
+            .Value(sdk.SettingNumber.new(n) ?? fail .InvalidParameters)
+        },
+        "choice" => {
+            parameter_require(doc, ["mode", "choice"])?
+            let c = parameter_string(doc, "choice") ?? fail .InvalidParameters
+            .Choice(sdk.SettingLabel.new(c) ?? fail .InvalidParameters)
+        },
+        _ => fail .InvalidParameters,
+    }
+}
+
+priv fn setting_action(id: str) -> str {
+    if id == sdk.ENUM_ACTION { "trigger" } else { "set" }
+}
+
+priv fn setting_parameters(id: str, operation: str, doc: OperationFields) -> sdk.SettingOperation fails { MappingError } {
+    if operation != setting_action(id) { fail .UnsupportedOperation }
+    if id == sdk.NUMERIC_SETTING { return numeric_parameters(doc)? }
+    if id == sdk.ENUM_SETTING { return .Enumeration(sdk.SettingLabel.new(setting_parameter(doc, "value")?) ?? fail .InvalidParameters) }
+    if id == sdk.ENUM_ACTION { return .Trigger(sdk.SettingLabel.new(setting_parameter(doc, "name")?) ?? fail .InvalidParameters) }
+    if id != sdk.LOCK { fail .UnsupportedOperation }
+    match setting_lock(setting_parameter(doc, "value")?) ?? fail .InvalidParameters {
+        .Locked => .Lock(.Locked),
+        .Unlocked => .Lock(.Unlocked),
+        _ => fail .InvalidParameters,
+    }
+}
+
+priv fn encode_setting_parameters(op: sdk.SettingOperation) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    match op {
+        .Value(n) => return encode_setting_state(.Value(n)),
+        .Choice(c) => return encode_setting_state(.Choice(c.clone())),
+        .Enumeration(c) => w.field_str("value", c.value()),
+        .Trigger(t) => w.field_str("name", t.value()),
+        .Lock(t) => w.field_str("value", setting_lock_name(t.state())),
+    }
+    w.end_object()
+    w.finish()
+}

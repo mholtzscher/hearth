@@ -1,0 +1,66 @@
+namespace hearthd.core.views
+
+pub enum Reference { Device(sdk.DeviceId), Entity(Binding) }
+
+@derive(Copy, Eq)
+pub enum Reading { Number, Boolean, Text, Forecast, Outlook }
+
+@derive(Copy, Eq)
+pub enum Choices { Any, Modes, Levels }
+
+/// A nonempty window is an entity-series read. Element identifies a shared
+/// axis for Ranking and TimeSeries. Support constraints remain for the caller.
+pub struct Binding {
+    pub id: sdk.EntityId
+    pub entity_type: str
+    pub field: str
+    pub reading: Reading
+    pub element: str
+    pub component: str
+    pub window: str = ""
+    pub fixed_unit: str = ""
+    pub required_unit: str = ""
+    pub same_device_as: Option<sdk.EntityId> = .None
+    pub choices: Choices = .Any
+    pub series: Vec<sdk.SeriesKey> = []
+    pub with_range: bool = false
+    pub with_scale: bool = false
+}
+
+priv struct Field {
+    priv reading: Reading
+    priv unit: str = ""
+    priv bounded: bool = false
+}
+
+// v1 selectable State fields. A numeric field without a fixed unit gets
+// its canonical unit from the current Entity's support.
+priv fn state_field(id: str, path: str) -> Field fails { DefinitionError } {
+    match "$id:$path" {
+        "hearth.binarysensor/v1:" | "hearth.power/v1:" | "hearth.colorhs/v1:/active" |
+        "hearth.colorrgb/v1:/active" | "hearth.colortemp/v1:/active" | "hearth.colorxy/v1:/active" |
+        "hearth.mediaplayer/v1:/muted" => Field { reading: .Boolean }
+        "hearth.colormode/v1:" | "hearth.enumsetting/v1:" | "hearth.lock/v1:" | "hearth.textsensor/v1:" |
+        "hearth.cover/v1:/motion" | "hearth.numericsetting/v1:/choice" | "hearth.numericsetting/v1:/mode" |
+        "hearth.thermostat/v1:/activity" | "hearth.thermostat/v1:/fan_mode" | "hearth.thermostat/v1:/mode" |
+        "hearth.mediaplayer/v1:/album" | "hearth.mediaplayer/v1:/artist" | "hearth.mediaplayer/v1:/title" |
+        "hearth.mediaplayer/v1:/artwork_url" | "hearth.mediaplayer/v1:/grouping" |
+        "hearth.mediaplayer/v1:/playback" | "hearth.mediaplayer/v1:/position_anchored_at" => Field { reading: .Text }
+        "hearth.brightness/v1:" | "hearth.colorhs/v1:/saturation" | "hearth.cover/v1:/position" |
+        "hearth.relativehumidity/v1:" => Field { reading: .Number, unit: "%", bounded: true }
+        "hearth.numericsetting/v1:/value" | "hearth.numericsensor/v1:" => Field { reading: .Number, bounded: true }
+        "hearth.colortemp/v1:/value" => Field { reading: .Number, unit: "/MK", bounded: true }
+        "hearth.colorhs/v1:/hue" => Field { reading: .Number, unit: "deg" }
+        "hearth.colorrgb/v1:/red" | "hearth.colorrgb/v1:/green" | "hearth.colorrgb/v1:/blue" => Field { reading: .Number, unit: "1" }
+        "hearth.colorxy/v1:/x" | "hearth.colorxy/v1:/y" => Field { reading: .Number, unit: "10*-4" }
+        "hearth.mediaplayer/v1:/duration_seconds" | "hearth.mediaplayer/v1:/position_seconds" => Field { reading: .Number, unit: "s" }
+        "hearth.mediaplayer/v1:/volume_percent" | "hearth.thermostat/v1:/current_humidity" |
+        "hearth.thermostat/v1:/target_humidity" => Field { reading: .Number, unit: "%" }
+        "hearth.temperature/v1:" | "hearth.thermostat/v1:/current_temperature" |
+        "hearth.thermostat/v1:/target_temperature" | "hearth.thermostat/v1:/target_temperature_high" |
+        "hearth.thermostat/v1:/target_temperature_low" => Field { reading: .Number, unit: "mCel" }
+        "hearth.pressure/v1:" => Field { reading: .Number, unit: "hPa" }
+        "hearth.speed/v1:" => Field { reading: .Number, unit: "m/s" }
+        _ => fail .Field
+    }
+}

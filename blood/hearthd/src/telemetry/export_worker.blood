@@ -1,0 +1,151 @@
+namespace hearthd.telemetry
+
+priv const EXPORT_IDLE_WAIT_NS: u64 = 100_000_000
+priv const EXPORT_SHUTDOWN_BUDGET_NS: u64 = 5_000_000_000
+priv const EXPORT_MIN_TIMEOUT_MS: u64 = 1
+priv const EXPORT_MAX_TIMEOUT_MS: u64 = 1000
+priv const EXPORT_FAILURE_METRIC: str = "hearth.telemetry.export.failures"
+
+priv struct ExportWorker {
+    priv counts: Shared<Mutex<Counts>>,
+    priv settings: ExportSettings,
+    priv headers: Vec<(str, str)>,
+    priv wake: std.sync.Receiver<()>,
+    priv deadline: Shared<Atomic<u64>>,
+    priv interval_ns: u64,
+    priv started_wall_ns: u64,
+    priv next_metric_ns: u64,
+}
+
+@derive(Copy)
+priv enum ExportStep {
+    Shutdown,
+    Wait(u64),
+}
+
+pub bundle ExportLive = { Native, Collector.Live }
+
+priv fn export_worker_headers(headers: Headers) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let entries = headers.entries()
+    for i in 0..headers.len() {
+        out.push((entries[i].name().to_owned(), entries[i].value().to_owned()))
+    }
+    out
+}
+
+priv fn export_release_worker(move worker: ExportWorker) {
+    let ExportWorker {
+        counts, settings: _, headers: _, wake, deadline, interval_ns: _, started_wall_ns: _,
+        next_metric_ns: _,
+    } = move worker
+    Shared.release_mutex(move counts)
+    std.sync.Receiver.release(move wake)
+    Shared.release_atomic(move deadline)
+}
+
+priv fn export_deadline_ns(deadline: Shared<Atomic<u64>>) -> u64 {
+    deadline.with { slot => slot.load(.Acquire) }
+}
+
+priv fn export_post_timeout_ms(deadline: Shared<Atomic<u64>>, now_ns: u64) -> Option<u64> {
+    let budget = export_deadline_ns(deadline)
+    if budget == 0 { return .Some(EXPORT_MAX_TIMEOUT_MS) }
+    if now_ns >= budget { return .None }
+    let remaining_ms = (budget - now_ns) / 1_000_000
+    let clamped = if remaining_ms < EXPORT_MIN_TIMEOUT_MS {
+        EXPORT_MIN_TIMEOUT_MS
+    } else if remaining_ms > EXPORT_MAX_TIMEOUT_MS {
+        EXPORT_MAX_TIMEOUT_MS
+    } else {
+        remaining_ms
+    }
+    .Some(clamped)
+}
+
+priv fn export_idle_wait_ns(now_ns: u64, next_metric_ns: u64) -> u64 {
+    if next_metric_ns <= now_ns { return 0 }
+    let until = next_metric_ns - now_ns
+    if until < EXPORT_IDLE_WAIT_NS { until } else { EXPORT_IDLE_WAIT_NS }
+}
+
+priv fn export_note_failure(counts: Shared<Mutex<Counts>>) {
+    let attributes: Vec<Label> = []
+    count_point(counts, EXPORT_FAILURE_METRIC,
+        point(EXPORT_FAILURE_METRIC, "{failure}", .Counter, 0, move attributes))
+}
+
+priv fn export_post_signal(worker: ExportWorker, endpoint: str, body: str) -> bool
+needs { Collector, std.sys.Clock } {
+    let timeout_ms = match export_post_timeout_ms(worker.deadline, std.sys.Clock.now()) {
+        .Some(value) => value
+        .None => return false
+    }
+    if Collector.post(endpoint, worker.headers, body, timeout_ms) { return true }
+    export_note_failure(worker.counts)
+    false
+}
+
+priv fn export_batch_records(worker: ExportWorker, move batch: Batch) needs { Collector, std.sys.Clock } {
+    if batch.logs.len() > 0 {
+        match worker.settings.logs_endpoint() {
+            .Some(endpoint) => {
+                let body = encode_logs(worker.settings.resource(), batch.logs)
+                if body.len() > 0 { let _ = export_post_signal(worker, endpoint, body) }
+            }
+            .None => {}
+        }
+    }
+    if batch.spans.len() > 0 {
+        match worker.settings.traces_endpoint() {
+            .Some(endpoint) => {
+                let body = encode_traces(worker.settings.resource(), batch.spans)
+                if body.len() > 0 { let _ = export_post_signal(worker, endpoint, body) }
+            }
+            .None => {}
+        }
+    }
+    if batch.points.len() > 0 {
+        match worker.settings.metrics_endpoint() {
+            .Some(endpoint) => {
+                let body = encode_metrics(worker.settings.resource(), batch.points,
+                    worker.started_wall_ns, clock_ns())
+                if body.len() > 0 { let _ = export_post_signal(worker, endpoint, body) }
+            }
+            .None => {}
+        }
+    }
+}
+
+priv fn export_worker_step(mut worker: ExportWorker) -> ExportStep needs { Collector, std.sys.Clock } {
+    if export_deadline_ns(worker.deadline) != 0 {
+        let batch = take_batch(worker.counts, true)
+        export_batch_records(worker, move batch)
+        return .Shutdown
+    }
+    let now = std.sys.Clock.now()
+    let due = now >= worker.next_metric_ns
+    let batch = take_batch(worker.counts, due)
+    let had_work = batch.logs.len() > 0 || batch.spans.len() > 0 || batch.points.len() > 0
+    export_batch_records(worker, move batch)
+    if due { worker.next_metric_ns = now + worker.interval_ns }
+    if export_deadline_ns(worker.deadline) != 0 { return .Wait(0) }
+    if had_work { return .Wait(0) }
+    let after = std.sys.Clock.now()
+    .Wait(export_idle_wait_ns(after, worker.next_metric_ns))
+}
+
+priv fn export_run_worker(move worker: ExportWorker) needs { Collector, std.sys.Clock } {
+    worker.started_wall_ns = clock_ns()
+    worker.next_metric_ns = std.sys.Clock.now() + worker.interval_ns
+    loop {
+        match export_worker_step(mut worker) {
+            .Shutdown => break
+            .Wait(0) => {}
+            .Wait(timeout_ns) => {
+                let _ = worker.wake.recv_timeout(timeout_ns)
+            }
+        }
+    }
+    export_release_worker(move worker)
+}

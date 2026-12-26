@@ -1,0 +1,126 @@
+namespace hearthd.core.views
+
+priv fn chart_entities() -> Vec<ComposeEntity> fails { ComposeError } {
+    let result: Vec<ComposeEntity> = []
+    for name in ["temperature", "thermostat", "power", "relativehumidity", "numericsensor", "speed", "hourlyforecast"] {
+        let id = sdk.EntityId.parse("ent_01900000-0000-7000-8000-000000000a0${result.len() + 1}") ?? fail .Definition(.Schema)
+        result.push(ComposeEntity { id: move id, entity_type: "hearth.$name/v1" })
+    }
+    result
+}
+
+test "Go Forms Ranking resolves fields and emits canonical props without inferred labels" {
+    let entities = chart_entities()?
+    let d = authored(r#"{"type":"Ranking","title":"Warmest","range":"24h","rows":[{"entity_id":"ent_01900000-0000-7000-8000-000000000a01","label":"Kitchen"},{"entity_id":"ent_01900000-0000-7000-8000-000000000a02","field":"/current_temperature"}]}"#, entities)?
+    assert d.normalized() == r#"{"schema_version":1,"catalog_version":"hearth.dashboard/v1","title":"Forms","spec":{"elements":{"node-1":{"props":{"range":"24h","rows":[{"label":"Kitchen","source":{"entity_id":"ent_01900000-0000-7000-8000-000000000a01","entity_type":"hearth.temperature/v1","kind":"entity-state"}},{"source":{"entity_id":"ent_01900000-0000-7000-8000-000000000a02","entity_type":"hearth.thermostat/v1","field":"/current_temperature","kind":"entity-state"}}],"title":"Warmest"},"type":"Ranking"}},"root":"node-1"}}"#
+    assert d.references().len() == 2
+}
+
+test "Go Forms US temperature thresholds invert the display transform before rounding" {
+    let entities = chart_entities()?
+    entities[0].display.push(DisplayField { field: "", scale: 0.0018, offset: 32.0 })
+    let card = r#"{"type":"TimeInRange","entity_id":"ent_01900000-0000-7000-8000-000000000a01","window":"7d","thresholds":[68,71.6]}"#
+    let d = authored(card, entities)?
+    assert d.normalized().contains(r#""thresholds":[20000,22000]"#)
+    let .Err(.Argument { path, reason }) = try authored(card.replace("68,71.6", "22,20"), entities) else {
+        assert false
+        return
+    }
+    assert path == "/layout/thresholds" && reason == "TimeInRange thresholds must be finite and strictly ascending"
+}
+
+test "TimeSeries defaults the field and catches duplicates at the later authoring row" {
+    let entities = chart_entities()?
+    let card = r#"{"type":"TimeSeries","title":"Heat","window":"6h","field":"/target_temperature","series":[{"entity_id":"ent_01900000-0000-7000-8000-000000000a02"},{"entity_id":"ent_01900000-0000-7000-8000-000000000a02","field":"/current_temperature"}]}"#
+    let d = authored(card, entities)?
+    assert d.references().len() == 2
+    assert d.normalized().contains(r#""field":"/target_temperature","kind":"entity-series","window":"6h""#)
+    let .Err(.Argument { path, reason }) = try authored(card.replace("/current_temperature", "/target_temperature"), entities) else {
+        assert false
+        return
+    }
+    assert path == "/layout/series/1/entity_id" && reason == "a TimeSeries needs distinct Entity fields"
+}
+
+test "optional weather bindings omit empty ids and remap wind_speed" {
+    let entities = chart_entities()?
+    let card = r#"{"type":"OutsideNow","entity_id":"ent_01900000-0000-7000-8000-000000000a01","humidity":"","wind_speed":"ent_01900000-0000-7000-8000-000000000a06"}"#
+    let d = authored(card, entities)?
+    assert d.normalized() == r#"{"schema_version":1,"catalog_version":"hearth.dashboard/v1","title":"Forms","spec":{"elements":{"node-1":{"props":{"temperature":{"entity_id":"ent_01900000-0000-7000-8000-000000000a01","entity_type":"hearth.temperature/v1","kind":"entity-state"},"wind":{"entity_id":"ent_01900000-0000-7000-8000-000000000a06","entity_type":"hearth.speed/v1","kind":"entity-state"}},"type":"OutsideNow"}},"root":"node-1"}}"#
+    assert d.references().len() == 3
+    let .Err(.Argument { path, reason }) = try authored(card.replace("a06", "a03"), entities) else {
+        assert false
+        return
+    }
+    assert path == "/layout/wind_speed" && reason == "the selected Entity type is not compatible with this card or role"
+}
+
+test "hourly periods and invalid state field errors point at the input" {
+    let entities = chart_entities()?
+    let forecast_card = r#"{"type":"Forecast","entity_id":"ent_01900000-0000-7000-8000-000000000a07","periods":5}"#
+    let .Err(.Argument { path, reason }) = try authored(forecast_card, entities) else {
+        assert false
+        return
+    }
+    assert path == "/layout/periods" && reason == "hourly forecasts show 6 to 48 periods"
+    let bad = r#"{"type":"State","entity_id":"ent_01900000-0000-7000-8000-000000000a02"}"#
+    let .Err(.Argument { path: at, reason: why }) = try authored(bad, entities) else {
+        assert false
+        return
+    }
+    assert at == "/layout/field" && why == "choose a State field of the selected Entity; omit field for a scalar root"
+}
+
+test "nested ToggleTile details collect current and history references" {
+    let entities = chart_entities()?
+    let card = r#"{"type":"ToggleTile","entity_id":"ent_01900000-0000-7000-8000-000000000a03","metric":{"entity_id":"ent_01900000-0000-7000-8000-000000000a05","window":"24h","detail":{"label":"Room","entity_id":"ent_01900000-0000-7000-8000-000000000a01"}}}"#
+    let d = authored(card, entities)?
+    assert d.references().len() == 4
+    let .Entity(detail) = d.references()[3] else {
+        assert false
+        return
+    }
+    assert detail.id == entities[0].id && detail.same_device_as is .Some(power) && power == entities[2].id
+}
+
+test "Device and Entity references share a distinct resource budget" {
+    let entities = chart_entities()?
+    let devices: Vec<str> = []
+    for i in 10..26 {
+        devices.push("{\"type\":\"Device\",\"device_id\":\"dev_01900000-0000-7000-8000-0000000000$i\"}")
+    }
+    let group = "{\"type\":\"Stack\",\"children\":[${std.text.join(devices, ",")}]}"
+    let repeated = "{\"type\":\"Stack\",\"children\":[$group,${devices[0]}]}"
+    assert authored(repeated, entities)?.references().len() == 17
+    let card = r#"{"type":"Metric","entity_id":"ent_01900000-0000-7000-8000-000000000a01"}"#
+    let excess = "{\"type\":\"Stack\",\"children\":[$group,$card]}"
+    let .Err(.Argument { path, reason }) = try authored(excess, entities) else {
+        assert false
+        return
+    }
+    assert path == "/layout/children/1/entity_id" && reason == "a view references at most 16 distinct Entities and Devices"
+}
+
+test "chart compare and mixed fixed units fail before portable validation" {
+    let entities = chart_entities()?
+    let chart = r#"{"type":"TimeSeries","title":"Heat","compare":"typical","window":"6h","series":[{"entity_id":"ent_01900000-0000-7000-8000-000000000a01"}]}"#
+    let .Err(.Argument { path, reason }) = try authored(chart, entities) else {
+        assert false
+        return
+    }
+    assert path == "/layout/compare" && reason == "compare needs exactly one series over a 24h window"
+    let ranking = r#"{"type":"Ranking","title":"Rank","rows":[{"entity_id":"ent_01900000-0000-7000-8000-000000000a01"},{"entity_id":"ent_01900000-0000-7000-8000-000000000a04"}]}"#
+    let .Err(.Argument { path: at, reason: why }) = try authored(ranking, entities) else {
+        assert false
+        return
+    }
+    assert at == "/layout/rows/1/entity_id" && why == "a Ranking compares readings that share one unit"
+}
+
+test "period totals retain boolean words and reject a non-boolean source" {
+    let entities = chart_entities()?
+    let card = r#"{"type":"PeriodTotals","entity_id":"ent_01900000-0000-7000-8000-000000000a03","words":{"true":"On","false":"Off"},"period":"day","style":"ledger"}"#
+    let d = authored(card, entities)?
+    assert d.normalized() == r#"{"schema_version":1,"catalog_version":"hearth.dashboard/v1","title":"Forms","spec":{"elements":{"node-1":{"props":{"period":"day","source":{"entity_id":"ent_01900000-0000-7000-8000-000000000a03","entity_type":"hearth.power/v1","kind":"entity-state"},"style":"ledger","words":{"false":"Off","true":"On"}},"type":"PeriodTotals"}},"root":"node-1"}}"#
+    assert (try authored(card.replace("a03", "a01"), entities)) is .Err(.Definition(.Kind))
+}

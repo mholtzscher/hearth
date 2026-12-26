@@ -1,0 +1,80 @@
+namespace hearthd.core.agent
+
+@derive(std.Json)
+priv struct Added { item: OutputItem }
+
+@derive(std.Json)
+priv struct OutputItem {
+    r#type: str
+    call_id: str = ""
+    name: str = ""
+    arguments: str = ""
+    content: Option<Vec<OutputContent>> = .None
+}
+
+@derive(std.Json)
+priv struct OutputContent {
+    r#type: str
+    text: str = ""
+    refusal: str = ""
+}
+
+@derive(Copy, std.Json)
+priv struct ResponseUsage {
+    input_tokens: u64 = 0
+    output_tokens: u64 = 0
+    total_tokens: u64 = 0
+    input_tokens_details: Option<PromptDetails> = .None
+}
+
+@derive(std.Json)
+priv struct TerminalResponse {
+    output: Vec<OutputItem>
+    usage: Option<ResponseUsage> = .None
+}
+
+priv fn added_item(data: str, mut events: Vec<Preparing>) fails { ModelError } {
+    let event = std.json.decode<Added>(data) ?? fail .MalformedResponse
+    let item = event.item
+    if item.r#type == "function_call" && !item.call_id.is_empty() && !item.name.is_empty() {
+        events.push(Preparing { id: item.call_id, name: item.name })
+    }
+}
+
+priv fn completed_response(data: str) -> Response fails { ModelError } {
+    let doc = std.json.Cursor.new(data).field("response") ?? fail .MalformedResponse
+    let status = doc.field("status") ?? fail .MalformedResponse
+    if (status.as_str() ?? fail .MalformedResponse) != "completed" { fail .ResponseIncomplete }
+    let raw = std.text.from_utf8_slice(doc.raw() ?? fail .MalformedResponse) ?? fail .MalformedResponse
+    let terminal = std.json.decode<TerminalResponse>(raw) ?? fail .MalformedResponse
+    let output = doc.field("output") ?? fail .MalformedResponse
+    let original = std.text.from_utf8_slice(output.raw() ?? fail .MalformedResponse) ?? fail .MalformedResponse
+    let usage = terminal.usage ?? ResponseUsage {}
+    let answer = Response { text: "", continuation: .Some(.Responses(move original)), usage: .Some(Usage {
+        prompt_tokens: usage.input_tokens, completion_tokens: usage.output_tokens, total_tokens: usage.total_tokens,
+        prompt_token_details: usage.input_tokens_details ?? PromptDetails {},
+    }) }
+    let ids: Set<str> = Set.new()
+    for item in terminal.output {
+        match item.r#type {
+            "reasoning" => (),
+            "function_call" => {
+                let call = ToolCall { id: item.call_id.clone(), name: item.name.clone(), arguments: item.arguments.clone() }
+                if !call.valid() || !ids.insert(call.id.clone()) { fail .InvalidFunctionCall }
+                answer.calls.push(move call)
+            },
+            "message" => {
+                let .Some(parts) = item.content else { fail .MalformedResponse }
+                for part in parts {
+                    match part.r#type {
+                        "output_text" => answer.text.push(part.text),
+                        "refusal" => answer.text.push(part.refusal),
+                        _ => fail .MalformedResponse,
+                    }
+                }
+            },
+            _ => fail .MalformedResponse,
+        }
+    }
+    move answer
+}

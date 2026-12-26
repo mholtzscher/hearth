@@ -1,0 +1,190 @@
+namespace hearthd.storage
+
+/// Opaque ABI handle. Only Database and its statement scope own native resources.
+@repr(transparent)
+@derive(Copy)
+pub struct Handle { priv bits: u64 }
+
+// Blood requires nonzero Handle values at the ABI boundary. Constructors
+// return nullable bits; only success transfers ownership of a live handle.
+pub extern service SQLite {
+    fn create(path: std.ffi.CStr) -> i32 = "hearth_sqlite_create";
+    fn open(path: std.ffi.CStr, writable: i32, mut out: u64) -> i32 = "hearth_sqlite_open";
+    fn open_recognition(path: std.ffi.CStr, mut out: u64) -> i32 = "hearth_sqlite_open_recognition";
+    fn close(db: Handle) -> i32 = "hearth_sqlite_close";
+    fn arm(db: Handle, remaining: u64, mut budget: u64) -> i32 = "hearth_sqlite_arm";
+    fn watch(db: Handle, probe: ReadProbe) -> i32 = "hearth_sqlite_watch";
+    fn expired(budget: u64) -> i32 = "hearth_sqlite_expired";
+    fn disarm(db: Handle, budget: u64) = "hearth_sqlite_disarm";
+    fn autocommit(db: Handle) -> i32 = "hearth_sqlite_autocommit";
+    fn batch(db: Handle, sql: std.ffi.CStr) -> i32 = "hearth_sqlite_batch";
+    fn prepare(db: Handle, sql: std.ffi.CStr, mut out: u64) -> i32 = "hearth_sqlite_prepare";
+    fn parameters(s: Handle) -> i32 = "hearth_sqlite_parameters";
+    fn bind_null(s: Handle, i: i32) -> i32 = "hearth_sqlite_null";
+    fn integer(s: Handle, i: i32, v: i64) -> i32 = "hearth_sqlite_integer";
+    fn real(s: Handle, i: i32, v: f64) -> i32 = "hearth_sqlite_real";
+    fn text(s: Handle, i: i32, v: [u8]) -> i32 = "hearth_sqlite_text";
+    fn blob(s: Handle, i: i32, v: [u8]) -> i32 = "hearth_sqlite_blob";
+    fn step(s: Handle) -> i32 = "hearth_sqlite_step";
+    fn columns(s: Handle) -> i32 = "hearth_sqlite_columns";
+    fn kind(s: Handle, i: i32) -> i32 = "hearth_sqlite_type";
+    fn read_integer(s: Handle, i: i32) -> i64 = "hearth_sqlite_read_integer";
+    fn read_real(s: Handle, i: i32) -> f64 = "hearth_sqlite_read_real";
+    fn bytes(s: Handle, i: i32) -> i32 = "hearth_sqlite_bytes";
+    fn read_text(s: Handle, i: i32, mut out: [u8]) -> i32 = "hearth_sqlite_read_text";
+    fn read_blob(s: Handle, i: i32, mut out: [u8]) -> i32 = "hearth_sqlite_read_blob";
+    fn finalize(s: Handle) -> i32 = "hearth_sqlite_finalize";
+    fn offline_prepare(source: std.ffi.CStr, target: std.ffi.CStr, mut out: [u8]) -> i32 = "hearth_sqlite_offline_prepare";
+    fn offline_publish(staging: std.ffi.CStr, target: std.ffi.CStr) -> i32 = "hearth_sqlite_offline_publish";
+    fn offline_close(scratch: std.ffi.CStr) -> i32 = "hearth_sqlite_offline_close";
+}
+
+pub linear struct Database { priv raw: Handle, priv budget: u64, priv reading: bool = false }
+@derive(Copy)
+pub enum Access { ReadOnly, ReadWrite }
+@derive(Eq)
+pub enum Value { Null, Text(str), Integer(i64), Real(f64), Blob(Vec<u8>) }
+@derive(Copy, Eq)
+pub enum StorageError { Create(i32), InvalidInput, SQLiteCode(i32), Parameters, InvalidColumn, Configuration }
+
+priv fn check(code: i32) fails { StorageError } {
+    if code != 0 { fail .SQLiteCode(code) }
+}
+
+priv fn c_string(text: str) -> std.ffi.CStr needs { std.mem.Arena } fails { StorageError } {
+    std.ffi.CStr.from_str(text) catch { std.Malformed { .. } => fail .InvalidInput }
+}
+
+priv fn validate_path(path: str) fails { StorageError } {
+    if path.is_empty() || path == ":memory:" || path.starts_with("file:") { fail .InvalidInput }
+}
+
+pub fn create_exclusive(path: str) needs { SQLite } fails { StorageError } {
+    validate_path(path)?
+    provide { std.mem.Arena } {
+        let code = SQLite.create(c_string(path)?)
+        if code != 0 { fail .Create(code) }
+    }
+}
+
+pub fn Database.open(path: str, access: Access) -> Database needs { SQLite } fails { StorageError } {
+    validate_path(path)?
+    let bits: u64 = 0
+    provide { std.mem.Arena } {
+        check(SQLite.open(c_string(path)?, if access is .ReadWrite { 1 } else { 0 }, mut bits))?
+    }
+    Database { raw: Handle { bits }, budget: 0 }
+}
+
+/// Startup only: the database must remain stopped throughout recognition.
+pub fn Database.open_recognition(path: str) -> Database needs { SQLite } fails { StorageError } {
+    validate_path(path)?
+    let bits: u64 = 0
+    provide { std.mem.Arena } {
+        check(SQLite.open_recognition(c_string(path)?, mut bits))?
+    }
+    Database { raw: Handle { bits }, budget: 0 }
+}
+
+pub fn Database.close(move db: Database) needs { SQLite } fails { StorageError } {
+    let Database { raw, budget } = move db
+    if budget != 0 { SQLite.disarm(raw, budget) }
+    check(SQLite.close(raw))?
+}
+
+/// Trusted static SQL only. Bind variable values through execute or query.
+pub fn Database.batch(mut db: Database, sql: str) needs { SQLite } fails { StorageError } {
+    provide { std.mem.Arena } { check(SQLite.batch(db.raw, c_string(sql)?))? }
+}
+
+pub fn Database.begin(mut db: Database) needs { SQLite } fails { StorageError } { db.batch("BEGIN")? }
+pub fn Database.commit(mut db: Database) needs { SQLite } fails { StorageError } {
+    // A short statement may never reach the progress callback.
+    if db.budget != 0 && SQLite.expired(db.budget) != 0 { fail .SQLiteCode(9) }
+    db.batch("COMMIT")?
+}
+pub fn Database.rollback(mut db: Database) needs { SQLite } fails { StorageError } {
+    db.clear_write_budget()
+    db.batch("ROLLBACK")?
+}
+
+priv fn column(s: Handle, i: i32) -> Value needs { SQLite } fails { StorageError } {
+    match SQLite.kind(s, i) {
+        1 => .Integer(SQLite.read_integer(s, i)),
+        2 => .Real(SQLite.read_real(s, i)),
+        3 => {
+            let n = SQLite.bytes(s, i).to_u64()
+            let bytes = Vec.filled<u8>(n, 0)
+            check(SQLite.read_text(s, i, mut bytes.slice_mut(0, n)))?
+            let text = std.text.from_utf8(bytes) catch { std.Malformed { .. } => fail .InvalidColumn }
+            .Text(move text)
+        },
+        4 => {
+            let n = SQLite.bytes(s, i).to_u64()
+            let bytes = Vec.filled<u8>(n, 0)
+            check(SQLite.read_blob(s, i, mut bytes.slice_mut(0, n)))?
+            .Blob(move bytes)
+        },
+        5 => .Null,
+        _ => fail .InvalidColumn,
+    }
+}
+
+priv fn run_statement(mut db: Database, rows: bool, sql: str, params: Vec<Value>, visit: Vec<Value> -> Result<(), StorageError>) needs { SQLite } fails { StorageError } {
+    let bits: u64 = 0
+    let code = provide { std.mem.Arena } { SQLite.prepare(db.raw, c_string(sql)?, mut bits) }
+    check(code)?
+    let s = Handle { bits }
+    defer check(SQLite.finalize(s))?
+    if SQLite.parameters(s).to_u64() != params.len() { fail .Parameters }
+    if !rows && SQLite.columns(s) != 0 { fail .InvalidColumn }
+    let i: i32 = 0
+    for value in params {
+        i += 1
+        check(match value {
+            .Null => SQLite.bind_null(s, i),
+            .Integer(v) => SQLite.integer(s, i, v),
+            .Real(v) => SQLite.real(s, i, v),
+            .Text(v) => SQLite.text(s, i, v),
+            .Blob(v) => SQLite.blob(s, i, v),
+        })?
+    }
+    loop {
+        match SQLite.step(s) {
+            101 => return,
+            100 => {
+                let row: Vec<Value> = []
+                for j in 0..SQLite.columns(s).to_u64() { row.push(column(s, j.to_i32())?) }
+                visit(row)?
+            },
+            rc => fail .SQLiteCode(rc),
+        }
+    }
+}
+
+/// Visit one owned row at a time. A visitor failure stops iteration and finalizes the statement.
+pub fn Database.query(mut db: Database, sql: str, params: Vec<Value>, visit: Vec<Value> -> Result<(), StorageError>) needs { SQLite } fails { StorageError } {
+    run_statement(mut db, true, sql, params, visit)?
+}
+
+pub fn Database.execute(mut db: Database, sql: str, params: Vec<Value>) needs { SQLite } fails { StorageError } {
+    run_statement(mut db, false, sql, params) { _ => .Err(.InvalidColumn) }?
+}
+
+/// Call only after accepting the file, outside any transaction.
+pub fn Database.initialize(mut db: Database) needs { SQLite } fails { StorageError } {
+    if SQLite.autocommit(db.raw) == 0 { fail .Configuration }
+    let wal = false
+    db.query("PRAGMA journal_mode=WAL", []) { row =>
+        wal = row[0] == .Text("wal")
+        .Ok(())
+    }?
+    if !wal { fail .Configuration }
+    db.batch("PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON")?
+    let enabled = false
+    db.query("PRAGMA foreign_keys", []) { row =>
+        enabled = row[0] == .Integer(1)
+        .Ok(())
+    }?
+    if !enabled { fail .Configuration }
+}

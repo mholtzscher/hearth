@@ -1,0 +1,40 @@
+namespace hearthd.core.automations
+
+/// Caller owns the read transaction and supplies the header and its pinned revision.
+pub fn read_run_steps(mut db: hearthd.storage.Database, run: RunId, pinned: Definition, matched: [str],
+    status: RunStatus, failure_code: Option<str>, init: RunInitialization) -> Vec<StepDetail>
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    if (status == .Failed || status == .Interrupted) != failure_code.is_some() { fail .InvalidColumn }
+    if failure_code is .Some("") { fail .InvalidColumn }
+    if init is .Failed(f) {
+        if status != .Failed || failure_code != .Some(f.failure.code.clone()) { fail .InvalidColumn }
+    }
+    if init is .Pending && status == .Succeeded { fail .InvalidColumn }
+    let next: u64 = 0
+    for trigger in pinned.triggers() {
+        if next < matched.len() && matched[next] == trigger.id { next += 1 }
+    }
+    if next != matched.len() { fail .InvalidColumn }
+    let path = RunPath.new(pinned)
+    let details: Vec<StepDetail> = []
+    let controls: Vec<StepControl> = []
+    let recorded = init is .Initialized(_)
+    db.query("""
+        SELECT step_id,sequence,kind,phase,started_at,completed_at,evidence_json
+        FROM automation_step_executions WHERE run_id=? ORDER BY sequence
+        """, [.Text(run.as_str().to_owned())]) { row =>
+        if init is .Pending || init is .Failed(_) { return .Err(.InvalidColumn) }
+        let .Some(step) = path.current() else { return .Err(.InvalidColumn) }
+        let .Ok(detail) = try retained_step(row, step, matched, recorded) else { return .Err(.InvalidColumn) }
+        if detail.failure_code.is_some() && detail.failure_code != failure_code { return .Err(.InvalidColumn) }
+        if detail.evidence is .Child(.Reached(child)) && child.as_str() == run.as_str() { return .Err(.InvalidColumn) }
+        if detail.evidence is .Child(.Stopped(child, _, _)) && child.as_str() == run.as_str() { return .Err(.InvalidColumn) }
+        let c = detail.control
+        if (try path.advance(c.sequence, c.id, c.kind, c.transition)).is_err() { return .Err(.InvalidColumn) }
+        controls.push(c.clone())
+        details.push(move detail)
+        .Ok(())
+    }?
+    verify_step_trace(pinned, controls, status) ?? fail .InvalidColumn
+    move details
+}

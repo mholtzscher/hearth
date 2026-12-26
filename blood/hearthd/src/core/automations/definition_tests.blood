@@ -1,0 +1,62 @@
+namespace hearthd.core.automations
+
+priv fn household() -> str {
+    "{\"name\":\"High tree pollen\",\"enabled\":true,\"triggers\":[{\"id\":\"tree-high\",\"kind\":\"observation\",\"entity_id\":\"ent_01950000-0000-7000-8000-000000000001\",\"dispositions\":[\"applied\"],\"comparisons\":[{\"value_pointer\":\"\",\"operator\":\"gte\",\"operand\":4}]}],\"steps\":[{\"id\":\"notify\",\"kind\":\"notification\",\"destination_id\":\"ndst_01950000-0000-7000-8000-000000000002\",\"title\":\"High tree pollen\",\"message\":\"Tree pollen is high today\"}]}"
+}
+
+test "observation comparisons retain typed operators, pointers and both dispositions" {
+    let text = household().replace("High tree pollen", "　Range ")
+        .replace("\"applied\"", "\"unchanged\",\"applied\"")
+        .replace("\"comparisons\":", "\"previous_comparisons\":[{\"value_pointer\":\"/a~1b/~0\",\"operator\":\"lt\",\"operand\":-1.5}],\"comparisons\":")
+        .replace("\"operand\":4}", "\"operand\":4},{\"value_pointer\":\"\",\"operator\":\"lte\",\"operand\":8}")
+    let d = parse_create(text)?
+    assert d.name() == "Range" && d.enabled()
+    let .Observation(t) = d.triggers()[0].body else { fail DefinitionError.Invalid }
+    assert t.dispositions().len() == 2 && t.dispositions()[0] is .Applied
+    assert encode_scalar(t.previous_comparisons()[0].operand()) == "-1.5" && t.previous_comparisons()[0].operator() is .Lt
+    assert t.comparisons().len() == 2 && t.comparisons()[1].operator() is .Lte
+    assert encode_definition(d) == text.replace("\"unchanged\",\"applied\"", "\"applied\",\"unchanged\"")
+        .replace("\"name\":\"　Range \"", "\"name\":\"Range\"")
+}
+
+test "reject malformed, ambiguous, unsupported and incomplete definitions" {
+    let valid = household()
+    for text in [
+        "", "{}", valid[0..valid.len() - 1].clone(), "$valid{}",
+        valid.replace("\"name\":", "\"name\":\"first\",\"name\":"),
+        valid.replace("\"enabled\":true,", ""),
+        valid.replace("\"enabled\":true", "\"enabled\":1"),
+        valid.replace("\"enabled\":true", "\"enabled\":true,\"conditions\":{}"),
+        valid.replace("\"applied\"", "\"applied\",\"applied\""),
+        valid.replace("applied", "rejected"),
+        valid.replace("\"comparisons\":", "\"extra\":1,\"comparisons\":"),
+        valid.replace("\"operator\":", "\"operator\":\"gt\",\"operator\":"),
+        valid.replace("\"operand\":4", "\"operand\":\"4\""),
+        valid.replace("\"operand\":4", "\"operand\":1e+"),
+        valid.replace("\"operand\":4", "\"operand\":4,\"extra\":true"),
+        valid.replace("\"value_pointer\":\"\"", "\"value_pointer\":\"/x~2\""),
+        valid.replace("Tree pollen is high today", "　"),
+        valid.replace("\"operand\":4", "\"operand\":04"),
+        valid.replace("\"operand\":4", "\"operand\":null"),
+        valid.replace("\"enabled\":true", "\"enabled\":true,\"\\u0065nabled\":false"),
+        valid.replace("gte", "contains"), valid.replace("tree-high", "_invalid"),
+        valid.replace("ent_", "dev_"), valid.replace("ndst_", "dst_"),
+        valid.replace("notification", "command"), valid.replace("Tree pollen is high today", " "),
+        valid.replace("\"message\":", "\"extra\":null,\"message\":"),
+    ] {
+        assert (try parse_create(text)).is_err()
+    }
+}
+
+test "lists require unique IDs and default absent comparisons to empty" {
+    let trigger = "{\"id\":\"first\",\"kind\":\"observation\",\"entity_id\":\"ent_01950000-0000-7000-8000-000000000001\",\"dispositions\":[\"applied\"]}"
+    let step = "{\"id\":\"send\",\"kind\":\"notification\",\"destination_id\":\"ndst_01950000-0000-7000-8000-000000000002\",\"title\":\"\",\"message\":\"a:b\"}"
+    let text = "{\"name\":\"Two\",\"enabled\":false,\"triggers\":[$trigger],\"steps\":[$step]}"
+    let both = text.replace(trigger, "$trigger,${trigger.replace("first", "second")}").replace(step, "$step,${step.replace("send", "again")}")
+    let d = parse_create(both)?
+    assert d.triggers().len() == 2 && d.steps().len() == 2
+    assert encode_definition(d).contains("\"comparisons\":[]")
+    for bad in [text.replace(step, ""), both.replace("second", "first"), both.replace("again", "send")] {
+        assert (try parse_create(bad)).is_err()
+    }
+}

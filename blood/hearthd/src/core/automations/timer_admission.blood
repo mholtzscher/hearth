@@ -1,0 +1,48 @@
+namespace hearthd.core.automations
+
+priv fn admit_due_sequences(mut db: hearthd.storage.Database, cutoff: std.time.Timestamp,
+    at: std.time.Timestamp, limit: i64)
+    -> Vec<Launch> needs { hearthd.telemetry.Completion, hearthd.storage.SQLite, hearthd.storage.AdmissionCommit, std.sys.Random, std.sys.Clock }
+    fails { hearthd.storage.StorageError, std.os.Errno, AdmissionError } {
+    let batch = admit_timer_batch(mut db, cutoff, at, limit)?
+    batch.launches
+}
+
+pub struct TimerBatch {
+    pub launches: Vec<Launch>,
+    pub backlog: bool,
+}
+
+pub fn admit_timer_batch(mut db: hearthd.storage.Database, cutoff: std.time.Timestamp,
+    at: std.time.Timestamp, limit: i64)
+    -> TimerBatch needs { hearthd.telemetry.Completion, hearthd.storage.SQLite, hearthd.storage.AdmissionCommit, std.sys.Random, std.sys.Clock }
+    fails { hearthd.storage.StorageError, std.os.Errno, AdmissionError } {
+    if limit < 1 { fail .InvalidInput }
+    let bound = std.num.min(limit, 128)
+    db.begin()?
+    let finishing = false
+    defer { if !finishing && db.transaction_open() { db.rollback()? } }
+    let launches: Vec<Launch> = []
+    // One lookahead key distinguishes an exact batch from a backlog, even for skips.
+    let keys = due_sequences(mut db, cutoff, bound + 1)?
+    let count = std.num.min(keys.len(), bound.to_u64())
+    for i in 0..count {
+        let key = keys[i]
+        let current: Option<Automation> = .None
+        db.query("""
+            SELECT a.id,a.revision,r.definition_json FROM automations a
+            JOIN automation_definition_revisions r ON r.automation_id=a.id AND r.revision=a.revision
+            WHERE a.id=? AND a.revision=?
+            """, [.Text(key.automation_id.clone()), .Integer(key.revision)]) { row =>
+            let .Ok(record) = try definition_from_row(row) else { return .Err(.InvalidColumn) }
+            current = .Some(move record)
+            .Ok(())
+        }?
+        let .Some(record) = current else { fail .InvalidColumn }
+        if evaluate_due_sequence_in_transaction(mut db, record, key, cutoff, at)? is .Some(cause) {
+            automatic(mut db, record, .Sequence(move cause), at, mut launches)?
+        }
+    }
+    finishing = true
+    TimerBatch { launches: finish_admission(mut db, move launches, at)?, backlog: keys.len() > count }
+}

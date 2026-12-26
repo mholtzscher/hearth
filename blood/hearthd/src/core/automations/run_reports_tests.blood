@@ -1,0 +1,84 @@
+namespace hearthd.core.automations
+
+test "restart reports changed Runs once and skips only malformed retained metadata" {
+    let counts = hearthd.telemetry.counters()
+    defer { Shared.release_mutex(move counts) }
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.telemetry.Completion.Recording(counts) } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("reports.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:01Z")?
+        let fault = execution_fixture(mut db, "10", household())?
+        let _ = execution_fixture(mut db, "11", household())?
+        let _ = execution_fixture(mut db, "12", household())?
+        let _ = execution_fixture(mut db, "13", household())?
+        db.batch("UPDATE automation_history SET run_started_at='bad' WHERE id LIKE '%13'")?
+        executor_fault(mut db, fault, at)?
+        executor_fault(mut db, fault, at)?
+        recover(mut db, at)?
+        recover(mut db, at)?
+        expect_count(mut db, "SELECT count(*) FROM automation_history WHERE run_status='interrupted'", 4)?
+    }
+    assert hearthd.telemetry.total(counts, "hearth.automation.runs hearth.status=interrupted hearth.failure_code=executor_fault") == 1
+    assert hearthd.telemetry.total(counts, "hearth.automation.runs hearth.status=interrupted hearth.failure_code=core_restarted") == 2
+    assert hearthd.telemetry.skipped_count(counts) == 1
+}
+
+test "busy child reports parent failure only on confirmed admission commit" {
+    for mode in 0..3 {
+        let counts = hearthd.telemetry.counters()
+        defer { Shared.release_mutex(move counts) }
+        provide { std.sys.Host, hearthd.core.Digest, hearthd.storage.SQLite, hearthd.telemetry.Completion.Recording(counts) } {
+            let dir = std.r#test.TempDir.new()?
+            defer dir.close()?
+            let db = hearthd.storage.Database.boot(dir.join("busy.db")?, .Create)?
+            defer db.close()?
+            let at = std.sys.Clock.wall()
+            let target = create(mut db, paused_definition()?, at)?
+            let parent = create(mut db, calling(target.id)?, at)?
+            provide { hearthd.storage.AdmissionCommit.Live } {
+                let _ = admit_manual(mut db, target.id, false, at)?
+                let .Launch(root) = admit_manual(mut db, parent.id, false, at)? else { fail NotFound {} }
+                init_parent(mut db, root.run, at)?
+                if mode == 0 {
+                    assert admit_child(mut db, root.run, 0, "call", at)? is .Busy
+                } else if mode == 1 {
+                    provide { KnownRollback } {
+                        let rejected: Option<ManualAdmission> = try admit_child(mut db, root.run, 0, "call", at)
+                        assert rejected.is_none()
+                    }
+                } else {
+                    provide { LostCommit } {
+                        let lost: Option<ManualAdmission> = try admit_child(mut db, root.run, 0, "call", at)
+                        assert lost.is_none()
+                    }
+                }
+            }
+            let retained: i64 = if mode == 1 { 0 } else { 1 }
+            expect_count(mut db, "SELECT count(*) FROM automation_history WHERE run_failure_code='automation_busy'", retained)?
+        }
+        let expected: u64 = if mode == 0 { 1 } else { 0 }
+        assert hearthd.telemetry.total(counts, "hearth.automation.runs hearth.status=failed hearth.failure_code=automation_busy") == expected
+        assert hearthd.telemetry.skipped_count(counts) == 0
+    }
+}
+
+test "lost admission publishes only the fresh cleanup commit" {
+    let counts = hearthd.telemetry.counters()
+    defer { Shared.release_mutex(move counts) }
+    provide { std.sys.Host, hearthd.core.Digest, hearthd.storage.SQLite, LostCommit, hearthd.telemetry.Completion.Recording(counts) } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("lost.db")?, .Create)?
+        defer db.close()?
+        let at = std.sys.Clock.wall()
+        let target = create(mut db, paused_definition()?, at)?
+        let lost: Option<ManualAdmission> = try admit_manual(mut db, target.id, false, at)
+        assert lost.is_none()
+        expect_count(mut db, "SELECT count(*) FROM automation_history WHERE run_failure_code='executor_fault'", 1)?
+        recover(mut db, at)?
+    }
+    assert hearthd.telemetry.total(counts, "hearth.automation.runs hearth.status=interrupted hearth.failure_code=executor_fault") == 1
+    assert hearthd.telemetry.cardinality(counts) == 1
+}

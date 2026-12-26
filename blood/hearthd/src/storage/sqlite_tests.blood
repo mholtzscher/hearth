@@ -1,0 +1,155 @@
+namespace hearthd.storage
+
+priv fn expect(mut db: Database, sql: str, expected: Value) needs { SQLite } fails { StorageError } {
+    let count: u64 = 0
+    db.query(sql, []) { row =>
+        assert row.len() == 1 && row[0] == expected
+        count += 1
+        .Ok(())
+    }?
+    assert count == 1
+}
+
+test "only committed values survive reopen and a reader cannot write" {
+    provide { std.sys.Host, SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let path = dir.join("data.db")?
+        create_exclusive(path)?
+        let text = "O'Brien'); DROP TABLE sample; --\0end"
+        {
+            let db = Database.open(path, .ReadWrite)?
+            defer db.close()?
+            db.initialize()?
+            db.batch("PRAGMA foreign_keys=OFF")?
+            db.begin()?
+            assert (try db.initialize()) is .Err(.Configuration)
+            db.rollback()?
+            db.initialize()?
+            expect(mut db, "PRAGMA journal_mode", .Text("wal"))?
+            expect(mut db, "PRAGMA synchronous", .Integer(1))?
+            db.batch("CREATE TABLE sample(id INTEGER PRIMARY KEY, t TEXT, r REAL, n TEXT); CREATE TABLE child(id REFERENCES sample(id));")?
+            db.begin()?
+            db.execute("INSERT INTO sample VALUES(?,?,?,?)", [.Integer(-5000000000), .Text(text.clone()), .Real(2.25), .Null])?
+            db.execute("INSERT INTO sample(id,t) VALUES(?,?)", [.Integer(2), .Text("")])?
+            db.commit()?
+            db.begin()?
+            db.execute("DELETE FROM sample", [])?
+            db.rollback()?
+            assert (try db.execute("INSERT INTO child VALUES(?)", [.Integer(3)])) is .Err(.SQLiteCode(19))
+            assert (try db.commit()) is .Err(.SQLiteCode(1))
+            assert (try db.rollback()) is .Err(.SQLiteCode(1))
+        }
+        let reader = Database.open(path, .ReadOnly)?
+        defer reader.close()?
+        assert (try reader.execute("DELETE FROM sample", [])) is .Err(.SQLiteCode(8))
+        let seen: u64 = 0
+        reader.query("SELECT id,t,r,n FROM sample ORDER BY id", []) { row =>
+            if seen == 0 {
+                assert row[0] == .Integer(-5000000000)
+                assert row[1] == .Text(text.clone())
+                assert row[2] == .Real(2.25)
+                assert row[3] is .Null
+            } else {
+                assert row[0] == .Integer(2)
+                assert row[1] == .Text("")
+            }
+            seen += 1
+            .Ok(())
+        }?
+        assert seen == 2
+    }
+}
+
+test "existing opens never create and exclusive creation preserves existing bytes" {
+    provide { std.sys.Host, SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let path = dir.join("existing")?
+        for mode in [Access.ReadOnly, Access.ReadWrite] {
+            match move (try Database.open(path, mode)) {
+                .Ok(db) => {
+                    db.close()?
+                    assert false
+                },
+                .Err(e) => assert e is .SQLiteCode(14),
+            }
+        }
+        assert !std.sys.Fs.exists(path)?
+        std.sys.write_text(path, "untouched")?
+        assert (try create_exclusive(path)) is .Err(.Create(17))
+        assert std.sys.Fs.read_text(path)? == "untouched"
+    }
+}
+
+test "bound blobs preserve every byte and distinguish empty from null" {
+    provide { std.sys.Host, SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let path = dir.join("binary.db")?
+        create_exclusive(path)?
+        let db = Database.open(path, .ReadWrite)?
+        defer db.close()?
+        let bytes: Vec<u8> = []
+        for i in 0..256 { bytes.push(i.to_u8()) }
+        db.execute("CREATE TABLE sample(data BLOB, empty BLOB, absent BLOB)", [])?
+        db.execute("INSERT INTO sample VALUES(?,?,?)", [.Blob(bytes.clone()), .Blob([]), .Null])?
+        expect(mut db, "SELECT data FROM sample", .Blob(move bytes))?
+        expect(mut db, "SELECT empty FROM sample", .Blob([]))?
+        expect(mut db, "SELECT absent FROM sample", .Null)?
+        expect(mut db, "SELECT x'ff'", .Blob([255]))?
+    }
+}
+
+test "statement errors release the statement and reject ambiguous inputs" {
+    provide { std.sys.Host, SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let path = dir.join("data.db")?
+        create_exclusive(path)?
+        let db = Database.open(path, .ReadWrite)?
+        defer db.close()?
+        assert (try db.execute("SELECT ?", [])) is .Err(.Parameters)
+        assert (try db.execute("", [])) is .Err(.SQLiteCode(21))
+        assert (try db.execute("SELECT 1; SELECT 2", [])) is .Err(.SQLiteCode(21))
+        assert (try db.execute("SELECT 1\0;", [])) is .Err(.InvalidInput)
+        assert (try db.query("SELECT CAST(x'ff' AS TEXT)", []) { _ => .Ok(()) }) is .Err(.InvalidColumn)
+        db.execute("CREATE TABLE items(id INTEGER)", [])?
+        assert (try db.execute("INSERT INTO items VALUES(1) RETURNING id", [])) is .Err(.InvalidColumn)
+        expect(mut db, "SELECT count(*) FROM items", .Integer(0))?
+        expect(mut db, "SELECT 1", .Integer(1))?
+    }
+}
+
+test "a missing table fails preparation and the connection remains usable" {
+    provide { std.sys.Host, SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let path = dir.join("absent.db")?
+        create_exclusive(path)?
+        let db = Database.open(path, .ReadWrite)?
+        defer db.close()?
+        assert (try db.query("SELECT id FROM absent", []) { _ => .Ok(()) }) is .Err(.SQLiteCode(1))
+        expect(mut db, "SELECT 1", .Integer(1))?
+    }
+}
+
+test "a non-database returns SQLITE_NOTADB on direct catalog query" {
+    provide { std.sys.Host, SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let path = dir.join("invalid.db")?
+        std.sys.write_text(path, "arbitrary bytes outside the SQLite format")?
+        let db = Database.open(path, .ReadOnly)?
+        defer db.close()?
+        assert (try db.query("SELECT name FROM sqlite_schema", []) { _ => .Ok(()) }) is .Err(.SQLiteCode(26))
+    }
+}
+
+test "exclusive creation rejects SQLite special names before opening a file" {
+    provide { SQLite } {
+        for path in ["", ":memory:", "file:", "file:fixture.db"] {
+            assert (try create_exclusive(path)) is .Err(.InvalidInput)
+        }
+    }
+}

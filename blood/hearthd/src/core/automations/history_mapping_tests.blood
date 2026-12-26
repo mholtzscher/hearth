@@ -1,0 +1,94 @@
+namespace hearthd.core.automations
+
+priv const HISTORY_PARENT: str = "aut_01950000-0000-7000-8000-000000000010"
+priv const HISTORY_RUN: str = "arn_01950000-0000-7000-8000-000000000020"
+priv const HISTORY_SKIP: str = "ask_01950000-0000-7000-8000-000000000020"
+
+priv fn rejected_history(mut db: hearthd.storage.Database, id: str) -> bool
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, HistoryError } {
+    try {
+        let _ = get_history(mut db, HISTORY_PARENT, id)?
+        false
+    } catch {
+        hearthd.storage.StorageError.InvalidColumn => true,
+        _ => ?,
+    }
+}
+
+test "retained Event Run and independent Skip survive revision pruning and reject changed names" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("event.db")?, .Create)?
+        defer db.close()?
+        seed_history(mut db)?
+        seed_busy_skip(mut db)?
+        db.batch("""
+            INSERT INTO automation_definition_revisions SELECT automation_id,2,json_set(definition_json,'$.triggers[0]',
+                json('{"id":"tree-high","kind":"entity_event","entity_id":"ent_01950000-0000-7000-8000-000000000001","event_name":"press"}'))
+                FROM automation_definition_revisions;
+            UPDATE automation_history SET revision=2,definition_revision=CASE WHEN kind='run' THEN 2 END,
+                fact_family='entity_event',fact_variant='press',fact_value_json=NULL,fact_previous_value_json=NULL,
+                fact_causation_id=replace(fact_causation_id,'obs_','evt_'),
+                skip_matched_triggers_json=CASE WHEN kind='skip' THEN
+                    (SELECT json_extract(definition_json,'$.triggers') FROM automation_definition_revisions WHERE revision=2) END;
+            """)?
+        let run = get_history(mut db, HISTORY_PARENT, HISTORY_RUN)?
+        let .DeviceFact(fact) = run.summary.source else { fail NotFound {} }
+        assert fact.json().contains(r#""name":"press""#)
+        db.batch("UPDATE automation_history SET fact_variant='release' WHERE kind='run'")?
+        assert rejected_history(mut db, HISTORY_RUN)?
+        db.batch("DELETE FROM automation_step_executions; DELETE FROM automation_history WHERE kind='run'; DELETE FROM automation_definition_revisions")?
+        let entry = get_history(mut db, HISTORY_PARENT, HISTORY_SKIP)?
+        let .Skip(triggers) = entry.detail else { fail NotFound {} }
+        assert triggers.len() == 1 && triggers[0].body is .EntityEvent(_)
+        db.batch("UPDATE automation_history SET fact_variant='release'")?
+        assert rejected_history(mut db, HISTORY_SKIP)?
+    }
+}
+
+test "retained comparisons select exact decimals and explicit null predecessors" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("exact.db")?, .Create)?
+        defer db.close()?
+        seed_history(mut db)?
+        seed_busy_skip(mut db)?
+        db.batch("""
+            UPDATE automation_history SET fact_value_json='{"n":9007199254740993}',
+                skip_matched_triggers_json='[{"id":"n","kind":"observation","entity_id":"ent_01950000-0000-7000-8000-000000000001","dispositions":["applied"],"previous_comparisons":[{"value_pointer":"","operator":"eq","operand":null}],"comparisons":[{"value_pointer":"/n","operator":"eq","operand":9007199254740993}]}]' WHERE kind='skip';
+            """)?
+        let entry = get_history(mut db, HISTORY_PARENT, HISTORY_SKIP)?
+        assert entry.detail is .Skip(_)
+        db.batch("UPDATE automation_history SET fact_value_json='{\"n\":9007199254740992}' WHERE kind='skip'")?
+        assert rejected_history(mut db, HISTORY_SKIP)?
+        db.batch("UPDATE automation_history SET fact_value_json='{\"n\":9007199254740993}',fact_previous_value_json=NULL WHERE kind='skip'")?
+        assert rejected_history(mut db, HISTORY_SKIP)?
+    }
+}
+
+test "manual bypass requires Conditions on the pinned revision" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("bypass.db")?, .Create)?
+        defer db.close()?
+        seed_history(mut db)?
+        db.batch("""
+            UPDATE automation_history SET run_source='manual',run_matched_trigger_ids_json='[]',
+                fact_id=NULL,fact_family=NULL,fact_variant=NULL,fact_entity_id=NULL,fact_emitted_at=NULL,
+                fact_causation_id=NULL,fact_value_json=NULL,condition_mode='bypassed',condition_bypassed=1,
+                condition_decision_json='{"mode":"bypassed","bypass_requested":true}';
+            """)?
+        assert rejected_history(mut db, HISTORY_RUN)?
+        db.batch("""
+            INSERT INTO automation_definition_revisions SELECT automation_id,2,json_set(definition_json,'$.conditions',
+                json('{"id":"a","kind":"entity_state","entity_id":"ent_01950000-0000-7000-8000-000000000001","value_pointer":"","operator":"eq","operand":4,"max_age_seconds":1}'))
+                FROM automation_definition_revisions;
+            UPDATE automation_history SET revision=2,definition_revision=2;
+            """)?
+        let entry = get_history(mut db, HISTORY_PARENT, HISTORY_RUN)?
+        assert entry.summary.conditions is .Bypassed && entry.decision.allows()
+    }
+}

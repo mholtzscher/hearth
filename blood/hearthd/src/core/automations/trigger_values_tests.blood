@@ -1,0 +1,15 @@
+namespace hearthd.core.automations
+
+test "retained structured values preserve signed integer precision" {
+    let value = std.json.Value.parse(r#"{"list":[9007199254740993,null,true,"s"]}"#)?
+    assert binding_json(trigger_value(value, 1)?) == r#"{"list":[9007199254740993,null,true,"s"]}"#
+}
+
+test "observation numbers reject signed overflow, nonfinite decimals and nonzero underflow" {
+    for text in ["9223372036854775808", "-9223372036854775809", "1e400", "1e-400"] {
+        assert (try trigger_number(text)) is .Err(.Invalid)
+    }
+    assert trigger_number("-9223372036854775808")?.as_str() == "-9223372036854775808"
+    assert trigger_number("0e-400")?.as_str() == "0.0"
+    assert trigger_number("9007199254740993.0")?.as_str() == "9007199254740992.0"
+}

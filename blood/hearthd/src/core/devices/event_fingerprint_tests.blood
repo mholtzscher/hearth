@@ -1,0 +1,20 @@
+namespace hearthd.core.devices
+
+test "v0.46 retained event compares UTC RFC3339Nano tuple across retries and runtime changes" {
+    provide { hearthd.core.Digest } {
+        let uuid = "01912345-6789-7abc-8def-0123456789ab"
+        let runtime = "run_$uuid"
+        let support = sdk.EventSupport.new([sdk.EventName.parse("press")?])?
+        let at = std.time.parse_rfc3339("2026-01-02T04:04:05.123400000+01:00")?
+        let event = support.event(sdk.EventId.parse("evt_$uuid")?, sdk.EntityId.parse("ent_$uuid")?,
+            sdk.EventName.parse("press")?, at, sdk.CorrelationId.parse("cor_$uuid")?)?
+        // shasum -a 256 of the compact Go array with time 2026-01-02T03:04:05.1234Z.
+        let retained: Vec<u8> = [50, 3, 229, 13, 229, 16, 253, 103, 207, 243, 126, 212, 118, 10, 245, 237, 248, 195, 1, 29, 207, 245, 136, 141, 219, 47, 61, 165, 151, 103, 2, 63]
+        let digest = event_fingerprint("one", runtime, event)?
+        assert digest == retained
+        assert retained_event_decision(retained, digest) is .Duplicate
+        let next = "run_01912345-6789-7abc-8def-0123456789ac"
+        assert retained_event_decision(retained, event_fingerprint("one", next, event)?) is .Conflict
+        assert retained_event_decision(retained, event_fingerprint("two", runtime, event)?) is .Conflict
+    }
+}

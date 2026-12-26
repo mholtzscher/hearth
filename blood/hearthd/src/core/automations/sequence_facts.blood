@@ -1,0 +1,34 @@
+namespace hearthd.core.automations
+
+priv fn stage_evidence(rule: SequenceRule, state: sequence.Sequence, reading: hearthd.core.devices.Reading,
+    admitted: std.time.Timestamp) -> Option<sequence.Evidence> fails { hearthd.storage.StorageError } {
+    let index = state.predicate(admitted)
+    let stages = rule.stages()
+    if index > stages.len() { fail .InvalidColumn }
+    let stage = stages[index - 1]
+    if stage.entity_id != reading.entity() { return .None }
+    let matched = matches_stage(stage, reading.value())
+    let first: Option<bool> = .None
+    if !matched && state.progress().phase is .Rearming && stages[0].entity_id == reading.entity() {
+        first = .Some(matches_stage(stages[0], reading.value()))
+    }
+    .Some(sequence.Evidence { stage: index, matches: matched, first: first })
+}
+
+/// Reading carries the committed receive order. Never reconstruct a Fact from history.
+pub fn observe_sequences_in_transaction(mut db: hearthd.storage.Database, record: Automation,
+    reading: hearthd.core.devices.Reading, admitted: std.time.Timestamp, startup: std.time.Timestamp)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    if !record.definition.enabled() { return }
+    for trigger in record.definition.triggers() {
+        let .Sequence(rule) = trigger.body else { continue }
+        let key = SequenceKey { automation_id: record.id.clone(), revision: record.revision, trigger_id: trigger.id.clone() }
+        let state = load_sequence(mut db, key)?
+        let report = sequence.Report {
+            observation: reading.id().to_owned(), receive_order: .Some(reading.receive_order()),
+            emitted_at: reading.emitted_at(), evidence: stage_evidence(rule, state, reading, admitted)?,
+        }
+        let effect = state.observe(report, admitted, startup) ?? fail .InvalidColumn
+        if effect is .Save { save_sequence_in_transaction(mut db, key, state)? }
+    }
+}

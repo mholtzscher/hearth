@@ -1,0 +1,270 @@
+namespace hearthd.core.devices
+
+priv fn projection_seed(mut db: hearthd.storage.Database, at: std.time.Timestamp) -> str
+    needs { hearthd.storage.SQLite, std.sys.Clock, std.sys.Random }
+    fails { hearthd.storage.StorageError, hearthd.core.adapters.HealthError, sdk.IdentityError, std.os.Errno } {
+    let run = hearthd.core.adapters.activate(mut db, "one", "weather", "1", at)?
+    let _ = seed_entity(mut db, at)?
+    db.batch("""
+        UPDATE entities SET enabled=1,type_id='hearth.numericsensor/v1',
+            support_json='{"state":{"minimum":1,"maximum":5,"quantity_kind":"category_level","unit":"1"},"operations":{}}'
+        """)?
+    move run
+}
+
+priv fn observation(suffix: str, n: f64) -> sdk.Observation fails { sdk.IdentityError, sdk.MeasurementError } {
+    let sensor = sdk.Category.new(1, 6)?.numeric(.None)?
+    sdk.Observation.new(
+        sdk.ObservationId.parse("obs_01950000-0000-7000-8000-00000000000$suffix")?,
+        sdk.EntityId.parse("ent_01950000-0000-7000-8000-000000000001")?,
+        .Numeric(sensor.measure(n)?), std.time.Timestamp { ns: 100 },
+        .Some(std.time.Timestamp { ns: 50 }))
+}
+
+priv fn expect_projection_row(mut db: hearthd.storage.Database, sql: str, expected: Vec<hearthd.storage.Value>)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let found = false
+    db.query(sql, []) { row =>
+        assert !found
+        assert row == expected
+        found = true
+        .Ok(())
+    }?
+    assert found
+}
+
+priv fn accepted_reading(move projection: Projection) -> Reading fails { NotFound } {
+    let Projection { receipt, fact } = move projection
+    match move fact {
+        .Some(item) => {
+            let body = DeviceFact.consume(move item)
+            let .Reading(r) = move body else { fail NotFound {} }
+            assert receipt.id().as_str() == r.id().as_str()
+            if r.disposition() == .Applied { assert receipt.decision() is .Applied }
+            else { assert receipt.decision() is .Unchanged }
+            move r
+        },
+        .None => fail NotFound {},
+    }
+}
+
+priv fn no_fact(move projection: Projection) -> sdk.Decision {
+    let Projection { receipt, fact } = move projection
+    match move fact {
+        .None => (),
+        .Some(item) => {
+            let _ = DeviceFact.consume(move item)
+            assert false
+        },
+    }
+    receipt.decision()
+}
+
+test "first seen equal observations advance the anchor while duplicates preserve first evidence" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.telemetry.Completion.Discard } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("projection.db")?, .Create)?
+        defer db.close()?
+        let a = std.time.Timestamp { ns: 1000 }
+        let b = std.time.Timestamp { ns: 2000 }
+        let run = projection_seed(mut db, a)?
+        let first = accepted_reading(project(mut db, "one", run, observation("1", 4.0)?, a)?)?
+        assert first.disposition() == .Applied
+        assert first.previous() is .Absent
+        assert first.receive_order() == 1
+        let fresh = observation("2", 4.0)?
+        fresh.source_updated_at = .None
+        fresh.adapter_received_at = std.time.Timestamp { ns: 1500 }
+        let second = accepted_reading(project(mut db, "one", run, move fresh, b)?)?
+        assert second.disposition() == .Unchanged
+        assert second.observation.source_updated_at.is_none()
+        assert second.observation.adapter_received_at.ns == 1500
+        assert second.observed_at() == b
+        if second.previous() is .Present(v) { assert equal_retained(v, first.value()) } else { assert false }
+        db.batch("UPDATE entities SET enabled=0")?
+        assert no_fact(project(mut db, "one", "unknown", observation("1", 5.0)?, b)?) is .Duplicate
+        expect_projection_row(mut db, """
+            SELECT receive_order,value_json,adapter_received_at,source_updated_at,observed_at,substr(observation_id,-1)
+            FROM entity_states
+            """, [.Integer(2), .Text("4"), .Text("1970-01-01T00:00:00.000001500Z"), .Null,
+                .Text("1970-01-01T00:00:00.000002000Z"), .Text("2")])?
+        db.batch("UPDATE entities SET enabled=1")?
+        let changed = accepted_reading(project(mut db, "one", run, observation("3", 5.0)?, b)?)?
+        assert changed.receive_order() == 3 && changed.disposition() == .Applied
+        if changed.previous() is .Present(v) { assert equal_retained(v, second.value()) } else { assert false }
+        expect_projection_row(mut db, """
+            SELECT state_value_json,disposition,source_updated_at,(SELECT count(*) FROM observations),
+                (SELECT value_json FROM entity_states),(SELECT count(*) FROM state_changes)
+            FROM observations WHERE receive_order=1
+            """, [.Text("4"), .Text("applied"), .Text("1970-01-01T00:00:00.000000050Z"),
+                .Integer(3), .Text("5"), .Integer(0)])?
+        expect_cell(mut db, 0, [.Integer(3), .Integer(0), .Integer(0), .Text("13"), .Integer(4), .Integer(5)])?
+    }
+}
+
+test "rejection precedence retains only the code and known runtime; rejected IDs stay spent" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.telemetry.Completion.Discard } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("policy.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.Timestamp { ns: 1000 }
+        let run = projection_seed(mut db, at)?
+        let other = hearthd.core.adapters.activate(mut db, "two", "weather", "1", at)?
+        let missing = observation("1", 4.0)?
+        missing.entity = sdk.EntityId.parse("ent_01950000-0000-7000-8000-000000000002")?
+        assert no_fact(project(mut db, "one", run, move missing, at)?) is .Rejected(.UnknownEntity)
+        assert no_fact(project(mut db, "one", run, observation("2", 6.0)?, at)?) is .Rejected(.UnsupportedValue)
+        db.batch("UPDATE entities SET enabled=0")?
+        assert no_fact(project(mut db, "two", other, observation("3", 4.0)?, at)?) is .Rejected(.WrongAdapter)
+        assert no_fact(project(mut db, "one", run, observation("4", 6.0)?, at)?) is .Rejected(.Disabled)
+        assert no_fact(project(mut db, "one", other, observation("5", 4.0)?, at)?) is .Rejected(.StaleRuntime)
+        hearthd.core.adapters.fence(mut db, "one", run, .Stopped, at)?
+        assert no_fact(project(mut db, "one", run, observation("6", 4.0)?, at)?) is .Rejected(.StaleRuntime)
+        let next = hearthd.core.adapters.activate(mut db, "one", "weather", "1", at)?
+        db.batch("UPDATE entities SET enabled=1")?
+        assert no_fact(project(mut db, "one", next, observation("4", 4.0)?, at)?) is .Duplicate
+        expect_projection_row(mut db, """
+            SELECT group_concat(rejection_code),count(state_value_json),count(runtime_id),
+                (SELECT count(*) FROM entity_states),(SELECT count(*) FROM observation_rollups)
+            FROM (SELECT * FROM observations WHERE disposition='rejected' ORDER BY receive_order)
+            """, [.Text("unknown_entity,invalid_value,wrong_adapter,entity_disabled,stale_runtime,stale_runtime"),
+                .Integer(0), .Integer(5), .Integer(0), .Integer(0)])?
+        expect_projection_row(mut db, "SELECT runtime_id FROM observations WHERE receive_order=6", [.Text(run.clone())])?
+        expect_projection_row(mut db, "SELECT runtime_id FROM observations WHERE receive_order=5", [.Null])?
+    }
+}
+
+test "explicit prior null is present and a narrowed numeric predecessor remains evidence" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.telemetry.Completion.Discard } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("previous.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.Timestamp { ns: 1000 }
+        let run = projection_seed(mut db, at)?
+        let initial = accepted_reading(project(mut db, "one", run, observation("1", 4.0)?, at)?)?
+        assert initial.previous() is .Absent
+        db.batch("UPDATE observations SET state_value_json='null'; UPDATE entity_states SET value_json='null'")?
+        let second = accepted_reading(project(mut db, "one", run, observation("2", 5.0)?, at)?)?
+        assert second.previous() is .Present(.Null)
+        assert second.disposition() == .Applied
+        db.batch("UPDATE entities SET support_json=json_set(support_json,'$.state.maximum',4)")?
+        let third = accepted_reading(project(mut db, "one", run, observation("3", 4.0)?, at)?)?
+        assert third.disposition() == .Applied
+        if third.previous() is .Present(.Numeric(m)) { assert m == 5.0 } else { assert false }
+    }
+}
+
+priv fn expect_storage_failure(mut db: hearthd.storage.Database, run: str, at: std.time.Timestamp)
+    needs { hearthd.storage.SQLite, std.sys.Random, std.sys.Clock, hearthd.telemetry.Completion }
+    fails { sdk.IdentityError, sdk.MeasurementError, hearthd.storage.StorageError } {
+    let sample = observation("2", 5.0)?
+    let attempt = try project(mut db, "one", run, move sample, at)
+    match move attempt {
+        .Err(e) => assert e is .Storage,
+        .Ok(result) => {
+            let _ = no_fact(move result)
+            assert false
+        },
+    }
+    assert !db.transaction_open()
+    expect_projection_row(mut db, """
+        SELECT receive_order,value_json,(SELECT count(*) FROM observations) FROM entity_states
+        """, [.Integer(1), .Text("4"), .Integer(1)])?
+    expect_cell(mut db, 0, [.Integer(1), .Integer(0), .Integer(0), .Text("4"), .Integer(4), .Integer(4)])?
+}
+
+test "anchor failure and deferred commit failure both roll back history and allow retry" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.telemetry.Completion.Discard } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("rollback.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.Timestamp { ns: 1000 }
+        let run = projection_seed(mut db, at)?
+        let _ = accepted_reading(project(mut db, "one", run, observation("1", 4.0)?, at)?)?
+        db.batch("""
+            CREATE TRIGGER stop_update BEFORE UPDATE ON entity_states
+            BEGIN SELECT RAISE(ABORT,'blocked'); END;
+            """)?
+        expect_storage_failure(mut db, run, at)?
+        db.batch("""
+            DROP TRIGGER stop_update;
+            CREATE TABLE dependent(id INTEGER REFERENCES observations(receive_order) DEFERRABLE INITIALLY DEFERRED);
+            CREATE TRIGGER stop_commit AFTER UPDATE ON entity_states BEGIN INSERT INTO dependent VALUES(99); END;
+            """)?
+        expect_storage_failure(mut db, run, at)?
+        db.batch("DROP TRIGGER stop_commit")?
+        let retry = accepted_reading(project(mut db, "one", run, observation("2", 5.0)?, at)?)?
+        assert retry.receive_order() == 2 && retry.disposition() == .Applied
+    }
+}
+
+test "a hidden successful commit returns only the original identity and retry cannot emit a Fact" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.telemetry.Completion.Discard } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("uncertain.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.Timestamp { ns: 1000 }
+        let run = projection_seed(mut db, at)?
+        let sample = observation("1", 4.0)?
+        let original = sample.id.clone()
+        db.begin()?
+        let pending = write_observation(mut db, "one", run, 0, move sample, at, true)?
+        assert db.commit_write() is .Committed
+        let hidden = try finish_projection(move pending, .Indeterminate(.SQLiteCode(10)))
+        match move hidden {
+            .Err(e) => assert e is .Indeterminate(id) && id == original,
+            .Ok(result) => {
+                let _ = no_fact(move result)
+                assert false
+            },
+        }
+        assert no_fact(project(mut db, "one", run, observation("1", 5.0)?, at)?) is .Duplicate
+        expect_projection_row(mut db, "SELECT value_json FROM entity_states", [.Text("4")])?
+    }
+}
+
+test "outlook equality ignores key order and does not record numeric or discrete fields" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.telemetry.Completion.Discard } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("outlook.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.Timestamp { ns: 1000 }
+        let run = projection_seed(mut db, at)?
+        db.execute("UPDATE entities SET type_id='hearth.dailyoutlook/v1',support_json=?", [.Text(ALLERGY)])?
+        let support = decode_support("hearth.dailyoutlook/v1", ALLERGY)?
+        let first = observation("1", 4.0)?
+        first.value = decode_state(support, DAYS)?
+        let initial = accepted_reading(project(mut db, "one", run, move first, at)?)?
+        assert initial.disposition() == .Applied
+        let reordered = DAYS.replace(r#""air_quality":1,"tree_pollen":5"#, r#""tree_pollen":5,"air_quality":1"#)
+        assert reordered != DAYS
+        db.execute("UPDATE entity_states SET value_json=?", [.Text(reordered)])?
+        let second = observation("2", 4.0)?
+        second.value = decode_state(support, DAYS)?
+        let same = accepted_reading(project(mut db, "one", run, move second, at)?)?
+        assert same.disposition() == .Unchanged
+        if same.previous() is .Present(v) { assert equal_retained(v, initial.value()) } else { assert false }
+        expect_projection_row(mut db, """
+            SELECT value_json,receive_order,(SELECT count(*) FROM observation_rollups),
+                (SELECT count(*) FROM state_changes) FROM entity_states
+            """, [.Text(DAYS), .Integer(2), .Integer(0), .Integer(0)])?
+
+        let next = ALLERGY.replace("tree_pollen", "new_tree")
+        db.execute("UPDATE entities SET support_json=?", [.Text(next.clone())])?
+        let active = decode_support("hearth.dailyoutlook/v1", next)?
+        assert (try normalize_state(active, same.value())) is .Err(.InvalidState)
+        let third = observation("3", 4.0)?
+        third.value = decode_state(active, DAYS.replace("tree_pollen", "new_tree"))?
+        let changed = accepted_reading(project(mut db, "one", run, move third, at)?)?
+        assert changed.disposition() == .Applied
+        if changed.previous() is .Present(old) {
+            assert encode_retained(old) == DAYS
+        } else { assert false }
+    }
+}

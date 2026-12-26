@@ -1,0 +1,42 @@
+namespace hearthd.core.automations
+
+pub struct RunRoots {
+    pub run: sdk.Object,
+    pub trigger: sdk.Object,
+}
+
+priv fn roots_from_row(row: Vec<hearthd.storage.Value>) -> RunRoots
+    fails { hearthd.storage.StorageError, BindingError } {
+    let id = history_text(row, 0)?
+    let _ = RunId.parse(id) ?? fail .InvalidColumn
+    let automation = history_text(row, 1)?
+    let revision = history_number(row, 2)?
+    if !automation_id_valid(automation) || revision < 1 || revision != history_number(row, 3)? {
+        fail .InvalidColumn
+    }
+    let started = history_time(history_text(row, 4)?)?
+    let fields: Map<str, sdk.Value> = Map.new()
+    fields.insert("id", .Text(move id))
+    fields.insert("automation_id", .Text(move automation))
+    fields.insert("revision", .Number(sdk.NumberLiteral.parse("$revision") ?? fail .Invalid))
+    fields.insert("started_at", .Text(std.time.format_rfc3339(started)))
+    let run = sdk.Object.from_map(fields) ?? fail .Limit
+    RunRoots { run, trigger: trigger_from_row(row)? }
+}
+
+/// A single historical row pins the revision, match order and causal evidence.
+pub fn read_run_roots(mut db: hearthd.storage.Database, id: RunId) -> RunRoots
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, BindingError, HistoryError } {
+    let found: Option<Vec<hearthd.storage.Value>> = .None
+    db.query("""
+        SELECT id,automation_id,revision,definition_revision,run_started_at,
+            run_source,run_matched_trigger_ids_json,parent_automation_id,parent_run_id,parent_step_id,
+            sequence_evidence_json,$FACT_PROJECTION
+        FROM automation_history WHERE id=? AND kind='run'
+        """, [.Text(id.as_str().to_owned())]) { row =>
+        found = .Some(row.clone())
+        .Ok(())
+    }?
+    let .Some(row) = found else { fail .NotFound }
+    roots_from_row(row)?
+}

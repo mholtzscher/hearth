@@ -1,0 +1,42 @@
+namespace hearthd.core.devices
+
+test "bound power and cover use native types and current controls" {
+    let fields: Map<str, sdk.Value> = Map.new()
+    fields.insert("value", .Boolean(false))
+    let args = sdk.Object.from_map(fields)?
+    assert bound_operation(.Power, "set", args)? is .PowerSet(false)
+    let cover: sdk.Support = .Cover(sdk.CoverSupport { set: true, stop: true })
+    assert bound_operation(cover, "stop", sdk.Object.parse("{}")?)? is .CoverStop
+    assert (try bound_operation(cover, "stop", args)) is .Err(.InvalidParameters)
+    assert (try bound_operation(.Power, "set", sdk.Object.parse(r#"{"value":0}"#)?)) is .Err(.InvalidParameters)
+    let target = sdk.Object.parse(r#"{"position":50}"#)?
+    assert bound_operation(cover, "set", target)? is .CoverSet(50)
+    let withdrawn: sdk.Support = .Cover(sdk.CoverSupport { set: false, stop: true })
+    assert !operation_supported(withdrawn, "set")
+    assert operation_supported(withdrawn, "stop")
+    assert (try bound_operation(withdrawn, "set", target)) is .Err(.UnsupportedOperation)
+    for token in ["50.0", "5e1", "5E1", "-1", "101", "18446744073709551616"] {
+        fields.clear()
+        fields.insert("position", .Number(sdk.NumberLiteral.parse(token)?))
+        assert (try bound_operation(cover, "set", sdk.Object.from_map(fields)?)) is .Err(.InvalidParameters)
+    }
+}
+
+test "bound targets enforce current light climate media and setting constraints" {
+    let light: sdk.Support = .Light(decode_light_support(sdk.COLOR_TEMPERATURE_ID,
+        r#"{"state":{"maximum":500,"minimum":153},"operations":{"set":{"step":10}}}"#)?)
+    assert !operation_supported(.Light(.Mode), "set")
+    assert (try bound_operation(light, "set", sdk.Object.parse(r#"{"value":153}"#)?)) is .Err(.InvalidParameters)
+    let climate: sdk.Support = .Climate(decode_climate_support(sdk.CLIMATE_TYPE, CLIMATE_EXAMPLE)?)
+    assert (try bound_operation(climate, "set_mode", sdk.Object.parse(r#"{"mode":"cool"}"#)?)) is .Err(.InvalidParameters)
+    assert bound_operation(climate, "set_humidity", sdk.Object.parse(r#"{"humidity":5e1}"#)?)? is .Climate(.Humidity(_))
+    let media: sdk.Support = .Media(decode_media_support(sdk.MEDIA_TYPE,
+        r#"{"state":{},"operations":{"set_playback":{"states":["playing"]}}}"#)?)
+    assert !operation_supported(media, "seek")
+    assert (try bound_operation(media, "set_playback", sdk.Object.parse(r#"{"state":"idle"}"#)?)) is .Err(.InvalidParameters)
+    let action: sdk.Support = .Setting(decode_setting_support(sdk.ENUM_ACTION,
+        r#"{"state":{},"operations":{"trigger":{"values":["blink"]}}}"#)?)
+    assert !operation_supported(action, "set")
+    assert !operation_supported(.Setting(.Lock(false)), "set")
+    assert (try bound_operation(action, "trigger", sdk.Object.parse(r#"{"name":"party"}"#)?)) is .Err(.InvalidParameters)
+}

@@ -1,0 +1,130 @@
+namespace hearthd.core.devices
+
+priv fn button_event(entity: sdk.EntityId, suffix: str, name: str) -> sdk.EntityEvent
+    fails { sdk.IdentityError, sdk.EventSupportError } {
+    let support = sdk.EventSupport.new([sdk.EventName.parse(name)?])?
+    support.event(sdk.EventId.parse("evt_01950000-0000-7000-8000-00000000000$suffix")?,
+        entity.clone(), sdk.EventName.parse(name)?, std.time.Timestamp { ns: 100 },
+        sdk.CorrelationId.parse("cor_01912345-6789-7abc-8def-0123456789ac")?)?
+}
+
+priv fn no_event_fact(move projection: EventProjection) -> sdk.EventDecision {
+    let EventProjection { receipt, fact } = move projection
+    match move fact {
+        .None => (),
+        .Some(item) => {
+            let _ = DeviceFact.consume(move item)
+            assert false
+        },
+    }
+    receipt.decision()
+}
+
+test "event retry and conflict preserve first evidence across disablement and never project State" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("events.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.Timestamp { ns: 200 }
+        let run = hearthd.core.adapters.activate(mut db, "one", "weather", "1", at)?
+        let other = hearthd.core.adapters.activate(mut db, "two", "weather", "1", at)?
+        let entity = seed_entity(mut db, at)?
+        db.execute("UPDATE entities SET enabled=1,type_id='hearth.enumevent/v1',support_json=?", [.Text(EVENT_SUPPORT_JSON)])?
+        let first = record_event(mut db, "one", run, button_event(entity, "1", "press")?, at)?
+        let EventProjection { receipt, fact } = move first
+        match move fact {
+            .None => assert false,
+            .Some(item) => {
+                let body = DeviceFact.consume(move item)
+                let .Occurrence(o) = move body else { fail NotFound {} }
+                assert receipt.decision() is .Recorded && o.id() == receipt.id()
+                assert o.receive_order() == 1 && o.adapter_id() == "one" && o.runtime_id() == run
+                assert o.event().emitted_at().ns == 100 && o.emitted_at().ns > 200
+                assert o.name().as_str() == "press" && o.entity() == entity
+                let page = list_entity_events(mut db, entity, .Accepted, .None, 1)?
+                assert page.items[0].recorded_at == o.recorded_at()
+                assert page.items[0].correlation == o.event().correlation()
+            },
+        }
+        assert no_event_fact(record_event(mut db, "one", run, button_event(entity, "2", "release")?, at)?) is .Rejected(.UnsupportedEvent)
+        db.batch("UPDATE entities SET enabled=0")?
+        let later = std.time.Timestamp { ns: 400 }
+        assert no_event_fact(record_event(mut db, "one", run, button_event(entity, "1", "press")?, later)?) is .Duplicate
+        assert no_event_fact(record_event(mut db, "one", run, button_event(entity, "1", "hold")?, later)?) is .Conflict
+        assert no_event_fact(record_event(mut db, "one", run, button_event(entity, "3", "press")?, later)?) is .Rejected(.EntityDisabled)
+        assert no_event_fact(record_event(mut db, "one", other, button_event(entity, "4", "press")?, later)?) is .Rejected(.StaleRuntime)
+        assert no_event_fact(record_event(mut db, "two", other, button_event(entity, "5", "press")?, later)?) is .Rejected(.WrongAdapter)
+        expect_projection_row(mut db, """
+            SELECT typeof(fingerprint),length(fingerprint),name,(SELECT count(*) FROM entity_states),
+                (SELECT count(*) FROM observations) FROM entity_events WHERE receive_order=1
+            """, [.Text("blob"), .Integer(32), .Text("press"), .Integer(0), .Integer(0)])?
+        expect_projection_row(mut db, "SELECT name FROM entity_events WHERE receive_order=2", [.Text("rejected")])?
+        let page = list_entity_events(mut db, entity, .All, .None, 2)?
+        assert page.next is .Some(4) && page.items[0].order == 5
+        let tail = list_entity_events(mut db, entity, .All, page.next, 3)?
+        assert tail.items.len() == 3 && tail.next.is_none()
+        assert tail.items[0].evidence is .Rejected(.EntityDisabled)
+        assert tail.items[2].received_at == at
+        db.batch("UPDATE entity_events SET recorded_at='bad' WHERE receive_order=2")?
+        let corrupt: Option<EventPage> = try list_entity_events(mut db, entity, .Rejected, .None, 10)
+        assert corrupt.is_none()
+    }
+}
+
+test "failed event insert rolls back without spending identity" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("rollback.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.Timestamp { ns: 200 }
+        let run = hearthd.core.adapters.activate(mut db, "one", "weather", "1", at)?
+        let entity = seed_entity(mut db, at)?
+        db.batch("CREATE TRIGGER block AFTER INSERT ON entity_events BEGIN SELECT RAISE(ABORT,'fault'); END;")?
+        let result = try record_event(mut db, "one", run, button_event(entity, "1", "press")?, at)
+        match move result {
+            .Err(error) => assert error is .Storage,
+            .Ok(item) => {
+                let _ = no_event_fact(move item)
+                assert false
+            },
+        }
+        assert !db.transaction_open()
+        expect_projection_row(mut db, "SELECT count(*) FROM entity_events", [.Integer(0)])?
+        db.batch("DROP TRIGGER block")?
+        assert no_event_fact(record_event(mut db, "one", run, button_event(entity, "1", "press")?, at)?) is .Rejected(.EntityDisabled)
+    }
+}
+
+test "lost event commit withholds the Fact and preserves identity until retention" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("uncertain.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.Timestamp { ns: 200 }
+        let run = hearthd.core.adapters.activate(mut db, "one", "weather", "1", at)?
+        let entity = seed_entity(mut db, at)?
+        db.execute("UPDATE entities SET enabled=1,type_id='hearth.enumevent/v1',support_json=?", [.Text(EVENT_SUPPORT_JSON)])?
+        let event = button_event(entity, "1", "press")?
+        let original = event.id().to_owned()
+        let digest = event_fingerprint("one", run, event)?
+        db.begin()?
+        let pending = write_event(mut db, "one", run, move event, at, move digest)?
+        assert db.commit_write() is .Committed
+        let hidden = try finish_event(move pending, .Indeterminate(.SQLiteCode(10)))
+        match move hidden {
+            .Err(e) => assert e is .Indeterminate(id) && id == original,
+            .Ok(result) => {
+                let _ = no_event_fact(move result)
+                assert false
+            },
+        }
+        assert no_event_fact(record_event(mut db, "one", run, button_event(entity, "1", "press")?, at)?) is .Duplicate
+        let page = list_entity_events(mut db, entity, .Accepted, .None, 1)?
+        let boundary = page.items[0].recorded_at.ns + 2_592_000_000_000_000
+        assert prune_batch(mut db, std.time.Timestamp { ns: boundary }, 691_200_000_000_000, 1)?.events == 0
+        assert prune_batch(mut db, std.time.Timestamp { ns: boundary + 1 }, 691_200_000_000_000, 1)?.events == 1
+    }
+}

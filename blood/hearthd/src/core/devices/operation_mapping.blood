@@ -1,0 +1,53 @@
+namespace hearthd.core.devices
+
+pub fn decode_operation(support: sdk.Support, operation: str, parameters: str) -> sdk.Operation fails { MappingError } {
+    live_operation(support, operation, .Wire(std.json.Cursor.new(parameters)))?
+}
+
+priv fn basic_parameters(id: str, operation: str, doc: OperationFields) -> sdk.Operation fails { MappingError } {
+    if id == POWER && operation == "set" {
+        parameter_require(doc, ["value"])?
+        return .PowerSet(parameter_flag(doc, "value")?)
+    }
+    if id != COVER { fail .UnsupportedOperation }
+    if operation == "set" {
+        parameter_require(doc, ["position"])?
+        return .CoverSet(sdk.CoverPosition.check(parameter_integer(doc, "position")?) ?? fail .InvalidParameters)
+    }
+    if operation == "stop" {
+        parameter_require(doc, [])?
+        return .CoverStop
+    }
+    fail .UnsupportedOperation
+}
+
+pub fn encode_parameters(operation: sdk.Operation) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    match operation {
+        .PowerSet(on) => w.field("value", on),
+        .CoverSet(target) => {
+            let position: i64 = target
+            w.field("position", position)
+        },
+        .CoverStop => (),
+        .Light(v) => return encode_light_parameters(v),
+        .Climate(v) => return encode_climate_parameters(v),
+        .Media(v) => return encode_media_parameters(v),
+        .Setting(v) => return encode_setting_parameters(v),
+    }
+    w.end_object()
+    w.finish()
+}
+
+pub fn operation_name(operation: sdk.Operation) -> str {
+    match operation {
+        .PowerSet(_) => "set",
+        .CoverSet(_) => "set",
+        .CoverStop => "stop",
+        .Light(v) => v.name(),
+        .Climate(v) => v.name(),
+        .Media(v) => v.name(),
+        .Setting(v) => v.name(),
+    }
+}

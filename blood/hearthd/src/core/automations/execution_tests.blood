@@ -1,0 +1,177 @@
+namespace hearthd.core.automations
+
+priv fn execution_fixture(mut db: hearthd.storage.Database, suffix: str, json: str) -> RunId
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, ExecutionError } {
+    let id = "aut_01950000-0000-7000-8000-0000000000$suffix"
+    let run = RunId.parse("arn_01950000-0000-7000-8000-0000000000$suffix")?
+    let time = "2026-01-01T00:00:00.000000000Z"
+    db.execute("INSERT INTO automation_definition_revisions VALUES (?,1,?)", [.Text(id.clone()), .Text(json.clone())])?
+    db.execute("INSERT INTO automations VALUES (?1,1,?2,?2)", [.Text(id.clone()), .Text(time.clone())])?
+    db.execute("""
+        INSERT INTO automation_history(id,automation_id,automation_name,kind,revision,recorded_at,
+            fact_id,fact_family,fact_entity_id,fact_variant,fact_causation_id,fact_value_json,fact_emitted_at,
+            definition_revision,run_source,run_status,run_started_at,run_matched_trigger_ids_json,
+            condition_decision_json,data_evidence)
+        VALUES (?1,?2,'High tree pollen','run',1,?3,'fct_01950000-0000-7000-8000-000000000003',
+            'observation','ent_01950000-0000-7000-8000-000000000001','applied',
+            'obs_01950000-0000-7000-8000-000000000004','4',?3,1,'device_fact','running',?3,
+            '["tree-high"]','{"mode":"not_configured","bypass_requested":false}','recorded')
+        """, [.Text(run.text.clone()), .Text(id), .Text(time)])?
+    db.batch("""
+        INSERT OR IGNORE INTO notification_destinations VALUES ('ndst_01950000-0000-7000-8000-000000000002',
+            'discord-main','household','run_01950000-0000-7000-8000-000000000005','Household');
+        """)?
+    move run
+}
+
+priv fn expect_count(mut db: hearthd.storage.Database, sql: str, expected: i64)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let actual: i64 = -1
+    db.query(sql, []) { row =>
+        let .Integer(n) = row[0] else { return .Err(.InvalidColumn) }
+        actual = n
+        .Ok(())
+    }?
+    assert actual == expected
+}
+
+priv fn initialized_cursor(mut db: hearthd.storage.Database, run: RunId, pinned: Definition, at: std.time.Timestamp)
+    -> RunExecution needs { hearthd.telemetry.Completion, hearthd.storage.SQLite, hearthd.storage.AdmissionCommit, hearthd.core.Digest, std.sys.Clock, std.sys.Random }
+    fails { hearthd.storage.StorageError, ExecutionError, AdmissionError, hearthd.core.DigestError, std.os.Errno, sdk.IdentityError, BindingError, HistoryError } {
+    let cursor = RunExecution.new(mut db, Launch { run: run.clone(), pinned: pinned.clone() })?
+    assert cursor.transition(mut db, .Advance, at, true)? is .Ready
+    move cursor
+}
+
+priv fn next_notification(mut db: hearthd.storage.Database, mut cursor: RunExecution, at: std.time.Timestamp)
+    -> NotificationEffect needs { hearthd.telemetry.Completion, hearthd.storage.SQLite, hearthd.storage.AdmissionCommit, hearthd.core.Digest, std.sys.Clock, std.sys.Random }
+    fails { hearthd.storage.StorageError, ExecutionError, AdmissionError, hearthd.core.DigestError, std.os.Errno, sdk.IdentityError } {
+    let .Reserved(.Notification(n)) = cursor.transition(mut db, .Advance, at, true)? else { fail ExecutionError.Conflict }
+    move n
+}
+
+priv fn start_attempt(mut db: hearthd.storage.Database, op: NotificationEffect, at: std.time.Timestamp)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, hearthd.core.notifications.Error } {
+    let _ = hearthd.core.notifications.start(mut db, op.attempt.id, op.destination, op.title, op.message, at)?
+}
+
+test "reserved links precede attempts and only committed acceptance advances the pinned sequence" {
+    provide { hearthd.telemetry.Completion.Discard, std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest, hearthd.storage.AdmissionCommit.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("steps.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:01Z")?
+        let json = household().replace("\"steps\":[", "\"steps\":[{\"id\":\"first\",\"kind\":\"notification\",\"destination_id\":\"ndst_01950000-0000-7000-8000-000000000002\",\"title\":\"\",\"message\":\"First\"},")
+        let run = execution_fixture(mut db, "10", json)?
+        let pinned = parse_create(json)?
+        let wrong: Option<RunExecution> = try initialized_cursor(mut db, run, parse_create(household())?, at)
+        assert wrong.is_none()
+        let cursor = initialized_cursor(mut db, run, pinned, at)?
+        let stale = cursor.clone()
+        let early: Option<ExecutionProgress> = try cursor.transition(mut db, .Receipt(.Notification), at, true)
+        assert early.is_none()
+        let first = next_notification(mut db, mut cursor, at)?
+        assert !db.transaction_open() && cursor.run_id() == run
+        expect_count(mut db, "SELECT count(*) FROM notification_attempts", 0)?
+        expect_count(mut db, """
+            SELECT count(*) FROM automation_step_executions WHERE sequence=0 AND phase='running'
+              AND json_extract(evidence_json,'$.inputs.message')='First'
+            """, 1)?
+        let missing = try {
+            let _ = cursor.transition(mut db, .Receipt(.Notification), at, true)?
+            false
+        } catch { ExecutionError.Pending => true, _ => ? }
+        assert missing
+        start_attempt(mut db, first, at)?
+        let pending: Option<ExecutionProgress> = try cursor.transition(mut db, .Receipt(.Notification), at, true)
+        assert pending.is_none()
+        let _ = hearthd.core.notifications.complete(mut db, first.attempt.id, .Accepted(.Some(sdk.ProviderReceipt.parse("123456")?)), at)?
+        assert cursor.transition(mut db, .Receipt(.Notification), at, true)? is .Ready
+        let repeated: Option<NotificationEffect> = try next_notification(mut db, mut stale, at)
+        assert repeated.is_none()
+        let second = next_notification(mut db, mut cursor, at)?
+        start_attempt(mut db, second, at)?
+        let _ = hearthd.core.notifications.complete(mut db, second.attempt.id, .Accepted(.None), at)?
+        db.batch("CREATE TRIGGER block BEFORE UPDATE ON automation_history BEGIN SELECT RAISE(ABORT,'fault'); END;")?
+        let blocked: Option<ExecutionProgress> = try cursor.transition(mut db, .Receipt(.Notification), at, true)
+        assert blocked.is_none()
+        expect_count(mut db, "SELECT count(*) FROM automation_step_executions WHERE phase='running' AND sequence=1", 1)?
+        db.batch("DROP TRIGGER block")?
+        assert cursor.transition(mut db, .Receipt(.Notification), at, true)? is .Terminal(.Succeeded)
+        let late: Option<ExecutionProgress> = try cursor.transition(mut db, .Receipt(.Notification), at, true)
+        assert late.is_none()
+        expect_count(mut db, """
+            SELECT count(*) FROM automation_step_executions s JOIN automation_history h ON h.id=s.run_id
+            JOIN notification_attempts n ON n.id=json_extract(s.evidence_json,'$.attempt_id')
+            WHERE h.run_status='succeeded' AND s.phase='succeeded' AND json_extract(s.evidence_json,'$.outcome')='accepted'
+              AND s.evidence_json NOT LIKE '%123456%'
+            """, 2)?
+    }
+}
+
+test "wrong payload cannot establish success and rejection retains the provider code" {
+    provide { hearthd.telemetry.Completion.Discard, std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest, hearthd.storage.AdmissionCommit.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("failure.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:01Z")?
+        let pinned = parse_create(household())?
+        let run = execution_fixture(mut db, "10", household())?
+        let run_cursor = initialized_cursor(mut db, run, pinned, at)?
+        let op = next_notification(mut db, mut run_cursor, at)?
+        let _ = hearthd.core.notifications.start(mut db, op.attempt.id, op.destination, "", "Wrong", at)?
+        let _ = hearthd.core.notifications.complete(mut db, op.attempt.id, .Accepted(.None), at)?
+        let conflict = try {
+            let _ = run_cursor.transition(mut db, .Receipt(.Notification), at, true)?
+            false
+        } catch { ExecutionError.Conflict => true, _ => ? }
+        assert conflict
+        let other = execution_fixture(mut db, "11", household())?
+        let other_cursor = initialized_cursor(mut db, other, pinned, at)?
+        let rejected = next_notification(mut db, mut other_cursor, at)?
+        start_attempt(mut db, rejected, at)?
+        let _ = hearthd.core.notifications.complete(mut db, rejected.attempt.id, .Rejected(.ProviderForbidden), at)?
+        assert other_cursor.transition(mut db, .Receipt(.Notification), at, true)? is .Terminal(.Failed)
+        expect_count(mut db, """
+            SELECT count(*) FROM automation_history h JOIN automation_step_executions s ON s.run_id=h.id
+            WHERE run_status='failed' AND phase='failed' AND run_failure_code='provider_forbidden'
+            AND json_extract(evidence_json,'$.reason_code')=run_failure_code AND json_extract(evidence_json,'$.outcome')='rejected'
+            """, 1)?
+    }
+}
+
+test "only documented admission refusals close a missing Attempt and unknown never advances" {
+    provide { hearthd.telemetry.Completion.Discard, std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest, hearthd.storage.AdmissionCommit.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("refused.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:01Z")?
+        let pinned = parse_create(household())?
+        let run = execution_fixture(mut db, "10", household())?
+        let run_cursor = initialized_cursor(mut db, run, pinned, at)?
+        let op = next_notification(mut db, mut run_cursor, at)?
+        let other = hearthd.core.notifications.reserve_attempt_id()?
+        let _ = hearthd.core.notifications.start(mut db, other, op.destination, op.title, op.message, at)?
+        let _ = hearthd.core.notifications.complete(mut db, other, .Accepted(.None), at)?
+        let wrong: Option<ExecutionProgress> = try run_cursor.transition(mut db, .Receipt(.Notification), at, true)
+        assert wrong.is_none()
+        assert run_cursor.transition(mut db, .Receipt(.NoAttempt(.AdmissionClosed)), at, true)? is .Terminal(.Failed)
+        expect_count(mut db, """
+            SELECT count(*) FROM automation_history h JOIN automation_step_executions s ON h.id=s.run_id
+            WHERE run_failure_code='notification_admission_closed' AND json_extract(evidence_json,'$.reason_code')=run_failure_code
+              AND json_type(evidence_json,'$.outcome') IS NULL
+            """, 1)?
+        let second = execution_fixture(mut db, "11", household())?
+        let second_cursor = initialized_cursor(mut db, second, pinned, at)?
+        let uncertain = next_notification(mut db, mut second_cursor, at)?
+        start_attempt(mut db, uncertain, at)?
+        let _ = hearthd.core.notifications.complete(mut db, uncertain.attempt.id, .Unknown(.TransportError), at)?
+        let inconsistent: Option<ExecutionProgress> = try second_cursor.transition(mut db, .Receipt(.NoAttempt(.DestinationNotFound)), at, true)
+        assert inconsistent.is_none()
+        assert second_cursor.transition(mut db, .Receipt(.Notification), at, true)? is .Terminal(.Failed)
+        expect_count(mut db, "SELECT count(*) FROM automation_history WHERE run_status='failed' AND run_failure_code='transport_error'", 1)?
+    }
+}

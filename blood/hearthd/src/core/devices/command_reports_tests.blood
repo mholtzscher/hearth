@@ -1,0 +1,81 @@
+namespace hearthd.core.devices
+
+test "refusal dispatch and recovery count only changed terminal commands" {
+    let counts = hearthd.telemetry.counters()
+    defer { Shared.release_mutex(move counts) }
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.telemetry.Completion.Recording(counts) } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("commands.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.Timestamp { ns: 1 }
+        let run = hearthd.core.adapters.activate(mut db, "one", "controls", "1", at)?
+        let entity = seed_entity(mut db, at)?
+        db.batch("""
+            UPDATE entities SET enabled=1,type_id='hearth.cover/v1',support_json='{"operations":{"set":{},"stop":{}},"state":{}}'
+            """)?
+        let route: Option<str> = .Some(run.clone())
+        let stop = start_command(mut db, reserve_command_identity()?, entity, .CoverStop, route, at)?
+        assert hearthd.telemetry.cardinality(counts) == 0
+        let _ = start_command(mut db, reserve_command_identity()?, entity, .CoverStop, .None, at)?
+        assert hearthd.telemetry.total(counts, "hearth.commands hearth.status=adapter_unhealthy hearth.failure_code=adapter_unhealthy") == 1
+        db.batch("CREATE TRIGGER ignore_update BEFORE UPDATE ON commands BEGIN SELECT RAISE(IGNORE); END")?
+        let ignored: Option<CommandRecord> = try accept_command(mut db, stop.identity.id, at)
+        assert ignored.is_none()
+        assert hearthd.telemetry.cardinality(counts) == 1
+        db.batch("DROP TRIGGER ignore_update")?
+        assert accept_command(mut db, stop.identity.id, at)?.state is .Dispatched
+        assert accept_command(mut db, stop.identity.id, at)?.state is .Dispatched
+        assert hearthd.telemetry.total(counts, "hearth.commands hearth.status=dispatched") == 1
+        for i in 0..3 {
+            let _ = start_command(mut db, reserve_command_identity()?, entity, .CoverStop, route, at)?
+            if i == 0 { db.batch("UPDATE commands SET requested_at='bad' WHERE status='requested'")? }
+        }
+        recover_commands(mut db, at)?
+        recover_commands(mut db, at)?
+        assert hearthd.telemetry.total(counts, "hearth.commands hearth.status=interrupted hearth.failure_code=core_restarted") == 2
+        assert hearthd.telemetry.skipped_count(counts) == 1
+        expect_projection_row(mut db, "SELECT count(*) FROM commands WHERE status='interrupted'", [.Integer(3)])?
+    }
+}
+
+priv layer LostCommandCommit: hearthd.storage.AdmissionCommit needs { hearthd.storage.SQLite } {
+    fn finish(mut db: hearthd.storage.Database) -> hearthd.storage.Commit {
+        assert db.commit_write() is .Committed
+        .Indeterminate(.SQLiteCode(10))
+    }
+}
+
+priv layer UndoCommand: hearthd.storage.AdmissionCommit needs { hearthd.storage.SQLite } {
+    fn finish(mut db: hearthd.storage.Database) -> hearthd.storage.Commit {
+        assert (try db.rollback()).is_ok()
+        .RolledBack(.SQLiteCode(10))
+    }
+}
+
+test "rollback and lost commit grant no publication even after rereading the winner" {
+    let counts = hearthd.telemetry.counters()
+    defer { Shared.release_mutex(move counts) }
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.telemetry.Completion.Recording(counts) } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("uncertain.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.Timestamp { ns: 100 }
+        let run = projection_seed(mut db, at)?
+        db.batch("""
+            UPDATE entities SET type_id='hearth.power/v1',support_json='{"state":{},"operations":{"set":{}}}'
+            """)?
+        let entity = observation("1", 4.0)?.entity
+        let item = start_command(mut db, reserve_command_identity()?, entity, .PowerSet(true), .Some(run.clone()), at)?
+        provide { UndoCommand } {
+            assert complete_command(mut db, item.identity.id, .Some(.Rejected), at)? is .RolledBack(_)
+        }
+        provide { LostCommandCommit } {
+            assert complete_command(mut db, item.identity.id, .Some(.Rejected), at)? is .Indeterminate(_)
+        }
+        assert accept_command(mut db, item.identity.id, at)?.state is .Failed(.Rejected)
+        assert hearthd.telemetry.cardinality(counts) == 0
+        assert hearthd.telemetry.skipped_count(counts) == 0
+    }
+}

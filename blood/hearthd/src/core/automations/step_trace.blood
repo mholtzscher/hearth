@@ -1,0 +1,28 @@
+namespace hearthd.core.automations
+
+pub struct StepControl {
+    pub sequence: u64,
+    pub id: str,
+    pub kind: StepKind,
+    pub transition: StepTransition,
+}
+
+/// A Run can stop between Steps. A running Step must be the final row
+/// of a running Run, and a failed or interrupted Step fixes its outcome.
+pub fn verify_step_trace(pinned: Definition, rows: [StepControl], parent: RunStatus) fails { PathError } {
+    if rows.len() > 64 { fail .WrongSequence }
+    let path = RunPath.new(pinned)
+    for i in 0..rows.len() {
+        let row = rows[i]
+        path.advance(row.sequence, row.id, row.kind, row.transition)?
+        if row.transition is .Running {
+            if i + 1 != rows.len() { fail .Stopped }
+            if parent != .Running { fail .WrongStatus }
+        }
+    }
+    match path.status() {
+        .Running => { if parent == .Succeeded { fail .WrongStatus } },
+        .Succeeded => (),
+        .Failed | .Interrupted => { if parent != path.status() { fail .WrongStatus } },
+    }
+}

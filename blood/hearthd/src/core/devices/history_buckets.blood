@@ -1,0 +1,56 @@
+namespace hearthd.core.devices
+
+// Subtract one divisor after extracting a set bit of the quotient.
+priv fn subtract_digits(mut n: Vec<i64>, divisor: Vec<i64>) {
+    let borrow: i64 = 0
+    for i in 0..n.len() {
+        let d = n[i] - (divisor.get(i) ?? 0) - borrow
+        n[i] = (d + 10) % 10
+        borrow = if d < 0 { 1 } else { 0 }
+    }
+    while n.len() > 1 && n[n.len() - 1] == 0 { let _ = n.pop() ?? 0 }
+}
+
+// Divide the exact dyadic sum by the report count before rounding to
+// binary64. This avoids rounding a large numerator twice or overflowing it.
+priv fn history_mean(text: str, count: i64) -> f64 fails { hearthd.storage.StorageError } {
+    let sum = stored_sum(text)?
+    if count <= 0 { fail .InvalidColumn }
+    if sum.digits.len() == 1 && sum.digits[0] == 0 { return 0.0 }
+    let divisor = decimal_digits("$count")?
+    let exponent = -sum.shift.to_i64()
+    while !magnitude_less(sum.digits, divisor) {
+        double_digits(mut divisor)
+        exponent += 1
+        if exponent > 1024 { fail .InvalidColumn }
+    }
+    while magnitude_less(sum.digits, divisor) && exponent > -1074 {
+        double_digits(mut sum.digits)
+        exponent -= 1
+    }
+    let mantissa: i64 = 0
+    for _ in 0..53 {
+        mantissa *= 2
+        if !magnitude_less(sum.digits, divisor) {
+            subtract_digits(mut sum.digits, divisor)
+            mantissa += 1
+        }
+        double_digits(mut sum.digits)
+        if exponent == -1074 || mantissa >= 4503599627370496 { break }
+        exponent -= 1
+    }
+    if magnitude_less(divisor, sum.digits) || (sum.digits == divisor && mantissa % 2 == 1) {
+        mantissa += 1
+    }
+    let value = mantissa.to_f64()
+    while exponent < 0 {
+        value /= 2.0
+        exponent += 1
+    }
+    while exponent > 0 {
+        value *= 2.0
+        exponent -= 1
+    }
+    if !value.is_finite() { fail .InvalidColumn }
+    if sum.negative { -value } else { value }
+}

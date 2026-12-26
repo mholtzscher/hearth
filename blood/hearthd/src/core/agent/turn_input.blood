@@ -1,0 +1,79 @@
+namespace hearthd.core.agent
+
+@derive(Eq)
+pub struct ConversationId { priv value: str }
+
+pub fn ConversationId.parse(id: str) -> ConversationId fails { DialogError } {
+    if id.len() != 38 || !id.starts_with("aconv_") { fail .Missing }
+    for i in 6..38 {
+        let c = id.byte(i)
+        if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') { fail .Missing }
+    }
+    ConversationId { value: id.clone() }
+}
+
+pub fn ConversationId.as_str(id: ConversationId) -> view str { id.value }
+
+pub struct TurnInput {
+    priv text: str
+    priv context: Option<Context>
+    priv answer: Option<Answer>
+}
+
+pub fn TurnInput.prompt(input: TurnInput) -> view str { input.text }
+
+@derive(Copy, Eq)
+pub enum SubmissionError { TooLarge, InvalidJson, Required, TooLong, MultipleDrafts, InvalidAnswer }
+
+pub fn SubmissionError.detail(e: SubmissionError) -> str {
+    match e {
+        .TooLarge => "request body is too large",
+        .InvalidJson => "invalid JSON body",
+        .Required => "agent message text is required",
+        .TooLong => "agent message text must be at most 4000 characters",
+        .MultipleDrafts => "select only one draft context",
+        .InvalidAnswer => "invalid question answer",
+    }
+}
+
+@derive(std.Json)
+priv struct SubmittedAnswer { call_id: Option<str>, selected: Option<Vec<Option<str>>> }
+
+@derive(std.Json)
+priv struct Submission {
+    text: Option<str>
+    answer: Option<SubmittedAnswer>
+    view_context: Option<std.json.Value>
+    automation_context: Option<std.json.Value>
+}
+
+pub fn parse_turn_input(body: [u8]) -> TurnInput fails { SubmissionError } {
+    if body.len() > 1048576 { fail .TooLarge }
+    let raw = std.text.from_utf8_slice(body) ?? fail .InvalidJson
+    let .Some(wire) = std.json.decode<Option<Submission>>(raw) ?? fail .InvalidJson else { fail .Required }
+    // Both Go draft unmarshallers validate during binding, before message text.
+    let context: Option<Context> = .None
+    if wire.view_context is .Some(v) {
+        context = .Some(checked_view(body, v)?)
+    }
+    if wire.automation_context is .Some(a) {
+        let draft = Context.Automation(a.clone())
+        if !valid_context(draft) { fail .InvalidJson }
+        context = .Some(move draft)
+    }
+    let text = clean_text(wire.text ?? "")
+    if text.is_empty() { fail .Required }
+    if !within_limit(text, 4000) { fail .TooLong }
+    if wire.view_context.is_some() && wire.automation_context.is_some() { fail .MultipleDrafts }
+    let answer: Option<Answer> = .None
+    if wire.answer is .Some(a) {
+        // Option membership and duplicates depend on the open question.
+        let id = a.call_id ?? ""
+        let choices = a.selected ?? []
+        if !valid_answer_shape(id, choices.len()) { fail .InvalidAnswer }
+        let selected: Vec<str> = []
+        for choice in choices { selected.push(choice.clone() ?? "") }
+        answer = .Some(Answer { call_id: move id, selected: move selected })
+    }
+    TurnInput { text: move text, context: move context, answer: move answer }
+}

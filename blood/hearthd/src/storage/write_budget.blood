@@ -1,0 +1,19 @@
+namespace hearthd.storage
+
+/// Arm once per writer attempt. Always defer clear_write_budget immediately.
+/// The native clock measures only the remaining interval; its epoch is independent.
+pub fn Database.arm_write_budget(mut db: Database, until: u64) needs { SQLite, std.sys.Clock } fails { StorageError } {
+    if db.reading || db.budget != 0 || db.transaction_open() { fail .Configuration }
+    let now = std.sys.Clock.now()
+    if now >= until { fail .SQLiteCode(9) }
+    let budget: u64 = 0
+    check(SQLite.arm(db.raw, until - now, mut budget))?
+    db.budget = budget
+}
+
+pub fn Database.clear_write_budget(mut db: Database) needs { SQLite } {
+    if db.budget != 0 {
+        SQLite.disarm(db.raw, db.budget)
+        db.budget = 0
+    }
+}

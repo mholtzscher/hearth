@@ -1,0 +1,27 @@
+namespace hearthd.core.automations
+
+pub fn finish_admission(mut db: hearthd.storage.Database, move launches: Vec<Launch>, at: std.time.Timestamp)
+    -> Vec<Launch> needs { hearthd.telemetry.Completion, hearthd.storage.SQLite, hearthd.storage.AdmissionCommit, std.sys.Clock }
+    fails { AdmissionError } {
+    finish_admission_with_reports(mut db, RunReports.new(), move launches, at)?
+}
+
+priv fn finish_admission_with_reports(mut db: hearthd.storage.Database, reports: RunReports, move launches: Vec<Launch>, at: std.time.Timestamp)
+    -> Vec<Launch> needs { hearthd.telemetry.Completion, hearthd.storage.SQLite, hearthd.storage.AdmissionCommit, std.sys.Clock }
+    fails { AdmissionError } {
+    match hearthd.storage.AdmissionCommit.finish(mut db) {
+        .Committed => {
+            publish_runs(reports)
+            move launches
+        },
+        .RolledBack(error) => fail .RolledBack(error),
+        .Indeterminate(error) => {
+            if db.transaction_open() { fail .Unresolved(error) }
+            let attempted: Vec<RunId> = []
+            for launch in launches { attempted.push(launch.run.clone()) }
+            let cleaned: Option<()> = try cleanup_unlaunched(mut db, attempted, at)
+            if cleaned.is_none() { fail .Unresolved(error) }
+            fail .IndeterminateCleaned(error)
+        },
+    }
+}

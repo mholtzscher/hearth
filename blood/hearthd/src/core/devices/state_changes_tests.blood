@@ -1,0 +1,160 @@
+namespace hearthd.core.devices
+
+priv fn control_seed(mut db: hearthd.storage.Database, at: std.time.Timestamp, support: sdk.Support) -> str
+    needs { hearthd.storage.SQLite, std.sys.Clock, std.sys.Random }
+    fails { hearthd.storage.StorageError, hearthd.core.adapters.HealthError, sdk.IdentityError, std.os.Errno } {
+    let run = projection_seed(mut db, at)?
+    db.execute("UPDATE entities SET type_id=?,support_json=?", [.Text(type_id(support)), .Text(encode_support(support))])?
+    move run
+}
+
+priv fn control_sample(suffix: str, move value: sdk.StateValue) -> sdk.Observation
+    fails { sdk.IdentityError, sdk.MeasurementError } {
+    let sample = observation(suffix, 4.0)?
+    sample.value = move value
+    move sample
+}
+
+priv fn expect_change(mut db: hearthd.storage.Database, order: i64, field: str, json: str)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    expect_projection_row(mut db, """
+        SELECT entity_id,field_path,observed_at,receive_order,value_json,(SELECT count(*) FROM state_changes)
+        FROM state_changes WHERE receive_order=$order
+        """, [.Text("ent_01950000-0000-7000-8000-000000000001"), .Text(field.clone()),
+            .Text("1970-01-01T00:00:00.000001000Z"), .Integer(order), .Text(json.clone()), .Integer(2)])?
+}
+
+test "Power changes survive observation pruning and failed change writes leave no receipt or Fact" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.telemetry.Completion.Discard } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("power.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.Timestamp { ns: 1000 }
+        let run = control_seed(mut db, at, .Power)?
+        let first = accepted_reading(project(mut db, "one", run, control_sample("1", .Power(false))?, at)?)?
+        assert first.previous() is .Absent
+        let same = accepted_reading(project(mut db, "one", run, control_sample("2", .Power(false))?, at)?)?
+        assert same.disposition() == .Unchanged
+        db.batch("""
+            CREATE TRIGGER stop_change BEFORE INSERT ON state_changes
+            BEGIN SELECT RAISE(ABORT,'change failed'); END;
+            """)?
+        let attempt = try project(mut db, "one", run, control_sample("3", .Power(true))?, at)
+        match move attempt {
+            .Err(e) => assert e is .Storage,
+            .Ok(result) => {
+                let _ = no_fact(move result)
+                assert false
+            },
+        }
+        assert !db.transaction_open()
+        expect_projection_row(mut db, """
+            SELECT receive_order,value_json,(SELECT count(*) FROM observations),(SELECT count(*) FROM state_changes)
+            FROM entity_states
+            """, [.Integer(2), .Text("false"), .Integer(2), .Integer(1)])?
+        db.batch("DROP TRIGGER stop_change")?
+        let retry = accepted_reading(project(mut db, "one", run, control_sample("3", .Power(true))?, at)?)?
+        assert retry.previous() is .Present(.Control(.Power(false)))
+        assert retry.receive_order() == 3
+        db.batch("DELETE FROM observations WHERE receive_order<3")?
+        expect_change(mut db, 1, "", "false")?
+        expect_change(mut db, 3, "", "true")?
+    }
+}
+
+test "Cover logs only motion transitions even when position changes at the same timestamp" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.telemetry.Completion.Discard } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("cover.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.Timestamp { ns: 1000 }
+        let run = control_seed(mut db, at, .Cover(sdk.CoverSupport { set: true, stop: true }))?
+        let start = sdk.CoverState { position: sdk.CoverPosition(10), motion: .Opening }
+        let middle = sdk.CoverState { position: sdk.CoverPosition(20), motion: .Opening }
+        let end = sdk.CoverState { position: sdk.CoverPosition(20), motion: .Idle }
+        let _ = accepted_reading(project(mut db, "one", run, control_sample("1", .Cover(start))?, at)?)?
+        let moved = accepted_reading(project(mut db, "one", run, control_sample("2", .Cover(middle))?, at)?)?
+        assert moved.disposition() == .Applied
+        let stopped = accepted_reading(project(mut db, "one", run, control_sample("3", .Cover(end))?, at)?)?
+        if stopped.previous() is .Present(.Control(.Cover(old))) { assert old == middle } else { assert false }
+        expect_change(mut db, 1, "/motion", "\"opening\"")?
+        expect_change(mut db, 3, "/motion", "\"idle\"")?
+    }
+}
+
+test "projection compares typed catalog predecessors and logs only changed text and boolean fields" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.telemetry.Completion.Discard } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let at = std.time.Timestamp { ns: 1000 }
+        let supports: Vec<sdk.Support> = [
+            .Light(.Hs),
+            .Climate(decode_climate_support("hearth.thermostat/v1", CLIMATE_EXAMPLE)?),
+            .Media(sdk.MediaSupport.new([], [])?),
+            .Setting(sdk.SettingSupport.numeric(0.0, 10.0, .None, .None, ["auto"])?),
+            .Sensor(.Binary(.None)),
+        ]
+        let reports: Vec<Vec<str>> = [
+            [r#"{"active":false,"hue":120,"saturation":80}"#, r#"{"active":false,"hue":90,"saturation":80}"#,
+                r#"{"active":true,"hue":90,"saturation":80}"#],
+            [r#"{"mode":"heat","activity":"heating"}"#, r#"{"mode":"heat","activity":"heating","current_temperature":20000}"#,
+                r#"{"mode":"heat","current_temperature":20000}"#],
+            [r#"{"playback":"idle","grouping":"unknown","title":"A"}"#,
+                r#"{"playback":"idle","grouping":"unknown","title":"A","volume_percent":20}"#,
+                r#"{"playback":"idle","grouping":"unknown","muted":false,"volume_percent":20}"#],
+            [r#"{"mode":"value","value":1}"#, r#"{"mode":"value","value":2}"#, r#"{"mode":"choice","choice":"auto"}"#],
+            ["false", "false", "true"],
+        ]
+        let expected: Vec<Vec<str>> = [
+            ["1/active=false", "3/active=true"],
+            ["1/activity=\"heating\"", "1/fan_mode=null", "1/mode=\"heat\"", "3/activity=null"],
+            ["1/album=null", "1/artist=null", "1/artwork_url=null", "1/grouping=\"unknown\"", "1/muted=null",
+                "1/playback=\"idle\"", "1/position_anchored_at=null", "1/title=\"A\"", "3/muted=false", "3/title=null"],
+            ["1/choice=null", "1/mode=\"value\"", "3/choice=\"auto\"", "3/mode=\"choice\""],
+            ["1=false", "3=true"],
+        ]
+        for i in 0..supports.len() {
+            let db = hearthd.storage.Database.boot(dir.join("group-$i.db")?, .Create)?
+            defer db.close()?
+            let run = control_seed(mut db, at, supports[i])?
+            for j in 0..reports[i].len() {
+                let sample = control_sample("${j + 1}", decode_state(supports[i], reports[i][j])?)?
+                let reading = accepted_reading(project(mut db, "one", run, move sample, at)?)?
+                if j == 0 { assert reading.previous() is .Absent } else { assert reading.previous() is .Present(_) }
+                if i == 4 && j == 1 { assert reading.disposition() == .Unchanged }
+                else { assert reading.disposition() == .Applied }
+            }
+            let rows: Vec<str> = []
+            db.query("SELECT receive_order || field_path || '=' || value_json FROM state_changes ORDER BY receive_order,field_path", []) { row =>
+                let .Text(text) = row[0] else { return .Err(.InvalidColumn) }
+                rows.push(text.clone())
+                .Ok(())
+            }?
+            assert rows == expected[i]
+        }
+    }
+}
+
+test "projection distinguishes a retained JSON null from no prior thermostat state" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.telemetry.Completion.Discard } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("null.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.Timestamp { ns: 1000 }
+        let s: sdk.Support = .Climate(decode_climate_support("hearth.thermostat/v1", CLIMATE_EXAMPLE)?)
+        let run = control_seed(mut db, at, s)?
+        let heat: sdk.StateValue = .Climate(sdk.ClimateState { mode: .Heat })
+        let first = accepted_reading(project(mut db, "one", run, control_sample("1", heat.clone())?, at)?)?
+        assert first.previous() is .Absent
+        expect_projection_row(mut db, "SELECT count(*) FROM state_changes WHERE value_json='null'", [.Integer(2)])?
+        db.batch("UPDATE entity_states SET value_json='null'")?
+        let next = accepted_reading(project(mut db, "one", run, control_sample("2", move heat)?, at)?)?
+        assert next.previous() is .Present(.Null)
+        assert next.disposition() == .Applied
+        expect_projection_row(mut db, "SELECT field_path,value_json FROM state_changes WHERE receive_order=2",
+            [.Text("/mode"), .Text("\"heat\"")])?
+    }
+}

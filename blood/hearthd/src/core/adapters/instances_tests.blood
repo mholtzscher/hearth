@@ -1,0 +1,45 @@
+namespace hearthd.core.adapters
+
+test "Adapter pages expose latest evidence and preserve generation after stop" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let later = std.time.parse_rfc3339("2026-01-02T00:00:00Z")?
+        let _ = activate(mut db, "two", "weather", "2", at)?
+        let run = activate(mut db, "one", "clock", "1", at)?
+        let _ = record_health(mut db, "one", run, .Healthy, at, at)?
+        let _ = record_health(mut db, "one", run, .Healthy, at, later)?
+        let page = list_adapters(mut db, false, .None, 1)?
+        assert page.items.len() == 1 && page.items[0].id == "one"
+        let item = page.items[0]
+        assert item.health.online && item.health.since == at && item.evidence_at == later
+        assert item.source is .Adapter(t) && t == at
+        assert item.runtime is .Some(r) && r.id == run && r.software_name == "clock" && r.claimed_at == at
+        let last = list_adapters(mut db, false, page.next, 1)?
+        assert last.next.is_none() && last.items[0].id == "two"
+        assert (try {
+            let _ = list_adapters(mut db, true, page.next, 1)?
+            false
+        } catch { InstanceError.InvalidPage => true, _ => ? })
+        assert (try {
+            let _ = list_adapters(mut db, false, .None, 0)?
+            false
+        } catch { InstanceError.InvalidPage => true, _ => ? })
+        assert (try {
+            let _ = get_adapter(mut db, "bad.id")?
+            false
+        } catch { InstanceError.InvalidId => true, _ => ? })
+        fence(mut db, "one", run, .Stopped, later)?
+        let offline = get_adapter(mut db, "one")?
+        assert !offline.health.online && offline.source is .Core
+        assert offline.runtime is .Some(old) && old.id == run && old.ended_at == .Some(later)
+        db.batch("UPDATE adapter_instances SET health_evidence_at='bad'")?
+        assert (try {
+            let _ = get_adapter(mut db, "one")?
+            false
+        } catch { hearthd.storage.StorageError.InvalidColumn => true, _ => ? })
+    }
+}

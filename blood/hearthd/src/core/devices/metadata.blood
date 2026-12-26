@@ -1,0 +1,86 @@
+namespace hearthd.core.devices
+
+pub enum Edit { Omitted, Clear, Set(str) }
+
+pub struct DevicePatch {
+    pub name_override: Edit = .Omitted,
+    pub area_id: Edit = .Omitted,
+    pub tag_ids: Option<Vec<str>> = .None,
+}
+
+pub struct EntityPatch {
+    pub metadata: DevicePatch = DevicePatch {},
+    pub enabled: Option<bool> = .None,
+}
+
+priv fn prepare_edits(patch: DevicePatch, enabled: Option<bool>) -> DevicePatch fails { MetadataError } {
+    if patch.name_override is .Omitted && patch.area_id is .Omitted && patch.tag_ids.is_none() && enabled.is_none() {
+        fail .InvalidPatch
+    }
+    let edits = DevicePatch { area_id: patch.area_id.clone(), name_override: patch.name_override.clone() }
+    if patch.name_override is .Set(raw) {
+        let .Some(name) = display_name(raw) else { fail .InvalidPatch }
+        edits.name_override = .Set(move name)
+    }
+    if patch.area_id is .Set(id) && !valid_label_id(id) { fail .InvalidPatch }
+    if patch.tag_ids is .Some(ids) {
+        let unique: Vec<str> = []
+        for id in ids {
+            if !valid_label_id(id) { fail .InvalidPatch }
+            if !unique.contains(id) {
+                if unique.len() == 32 { fail .InvalidPatch }
+                unique.push(id.clone())
+            }
+        }
+        unique.sort()
+        edits.tag_ids = .Some(move unique)
+    }
+    move edits
+}
+
+pub fn patch_device(mut db: hearthd.storage.Database, id: sdk.DeviceId, patch: DevicePatch, at: std.time.Timestamp)
+    -> DeviceRead needs { hearthd.storage.SQLite } fails { MetadataError } {
+    let edits = prepare_edits(patch, .None)?
+    db.begin() ?? fail .Storage
+    let outcome = try write_device(mut db, id, edits, at)
+    finish_metadata(mut db, move outcome)?
+}
+
+pub fn patch_entity(mut db: hearthd.storage.Database, id: sdk.EntityId, patch: EntityPatch, at: std.time.Timestamp)
+    -> EntityRead needs { hearthd.storage.SQLite } fails { MetadataError } {
+    let edits = prepare_edits(patch.metadata, patch.enabled)?
+    db.begin() ?? fail .Storage
+    let outcome = try write_entity(mut db, id, edits, patch.enabled, at)
+    finish_metadata(mut db, move outcome)?
+}
+
+priv fn write_entity(mut db: hearthd.storage.Database, id: sdk.EntityId, edits: DevicePatch,
+    enabled: Option<bool>, at: std.time.Timestamp) -> EntityRead needs { hearthd.storage.SQLite } fails { MetadataError } {
+    let key = id.as_str().to_owned()
+    let current = direct_metadata(mut db, .Entity, key)?
+    let stamp = hearthd.core.storage_time(at)
+    let changed = apply_assignments(mut db, .Entity, key, current, edits)?
+    let active = enabled ?? current.enabled
+    if changed || active != current.enabled {
+        db.execute("UPDATE entities SET name_override=?,area_id=?,enabled=?,updated_at=? WHERE id=?",
+            [edited_value(edits.name_override, current.name), edited_value(edits.area_id, current.area),
+             .Integer(if active { 1 } else { 0 }), .Text(stamp), .Text(key)]) ?? fail .Storage
+    }
+    let result = get_entity(mut db, id) ?? fail .Storage
+    let .Some(item) = result else { fail .EntityNotFound }
+    move item
+}
+
+priv fn write_device(mut db: hearthd.storage.Database, id: sdk.DeviceId, edits: DevicePatch, at: std.time.Timestamp)
+    -> DeviceRead needs { hearthd.storage.SQLite } fails { MetadataError } {
+    let key = id.as_str().to_owned()
+    let current = direct_metadata(mut db, .Device, key)?
+    if apply_assignments(mut db, .Device, key, current, edits)? {
+        db.execute("UPDATE devices SET name_override=?,area_id=?,updated_at=? WHERE id=?",
+            [edited_value(edits.name_override, current.name), edited_value(edits.area_id, current.area),
+             .Text(hearthd.core.storage_time(at)), .Text(key)]) ?? fail .Storage
+    }
+    let result = read_device(mut db, id) ?? fail .Storage
+    let .Some(item) = result else { fail .Storage }
+    move item
+}

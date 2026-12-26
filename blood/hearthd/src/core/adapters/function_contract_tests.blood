@@ -1,0 +1,27 @@
+namespace hearthd.core.adapters
+
+test "Go inspect contract excludes prose and binds key schemas and timeout" {
+    provide { hearthd.core.Digest } {
+        let doc = r#"{"key":"inspect","description":"Inspect","input_schema":{"type":"object"},"output_schema":{"type":"object"},"timeout_ms":1000}"#
+        let known = ContractFingerprint.parse("sha256-v1:f527a6cf069eea12f79d697c3895935a3e605ef3d07e244524a5472ab34058c3")?
+        assert fingerprint(decode_descriptor(doc)?)? == known
+        assert fingerprint(decode_descriptor(doc.replace("Inspect", "Other"))?)? == known
+        for changed in [doc.replace("inspect", "status"), doc.replace("1000", "1001"),
+            doc.replace(r#""output_schema":{"#, r#""output_schema":{"title":"new","#)] {
+            assert fingerprint(decode_descriptor(changed)?)? != known
+        }
+        for bad in ["sha256-v1:", known.as_str().to_owned().replace("f", "F"), known.as_str().to_owned().replace("v1", "v2")] {
+            assert (try ContractFingerprint.parse(bad)).is_err()
+        }
+    }
+}
+
+test "contract retains precision exponent spelling and escaped sorted property names" {
+    provide { hearthd.core.Digest } {
+        let doc = r#"{"key":"inspect","description":"Inspect","input_schema":{"type":"object","properties":{"z":{"const":1e-10000},"a<\"":{"const":9007199254740993}}},"output_schema":{"type":"object"},"timeout_ms":1000}"#
+        // Python hashlib over the literal v0.46 domain and normalized document.
+        let got = fingerprint(decode_descriptor(doc)?)?
+        assert got.as_str() == "sha256-v1:b22261c33eb749950bb32bb33314ea5e2be4cfa9f02d80af04fdb0197e34fd7b"
+        assert fingerprint(decode_descriptor(doc.replace("1e-", "1E-"))?)? != got
+    }
+}

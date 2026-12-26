@@ -1,0 +1,83 @@
+namespace hearthd.core.automations
+
+test "pinned caller requires reciprocal terminal child before advancing once" {
+    let counts = hearthd.telemetry.counters()
+    defer { Shared.release_mutex(move counts) }
+    provide { hearthd.telemetry.Completion.Recording(counts), std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest, hearthd.storage.AdmissionCommit.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("invoke.db")?, .Create)?
+        defer db.close()?
+        let at = std.sys.Clock.wall()
+        let target = create(mut db, paused_definition()?, at)?
+        let parent = create(mut db, calling(target.id)?, at)?
+        let .Launch(root) = admit_manual(mut db, parent.id, false, at)? else { fail NotFound {} }
+        init_parent(mut db, root.run, at)?
+        let _ = replace(mut db, parent.id, 1, paused_definition()?, at)?
+        let .Launch(sub) = admit_child(mut db, root.run, 0, "call", at)? else { fail NotFound {} }
+        let refused1: Option<ManualAdmission> = try admit_child(mut db, root.run, 0, "call", at)
+        assert refused1.is_none()
+        let refused2: Option<Decision> = try complete_child(mut db, root.run, 0, "call", sub.run, at)
+        assert refused2.is_none()
+        db.batch("UPDATE automation_history SET run_status='succeeded',run_completed_at=recorded_at,parent_step_id='other' WHERE run_source='invocation'")?
+        let refused3: Option<Decision> = try complete_child(mut db, root.run, 0, "call", sub.run, at)
+        assert refused3.is_none()
+        db.batch("UPDATE automation_history SET parent_step_id='call' WHERE run_source='invocation'")?
+        assert complete_child(mut db, root.run, 0, "call", sub.run, at)? == .Succeeded
+        let refused4: Option<Decision> = try complete_child(mut db, root.run, 0, "call", sub.run, at)
+        assert refused4.is_none()
+        expect_count(mut db, "SELECT count(*) FROM automation_history WHERE run_status='succeeded'", 2)?
+    }
+    assert hearthd.telemetry.total(counts, "hearth.automation.runs hearth.status=succeeded") == 1
+}
+
+test "interrupted child fails parent with distinct reason" {
+    provide { hearthd.telemetry.Completion.Discard, std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest, hearthd.storage.AdmissionCommit.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("invoke.db")?, .Create)?
+        defer db.close()?
+        let at = std.sys.Clock.wall()
+        let target = create(mut db, paused_definition()?, at)?
+        let parent = create(mut db, calling(target.id)?, at)?
+        let .Launch(root) = admit_manual(mut db, parent.id, false, at)? else { fail NotFound {} }
+        init_parent(mut db, root.run, at)?
+        let .Launch(sub) = admit_child(mut db, root.run, 0, "call", at)? else { fail NotFound {} }
+        executor_fault(mut db, sub.run, at)?
+        assert complete_child(mut db, root.run, 0, "call", sub.run, at)? == .Failed
+        expect_count(mut db, """
+            SELECT count(*) FROM automation_step_executions s JOIN automation_history p ON p.id=s.run_id
+            WHERE p.run_failure_code='automation_run_interrupted' AND p.run_status='failed'
+              AND json_extract(s.evidence_json,'$.child_status')='interrupted'
+              AND json_extract(s.evidence_json,'$.child_failure_code')='executor_fault'
+            """, 1)?
+    }
+}
+
+test "pending prior step prevents child and successful child resumes next sibling" {
+    provide { hearthd.telemetry.Completion.Discard, std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest, hearthd.storage.AdmissionCommit.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("invoke.db")?, .Create)?
+        defer db.close()?
+        let at = std.sys.Clock.wall()
+        let target = create(mut db, paused_definition()?, at)?
+        let delay = r#"{"id":"wait","kind":"delay","duration_ms":1}"#
+        let raw = encode_definition(calling(target.id)?).replace("\"steps\":[", "\"steps\":[$delay,")
+            .replace("}]}", "},${delay.replace("wait", "after")}]}")
+        let parent = create(mut db, parse_create(raw)?, at)?
+        let .Launch(root) = admit_manual(mut db, parent.id, false, at)? else { fail NotFound {} }
+        init_parent(mut db, root.run, at)?
+        db.batch("""
+            INSERT INTO automation_step_executions(run_id,step_id,sequence,kind,started_at,evidence_json,phase)
+            SELECT id,'wait',0,'delay',recorded_at,'{}','running' FROM automation_history
+            """)?
+        let refused: Option<ManualAdmission> = try admit_child(mut db, root.run, 1, "call", at)
+        assert refused.is_none()
+        db.batch("UPDATE automation_step_executions SET phase='succeeded',completed_at=started_at")?
+        let .Launch(sub) = admit_child(mut db, root.run, 1, "call", at)? else { fail NotFound {} }
+        db.batch("UPDATE automation_history SET run_status='succeeded',run_completed_at=recorded_at WHERE run_source='invocation'")?
+        assert complete_child(mut db, root.run, 1, "call", sub.run, at)? == .Next(2)
+        expect_count(mut db, "SELECT count(*) FROM automation_history WHERE run_status='running' AND run_source='manual'", 1)?
+    }
+}

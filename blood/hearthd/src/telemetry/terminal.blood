@@ -1,0 +1,106 @@
+namespace hearthd.telemetry
+
+/// Only the durable owner determines status and code. Reject unknown labels
+/// before retaining a row for publication; never substitute a different code.
+pub enum Published {
+    Command(CommandReport),
+    Run(RunReport),
+    Attempt(AttemptReport),
+    Invocation(InvocationReport),
+    Agent(AgentReport),
+}
+
+@derive(Copy)
+pub enum MappingError { InvalidMetadata }
+
+priv struct Outcome {
+    priv status: str,
+    priv code: Option<str>,
+    priv duration_ms: Option<u64>,
+}
+
+priv fn canonical(text: str, prefix: str) -> bool {
+    text.len() == 40 && text.starts_with(prefix) && (try sdk.CommandId.parse("cmd_${text[4..40]}")).is_ok()
+}
+
+priv fn outcome(status: str, code: Option<str>, start: std.time.Timestamp, end: Option<std.time.Timestamp>)
+    -> Outcome {
+    let duration: Option<u64> = .None
+    if end is .Some(at) { duration = .Some(elapsed(start, at)) }
+    Outcome { status: status.clone(), code: code.clone(), duration_ms: duration }
+}
+
+priv fn elapsed(start: std.time.Timestamp, end: std.time.Timestamp) -> u64 {
+    if end.ns <= start.ns { return 0 }
+    if start.ns < 0 && end.ns >= 0 {
+        return ((-(start.ns + 1)).to_u64() + 1 + end.ns.to_u64()) / 1000000
+    }
+    (end.ns - start.ns).to_u64() / 1000000
+}
+
+pub struct CommandReport {
+    priv id: sdk.CommandId,
+    priv entity: sdk.EntityId,
+    priv result: Outcome,
+}
+
+pub fn command(id: sdk.CommandId, entity: sdk.EntityId, status: str, code: Option<str>,
+    start: std.time.Timestamp, end: Option<std.time.Timestamp>) -> Published fails { MappingError } {
+    if !valid_command(status, code) { fail .InvalidMetadata }
+    .Command(CommandReport {
+        id: id.clone(),
+        entity: entity.clone(),
+        result: outcome(status, code, start, end),
+    })
+}
+
+pub struct RunReport {
+    priv id: str,
+    priv automation: str,
+    priv parent: Option<str>,
+    priv result: Outcome,
+}
+
+pub fn run(id: str, automation: str, parent: Option<str>, status: str, code: Option<str>,
+    start: std.time.Timestamp, end: std.time.Timestamp) -> Published fails { MappingError } {
+    if !canonical(id, "arn_") || !canonical(automation, "aut_") { fail .InvalidMetadata }
+    if parent is .Some(value) {
+        if !canonical(value, "arn_") { fail .InvalidMetadata }
+    }
+    if !valid_run(status, code) { fail .InvalidMetadata }
+    .Run(RunReport {
+        id: id.clone(),
+        automation: automation.clone(),
+        parent: parent.clone(),
+        result: outcome(status, code, start, .Some(end)),
+    })
+}
+
+pub struct AttemptReport {
+    priv id: str,
+    priv result: Outcome,
+}
+
+pub fn attempt(id: str, status: str, code: Option<str>,
+    start: std.time.Timestamp, end: std.time.Timestamp) -> Published fails { MappingError } {
+    if !canonical(id, "ntf_") { fail .InvalidMetadata }
+    if !valid_attempt(status, code) { fail .InvalidMetadata }
+    .Attempt(AttemptReport {
+        id: id.clone(),
+        result: outcome(status, code, start, .Some(end)),
+    })
+}
+
+pub struct InvocationReport {
+    priv id: sdk.InvocationId,
+    priv result: Outcome,
+}
+
+pub fn invocation(id: sdk.InvocationId, status: str, code: Option<str>,
+    start: std.time.Timestamp, end: std.time.Timestamp) -> Published fails { MappingError } {
+    if !valid_invocation(status, code) { fail .InvalidMetadata }
+    .Invocation(InvocationReport {
+        id: id.clone(),
+        result: outcome(status, code, start, .Some(end)),
+    })
+}

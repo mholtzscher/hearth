@@ -1,0 +1,109 @@
+namespace hearthd.core.expr
+
+priv fn predicate_call(name: str) -> bool {
+    match name {
+        "all" | "none" | "any" | "one" | "filter" | "map" | "count" | "sum" |
+        "find" | "findIndex" | "findLast" | "findLastIndex" | "groupBy" | "sortBy" | "reduce" => true,
+        _ => false,
+    }
+}
+
+priv fn arity(name: str, n: u64) -> bool {
+    match name {
+        "count" | "sum" | "trim" | "trimPrefix" | "trimSuffix" | "join" | "sort" => n == 1 || n == 2,
+        "sortBy" | "reduce" | "split" | "splitAfter" => n == 2 || n == 3,
+        "replace" => n == 3 || n == 4,
+        "merge" => n >= 2,
+        "concat" | "min" | "max" | "mean" | "median" => n >= 1,
+        "repeat" | "indexOf" | "lastIndexOf" | "hasPrefix" | "hasSuffix" | "get" | "take" |
+        "bitand" | "bitor" | "bitxor" | "bitnand" | "bitshl" | "bitshr" | "bitushr" => n == 2,
+        "len" | "type" | "abs" | "log2" | "ceil" | "floor" | "round" | "int" | "float" |
+        "string" | "upper" | "lower" | "toJSON" | "fromJSON" | "toBase64" | "fromBase64" |
+        "duration" | "first" | "last" | "keys" | "values" | "toPairs" | "fromPairs" |
+        "reverse" | "uniq" | "flatten" | "bitnot" => n == 1,
+        _ => predicate_call(name) && n == 2,
+    }
+}
+
+priv fn builtin(name: str) -> bool { arity(name, 1) || arity(name, 2) || arity(name, 3) }
+
+priv fn call_type(p: Parser, t: Token, args: Vec<u64>) -> Type fails { CompileError } {
+    let name = t.text.clone()
+    if !arity(name, args.len()) { fail token_error(t) }
+    let first = p.nodes[args[0]].ty
+    if predicate_call(name) {
+        if !array_like(first) { fail token_error(p.nodes[args[0]].token) }
+        if args.len() >= 2 {
+            let body = p.nodes[args[1]].ty
+            if body is .Nil { fail token_error(p.nodes[args[1]].token) }
+            match name {
+                "all" | "none" | "any" | "one" | "filter" | "count" |
+                "find" | "findIndex" | "findLast" | "findLastIndex" => {
+                    if !boolean(body) { fail token_error(p.nodes[args[1]].token) }
+                }
+                _ => {}
+            }
+        }
+    }
+    if name == "get" {
+        let key = p.nodes[args[1]].ty
+        if first is .Dynamic || first is .Env { return .Dynamic }
+        if array_like(first) && integral(key) { return p.nodes[args[0]].element }
+        if first is .Object && textual(key) { return .Dynamic }
+        if array_like(first) || first is .Object { fail token_error(p.nodes[args[1]].token) }
+        fail token_error(p.nodes[args[0]].token)
+    }
+    if name == "min" || name == "max" || name == "mean" || name == "median" {
+        for id in args {
+            let a = p.nodes[id].ty
+            if array_like(a) { return .Dynamic }
+            if !numeric(a) { fail token_error(t) }
+        }
+        return first
+    }
+    for i in 0..args.len() {
+        let a = p.nodes[args[i]].ty
+        if a is .Dynamic { continue }
+        let valid = match name {
+            "len" => array_like(a) || a is .Object || a is .Text || a is .Env || a is .Bytes,
+            "int" | "float" => numeric(a) || a is .Text,
+            "abs" | "log2" | "ceil" | "floor" | "round" => numeric(a),
+            "trim" | "trimPrefix" | "trimSuffix" | "upper" | "lower" | "indexOf" | "lastIndexOf" |
+            "hasPrefix" | "hasSuffix" | "fromJSON" | "toBase64" | "fromBase64" | "duration" => a is .Text,
+            "split" | "splitAfter" => if i == 2 { a is .Int } else { a is .Text },
+            "replace" => if i == 3 { a is .Int } else { a is .Text },
+            "repeat" => if i == 1 { a is .Int } else { a is .Text },
+            "join" | "sort" => if i == 0 { array_like(a) } else { a is .Text },
+            "take" => if i == 0 { array_like(a) } else { a is .Int },
+            "keys" | "values" | "toPairs" | "merge" => a is .Object || a is .Env,
+            "first" | "last" | "fromPairs" | "reverse" | "uniq" | "concat" | "flatten" => array_like(a),
+            "bitand" | "bitor" | "bitxor" | "bitnand" | "bitshl" | "bitshr" | "bitushr" | "bitnot" => a is .Int,
+            "sortBy" => i != 2 || a is .Text,
+            _ => true,
+        }
+        if !valid {
+            match name {
+                "len" | "int" | "float" | "abs" | "log2" | "ceil" | "floor" | "round" | "take" |
+                "keys" | "values" | "toPairs" | "merge" | "first" | "last" | "fromPairs" | "reverse" |
+                "uniq" | "concat" | "flatten" => fail token_error(t),
+                _ => fail token_error(p.nodes[args[i]].token),
+            }
+        }
+    }
+    match name {
+        "all" | "none" | "any" | "one" | "hasPrefix" | "hasSuffix" => .Bool,
+        "findIndex" | "findLastIndex" | "int" | "count" | "len" | "indexOf" | "lastIndexOf" | "bitnot" | "bitand" | "bitor" |
+        "bitxor" | "bitnand" | "bitshl" | "bitshr" | "bitushr" => .Int,
+        "float" | "ceil" | "floor" | "round" | "log2" => .Float,
+        "type" | "string" | "upper" | "lower" | "trim" | "trimPrefix" | "trimSuffix" | "toJSON" |
+        "toBase64" | "fromBase64" | "replace" | "repeat" | "join" => .Text,
+        "keys" | "values" | "toPairs" | "sort" | "take" | "reverse" | "uniq" | "concat" | "flatten" |
+        "map" | "filter" | "sortBy" | "split" | "splitAfter" => .Array,
+        "groupBy" | "merge" | "fromPairs" => .Object,
+        "duration" => .Duration,
+        "abs" => first,
+        "find" | "findLast" | "first" | "last" => p.nodes[args[0]].element,
+        "sum" | "reduce" => if args.len() == 1 { p.nodes[args[0]].element } else { p.nodes[args[1]].ty },
+        _ => .Dynamic,
+    }
+}

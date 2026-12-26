@@ -1,0 +1,116 @@
+namespace hearthd.core.expr
+
+priv fn number(mut p: Parser, t: Token) -> u64 fails { CompileError } {
+    let s = t.text.replace("_", "")
+    let base = radix(s, 0)
+    if base == 10 && (s.contains(".") || s.contains("e") || s.contains("E")) {
+        if s.starts_with(".") { s = "0$s" }
+        if s.ends_with(".") { s.push("0") }
+        s = s.replace(".e", ".0e").replace(".E", ".0E")
+        let f = std.num.parse_f64(s) ?? fail token_error(current(p))
+        if !(f <= 1.7976931348623157e308 && f >= -1.7976931348623157e308) { fail token_error(current(p)) }
+        return store(mut p, Node { form: .Float, token: t.clone(), ty: .Float, decimal: f, children: [] })?
+    }
+    let start: u64 = if base == 10 { 0 } else { 2 }
+    if s.len() <= start { fail token_error(current(p)) }
+    let n: u64 = 0
+    for i in start..s.len() {
+        let d = digit(s.byte(i))
+        if d >= base || n > (9223372036854775807 - d) / base { fail token_error(current(p)) }
+        n = n * base + d
+    }
+    store(mut p, Node { form: .Integer, token: t.clone(), ty: .Int, integer: n.to_i64(), children: [] })?
+}
+
+priv fn append_scalar(mut out: std.bytes.Bytes, value: u64) {
+    let n = value
+    if n >= 55296 && n <= 57343 { n = 65533 }
+    if n < 128 { out.push_byte(n.to_u8()) }
+    else {
+        if n < 2048 { out.push_byte((192 + n / 64).to_u8()) }
+        else {
+            if n < 65536 { out.push_byte((224 + n / 4096).to_u8()) }
+            else {
+                out.push_byte((240 + n / 262144).to_u8())
+                out.push_byte((128 + n / 4096 % 64).to_u8())
+            }
+            out.push_byte((128 + n / 64 % 64).to_u8())
+        }
+        out.push_byte((128 + n % 64).to_u8())
+    }
+}
+
+priv fn unescape(t: Token) -> std.bytes.Bytes fails { CompileError } {
+    let start: u64 = if t.kind is .Bytes { 2 } else { 1 }
+    let body = t.text[start..t.text.len() - 1].clone()
+
+    let s = body.replace("\r\n", "\n").replace("\r", "\n")
+    let bad = invalid(t.end - 1, t.end)
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        i += 1
+        if c != 92 {
+            out.push_byte(c)
+            continue
+        }
+        if i == s.len() { fail bad }
+        let escape = s.byte(i)
+        i += 1
+        let simple: u8 = match escape {
+            'a' => 7, 'b' => 8, 'f' => 12, 'n' => 10, 'r' => 13, 't' => 9, 'v' => 11,
+            92 | 39 | 34 | 96 | 63 => escape,
+            _ => 0,
+        }
+        if simple != 0 {
+            out.push_byte(simple)
+            continue
+        }
+        let braced = escape == 'u' && byte_at(s, i) == '{'
+        let base: u64 = if digit(escape) < 4 { 8 } else { 16 }
+        let count: u64 = if base == 8 {
+            i -= 1
+            3
+        } else if braced {
+            i += 1
+            6
+        } else if escape == 'x' || escape == 'X' { 2 }
+        else if escape == 'u' { 4 }
+        else if escape == 'U' { 8 }
+        else { fail bad }
+        let value: u64 = 0
+        for j in 0..count {
+            if braced && j > 0 && byte_at(s, i) == '}' { break }
+            let d = digit(byte_at(s, i))
+            if d >= base { fail bad }
+            value = value * base + d
+            i += 1
+        }
+        if braced {
+            if byte_at(s, i) != '}' { fail bad }
+            i += 1
+        }
+        if value > 1114111 { fail bad }
+        if t.kind is .Bytes {
+            if value > 255 || escape == 'u' || escape == 'U' { fail bad }
+            out.push_byte(value.to_u8())
+        } else { append_scalar(mut out, value) }
+    }
+    out
+}
+
+priv fn string_literal(mut p: Parser, t: Token) -> u64 fails { CompileError } {
+    let decoded = t.clone()
+    if t.text.byte(0) == 96 {
+        decoded.text = t.text[1..t.text.len() - 1].clone().replace("``", "`")
+    } else {
+        let bytes = unescape(t)?
+        if t.kind is .Bytes {
+            return store(mut p, Node { form: .Bytes, ty: .Bytes, token: move decoded,
+                bytes: std.bytes.Bytes.into_vec(move bytes), children: [] })?
+        }
+        decoded.text = bytes.to_str() ?? fail token_error(t)
+    }
+    add(mut p, .Text, decoded, [])?
+}

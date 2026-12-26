@@ -1,0 +1,91 @@
+namespace hearthd.core.automations
+
+priv fn fact_root(fact: FactSnapshot) -> sdk.Object fails { BindingError } {
+    let fields: Map<str, sdk.Value> = Map.new()
+    fields.insert("fact_id", .Text(fact.fact_id.as_str().to_owned()))
+    fields.insert("entity_id", .Text(fact.entity.as_str().to_owned()))
+    fields.insert("emitted_at", .Text(std.time.format_rfc3339(fact.emitted_at)))
+    match fact.evidence {
+        .Observation { id, disposition, value, previous } => {
+            fields.insert("family", .Text("observation"))
+            fields.insert("observation_id", .Text(id.as_str().to_owned()))
+            fields.insert("disposition", .Text(match disposition { .Applied => "applied", .Unchanged => "unchanged" }))
+            fields.insert("value", trigger_value(value.value(), 2)?)
+            if previous is .Some(prior) { fields.insert("previous_value", trigger_value(prior.value(), 2)?) }
+        },
+        .EntityEvent { id, name } => {
+            fields.insert("family", .Text("entity_event"))
+            fields.insert("event_id", .Text(id.as_str().to_owned()))
+            fields.insert("name", .Text(name.as_str().to_owned()))
+        },
+    }
+    sdk.Object.from_map(fields) ?? fail .Limit
+}
+
+priv fn sequence_root(cause: SequenceCause) -> sdk.Object fails { BindingError } {
+    let stages: Vec<sdk.Value> = []
+    for stage in cause.stages {
+        let times: Map<str, sdk.Value> = Map.new()
+        times.insert("started_at", .Text(std.time.format_rfc3339(stage.timer.started_at)))
+        times.insert("due_at", .Text(std.time.format_rfc3339(stage.timer.due_at)))
+        times.insert("confirmed_at", .Text(std.time.format_rfc3339(stage.confirmed_at)))
+        stages.push(.Object(sdk.Object.from_map(times) ?? fail .Limit))
+    }
+    let fields: Map<str, sdk.Value> = Map.new()
+    fields.insert("trigger_id", .Text(cause.trigger_id.clone()))
+    fields.insert("stages", .Items(move stages))
+    if cause.deadline is .Some(end) { fields.insert("deadline", .Text(std.time.format_rfc3339(end))) }
+    sdk.Object.from_map(fields) ?? fail .Limit
+}
+
+priv fn trigger_from_row(row: Vec<hearthd.storage.Value>) -> sdk.Object
+    fails { hearthd.storage.StorageError, BindingError } {
+    let source = history_text(row, 5)?
+    let ids = std.json.decode<Vec<str>>(history_text(row, 6)?) ?? fail .InvalidColumn
+    if source != "invocation" {
+        for i in 7..10 { if !(row[i] is .Null) { fail .InvalidColumn } }
+    }
+    if source != "sequence" && !(row[10] is .Null) { fail .InvalidColumn }
+    if ids.len() > 32 { fail .InvalidColumn }
+    let matched: Vec<sdk.Value> = []
+    let seen: Set<str> = Set.new()
+    for id in ids {
+        let _ = sdk.EntityKey.parse(id) ?? fail .InvalidColumn
+        if !seen.insert(id.clone()) { fail .InvalidColumn }
+        matched.push(.Text(id.clone()))
+    }
+    let fields: Map<str, sdk.Value> = Map.new()
+    fields.insert("kind", .Text(source.clone()))
+    fields.insert("matched_trigger_ids", .Items(move matched))
+    let fact = fact_from_row(row, 11)?
+    if fact.is_some() != (source == "device_fact") { fail .InvalidColumn }
+    match source {
+        "manual" => if !ids.is_empty() { fail .InvalidColumn },
+        "schedule" => if ids.is_empty() { fail .InvalidColumn },
+        "invocation" => {
+            let parent = history_text(row, 7)?
+            let run = history_text(row, 8)?
+            let step = history_text(row, 9)?
+            if !ids.is_empty() || !automation_id_valid(parent) { fail .InvalidColumn }
+            let _ = RunId.parse(run) ?? fail .InvalidColumn
+            let _ = sdk.EntityKey.parse(step) ?? fail .InvalidColumn
+            let evidence: Map<str, sdk.Value> = Map.new()
+            evidence.insert("parent_automation_id", .Text(move parent))
+            evidence.insert("parent_run_id", .Text(move run))
+            evidence.insert("parent_step_id", .Text(move step))
+            fields.insert("evidence", .Object(sdk.Object.from_map(evidence) ?? fail .Limit))
+        },
+        "sequence" => {
+            let cause = decode_sequence_evidence(history_text(row, 10)?)?
+            if ids.len() != 1 || ids[0] != cause.trigger_id { fail .InvalidColumn }
+            fields.insert("evidence", .Object(sequence_root(cause)?))
+        },
+        "device_fact" => {
+            let .Some(snapshot) = fact else { fail .InvalidColumn }
+            if ids.is_empty() { fail .InvalidColumn }
+            fields.insert("fact", .Object(fact_root(snapshot)?))
+        },
+        _ => fail .InvalidColumn,
+    }
+    sdk.Object.from_map(fields) ?? fail .Limit
+}

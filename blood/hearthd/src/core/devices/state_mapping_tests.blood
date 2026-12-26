@@ -1,0 +1,138 @@
+namespace hearthd.core.devices
+
+/// Compare a SQLite snapshot to an incoming reading without applying the
+/// latest support to the predecessor. Absence of a row is handled by the caller.
+priv fn equal_persisted(support: sdk.Support, json: str, incoming: sdk.StateValue) -> bool fails { MappingError } {
+    let normalized = normalize_state(support, incoming)?
+    let old = retained_value(support, json) ?? fail .InvalidState
+    if old is .Null { fail .InvalidState }
+    equal_retained(old, normalized)
+}
+
+priv fn equal_state(previous: sdk.StateValue, current: sdk.StateValue) -> bool {
+    match previous {
+        .Light(a) => current is .Light(b) && a == b,
+        .Climate(a) => current is .Climate(b) && a.same_state(b),
+        .Media(a) => current is .Media(b) && a.same_state(b),
+        .Setting(a) => current is .Setting(b) && a == b,
+        .Sensor(a) => current is .Sensor(b) && a == b,
+        .Forecast(a) => current is .Forecast(b) && a.same_state(b),
+        .EnumEvent => current is .EnumEvent,
+        .Power(on) => current is .Power(b) && on == b,
+        .Cover(c) => current is .Cover(b) && c == b,
+        .Null => current is .Null,
+        .Numeric(a) => {
+            let .Numeric(b) = current else { return false }
+            a.value() == b.value()
+        },
+        .DailyOutlook(a) => {
+            let .DailyOutlook(b) = current else { return false }
+            if a.periods().len() != b.periods().len() { return false }
+            for i in 0..a.periods().len() {
+                let x = a.periods()[i]
+                let y = b.periods()[i]
+                if x.date().as_str() != y.date().as_str() || !equal_points(x.values(), y.values()) ||
+                    !equal_points(x.details(), y.details()) { return false }
+            }
+            true
+        },
+    }
+}
+
+priv const ALLERGY: str = r#"{"state":{"series":[{"detail":{"maximum":1000000,"minimum":0,"name":"Count","quantity_kind":"allergen_concentration","unit":"/m³"},"key":"tree_pollen","maximum":5,"minimum":1,"name":"Tree Pollen","quantity_kind":"category_level","scale":{"bands":[{"concern":"normal","from":1,"words":"Low"},{"concern":"elevated","from":2,"words":"Moderate"},{"concern":"elevated","from":3,"words":"High"},{"concern":"high","from":4,"words":"Very high"},{"concern":"high","from":5,"words":"Extreme"}],"kind":"category"},"unit":"1"},{"detail":{"maximum":1000000,"minimum":0,"name":"Count","quantity_kind":"allergen_concentration","unit":"/m³"},"key":"grass_pollen","maximum":5,"minimum":1,"name":"Grass Pollen","quantity_kind":"category_level","scale":{"bands":[{"concern":"normal","from":1,"words":"Low"},{"concern":"elevated","from":2,"words":"Moderate"},{"concern":"elevated","from":3,"words":"High"},{"concern":"high","from":4,"words":"Very high"},{"concern":"high","from":5,"words":"Extreme"}],"kind":"category"},"unit":"1"},{"detail":{"maximum":1000000,"minimum":0,"name":"Count","quantity_kind":"allergen_concentration","unit":"/m³"},"key":"ragweed_pollen","maximum":5,"minimum":1,"name":"Ragweed Pollen","quantity_kind":"category_level","scale":{"bands":[{"concern":"normal","from":1,"words":"Low"},{"concern":"elevated","from":2,"words":"Moderate"},{"concern":"elevated","from":3,"words":"High"},{"concern":"high","from":4,"words":"Very high"},{"concern":"high","from":5,"words":"Extreme"}],"kind":"category"},"unit":"1"},{"detail":{"maximum":1000000,"minimum":0,"name":"Count","quantity_kind":"allergen_concentration","unit":"/m³"},"key":"mold","maximum":5,"minimum":1,"name":"Mold","quantity_kind":"category_level","scale":{"bands":[{"concern":"normal","from":1,"words":"Low"},{"concern":"elevated","from":2,"words":"Moderate"},{"concern":"elevated","from":3,"words":"High"},{"concern":"high","from":4,"words":"Very high"},{"concern":"high","from":5,"words":"Extreme"}],"kind":"category"},"unit":"1"},{"key":"air_quality","maximum":6,"minimum":1,"name":"Air Quality","quantity_kind":"category_level","scale":{"bands":[{"concern":"normal","from":1,"words":"Good"},{"concern":"elevated","from":2,"words":"Moderate"},{"concern":"elevated","from":3,"words":"Unhealthy for sensitive groups"},{"concern":"high","from":4,"words":"Unhealthy"},{"concern":"high","from":5,"words":"Very unhealthy"},{"concern":"high","from":6,"words":"Hazardous"}],"kind":"category"},"unit":"1"}]},"operations":{}}"#
+priv const DAYS: str = r#"{"periods":[{"date":"2026-05-01","details":{"grass_pollen":0,"mold":9,"ragweed_pollen":8,"tree_pollen":120},"values":{"air_quality":6,"grass_pollen":3,"mold":1,"ragweed_pollen":2,"tree_pollen":4}},{"date":"2026-05-02","values":{"air_quality":1,"tree_pollen":5}}]}"#
+
+test "tree level and concentration preserve numbers and reject missing or null readings" {
+    let tree = decode_support(SENSOR, TREE)?
+    let count = decode_support(SENSOR, COUNT)?
+    assert encode_state(decode_state(tree, "4.0")?) == "4"
+    // numericsensorv1/state.schema.json is number; generated ValidateState checks only the bounds.
+    let fraction = decode_state(tree, "4.5")?
+    assert fraction is .Numeric(m) && m.value() == 4.5
+    assert encode_state(normalize_state(tree, fraction)?) == "4.5"
+    assert encode_state(decode_state(count, "1.2e2")?) == "120"
+    assert encode_state(decode_state(count, "120.25")?) == "120.25"
+    assert encode_state(.Null) == "null"
+    for bad in ["", "null", "false", "0", "6", "4 5", r#""4""#, "[]"] {
+        assert (try decode_state(tree, bad)) is .Err(.InvalidState)
+    }
+    assert (try normalize_state(tree, .Null)) is .Err(.InvalidState)
+    let previous = decode_state(count, "120")?
+    assert (try normalize_state(tree, previous)) is .Err(.IncompatibleSupport)
+    let next = decode_support(SENSOR, COUNT.replace("1000000", "100"))?
+    assert (try normalize_state(next, previous)) is .Err(.InvalidState)
+    assert !equal_state(previous, normalize_state(next, decode_state(count, "100")?)?)
+}
+
+test "two days preserve all five series, zero count and omitted details in Go order" {
+    let s = decode_support("hearth.dailyoutlook/v1", ALLERGY)?
+    assert encode_support(s) == ALLERGY
+    let raw = DAYS.replace(r#""air_quality":1,"tree_pollen":5"#, r#""tree_pollen":5.0,"air_quality":1"#)
+    let a = decode_state(s, raw)?
+    assert encode_state(a) == DAYS
+    assert equal_state(a, normalize_state(s, decode_state(s, DAYS)?)?)
+    assert !equal_state(a, decode_state(s, DAYS.replace("120", "121"))?)
+    assert !equal_state(a, decode_state(s, DAYS.replace(r#""grass_pollen":0,"#, ""))?)
+}
+
+test "daily vectors require declared fields, valid dates, ordered days and bounded amounts" {
+    let s = decode_support("hearth.dailyoutlook/v1", ALLERGY)?
+    let invalid: Vec<str> = [
+        "null", "{}", r#"{"periods":[]}"#, r#"{"periods":null}"#,
+        r#"{"periods":[{"date":"2026-05-01"}]}"#, r#"{"periods":[{"values":{}}]}"#,
+        DAYS.replace("values", "unknown"), DAYS.replace("2026-05-02", "2026-05-01"),
+        DAYS.replace("2026-05-01", "2026-02-29"), DAYS.replace("tree_pollen", "other"),
+        DAYS.replace("120", "1000001"), DAYS.replace("120", "null"),
+        DAYS.replace(r#""tree_pollen":4"#, r#""tree_pollen":4.5"#),
+        DAYS.replace(r#""mold":9"#, r#""air_quality":9"#),
+        DAYS.replace(r#""details":"#, r#""extra":0,"details":"#),
+        DAYS.replace(r#""values":"#, r#""details":null,"values":"#),
+    ]
+    for raw in invalid { assert (try decode_state(s, raw)) is .Err(.InvalidState) }
+}
+
+test "daily support rejects invalid detail units, repeated keys and missing scale" {
+    let bad: Vec<str> = [
+        ALLERGY.replace("/m³", "ppm"), ALLERGY.replace("grass_pollen", "tree_pollen"),
+        ALLERGY.replace("scale", "other"), ALLERGY.replace("detail", "unknown"),
+        r#"{"state":{"series":[]},"operations":{}}"#,
+    ]
+    for raw in bad { assert (try decode_support("hearth.dailyoutlook/v1", raw)).is_err() }
+}
+
+test "previous snapshots survive narrowed support but incoming values must fit" {
+    let next = decode_support(SENSOR, COUNT.replace("1000000", "100"))?
+    let current = decode_state(next, "100")?
+    assert !equal_persisted(next, "120", current)?
+    assert equal_persisted(next, "1e2", current)?
+    assert (try equal_persisted(next, "null", current)) is .Err(.InvalidState)
+    let s = decode_support("hearth.dailyoutlook/v1", ALLERGY)?
+    let today = decode_state(s, DAYS)?
+    assert equal_persisted(s, DAYS.replace(r#""air_quality":1,"tree_pollen":5"#,
+        r#""tree_pollen":5,"air_quality":1"#), today)?
+    assert !equal_persisted(s, DAYS.replace("tree_pollen", "old_series"), today)?
+    let empty = DAYS.replace(r#""2026-05-02","values""#, r#""2026-05-02","details":{},"values""#)
+    assert !equal_persisted(s, empty, today)?
+}
+
+test "null or absent details and empty values remain distinct" {
+    let s = decode_support("hearth.dailyoutlook/v1", ALLERGY)?
+    let empty = r#"{"periods":[{"date":"2026-05-01","values":{}}]}"#
+    assert encode_state(decode_state(s, empty)?) == empty
+    for raw in [
+        r#"{"periods":[{"date":"2026-05-01","values":{},"details":null}]}"#,
+        r#"{"periods":[{"date":"2026-05-01","values":null}]}"#,
+        r#"{"periods":[{"date":"2026-05-01","values":[]}]}"#,
+    ] { assert (try decode_state(s, raw)) is .Err(.InvalidState) }
+}
+
+test "retained outlook details survive narrower quantities while live reports must fit" {
+    let original = decode_support("hearth.dailyoutlook/v1", ALLERGY)?
+    let next = decode_support("hearth.dailyoutlook/v1", ALLERGY.replace("1000000", "100"))?
+    let incoming = decode_state(original, DAYS)?
+    assert (try normalize_state(next, incoming)) is .Err(.InvalidState)
+    let prior = retained_value(next, DAYS)?
+    assert encode_retained(prior) == DAYS
+    let current = normalize_state(next, decode_state(original, DAYS.replace("120", "100"))?)?
+    assert !equal_retained(prior, current)
+}

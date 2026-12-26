@@ -1,0 +1,58 @@
+namespace hearthd.core.automations
+
+test "effect literals keep expression-shaped vendor properties and exact numbers" {
+    let raw = "{\"expr\":\"vars.x\",\"n\":900719925474099312345.67890123456789}"
+    assert encode_binding(decode_binding(raw)?) == raw
+    let step = "{\"parameters\":$raw,\"arguments\":$raw}"
+    for field in [BindingField.Parameters, BindingField.Arguments] {
+        assert encode_binding(decode_binding_field(step, field)?) == raw
+    }
+    let title = decode_binding_field("{\"title\":\"vars.x\\n\\\"<\"}", .Title)?
+    assert encode_binding_field(.Title, title) == "\"title\":\"vars.x\\n\\\"\\u003c\""
+    let message = decode_binding_field("{\"message_expr\":\"vars.x\"}", .Message)?
+    assert encode_binding_field(.Message, message) == "\"message_expr\":\"vars.x\""
+}
+
+test "wire alternatives reject duplicates and non-object payloads" {
+    for bad in ["{}", "{\"arguments\":null}", "{\"arguments\":{},\"arguments_expr\":\"vars.x\"}", "{\"arguments_expr\":123}", "{\"arguments\":{},\"arguments\":{}}"] {
+        assert (try decode_binding_field(bad, .Arguments)).is_err()
+    }
+    for bad in ["", "null true", "[1,]", "{\"a\":1,\"a\":2}"] { assert (try decode_binding(bad)).is_err() }
+}
+
+test "binding limits bound depth and width without a 4096 byte literal cutoff" {
+    let raw = "null"
+    for _ in 0..15 { raw = "[$raw]" }
+    assert encode_binding(decode_binding(raw)?) == raw
+    assert (try decode_binding("[$raw]")).is_err()
+    let wide = Vec.filled<str>(129, "0")
+    assert (try decode_binding("[${std.text.join(wide, ",")}]")).is_err()
+    let text = std.text.join(Vec.filled<str>(5000, "x"), "")
+    assert (try ValueBinding.expression(text, false)).is_err()
+    let object = "{\"data\":\"$text\"}"
+    assert encode_binding(decode_binding(object)?) == object
+}
+
+test "variable maps reject overlap, reserved keys and more than 64 names across alternatives" {
+    let literals: Option<str> = .Some("{\"x\":null}")
+    assert (try decode_variable_bindings(literals, .Some("{\"x\":\"run.id\"}"), true)).is_err()
+    assert (try decode_variable_bindings(.Some("{\"__hearth_x\":1}"), .None, true)).is_err()
+    assert (try decode_variable_bindings(.None, .Some("{\"x\":\"vars.y\"}"), true)).is_err()
+    assert (try decode_variable_bindings(.None, .None, false)).is_err()
+    let fields: Vec<str> = []
+    for i in 0..64 { fields.push("\"v$i\":0") }
+    let full = "{${std.text.join(fields, ",")}}"
+    let batch = decode_variable_bindings(.Some(full.clone()), .None, true)?
+    assert batch.entries().len() == 64
+    assert batch.entries()[0].name().as_str() == "v0"
+    assert encode_binding(batch.entries()[0].value()) == "0"
+    assert (try decode_variable_bindings(.Some(full.clone()), .Some("{\"x\":\"trigger.kind\"}"), true)).is_err()
+}
+
+test "opaque command literals admit vendor arrays wider than the expression limit" {
+    let items = Vec.filled<str>(129, "null")
+    let payload = "{\"values\":[${std.text.join(items, ",")}]}"
+    let literal = decode_binding_field("{\"parameters\":$payload}", .Parameters)?
+    assert encode_binding(literal) == payload
+    assert (try decode_binding(payload)).is_err()
+}

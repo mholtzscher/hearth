@@ -1,0 +1,28 @@
+namespace hearthd.core.devices
+
+// Entity type is immutable. Registration may retire a control or change its
+// choices, step or bounds after admission; only intrinsic constraints survive.
+priv fn stored_operation(id: str, name: str, parameters: str) -> sdk.Operation fails { MappingError } {
+    intrinsic_operation(id, name, .Wire(std.json.Cursor.new(parameters)))?
+}
+
+priv fn intrinsic_operation(id: str, name: str, doc: OperationFields) -> sdk.Operation fails { MappingError } {
+    if id == POWER || id == COVER { return basic_parameters(id, name, doc)? }
+    if id == sdk.CLIMATE_TYPE {
+        for control in sdk.climate_controls() {
+            if control.name() == name { return .Climate(climate_parameters(control, doc)?) }
+        }
+        fail .UnsupportedOperation
+    }
+    if id == sdk.MEDIA_TYPE {
+        for action in media_actions() {
+            if action.name() == name { return .Media(media_parameters(action, doc)?) }
+        }
+        fail .UnsupportedOperation
+    }
+    if id == sdk.NUMERIC_SETTING || id == sdk.ENUM_SETTING || id == sdk.ENUM_ACTION || id == sdk.LOCK {
+        return .Setting(setting_parameters(id, name, doc)?)
+    }
+    if name != "set" { fail .UnsupportedOperation }
+    .Light(light_parameters(id, doc, false)?)
+}
