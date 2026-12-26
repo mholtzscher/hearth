@@ -1,0 +1,50 @@
+namespace sdk
+
+test "canonical UUIDv7 identifiers are scoped by prefix" {
+    let text = "ent_01912345-6789-7abc-8def-0123456789ab"
+    let id = EntityId.parse(text)?
+    assert id.as_str() == text
+    assert (try DeviceId.parse(text)).is_err()
+    assert (try ObservationId.parse(text)).is_err()
+    assert (try EntityId.parse("dev_01912345-6789-7abc-8def-0123456789ab")).is_err()
+    for bad in ["01912345-6789-7ABC-8DEF-0123456789AB", "01912345-6789-4abc-8def-0123456789ab", "01912345-6789-7abc-cdef-0123456789ab", "01912345_6789-7abc-8def-0123456789ab", "short"] {
+        assert (try EntityId.parse("ent_$bad")).is_err()
+    }
+}
+
+test "binding and entity keys are ASCII slugs of up to 63 bytes" {
+    let key = "0_a-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    assert (try EntityKey.parse(key)).is_ok()
+    assert (try BindingKey.parse(key)).is_ok()
+    for bad in ["", "-a", "_a", "A", "a.b", "a b", "é", "${key}a"] {
+        assert (try EntityKey.parse(bad)).is_err()
+        assert (try BindingKey.parse(bad)).is_err()
+    }
+}
+
+test "command correlation and event IDs preserve canonical text and reject other domains" {
+    let uuid = "01912345-6789-7abc-bdef-0123456789ab"
+    assert CommandId.parse("cmd_$uuid")?.as_str() == "cmd_$uuid"
+    assert CorrelationId.parse("cor_$uuid")?.as_str() == "cor_$uuid"
+    assert EventId.parse("evt_$uuid")?.as_str() == "evt_$uuid"
+    assert (try CommandId.parse("evt_$uuid")).is_err()
+    assert (try CorrelationId.parse("cmd_$uuid")).is_err()
+    assert (try EventId.parse("cor_$uuid")).is_err()
+    for bad in ["01912345-6789-7abc-adef-0123456789aB", "01912345-6789-6abc-adef-0123456789ab", "01912345-6789-7abc-7def-0123456789ab", "${uuid}0"] {
+        assert (try CommandId.parse("cmd_$bad")).is_err()
+        assert (try CorrelationId.parse("cor_$bad")).is_err()
+        assert (try EventId.parse("evt_$bad")).is_err()
+    }
+}
+
+test "event and function slugs accept one through 63 ASCII bytes" {
+    let key = "0_a-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    for valid in ["0", "a", "a-_", key.clone()] {
+        assert EventName.parse(valid)?.as_str() == valid
+        assert FunctionKey.parse(valid)?.as_str() == valid
+    }
+    for bad in ["", "_a", "-a", "a.b", "a b", "aZ", "é", "${key}a"] {
+        assert (try EventName.parse(bad)).is_err()
+        assert (try FunctionKey.parse(bad)).is_err()
+    }
+}

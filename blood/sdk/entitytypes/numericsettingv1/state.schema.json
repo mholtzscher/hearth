@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:hearth:schema:entity-type:numericsetting:v1:state",
+  "title": "Hearth numericsetting/v1 State",
+  "description": "Bounded numeric value or named choice discriminated by mode.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["mode"],
+  "properties": {
+    "mode": {"type": "string", "enum": ["value", "choice"]},
+    "value": {"type": "number", "hearth": {"quantity_kind": {"root": "support", "path": "/state/quantity_kind"}, "unit": {"root": "support", "path": "/state/unit"}, "range": {"minimum": {"root": "support", "path": "/state/minimum"}, "maximum": {"root": "support", "path": "/state/maximum"}}}},
+    "choice": {"type": "string", "minLength": 1, "maxLength": 128}
+  },
+  "oneOf": [
+    {
+      "required": ["value"],
+      "not": {"required": ["choice"]},
+      "properties": {"mode": {"const": "value"}}
+    },
+    {
+      "required": ["choice"],
+      "not": {"required": ["value"]},
+      "properties": {"mode": {"const": "choice"}}
+    }
+  ]
+}

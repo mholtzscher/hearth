@@ -1,0 +1,89 @@
+namespace sdk
+
+/// Integer percent open.
+pub type CoverPosition = i64 where self >= 0 && self <= 100
+
+@derive(Copy, Eq)
+pub enum CoverMotion { Idle, Opening, Closing }
+
+@derive(Copy, Eq)
+pub struct CoverState { pub position: CoverPosition, pub motion: CoverMotion }
+
+@derive(Copy, Eq)
+pub struct CoverSupport { pub set: bool, pub stop: bool }
+
+@derive(Eq)
+pub enum Operation {
+    PowerSet(bool), CoverSet(CoverPosition), CoverStop,
+    Light(LightOperation),
+    Climate(ClimateOperation),
+    Media(MediaOperation),
+    Setting(SettingOperation),
+}
+
+@derive(Copy, Eq)
+pub enum OperationOutcome { Observed, Dispatched }
+
+@derive(Copy, Eq)
+pub struct OperationPolicy { pub outcome: OperationOutcome, pub deadline_ms: u64 }
+
+pub fn Operation.policy(op: Operation) -> OperationPolicy {
+    match op {
+        .PowerSet(_) => OperationPolicy { outcome: .Observed, deadline_ms: 10000 },
+        .CoverSet(_) => OperationPolicy { outcome: .Observed, deadline_ms: 60000 },
+        .CoverStop => OperationPolicy { outcome: .Dispatched, deadline_ms: 10000 },
+        .Light(action) => action.policy(),
+        .Climate(action) => action.policy(),
+        .Media(action) => action.policy(),
+        .Setting(action) => action.policy(),
+    }
+}
+
+pub fn Support.supports(s: Support, op: Operation) -> bool {
+    match op {
+        .PowerSet(_) => s is .Power,
+        .CoverSet(_) => s is .Cover(c) && c.set,
+        .CoverStop => s is .Cover(c) && c.stop,
+        .Light(action) => s is .Light(support) && support.supports(action),
+        .Climate(action) => s is .Climate(support) && support.supports(action),
+        .Media(action) => s is .Media(support) && support.supports(action),
+        .Setting(action) => s is .Setting(support) && support.supports(action),
+    }
+}
+
+/// Only observed operations can be satisfied by State.
+pub fn Operation.satisfies(op: Operation, state: StateValue) -> bool {
+    match op {
+        .PowerSet(target) => state is .Power(on) && on == target,
+        .CoverSet(target) => state is .Cover(c) && c.position >= target - 1 && c.position <= target + 1,
+        .CoverStop => false,
+        .Light(action) => state is .Light(value) && action.satisfies(value),
+        .Climate(action) => state is .Climate(value) && action.satisfies(value),
+        .Media(action) => state is .Media(value) && action.satisfies(value),
+        .Setting(action) => state is .Setting(value) && action.satisfies(value),
+    }
+}
+
+impl Eq for ClimateOperation {
+    fn eq(a: ClimateOperation, b: ClimateOperation) -> bool {
+        match a {
+            .Mode(x) => b is .Mode(y) && x == y,
+            .FanMode(x) => b is .FanMode(y) && x == y,
+            .Humidity(x) => b is .Humidity(y) && x == y,
+            .Range(x) => b is .Range(y) && x == y,
+            .Target(x) => b is .Target(y) && x == y,
+        }
+    }
+}
+
+impl Eq for SettingOperation {
+    fn eq(a: SettingOperation, b: SettingOperation) -> bool {
+        match a {
+            .Value(x) => b is .Value(y) && x.value() == y.value(),
+            .Choice(x) => b is .Choice(y) && x.value() == y.value(),
+            .Enumeration(x) => b is .Enumeration(y) && x.value() == y.value(),
+            .Trigger(x) => b is .Trigger(y) && x.value() == y.value(),
+            .Lock(x) => b is .Lock(y) && x == y,
+        }
+    }
+}

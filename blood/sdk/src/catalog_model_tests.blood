@@ -1,0 +1,50 @@
+namespace sdk
+
+test "catalog operations require matching support and state" {
+    let bounds = ClimateRange.new(MilliCelsius(0), MilliCelsius(30000))?
+    let supports: Vec<Support> = [
+        .Light(.Brightness),
+        .Climate(ClimateSupport.new([.Heat], [], bounds, ClimateHumidity(0.0), ClimateHumidity(100.0), [.Mode])?),
+        .Media(MediaSupport.new([.SetMuted], [])?),
+        .Setting(SettingSupport.enumeration(["quiet", "normal"])?),
+    ]
+    let ops: Vec<Operation> = [
+        .Light(.Brightness(Brightness(50))), .Climate(.Mode(.Heat)),
+        .Media(.SetMuted(false)), .Setting(.Enumeration(SettingLabel.new("quiet")?)),
+    ]
+    let states: Vec<StateValue> = [
+        .Light(.Brightness(Brightness(50))), .Climate(ClimateState { mode: .Heat }),
+        .Media(MediaState.new(.Unknown, .Unknown, .None, .Some(false), .None, .None, .None, .None, .None, .None)?),
+        .Setting(.Enumeration(SettingLabel.new("quiet")?)),
+    ]
+    for i in 0..ops.len() {
+        assert ops[i].policy().outcome == .Observed
+        for j in 0..supports.len() {
+            assert supports[j].supports(ops[i]) == (i == j)
+            assert ops[i].satisfies(states[j]) == (i == j)
+        }
+    }
+    assert !supports[3].supports(.Setting(.Enumeration(SettingLabel.new("other")?)))
+}
+
+test "read-only states preserve numeric bounds, forecast cadence and empty event state" {
+    let start = ForecastStart.parse("2026-11-09T19:00:00Z")?
+    let weather = ForecastWeather.new(move start, .None, .None, Map.new())?
+    let hour = HourlyPeriod.new(move weather, .Some(0.0), .None)?
+    let states: Vec<StateValue> = [
+        .Sensor(SensorState.number(.RelativeHumidity, 100.0)?),
+        .Forecast(.Hourly(HourlyForecast.new([move hour])?)),
+        .EnumEvent,
+    ]
+    assert (try SensorState.number(.RelativeHumidity, 100.01)) is .Err(.OutOfRange)
+    let sensor: Support = .Sensor(.RelativeHumidity)
+    let daily: Support = .Forecast(.Daily)
+    let events: Support = .EnumEvent(EventSupport.new([EventName.parse("press")?])?)
+    assert sensor is .Sensor(s) && states[0] is .Sensor(v) && s.accepts(v)
+    assert daily is .Forecast(d) && states[1] is .Forecast(f) && !d.accepts(f)
+    assert events is .EnumEvent(e) && e.contains(EventName.parse("press")?)
+    assert states[2] is .EnumEvent
+    for support in [move sensor, move daily, move events] {
+        assert !support.supports(.PowerSet(true))
+    }
+}

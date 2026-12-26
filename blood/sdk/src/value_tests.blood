@@ -1,0 +1,11 @@
+namespace sdk
+
+test "nested equality ignores number spelling and object order only" {
+    let a = Object.parse(r#"{"a":[true,null,"x",{"n":1.20}],"b":-0}"#)?
+    let b = Object.parse(r#"{"b":0,"a":[true,null,"x",{"n":12e-1}]}"#)?
+    assert a.equivalent(b)
+    assert a.normalized() != b.normalized()
+    for text in [r#"{"a":[null,true,"x",{"n":1.2}],"b":0}"#, r#"{"a":[true,null,"x",{"n":"1.2"}],"b":0}"#, r#"{"a":[true,null,"x",{"n":1.20000000000000001}],"b":0}"#] {
+        assert !a.equivalent(Object.parse(text)?)
+    }
+}

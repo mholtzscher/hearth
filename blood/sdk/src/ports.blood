@@ -1,0 +1,53 @@
+namespace sdk
+
+/// Absolute monotonic time shared by admission and acknowledgement.
+@derive(Copy)
+pub struct Deadline { pub monotonic_ns: u64 }
+
+@derive(Copy)
+pub enum RegistrationError { InvalidMapping, Busy, Closed, Storage, Indeterminate }
+pub struct Registered { pub id: EntityId, pub enabled: bool }
+pub struct Registration { pub device: DeviceId, pub entities: Map<EntityKey, Registered> }
+
+pub struct Observation {
+    pub id: ObservationId
+    pub entity: EntityId
+    pub value: StateValue
+    pub adapter_received_at: std.time.Timestamp
+    pub source_updated_at: Option<std.time.Timestamp>
+    priv proof: Option<Evidence>
+}
+
+pub fn Observation.new(move id: ObservationId, move entity: EntityId, move value: StateValue,
+    adapter_received_at: std.time.Timestamp, source_updated_at: Option<std.time.Timestamp>) -> Observation {
+    Observation { id: move id, entity: move entity, value: move value, adapter_received_at, source_updated_at, proof: .None }
+}
+
+pub fn Observation.evidence(reading: Observation) -> view Option<Evidence> { reading.proof }
+
+@derive(Copy)
+pub enum RejectionCode { UnknownEntity, WrongAdapter, Disabled, UnsupportedValue, StaleRuntime }
+@derive(Copy)
+pub enum Decision { Applied, Unchanged, Duplicate, Rejected(RejectionCode) }
+pub struct Receipt { priv id: ObservationId, priv decision: Decision }
+
+pub fn Receipt.observation(move id: ObservationId, decision: Decision) -> Receipt {
+    Receipt { id: move id, decision }
+}
+
+pub fn Receipt.id(receipt: Receipt) -> view ObservationId { receipt.id }
+pub fn Receipt.decision(receipt: Receipt) -> Decision { receipt.decision }
+
+/// Busy means no handoff; Indeterminate preserves the identity after a lost reply.
+pub enum ReportError { Busy, Closed, Storage, Indeterminate(ObservationId) }
+
+/// The consumer supplies one layer bound to the current adapter generation.
+pub service CorePort {
+    fn register(move site: Binding, until: Deadline) -> Registration fails { RegistrationError };
+    fn report(move reading: Observation, until: Deadline) -> Receipt fails { ReportError };
+    fn event(move event: EntityEvent, until: Deadline) -> EventReceipt fails { EventError };
+    fn catalog(move catalog: Catalog, until: Deadline) -> Revision fails { CatalogError };
+    fn health(move status: Health, until: Deadline) -> HealthRevision fails { HealthError };
+    fn availability(revision: HealthRevision, move update: Availability, until: Deadline) -> AvailabilityReceipt fails { AvailabilityError };
+    fn destinations(move entries: Destinations, until: Deadline) -> DestinationMap fails { DestinationError };
+}

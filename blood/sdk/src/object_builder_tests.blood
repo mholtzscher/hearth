@@ -1,0 +1,22 @@
+namespace sdk
+
+test "map construction preserves sorted lookup and null membership" {
+    let fields: Map<str, Value> = Map.new()
+    fields.insert("z", .Null)
+    fields.insert("a", .Boolean(true))
+    let o = Object.from_map(fields)?
+    assert o.members()[0].key() == "a"
+    assert o.lookup("z") is .Some(.Null)
+}
+
+test "map construction enforces the parsed object byte and depth limits" {
+    let fields: Map<str, Value> = Map.new()
+    let s = ""
+    for i in 0..10922 { s.push("<") }
+    fields.insert("x", .Text(move s))
+    assert (try Object.from_map(fields)) is .Err(.InvalidValue)
+    let v: Value = .Null
+    for i in 0..16 { v = .Items([move v]) }
+    fields.insert("x", move v)
+    assert (try Object.from_map(fields)) is .Err(.InvalidValue)
+}

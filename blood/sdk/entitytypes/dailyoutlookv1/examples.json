@@ -1,0 +1,929 @@
+{
+  "cases": [
+    {
+      "name": "allergy",
+      "support": {
+        "state": {
+          "series": [
+            {
+              "key": "tree_pollen",
+              "name": "Tree",
+              "unit": "1",
+              "quantity_kind": "category_level",
+              "minimum": 1,
+              "maximum": 5,
+              "scale": {
+                "kind": "category",
+                "bands": [
+                  {
+                    "from": 1,
+                    "words": "Low",
+                    "concern": "normal"
+                  },
+                  {
+                    "from": 2,
+                    "words": "Moderate",
+                    "concern": "elevated"
+                  },
+                  {
+                    "from": 3,
+                    "words": "High",
+                    "concern": "elevated"
+                  },
+                  {
+                    "from": 4,
+                    "words": "Very high",
+                    "concern": "high"
+                  },
+                  {
+                    "from": 5,
+                    "words": "Extreme",
+                    "concern": "high"
+                  }
+                ]
+              },
+              "detail": {
+                "name": "Count",
+                "unit": "/m³",
+                "quantity_kind": "allergen_concentration",
+                "minimum": 0,
+                "maximum": 1000000
+              }
+            },
+            {
+              "key": "grass_pollen",
+              "name": "Grass",
+              "unit": "1",
+              "quantity_kind": "category_level",
+              "minimum": 1,
+              "maximum": 5,
+              "scale": {
+                "kind": "category",
+                "bands": [
+                  {
+                    "from": 1,
+                    "words": "Low",
+                    "concern": "normal"
+                  },
+                  {
+                    "from": 2,
+                    "words": "Moderate",
+                    "concern": "elevated"
+                  },
+                  {
+                    "from": 3,
+                    "words": "High",
+                    "concern": "elevated"
+                  },
+                  {
+                    "from": 4,
+                    "words": "Very high",
+                    "concern": "high"
+                  },
+                  {
+                    "from": 5,
+                    "words": "Extreme",
+                    "concern": "high"
+                  }
+                ]
+              },
+              "detail": {
+                "name": "Count",
+                "unit": "/m³",
+                "quantity_kind": "allergen_concentration",
+                "minimum": 0,
+                "maximum": 1000000
+              }
+            },
+            {
+              "key": "ragweed_pollen",
+              "name": "Ragweed",
+              "unit": "1",
+              "quantity_kind": "category_level",
+              "minimum": 1,
+              "maximum": 5,
+              "scale": {
+                "kind": "category",
+                "bands": [
+                  {
+                    "from": 1,
+                    "words": "Low",
+                    "concern": "normal"
+                  },
+                  {
+                    "from": 2,
+                    "words": "Moderate",
+                    "concern": "elevated"
+                  },
+                  {
+                    "from": 3,
+                    "words": "High",
+                    "concern": "elevated"
+                  },
+                  {
+                    "from": 4,
+                    "words": "Very high",
+                    "concern": "high"
+                  },
+                  {
+                    "from": 5,
+                    "words": "Extreme",
+                    "concern": "high"
+                  }
+                ]
+              },
+              "detail": {
+                "name": "Count",
+                "unit": "/m³",
+                "quantity_kind": "allergen_concentration",
+                "minimum": 0,
+                "maximum": 1000000
+              }
+            },
+            {
+              "key": "mold",
+              "name": "Mold",
+              "unit": "1",
+              "quantity_kind": "category_level",
+              "minimum": 1,
+              "maximum": 5,
+              "scale": {
+                "kind": "category",
+                "bands": [
+                  {
+                    "from": 1,
+                    "words": "Low",
+                    "concern": "normal"
+                  },
+                  {
+                    "from": 2,
+                    "words": "Moderate",
+                    "concern": "elevated"
+                  },
+                  {
+                    "from": 3,
+                    "words": "High",
+                    "concern": "elevated"
+                  },
+                  {
+                    "from": 4,
+                    "words": "Very high",
+                    "concern": "high"
+                  },
+                  {
+                    "from": 5,
+                    "words": "Extreme",
+                    "concern": "high"
+                  }
+                ]
+              },
+              "detail": {
+                "name": "Count",
+                "unit": "/m³",
+                "quantity_kind": "allergen_concentration",
+                "minimum": 0,
+                "maximum": 1000000
+              }
+            },
+            {
+              "key": "air_quality",
+              "name": "Air quality",
+              "unit": "1",
+              "quantity_kind": "category_level",
+              "minimum": 1,
+              "maximum": 6,
+              "scale": {
+                "kind": "category",
+                "bands": [
+                  {
+                    "from": 1,
+                    "words": "Good",
+                    "concern": "normal"
+                  },
+                  {
+                    "from": 2,
+                    "words": "Moderate",
+                    "concern": "elevated"
+                  },
+                  {
+                    "from": 3,
+                    "words": "Unhealthy for sensitive groups",
+                    "concern": "elevated"
+                  },
+                  {
+                    "from": 4,
+                    "words": "Unhealthy",
+                    "concern": "high"
+                  },
+                  {
+                    "from": 5,
+                    "words": "Very unhealthy",
+                    "concern": "high"
+                  },
+                  {
+                    "from": 6,
+                    "words": "Hazardous",
+                    "concern": "high"
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "operations": {}
+      },
+      "states": [
+        {
+          "value": {
+            "periods": [
+              {
+                "date": "2026-12-01",
+                "values": {
+                  "tree_pollen": 1,
+                  "grass_pollen": 2,
+                  "ragweed_pollen": 3,
+                  "mold": 2,
+                  "air_quality": 1
+                },
+                "details": {
+                  "tree_pollen": 8,
+                  "grass_pollen": 18,
+                  "ragweed_pollen": 46,
+                  "mold": 2400
+                }
+              },
+              {
+                "date": "2026-12-02",
+                "values": {
+                  "ragweed_pollen": 5,
+                  "air_quality": 6
+                },
+                "details": {
+                  "ragweed_pollen": 310
+                }
+              }
+            ]
+          },
+          "valid": true
+        },
+        {
+          "value": {
+            "periods": [
+              {
+                "date": "2026-12-01",
+                "values": {}
+              }
+            ]
+          },
+          "valid": true
+        },
+        {
+          "value": {
+            "periods": [
+              {
+                "date": "2026-12-01",
+                "values": {
+                  "ragweed_pollen": 3.5
+                }
+              }
+            ]
+          },
+          "valid": false
+        },
+        {
+          "value": {
+            "periods": [
+              {
+                "date": "2026-12-01",
+                "values": {
+                  "ragweed_pollen": 6
+                }
+              }
+            ]
+          },
+          "valid": false
+        },
+        {
+          "value": {
+            "periods": [
+              {
+                "date": "2026-12-01",
+                "values": {
+                  "air_quality": 0
+                }
+              }
+            ]
+          },
+          "valid": false
+        },
+        {
+          "value": {
+            "periods": [
+              {
+                "date": "2026-12-01",
+                "values": {
+                  "uv_index": 2
+                }
+              }
+            ]
+          },
+          "valid": false
+        },
+        {
+          "value": {
+            "periods": [
+              {
+                "date": "2026-12-01",
+                "values": {},
+                "details": {
+                  "air_quality": 10
+                }
+              }
+            ]
+          },
+          "valid": false
+        },
+        {
+          "value": {
+            "periods": [
+              {
+                "date": "2026-12-01",
+                "values": {},
+                "details": {
+                  "mold": -1
+                }
+              }
+            ]
+          },
+          "valid": false
+        },
+        {
+          "value": {
+            "periods": [
+              {
+                "date": "2026-12-02",
+                "values": {}
+              },
+              {
+                "date": "2026-12-01",
+                "values": {}
+              }
+            ]
+          },
+          "valid": false
+        },
+        {
+          "value": {
+            "periods": [
+              {
+                "date": "2026-12-01",
+                "values": {}
+              },
+              {
+                "date": "2026-12-01",
+                "values": {}
+              }
+            ]
+          },
+          "valid": false
+        },
+        {
+          "value": {
+            "periods": [
+              {
+                "date": "2026-02-30",
+                "values": {}
+              }
+            ]
+          },
+          "valid": false
+        },
+        {
+          "value": {
+            "periods": []
+          },
+          "valid": false
+        },
+        {
+          "value": {
+            "periods": [
+              {
+                "date": "2026-12-01",
+                "values": {}
+              },
+              {
+                "date": "2026-12-02",
+                "values": {}
+              },
+              {
+                "date": "2026-12-03",
+                "values": {}
+              },
+              {
+                "date": "2026-12-04",
+                "values": {}
+              },
+              {
+                "date": "2026-12-05",
+                "values": {}
+              },
+              {
+                "date": "2026-12-06",
+                "values": {}
+              },
+              {
+                "date": "2026-12-07",
+                "values": {}
+              },
+              {
+                "date": "2026-12-08",
+                "values": {}
+              },
+              {
+                "date": "2026-12-09",
+                "values": {}
+              }
+            ]
+          },
+          "valid": false
+        },
+        {
+          "value": {
+            "periods": [
+              {
+                "date": "2026-12-01"
+              }
+            ]
+          },
+          "valid": false
+        },
+        {
+          "value": {
+            "periods": [
+              {
+                "date": "2026-12-01",
+                "values": {
+                  "Tree": 1
+                }
+              }
+            ]
+          },
+          "valid": false
+        }
+      ],
+      "operations": {}
+    },
+    {
+      "name": "air-and-uv",
+      "support": {
+        "state": {
+          "series": [
+            {
+              "key": "aqi",
+              "name": "AQI",
+              "unit": "index",
+              "quantity_kind": "air_quality_index",
+              "minimum": 0,
+              "maximum": 500,
+              "scale": {
+                "standard": "us_aqi"
+              }
+            },
+            {
+              "key": "uv_index",
+              "name": "UV index",
+              "unit": "index",
+              "quantity_kind": "uv_index",
+              "minimum": 0,
+              "maximum": 20,
+              "scale": {
+                "standard": "who_uv"
+              }
+            }
+          ]
+        },
+        "operations": {}
+      },
+      "states": [
+        {
+          "value": {
+            "periods": [
+              {
+                "date": "2026-12-01",
+                "values": {
+                  "aqi": 42,
+                  "uv_index": 2.4
+                }
+              },
+              {
+                "date": "2026-12-03",
+                "values": {
+                  "aqi": 112.5
+                }
+              }
+            ]
+          },
+          "valid": true
+        },
+        {
+          "value": {
+            "periods": [
+              {
+                "date": "2026-12-01",
+                "values": {
+                  "uv_index": 21
+                }
+              }
+            ]
+          },
+          "valid": false
+        },
+        {
+          "value": {
+            "periods": [
+              {
+                "date": "2026-12-01",
+                "values": {},
+                "details": {
+                  "aqi": 3
+                }
+              }
+            ]
+          },
+          "valid": false
+        }
+      ],
+      "operations": {}
+    }
+  ],
+  "invalid_supports": [
+    {
+      "state": {
+        "series": [
+          {
+            "key": "mold",
+            "name": "Mold",
+            "unit": "1",
+            "quantity_kind": "category_level",
+            "minimum": 1,
+            "maximum": 5,
+            "scale": {
+              "kind": "category",
+              "bands": [
+                {
+                  "from": 1,
+                  "words": "Low",
+                  "concern": "normal"
+                },
+                {
+                  "from": 2,
+                  "words": "Moderate",
+                  "concern": "elevated"
+                },
+                {
+                  "from": 3,
+                  "words": "High",
+                  "concern": "elevated"
+                },
+                {
+                  "from": 4,
+                  "words": "Very high",
+                  "concern": "high"
+                },
+                {
+                  "from": 5,
+                  "words": "Extreme",
+                  "concern": "high"
+                }
+              ]
+            }
+          },
+          {
+            "key": "mold",
+            "name": "Mold again",
+            "unit": "1",
+            "quantity_kind": "category_level",
+            "minimum": 1,
+            "maximum": 5,
+            "scale": {
+              "kind": "category",
+              "bands": [
+                {
+                  "from": 1,
+                  "words": "Low",
+                  "concern": "normal"
+                },
+                {
+                  "from": 2,
+                  "words": "Moderate",
+                  "concern": "elevated"
+                },
+                {
+                  "from": 3,
+                  "words": "High",
+                  "concern": "elevated"
+                },
+                {
+                  "from": 4,
+                  "words": "Very high",
+                  "concern": "high"
+                },
+                {
+                  "from": 5,
+                  "words": "Extreme",
+                  "concern": "high"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "operations": {}
+    },
+    {
+      "state": {
+        "series": [
+          {
+            "key": "tree_pollen",
+            "name": "Tree",
+            "unit": "index",
+            "quantity_kind": "category_level",
+            "minimum": 1,
+            "maximum": 5,
+            "scale": {
+              "kind": "category",
+              "bands": [
+                {
+                  "from": 1,
+                  "words": "Low",
+                  "concern": "normal"
+                },
+                {
+                  "from": 2,
+                  "words": "Moderate",
+                  "concern": "elevated"
+                },
+                {
+                  "from": 3,
+                  "words": "High",
+                  "concern": "elevated"
+                },
+                {
+                  "from": 4,
+                  "words": "Very high",
+                  "concern": "high"
+                },
+                {
+                  "from": 5,
+                  "words": "Extreme",
+                  "concern": "high"
+                }
+              ]
+            },
+            "detail": {
+              "name": "Count",
+              "unit": "/m³",
+              "quantity_kind": "allergen_concentration",
+              "minimum": 0,
+              "maximum": 1000000
+            }
+          }
+        ]
+      },
+      "operations": {}
+    },
+    {
+      "state": {
+        "series": [
+          {
+            "key": "tree_pollen",
+            "name": "Tree",
+            "unit": "1",
+            "quantity_kind": "category_level",
+            "minimum": 5,
+            "maximum": 1,
+            "scale": {
+              "kind": "category",
+              "bands": [
+                {
+                  "from": 1,
+                  "words": "Low",
+                  "concern": "normal"
+                },
+                {
+                  "from": 2,
+                  "words": "Moderate",
+                  "concern": "elevated"
+                },
+                {
+                  "from": 3,
+                  "words": "High",
+                  "concern": "elevated"
+                },
+                {
+                  "from": 4,
+                  "words": "Very high",
+                  "concern": "high"
+                },
+                {
+                  "from": 5,
+                  "words": "Extreme",
+                  "concern": "high"
+                }
+              ]
+            },
+            "detail": {
+              "name": "Count",
+              "unit": "/m³",
+              "quantity_kind": "allergen_concentration",
+              "minimum": 0,
+              "maximum": 1000000
+            }
+          }
+        ]
+      },
+      "operations": {}
+    },
+    {
+      "state": {
+        "series": [
+          {
+            "key": "tree_pollen",
+            "name": "Tree",
+            "unit": "1",
+            "quantity_kind": "category_level",
+            "minimum": 1,
+            "maximum": 5,
+            "scale": {
+              "standard": "us_aqi"
+            },
+            "detail": {
+              "name": "Count",
+              "unit": "/m³",
+              "quantity_kind": "allergen_concentration",
+              "minimum": 0,
+              "maximum": 1000000
+            }
+          }
+        ]
+      },
+      "operations": {}
+    },
+    {
+      "state": {
+        "series": [
+          {
+            "key": "tree_pollen",
+            "name": "Tree",
+            "unit": "1",
+            "quantity_kind": "category_level",
+            "minimum": 1,
+            "maximum": 5,
+            "scale": {
+              "kind": "category",
+              "bands": [
+                {
+                  "from": 2,
+                  "words": "Low",
+                  "concern": "normal"
+                },
+                {
+                  "from": 3,
+                  "words": "Moderate",
+                  "concern": "elevated"
+                },
+                {
+                  "from": 4,
+                  "words": "High",
+                  "concern": "elevated"
+                },
+                {
+                  "from": 5,
+                  "words": "Very high",
+                  "concern": "high"
+                },
+                {
+                  "from": 6,
+                  "words": "Extreme",
+                  "concern": "high"
+                }
+              ]
+            },
+            "detail": {
+              "name": "Count",
+              "unit": "/m³",
+              "quantity_kind": "allergen_concentration",
+              "minimum": 0,
+              "maximum": 1000000
+            }
+          }
+        ]
+      },
+      "operations": {}
+    },
+    {
+      "state": {
+        "series": [
+          {
+            "key": "tree_pollen",
+            "name": "Tree",
+            "unit": "1",
+            "quantity_kind": "category_level",
+            "minimum": 1,
+            "maximum": 5,
+            "scale": {
+              "kind": "category",
+              "bands": [
+                {
+                  "from": 1,
+                  "words": "Low",
+                  "concern": "normal"
+                },
+                {
+                  "from": 2,
+                  "words": "Moderate",
+                  "concern": "elevated"
+                },
+                {
+                  "from": 3,
+                  "words": "High",
+                  "concern": "elevated"
+                },
+                {
+                  "from": 4,
+                  "words": "Very high",
+                  "concern": "high"
+                },
+                {
+                  "from": 5,
+                  "words": "Extreme",
+                  "concern": "high"
+                }
+              ]
+            },
+            "detail": {
+              "name": "Count",
+              "unit": "ppm",
+              "quantity_kind": "allergen_concentration",
+              "minimum": 0,
+              "maximum": 1000000
+            }
+          }
+        ]
+      },
+      "operations": {}
+    },
+    {
+      "state": {
+        "series": [
+          {
+            "key": "tree_pollen",
+            "name": "Tree",
+            "unit": "1",
+            "quantity_kind": "category_level",
+            "minimum": 1,
+            "maximum": 5,
+            "scale": {
+              "kind": "category",
+              "bands": [
+                {
+                  "from": 1,
+                  "words": "Low",
+                  "concern": "normal"
+                },
+                {
+                  "from": 2,
+                  "words": "Moderate",
+                  "concern": "elevated"
+                },
+                {
+                  "from": 3,
+                  "words": "High",
+                  "concern": "elevated"
+                },
+                {
+                  "from": 4,
+                  "words": "Very high",
+                  "concern": "high"
+                },
+                {
+                  "from": 5,
+                  "words": "Extreme",
+                  "concern": "high"
+                }
+              ]
+            },
+            "detail": {
+              "name": "Count",
+              "unit": "/m³",
+              "quantity_kind": "allergen_concentration",
+              "minimum": 10,
+              "maximum": 10
+            }
+          }
+        ]
+      },
+      "operations": {}
+    }
+  ]
+}

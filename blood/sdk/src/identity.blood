@@ -1,0 +1,129 @@
+namespace sdk
+
+@derive(Copy)
+pub enum IdentityError { InvalidId, InvalidKey }
+
+priv fn check_id(text: str, prefix: str) fails { IdentityError } {
+    if text.len() != 40 || !text.starts_with(prefix) { fail .InvalidId }
+    for i in 4..40 {
+        let c = text.byte(i)
+        if i == 12 || i == 17 || i == 22 || i == 27 {
+            if c != '-' { fail .InvalidId }
+        } else if i == 18 {
+            if c != '7' { fail .InvalidId }
+        } else if i == 23 {
+            if c != '8' && c != '9' && c != 'a' && c != 'b' { fail .InvalidId }
+        } else if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+            fail .InvalidId
+        }
+    }
+}
+
+priv fn check_key(text: str) fails { IdentityError } {
+    if text.is_empty() || text.len() > 63 { fail .InvalidKey }
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') { continue }
+        if i == 0 || (c != '_' && c != '-') { fail .InvalidKey }
+    }
+}
+
+@derive(Eq, Hash)
+pub struct DeviceId { priv text: str }
+
+pub fn DeviceId.parse(text: str) -> DeviceId fails { IdentityError } {
+    check_id(text, "dev_")?
+    DeviceId { text: text.clone() }
+}
+
+pub fn DeviceId.as_str(value: DeviceId) -> view str { value.text }
+
+@derive(Eq, Hash)
+pub struct EntityId { priv text: str }
+
+pub fn EntityId.parse(text: str) -> EntityId fails { IdentityError } {
+    check_id(text, "ent_")?
+    EntityId { text: text.clone() }
+}
+
+pub fn EntityId.as_str(value: EntityId) -> view str { value.text }
+
+@derive(Eq, Hash)
+pub struct ObservationId { priv text: str }
+
+pub fn ObservationId.parse(text: str) -> ObservationId fails { IdentityError } {
+    check_id(text, "obs_")?
+    ObservationId { text: text.clone() }
+}
+
+pub fn ObservationId.as_str(value: ObservationId) -> view str { value.text }
+
+@derive(Eq, Hash)
+pub struct EntityKey { priv text: str }
+
+pub fn EntityKey.parse(text: str) -> EntityKey fails { IdentityError } {
+    check_key(text)?
+    EntityKey { text: text.clone() }
+}
+
+pub fn EntityKey.as_str(value: EntityKey) -> view str { value.text }
+
+@derive(Eq, Hash)
+pub struct BindingKey { priv text: str }
+
+pub fn BindingKey.parse(text: str) -> BindingKey fails { IdentityError } {
+    check_key(text)?
+    BindingKey { text: text.clone() }
+}
+
+pub fn BindingKey.as_str(value: BindingKey) -> view str { value.text }
+
+@derive(Eq, Hash)
+pub struct CommandId { priv text: str }
+
+pub fn CommandId.parse(text: str) -> CommandId fails { IdentityError } {
+    check_id(text, "cmd_")?
+    CommandId { text: text.clone() }
+}
+
+pub fn CommandId.as_str(value: CommandId) -> view str { value.text }
+
+@derive(Eq, Hash)
+pub struct CorrelationId { priv text: str }
+
+pub fn CorrelationId.parse(text: str) -> CorrelationId fails { IdentityError } {
+    check_id(text, "cor_")?
+    CorrelationId { text: text.clone() }
+}
+
+pub fn CorrelationId.as_str(value: CorrelationId) -> view str { value.text }
+
+@derive(Eq, Hash)
+pub struct EventId { priv text: str }
+
+pub fn EventId.parse(text: str) -> EventId fails { IdentityError } {
+    check_id(text, "evt_")?
+    EventId { text: text.clone() }
+}
+
+pub fn EventId.as_str(value: EventId) -> view str { value.text }
+
+@derive(Eq, Hash)
+pub struct EventName { priv text: str }
+
+pub fn EventName.parse(text: str) -> EventName fails { IdentityError } {
+    check_key(text)?
+    EventName { text: text.clone() }
+}
+
+pub fn EventName.as_str(value: EventName) -> view str { value.text }
+
+@derive(Eq, Hash)
+pub struct FunctionKey { priv text: str }
+
+pub fn FunctionKey.parse(text: str) -> FunctionKey fails { IdentityError } {
+    check_key(text)?
+    FunctionKey { text: text.clone() }
+}
+
+pub fn FunctionKey.as_str(value: FunctionKey) -> view str { value.text }

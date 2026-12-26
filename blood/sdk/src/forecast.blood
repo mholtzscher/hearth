@@ -1,0 +1,195 @@
+namespace sdk
+
+@derive(Copy, Eq)
+pub enum ForecastSupport { Daily, Hourly }
+
+pub fn ForecastSupport.type_id(s: ForecastSupport) -> str {
+    match s {
+        .Daily => "hearth.dailyforecast/v1",
+        .Hourly => "hearth.hourlyforecast/v1",
+    }
+}
+
+pub fn ForecastSupport.compatible(s: ForecastSupport, current: ForecastSupport) -> bool { s == current }
+pub fn ForecastSupport.accepts(s: ForecastSupport, state: ForecastState) -> bool {
+    match state {
+        .Daily(_) => s == .Daily,
+        .Hourly(_) => s == .Hourly,
+    }
+}
+
+pub fn ForecastSupport.limit(s: ForecastSupport) -> u64 {
+    match s { .Daily => 8, .Hourly => 48 }
+}
+
+@derive(Copy, Eq)
+pub enum ForecastError { InvalidTime, InvalidCondition, InvalidSummary, InvalidMeasurement, InvalidPeriods }
+
+@derive(Eq)
+pub struct ForecastStart { priv text: str }
+
+pub fn ForecastStart.parse(value: str) -> ForecastStart fails { ForecastError } {
+    if value.len() != 20 || !value.is_char_boundary(10) { fail .InvalidTime }
+    let date: str = value[0..10].clone()
+    let _ = Date.parse(date) ?? fail .InvalidTime
+    if value.byte(10) != 'T' || value.byte(13) != ':' || value.byte(16) != ':' || value.byte(19) != 'Z' {
+        fail .InvalidTime
+    }
+    let offsets: Vec<u64> = [11, 14, 17]
+    for i in offsets {
+        let a = value.byte(i)
+        let b = value.byte(i + 1)
+        if !std.text.is_ascii_digit(a) || !std.text.is_ascii_digit(b) { fail .InvalidTime }
+        let n = (a - '0') * 10 + (b - '0')
+        if n >= 60 || (i == 11 && n >= 24) { fail .InvalidTime }
+    }
+    ForecastStart { text: value.clone() }
+}
+
+pub fn ForecastStart.as_str(t: ForecastStart) -> view str { t.text }
+
+@derive(Eq)
+pub struct SkyCondition { priv text: str }
+
+pub fn SkyCondition.parse(value: str) -> SkyCondition fails { ForecastError } {
+    let names: Vec<str> = ["clear-day", "clear-night", "partly-cloudy-day", "partly-cloudy-night", "cloudy", "rain", "snow", "sleet", "thunderstorm", "wind", "fog"]
+    if !names.contains(value) { fail .InvalidCondition }
+    SkyCondition { text: value.clone() }
+}
+
+pub fn SkyCondition.as_str(c: SkyCondition) -> view str { c.text }
+
+@derive(Copy, Eq, Hash)
+pub enum ForecastMetric {
+    PrecipitationProbability,
+    PrecipitationRate,
+    Humidity,
+    Pressure,
+    WindSpeed,
+    WindGust,
+    WindDirection,
+    CloudCover,
+    UvIndex,
+}
+
+pub fn ForecastMetric.as_str(m: ForecastMetric) -> str {
+    match m {
+        .PrecipitationProbability => "precipitation_probability",
+        .PrecipitationRate => "precipitation_rate",
+        .Humidity => "humidity",
+        .Pressure => "pressure",
+        .WindSpeed => "wind_speed",
+        .WindGust => "wind_gust",
+        .WindDirection => "wind_direction",
+        .CloudCover => "cloud_cover",
+        .UvIndex => "uv_index",
+    }
+}
+
+pub fn forecast_metrics() -> Vec<ForecastMetric> {
+    [.PrecipitationProbability, .PrecipitationRate, .Humidity, .Pressure, .WindSpeed, .WindGust, .WindDirection, .CloudCover, .UvIndex]
+}
+
+priv fn ForecastMetric.maximum(m: ForecastMetric) -> f64 {
+    match m {
+        .PrecipitationProbability => 100.0,
+        .PrecipitationRate => 10000.0,
+        .Humidity => 100.0,
+        .Pressure => 2000.0,
+        .WindSpeed => 200.0,
+        .WindGust => 200.0,
+        .WindDirection => 360.0,
+        .CloudCover => 100.0,
+        .UvIndex => 100.0,
+    }
+}
+
+pub struct ForecastWeather {
+    priv starts_at: ForecastStart
+    priv condition: Option<SkyCondition>
+    priv summary: Option<str>
+    priv measurements: Map<ForecastMetric, f64>
+}
+
+pub fn ForecastWeather.new(move starts_at: ForecastStart, move condition: Option<SkyCondition>,
+    move summary: Option<str>, move measurements: Map<ForecastMetric, f64>) -> ForecastWeather fails { ForecastError } {
+    if summary is .Some(value) && !fits(value, 512) { fail .InvalidSummary }
+    for metric in measurements.keys_view() {
+        let n = measurements.get(metric) ?? fail .InvalidMeasurement
+        if !(n >= 0.0 && n <= metric.maximum()) { fail .InvalidMeasurement }
+    }
+    ForecastWeather { starts_at: move starts_at, condition: move condition, summary: move summary, measurements: move measurements }
+}
+
+pub fn ForecastWeather.starts_at(w: ForecastWeather) -> view ForecastStart { w.starts_at }
+pub fn ForecastWeather.condition(w: ForecastWeather) -> view Option<SkyCondition> { w.condition }
+pub fn ForecastWeather.summary(w: ForecastWeather) -> view Option<str> { w.summary }
+pub fn ForecastWeather.measurements(w: ForecastWeather) -> view Map<ForecastMetric, f64> { w.measurements }
+
+priv fn forecast_temperature(n: Option<f64>) -> bool {
+    let .Some(value) = n else { return true }
+    value >= -273.15 && value <= 1000.0
+}
+
+pub struct DailyPeriod {
+    priv weather: ForecastWeather
+    priv date: Date
+    priv temperature_min: Option<f64>
+    priv temperature_max: Option<f64>
+}
+
+pub fn DailyPeriod.new(move weather: ForecastWeather, move date: Date,
+    temperature_min: Option<f64>, temperature_max: Option<f64>) -> DailyPeriod fails { ForecastError } {
+    if !forecast_temperature(temperature_min) || !forecast_temperature(temperature_max) { fail .InvalidMeasurement }
+    DailyPeriod { weather: move weather, date: move date, temperature_min, temperature_max }
+}
+
+pub fn DailyPeriod.weather(p: DailyPeriod) -> view ForecastWeather { p.weather }
+pub fn DailyPeriod.date(p: DailyPeriod) -> view Date { p.date }
+pub fn DailyPeriod.temperature_min(p: DailyPeriod) -> Option<f64> { p.temperature_min }
+pub fn DailyPeriod.temperature_max(p: DailyPeriod) -> Option<f64> { p.temperature_max }
+
+pub struct DailyForecast { priv periods: Vec<DailyPeriod> }
+
+pub fn DailyForecast.new(move periods: Vec<DailyPeriod>) -> DailyForecast fails { ForecastError } {
+    let kind: ForecastSupport = .Daily
+    if periods.is_empty() || periods.len() > kind.limit() { fail .InvalidPeriods }
+    for i in 1..periods.len() {
+        if periods[i].weather.starts_at.text <= periods[i - 1].weather.starts_at.text { fail .InvalidPeriods }
+        if periods[i].date.as_str() <= periods[i - 1].date.as_str() { fail .InvalidPeriods }
+    }
+    DailyForecast { periods: move periods }
+}
+
+pub fn DailyForecast.periods(f: DailyForecast) -> [DailyPeriod] { f.periods.view_of() }
+
+pub struct HourlyPeriod {
+    priv weather: ForecastWeather
+    priv temperature: Option<f64>
+    priv apparent_temperature: Option<f64>
+}
+
+pub fn HourlyPeriod.new(move weather: ForecastWeather,
+    temperature: Option<f64>, apparent_temperature: Option<f64>) -> HourlyPeriod fails { ForecastError } {
+    if !forecast_temperature(temperature) || !forecast_temperature(apparent_temperature) { fail .InvalidMeasurement }
+    HourlyPeriod { weather: move weather, temperature, apparent_temperature }
+}
+
+pub fn HourlyPeriod.weather(p: HourlyPeriod) -> view ForecastWeather { p.weather }
+pub fn HourlyPeriod.temperature(p: HourlyPeriod) -> Option<f64> { p.temperature }
+pub fn HourlyPeriod.apparent_temperature(p: HourlyPeriod) -> Option<f64> { p.apparent_temperature }
+
+pub struct HourlyForecast { priv periods: Vec<HourlyPeriod> }
+
+pub fn HourlyForecast.new(move periods: Vec<HourlyPeriod>) -> HourlyForecast fails { ForecastError } {
+    let kind: ForecastSupport = .Hourly
+    if periods.is_empty() || periods.len() > kind.limit() { fail .InvalidPeriods }
+    for i in 1..periods.len() {
+        if periods[i].weather.starts_at.text <= periods[i - 1].weather.starts_at.text { fail .InvalidPeriods }
+    }
+    HourlyForecast { periods: move periods }
+}
+
+pub fn HourlyForecast.periods(f: HourlyForecast) -> [HourlyPeriod] { f.periods.view_of() }
+
+pub enum ForecastState { Daily(DailyForecast), Hourly(HourlyForecast) }

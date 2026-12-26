@@ -1,0 +1,122 @@
+namespace sdk
+
+pub const NUMERIC_SETTING: str = "hearth.numericsetting/v1"
+pub const ENUM_SETTING: str = "hearth.enumsetting/v1"
+pub const ENUM_ACTION: str = "hearth.enumaction/v1"
+pub const LOCK: str = "hearth.lock/v1"
+
+@derive(Copy, Eq)
+pub enum SettingError { InvalidChoices, InvalidBounds, InvalidUnit, InvalidValue }
+
+pub struct NumericSetting {
+    priv minimum: f64
+    priv maximum: f64
+    priv kind: Option<QuantityKind>
+    priv unit: Option<str>
+    priv choices: Vec<str>
+}
+
+pub struct SettingChoices { priv values: Vec<str> }
+pub struct ActionNames { priv values: Vec<str> }
+
+pub enum SettingSupport {
+    Numeric(NumericSetting),
+    Enumeration(SettingChoices),
+    Action(ActionNames),
+    Lock(bool),
+}
+
+priv fn setting_choices(values: Vec<str>, minimum: u64, maximum: u64) fails { SettingError } {
+    if values.len() < minimum || values.len() > maximum { fail .InvalidChoices }
+    for i in 0..values.len() {
+        if !fits(values[i], 128) { fail .InvalidChoices }
+        for j in 0..i {
+            if values[i] == values[j] { fail .InvalidChoices }
+        }
+    }
+}
+
+pub fn SettingSupport.numeric(minimum: f64, maximum: f64, kind: Option<QuantityKind>,
+    move unit: Option<str>, move choices: Vec<str>) -> SettingSupport fails { SettingError } {
+    if !finite(minimum) || !finite(maximum) || minimum > maximum { fail .InvalidBounds }
+    if unit is .Some(u) {
+        if !fits(u, 32) || (kind is .Some(k) && !accepts_unit(k, u)) { fail .InvalidUnit }
+    } else if kind.is_some() { fail .InvalidUnit }
+    setting_choices(choices, 0, 64)?
+    .Numeric(NumericSetting { minimum, maximum, kind, unit: move unit, choices: move choices })
+}
+
+pub fn SettingSupport.enumeration(move values: Vec<str>) -> SettingSupport fails { SettingError } {
+    setting_choices(values, 1, 64)?
+    .Enumeration(SettingChoices { values: move values })
+}
+
+pub fn SettingSupport.action(move values: Vec<str>) -> SettingSupport fails { SettingError } {
+    setting_choices(values, 1, 128)?
+    .Action(ActionNames { values: move values })
+}
+
+pub fn NumericSetting.minimum(n: NumericSetting) -> f64 { n.minimum }
+pub fn NumericSetting.maximum(n: NumericSetting) -> f64 { n.maximum }
+pub fn NumericSetting.kind(n: NumericSetting) -> Option<QuantityKind> { n.kind }
+pub fn NumericSetting.unit(n: NumericSetting) -> view Option<str> { n.unit }
+pub fn NumericSetting.choices(n: NumericSetting) -> view Vec<str> { n.choices }
+pub fn SettingChoices.values(c: SettingChoices) -> view Vec<str> { c.values }
+pub fn ActionNames.values(a: ActionNames) -> view Vec<str> { a.values }
+
+pub fn SettingSupport.type_id(s: SettingSupport) -> str {
+    match s {
+        .Numeric(_) => NUMERIC_SETTING,
+        .Enumeration(_) => ENUM_SETTING,
+        .Action(_) => ENUM_ACTION,
+        .Lock(_) => LOCK,
+    }
+}
+
+pub fn SettingSupport.compatible(s: SettingSupport, current: SettingSupport) -> bool {
+    if s is .Numeric(old) {
+        let .Numeric(next) = current else { return false }
+        return old.unit == next.unit && (old.kind.is_none() || old.kind == next.kind)
+    }
+    s.type_id() == current.type_id()
+}
+
+@derive(Copy, Eq)
+pub enum LockState { Locked, Unlocked, Locking, Unlocking, Jammed, Unknown }
+
+@derive(Copy, Eq)
+pub struct SettingNumber { priv value: f64 }
+@derive(Eq)
+pub struct SettingLabel { priv value: str }
+
+pub fn SettingNumber.new(value: f64) -> SettingNumber fails { SettingError } {
+    if !finite(value) { fail .InvalidValue }
+    SettingNumber { value }
+}
+
+pub fn SettingLabel.new(value: str) -> SettingLabel fails { SettingError } {
+    if !fits(value, 128) { fail .InvalidValue }
+    SettingLabel { value: value.clone() }
+}
+
+pub fn SettingNumber.value(n: SettingNumber) -> f64 { n.value }
+pub fn SettingLabel.value(l: SettingLabel) -> view str { l.value }
+
+@derive(Eq)
+pub enum SettingState {
+    Value(SettingNumber),
+    Choice(SettingLabel),
+    Enumeration(SettingLabel),
+    Stateless,
+    Lock(LockState),
+}
+
+pub fn SettingSupport.accepts(s: SettingSupport, state: SettingState) -> bool {
+    match state {
+        .Value(v) => s is .Numeric(n) && v.value >= n.minimum && v.value <= n.maximum,
+        .Choice(c) => s is .Numeric(n) && n.choices.contains(c.value),
+        .Enumeration(c) => s is .Enumeration(e) && e.values.contains(c.value),
+        .Stateless => s is .Action(_),
+        .Lock(_) => s is .Lock(_),
+    }
+}

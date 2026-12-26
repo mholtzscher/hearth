@@ -1,0 +1,184 @@
+namespace sdk
+
+@derive(Copy)
+pub enum NumberError { InvalidLiteral, OutOfRange, InvalidCardinality }
+
+/// Magnitude is digits * 10^power. No leading or trailing zeros.
+/// Zero has an empty coefficient, no sign and power zero.
+pub struct NumberLiteral {
+    priv text: str
+    priv negative: bool
+    priv digits: Vec<u8>
+    priv power: i64
+}
+
+priv fn decimal_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+priv fn literal_exponent(text: str, start: u64) -> i64 fails { NumberError } {
+    if start == text.len() { return 0 }
+    if text.byte(start) != 'e' && text.byte(start) != 'E' { fail .InvalidLiteral }
+    let i = start + 1
+    if i == text.len() { fail .InvalidLiteral }
+    let negative = text.byte(i) == '-'
+    if negative || text.byte(i) == '+' { i += 1 }
+    if i == text.len() { fail .InvalidLiteral }
+    let magnitude: i64 = 0
+    for j in i..text.len() {
+        let c = text.byte(j)
+        if !decimal_digit(c) { fail .InvalidLiteral }
+        magnitude = magnitude * 10 + (c - '0').to_i64()
+        if magnitude > 10000 { fail .OutOfRange }
+    }
+    if negative { -magnitude } else { magnitude }
+}
+
+pub fn NumberLiteral.parse(text: str) -> NumberLiteral fails { NumberError } {
+    let negative = text.starts_with("-")
+    let start: u64 = if negative { 1 } else { 0 }
+    if start == text.len() || !decimal_digit(text.byte(start)) { fail .InvalidLiteral }
+    let i = start + 1
+    if text.byte(start) != '0' {
+        while i < text.len() && decimal_digit(text.byte(i)) { i += 1 }
+    }
+    let fraction: i64 = 0
+    if i < text.len() && text.byte(i) == '.' {
+        i += 1
+        let point = i
+        while i < text.len() && decimal_digit(text.byte(i)) { i += 1 }
+        if i == point { fail .InvalidLiteral }
+        fraction = (i - point).to_i64()
+    }
+    let power = literal_exponent(text, i)? - fraction
+    let digits: Vec<u8> = []
+    let zeros: i64 = 0
+    for j in start..i {
+        let c = text.byte(j)
+        if c == '.' { continue }
+        if c == '0' {
+            if !digits.is_empty() { zeros += 1 }
+            continue
+        }
+        while zeros > 0 {
+            digits.push(0)
+            zeros -= 1
+        }
+        digits.push(c - '0')
+    }
+    if digits.is_empty() {
+        return NumberLiteral { text: text.clone(), negative: false, digits: move digits, power: 0 }
+    }
+    power += zeros
+    // Binary64 overflow midpoint: 2^1024 - 2^970. Ties round up.
+    let limit = "179769313486231580793728971405303415079934132710037826936173778980444968292764750946649017977587207096330286416692887910946555547851940402630657488671505820681908902000708383676273854845817711531764475730270069855571366959622842914819860834936475292719074168444365510704342711559699508093042880177904174497792"
+    let width = digits.len().to_i64() + power
+    if width > 309 { fail .OutOfRange }
+    if width == 309 {
+        let below = for j in 0..limit.len() {
+            let boundary = limit.byte(j) - '0'
+            if j >= digits.len() || digits[j] < boundary {
+                break true
+            }
+            if digits[j] > boundary { fail .OutOfRange }
+        } else { false }
+        if !below { fail .OutOfRange }
+    }
+    NumberLiteral { text: text.clone(), negative, digits: move digits, power }
+}
+
+pub fn NumberLiteral.as_str(n: NumberLiteral) -> view str { n.text }
+
+pub fn NumberLiteral.is_integer(n: NumberLiteral) -> bool { n.power >= 0 }
+
+pub fn NumberLiteral.cardinality(n: NumberLiteral) -> u64 fails { NumberError } {
+    if n.negative || !n.is_integer() { fail .InvalidCardinality }
+    if n.digits.len().to_i64() + n.power > 5 { return 65537 }
+    let count: u64 = 0
+    for d in n.digits { count = count * 10 + d.to_u64() }
+    for i in 0..n.power.to_u64() { count *= 10 }
+    std.num.min(count, 65537)
+}
+
+priv fn magnitude_order(a: NumberLiteral, b: NumberLiteral) -> Ordering {
+    let x = a.digits.len()
+    let y = b.digits.len()
+    if x > 0 && y > 0 {
+        let left = x.to_i64() + a.power
+        let right = y.to_i64() + b.power
+        if left < right { return .Less }
+        if left > right { return .Greater }
+        for i in 0..std.num.min(x, y) {
+            if a.digits[i] < b.digits[i] { return .Less }
+            if a.digits[i] > b.digits[i] { return .Greater }
+        }
+    }
+    if x < y { return .Less }
+    if x > y { return .Greater }
+    .Equal
+}
+
+pub fn NumberLiteral.compare(n: NumberLiteral, other: NumberLiteral) -> Ordering {
+    if n.negative {
+        if !other.negative { return .Less }
+        return magnitude_order(other, n)
+    }
+    if other.negative { return .Greater }
+    magnitude_order(n, other)
+}
+
+// Cancel tens without expanding the dividend. A normalized divisor
+// cannot contain both a factor of two and one of five.
+priv fn cancel_tens(mut divisor: Vec<u8>, shift: i64) -> u64 {
+    let end = divisor.len() - 1
+    let start: u64 = 0
+    for i in 0..shift.to_u64() {
+        let last = divisor[end]
+        let factor: u8 = if last == 5 { 5 } else { 2 }
+        if last % factor != 0 { break }
+        let carry: u8 = 0
+        for j in start..divisor.len() {
+            let value = carry * 10 + divisor[j]
+            divisor[j] = value / factor
+            carry = value % factor
+        }
+        if divisor[start] == 0 { start += 1 }
+    }
+    start
+}
+
+priv fn at_least_divisor(work: [u8], offset: u64, divisor: [u8]) -> bool {
+    if offset > 0 && work[offset - 1] != 0 { return true }
+    for i in 0..divisor.len() {
+        if work[offset + i] != divisor[i] { return work[offset + i] > divisor[i] }
+    }
+    true
+}
+
+pub fn NumberLiteral.is_multiple_of(n: NumberLiteral, positive: NumberLiteral) -> bool {
+    if positive.negative || positive.digits.is_empty() { return false }
+    if n.digits.is_empty() { return true }
+    if n.power < positive.power { return false }
+    let reduced = positive.digits.clone()
+    let start = cancel_tens(mut reduced, n.power - positive.power)
+    let divisor = reduced.view_of()[start..reduced.len()]
+    if divisor.len() > n.digits.len() { return false }
+    if divisor.len() == 1 && divisor[0] == 1 { return true }
+    // Long division, at most nine subtractions per quotient digit.
+    let work = n.digits.clone()
+    for offset in 0..=(work.len() - divisor.len()) {
+        while at_least_divisor(work, offset, divisor) {
+            let borrow: u8 = 0
+            let j = divisor.len()
+            while j > 0 {
+                j -= 1
+                let value = work[offset + j] + 10 - divisor[j] - borrow
+                work[offset + j] = value % 10
+                borrow = if value < 10 { 1 } else { 0 }
+            }
+            if offset > 0 { work[offset - 1] -= borrow }
+        }
+    }
+    for digit in work {
+        if digit != 0 { return false }
+    }
+    true
+}

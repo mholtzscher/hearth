@@ -1,0 +1,9 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:hearth:schema:entity-type:brightness:v1:state",
+  "title": "Hearth brightness/v1 State",
+  "type": "integer",
+  "hearth": {"unit": "%", "quantity_kind": "brightness", "range": {"minimum": 0, "maximum": 100}},
+  "minimum": 0,
+  "maximum": 100
+}

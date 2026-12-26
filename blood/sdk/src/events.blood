@@ -1,0 +1,64 @@
+namespace sdk
+
+@derive(Copy)
+pub enum EventSupportError { InvalidCount, DuplicateName, UnsupportedEvent }
+
+pub struct EventSupport { priv names: Vec<EventName> }
+
+pub fn EventSupport.new(move names: Vec<EventName>) -> EventSupport fails { EventSupportError } {
+    if names.is_empty() || names.len() > 64 { fail .InvalidCount }
+    for i in 0..names.len() {
+        for j in 0..i {
+            if names[i] == names[j] { fail .DuplicateName }
+        }
+    }
+    EventSupport { names: move names }
+}
+
+pub fn EventSupport.names(s: EventSupport) -> [EventName] { s.names.view_of() }
+pub fn EventSupport.contains(s: EventSupport, name: EventName) -> bool { s.names.contains(name) }
+
+/// Core supplies adapter and runtime identity from its bound context when
+/// comparing retained events. Preserve correlation and emission time on retry.
+pub struct EntityEvent {
+    priv id: EventId
+    priv entity: EntityId
+    priv name: EventName
+    priv emitted_at: std.time.Timestamp
+    priv correlation: CorrelationId
+}
+
+pub fn EventSupport.event(
+    s: EventSupport,
+    move id: EventId,
+    move entity: EntityId,
+    move name: EventName,
+    emitted_at: std.time.Timestamp,
+    move correlation: CorrelationId,
+) -> EntityEvent fails { EventSupportError } {
+    if !s.contains(name) { fail .UnsupportedEvent }
+    EntityEvent { id: move id, entity: move entity, name: move name, emitted_at, correlation: move correlation }
+}
+
+pub fn EntityEvent.id(e: EntityEvent) -> view EventId { e.id }
+pub fn EntityEvent.entity(e: EntityEvent) -> view EntityId { e.entity }
+pub fn EntityEvent.name(e: EntityEvent) -> view EventName { e.name }
+pub fn EntityEvent.emitted_at(e: EntityEvent) -> std.time.Timestamp { e.emitted_at }
+pub fn EntityEvent.correlation(e: EntityEvent) -> view CorrelationId { e.correlation }
+
+@derive(Copy)
+pub enum EventRejection { StaleRuntime, UnknownEntity, WrongAdapter, EntityDisabled, UnsupportedEvent }
+
+@derive(Copy)
+pub enum EventDecision { Recorded, Duplicate, Conflict, Rejected(EventRejection) }
+
+pub struct EventReceipt { priv id: EventId, priv decision: EventDecision }
+
+pub fn EntityEvent.receipt(e: EntityEvent, decision: EventDecision) -> EventReceipt {
+    EventReceipt { id: e.id.clone(), decision }
+}
+
+pub fn EventReceipt.id(r: EventReceipt) -> view EventId { r.id }
+pub fn EventReceipt.decision(r: EventReceipt) -> EventDecision { r.decision }
+
+pub enum EventError { Busy, Closed, Storage, Indeterminate(EventId) }

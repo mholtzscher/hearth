@@ -1,0 +1,14 @@
+namespace sdk
+
+test "mapping continuation retains both stable keys and rejects another owner" {
+    let item = OwnedMapping {
+        binding: BindingKey.parse("station")?,
+        device: DeviceId.parse("dev_01950000-0000-7000-8000-000000000001")?,
+        key: EntityKey.parse("temperature")?,
+        entity: EntityId.parse("ent_01950000-0000-7000-8000-000000000002")?,
+    }
+    let cursor = MappingCursor.after("weather", item)
+    let (binding, key) = cursor.position("weather")?
+    assert binding == item.binding && key == item.key
+    assert (try cursor.position("other")) is .Err(.InvalidCursor)
+}

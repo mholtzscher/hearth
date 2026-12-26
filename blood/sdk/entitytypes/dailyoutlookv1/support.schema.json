@@ -1,0 +1,191 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:hearth:schema:entity-type:dailyoutlook:v1:support",
+  "title": "Hearth dailyoutlook/v1 Entity support",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "state",
+    "operations"
+  ],
+  "properties": {
+    "state": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "series"
+      ],
+      "properties": {
+        "series": {
+          "description": "The readings this outlook forecasts, in display order. Keys are unique.",
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "key",
+              "name",
+              "unit",
+              "quantity_kind",
+              "minimum",
+              "maximum",
+              "scale"
+            ],
+            "properties": {
+              "key": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]{0,31}$",
+                "description": "Stable key of the series in State."
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "description": "Display name of the series, such as Ragweed."
+              },
+              "unit": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 32,
+                "description": "Canonical unit code of the values."
+              },
+              "quantity_kind": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 32
+              },
+              "minimum": {
+                "type": "number"
+              },
+              "maximum": {
+                "type": "number"
+              },
+              "scale": {
+                "description": "Named bands for presenting the series: a standard Hearth maintains, or a kind and bands in the canonical unit.",
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "standard": {
+                    "type": "string",
+                    "enum": [
+                      "us_aqi",
+                      "epa_pm25_2024",
+                      "who_uv"
+                    ]
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "category",
+                      "continuous"
+                    ]
+                  },
+                  "bands": {
+                    "type": "array",
+                    "minItems": 2,
+                    "maxItems": 8,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "from",
+                        "words",
+                        "concern"
+                      ],
+                      "properties": {
+                        "from": {
+                          "type": "number"
+                        },
+                        "words": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 40
+                        },
+                        "concern": {
+                          "type": "string",
+                          "enum": [
+                            "neutral",
+                            "normal",
+                            "elevated",
+                            "high"
+                          ]
+                        }
+                      }
+                    }
+                  }
+                },
+                "oneOf": [
+                  {
+                    "required": [
+                      "standard"
+                    ],
+                    "not": {
+                      "required": [
+                        "kind"
+                      ]
+                    }
+                  },
+                  {
+                    "required": [
+                      "kind",
+                      "bands"
+                    ],
+                    "not": {
+                      "required": [
+                        "standard"
+                      ]
+                    }
+                  }
+                ]
+              },
+              "detail": {
+                "description": "An optional unscaled companion value, such as a pollen count.",
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "name",
+                  "unit",
+                  "quantity_kind",
+                  "minimum",
+                  "maximum"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64,
+                    "description": "Display name of the detail, such as Count."
+                  },
+                  "unit": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 32,
+                    "description": "Canonical unit code of the values."
+                  },
+                  "quantity_kind": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 32
+                  },
+                  "minimum": {
+                    "type": "number"
+                  },
+                  "maximum": {
+                    "type": "number"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "operations": {
+      "type": "object",
+      "additionalProperties": false,
+      "maxProperties": 0
+    }
+  }
+}

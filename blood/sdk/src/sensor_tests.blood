@@ -1,0 +1,35 @@
+namespace sdk
+
+test "binary classification can be assigned once without invalidating retained readings" {
+    let generic: SensorSupport = .Binary(.None)
+    let contact: SensorSupport = .Binary(.Some(.Contact))
+    assert generic.compatible(contact)
+    assert contact.compatible(contact)
+    assert !contact.compatible(generic)
+    assert !contact.compatible(.Binary(.Some(.Vibration)))
+    assert !generic.compatible(.Text)
+    assert generic.accepts(.Binary(false))
+    assert contact.accepts(.Binary(false))
+}
+
+test "fixed readings retain quantity even when numeric ranges overlap" {
+    let speed: SensorSupport = .Speed
+    let pressure: SensorSupport = .Pressure
+    assert speed.type_id() == "hearth.speed/v1"
+    assert pressure.quantity_kind() is .Some(.AtmosphericPressure)
+    let reading = SensorState.number(speed, 0.44704)?
+    assert speed.accepts(reading)
+    assert !pressure.accepts(reading)
+    assert !pressure.compatible(speed)
+    assert (try SensorState.number(.Temperature, 21.5)) is .Err(.InvalidUnit)
+    assert (try SensorState.number(.RelativeHumidity, 100.0000001)) is .Err(.OutOfRange)
+}
+
+test "text allows 128 Unicode scalars including supplementary characters" {
+    let value = ""
+    for i in 0..128 { value.push("🌦") }
+    let text: SensorSupport = .Text
+    assert text.accepts(SensorState.text(value.clone())?)
+    value.push("x")
+    assert (try SensorState.text(move value)) is .Err(.OutOfRange)
+}

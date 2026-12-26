@@ -1,0 +1,58 @@
+namespace sdk
+
+test "media commands require advertised targets but reports remain interpretable" {
+    let s = MediaSupport.new([.SetPlayback, .SetVolume, .SetMuted], [.Idle, .Playing])?
+    let monitor = MediaSupport.new([], [])?
+    assert s.type_id() == "hearth.mediaplayer/v1"
+    assert s.compatible(monitor)
+    let paused = MediaState.new(.Known(.Paused), .Grouped, .Some(MediaVolume(0)), .Some(false),
+        .None, .None, .None, .None, .None, .None)?
+    let missing = MediaState.new(.Unknown, .Unknown, .None, .None, .None, .None, .None, .None, .None, .None)?
+    assert s.accepts(paused)
+    assert !s.supports(.SetPlayback(.Paused))
+    assert s.supports(.SetPlayback(.Idle))
+    let observed: Vec<MediaOperation> = [.SetPlayback(.Paused), .SetVolume(MediaVolume(0)), .SetMuted(false)]
+    for op in observed {
+        assert op.policy() == OperationPolicy { outcome: .Observed, deadline_ms: 10000 }
+        assert op.satisfies(paused)
+        assert !op.satisfies(missing)
+        assert !monitor.supports(op)
+    }
+    let louder: MediaOperation = .SetVolume(MediaVolume(1))
+    assert !louder.satisfies(paused)
+    let dispatched: Vec<MediaOperation> = [.NextTrack, .PreviousTrack, .Seek(MediaSeconds(0))]
+    for op in dispatched {
+        assert op.policy() == OperationPolicy { outcome: .Dispatched, deadline_ms: 10000 }
+        assert !op.satisfies(paused)
+        assert !s.supports(op)
+    }
+}
+
+test "media positions require canonical UTC seconds and real dates" {
+    let p = MediaPosition.new(MediaSeconds(86400), "2026-11-21T20:15:03Z")?
+    assert p.anchor() == "2026-11-21T20:15:03Z"
+    for bad in ["2026-02-29T20:15:03Z", "2026-11-21T20:15:03.0Z", "2026-11-21T20:15:03+00:00"] {
+        assert (try MediaPosition.new(MediaSeconds(0), bad)).is_err()
+    }
+    assert MediaDuration.check(0).is_none()
+    assert MediaSeconds.check(86401).is_none()
+    assert MediaVolume.check(101).is_none()
+}
+
+test "media metadata limits count characters and support rejects contradictory advertisements" {
+    assert (try MediaSupport.new([.Seek, .Seek], [])).is_err()
+    assert (try MediaSupport.new([], [.Idle])).is_err()
+    assert (try MediaSupport.new([.SetPlayback], [])).is_err()
+    let title = ""
+    for _ in 0..200 { title.push("é") }
+    let valid = MediaState.new(.Unknown, .Unknown, .None, .None, .Some(title.clone()), .None,
+        .None, .None, .None, .Some("https://music.example/art"))?
+    assert valid.title() is .Some(t) && t == title
+    title.push("x")
+    assert (try MediaState.new(.Unknown, .Unknown, .None, .None, .Some(move title), .None,
+        .None, .None, .None, .None)).is_err()
+    for url in ["http:///art", "https://a b/path", "http://host/path with spaces", "https://host", "imageproxy/abc"] {
+        assert (try MediaState.new(.Unknown, .Unknown, .None, .None, .None, .None,
+            .None, .None, .None, .Some(url.clone()))).is_err()
+    }
+}

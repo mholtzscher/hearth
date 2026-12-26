@@ -1,0 +1,271 @@
+namespace sdk
+
+@derive(Copy, Eq)
+pub enum QuantityKind {
+    Temperature,
+    AtmosphericPressure,
+    Speed,
+    PrecipitationDepth,
+    PrecipitationRate,
+    RelativeHumidity,
+    WindDirection,
+    PrecipitationProbability,
+    CloudCover,
+    UVIndex,
+    SolarIrradiance,
+    Brightness,
+    Illuminance,
+    ColorHue,
+    ColorSaturation,
+    ColorTemperature,
+    Chromaticity,
+    BatteryLevel,
+    LinkQuality,
+    Frequency,
+    ElectricalPower,
+    PowerFactor,
+    Energy,
+    ElectricCurrent,
+    Voltage,
+    Duration,
+    CarbonDioxide,
+    ParticulateMatter,
+    AirQualityIndex,
+    CategoryLevel,
+    AllergenConcentration,
+}
+
+pub fn QuantityKind.as_str(kind: QuantityKind) -> str {
+    match kind {
+        .Temperature => "temperature",
+        .AtmosphericPressure => "atmospheric_pressure",
+        .Speed => "speed",
+        .PrecipitationDepth => "precipitation_depth",
+        .PrecipitationRate => "precipitation_rate",
+        .RelativeHumidity => "relative_humidity",
+        .WindDirection => "wind_direction",
+        .PrecipitationProbability => "precipitation_probability",
+        .CloudCover => "cloud_cover",
+        .UVIndex => "uv_index",
+        .SolarIrradiance => "solar_irradiance",
+        .Brightness => "brightness",
+        .Illuminance => "illuminance",
+        .ColorHue => "color_hue",
+        .ColorSaturation => "color_saturation",
+        .ColorTemperature => "color_temperature",
+        .Chromaticity => "chromaticity",
+        .BatteryLevel => "battery_level",
+        .LinkQuality => "link_quality",
+        .Frequency => "frequency",
+        .ElectricalPower => "electrical_power",
+        .PowerFactor => "power_factor",
+        .Energy => "energy",
+        .ElectricCurrent => "electric_current",
+        .Voltage => "voltage",
+        .Duration => "duration",
+        .CarbonDioxide => "carbon_dioxide",
+        .ParticulateMatter => "particulate_matter",
+        .AirQualityIndex => "air_quality_index",
+        .CategoryLevel => "category_level",
+        .AllergenConcentration => "allergen_concentration",
+    }
+}
+
+pub fn QuantityKind.parse(name: str) -> QuantityKind fails { MeasurementError } {
+    match name {
+        "temperature" => .Temperature,
+        "atmospheric_pressure" => .AtmosphericPressure,
+        "speed" => .Speed,
+        "precipitation_depth" => .PrecipitationDepth,
+        "precipitation_rate" => .PrecipitationRate,
+        "relative_humidity" => .RelativeHumidity,
+        "wind_direction" => .WindDirection,
+        "precipitation_probability" => .PrecipitationProbability,
+        "cloud_cover" => .CloudCover,
+        "uv_index" => .UVIndex,
+        "solar_irradiance" => .SolarIrradiance,
+        "brightness" => .Brightness,
+        "illuminance" => .Illuminance,
+        "color_hue" => .ColorHue,
+        "color_saturation" => .ColorSaturation,
+        "color_temperature" => .ColorTemperature,
+        "chromaticity" => .Chromaticity,
+        "battery_level" => .BatteryLevel,
+        "link_quality" => .LinkQuality,
+        "frequency" => .Frequency,
+        "electrical_power" => .ElectricalPower,
+        "power_factor" => .PowerFactor,
+        "energy" => .Energy,
+        "electric_current" => .ElectricCurrent,
+        "voltage" => .Voltage,
+        "duration" => .Duration,
+        "carbon_dioxide" => .CarbonDioxide,
+        "particulate_matter" => .ParticulateMatter,
+        "air_quality_index" => .AirQualityIndex,
+        "category_level" => .CategoryLevel,
+        "allergen_concentration" => .AllergenConcentration,
+        _ => fail .InvalidUnit,
+    }
+}
+
+priv fn accepts_unit(kind: QuantityKind, unit: str) -> bool {
+    match kind {
+        .Temperature => unit == "mCel" || unit == "Cel",
+        .AtmosphericPressure => unit == "hPa",
+        .Speed => unit == "m/s",
+        .PrecipitationDepth => unit == "mm",
+        .PrecipitationRate => unit == "mm/h",
+        .RelativeHumidity => unit == "%",
+        .WindDirection => unit == "deg",
+        .PrecipitationProbability => unit == "%",
+        .CloudCover => unit == "%",
+        .UVIndex => unit == "index",
+        .SolarIrradiance => unit == "W/m²",
+        .Brightness => unit == "%",
+        .Illuminance => unit == "lx",
+        .ColorHue => unit == "deg",
+        .ColorSaturation => unit == "%",
+        .ColorTemperature => unit == "/MK" || unit == "mired",
+        .Chromaticity => unit == "10*-4",
+        .BatteryLevel => unit == "%",
+        .LinkQuality => unit == "lqi",
+        .Frequency => unit == "Hz",
+        .ElectricalPower => unit == "W",
+        .PowerFactor => unit == "ratio",
+        .Energy => unit == "kWh",
+        .ElectricCurrent => unit == "A",
+        .Voltage => unit == "V",
+        .Duration => unit == "s",
+        .CarbonDioxide => unit == "ppm",
+        .ParticulateMatter => unit == "µg/m³",
+        .AirQualityIndex => unit == "index",
+        .CategoryLevel => unit == "1",
+        .AllergenConcentration => unit == "/m³",
+    }
+}
+
+@derive(Copy, Eq)
+pub enum Concern { Neutral, Normal, Elevated, High }
+
+@derive(Copy, Eq)
+pub enum ScaleKind { Category, Continuous }
+
+pub struct Band { priv start: f64, priv words: str, priv concern: Concern }
+
+pub fn Band.new(start: f64, words: str, concern: Concern) -> Band fails { MeasurementError } {
+    if !finite(start) || !fits(words, 40) || words.trim().is_empty() { fail .InvalidScale }
+    Band { start, words: words.clone(), concern }
+}
+
+pub fn Band.start(b: Band) -> f64 { b.start }
+pub fn Band.words(b: Band) -> view str { b.words }
+pub fn Band.concern(b: Band) -> Concern { b.concern }
+
+priv fn finite(n: f64) -> bool { n - n == 0.0 }
+
+// Above 2^52 every finite binary64 value has integral spacing.
+priv fn whole(n: f64) -> bool {
+    n >= 4503599627370496.0 || n <= -4503599627370496.0 || n.to_i64().to_f64() == n
+}
+
+pub struct Scale { priv standard: Option<StandardScale>, priv kind: ScaleKind, priv bands: Vec<Band> }
+
+pub fn Scale.new(kind: ScaleKind, move bands: Vec<Band>) -> Scale fails { MeasurementError } {
+    if bands.len() < 2 || bands.len() > 8 { fail .InvalidScale }
+    for i in 0..bands.len() {
+        if i > 0 && bands[i].start <= bands[i - 1].start { fail .InvalidScale }
+        if kind == .Category && !whole(bands[i].start) { fail .InvalidScale }
+    }
+    Scale { standard: .None, kind, bands: move bands }
+}
+
+pub fn Scale.standard(s: Scale) -> Option<StandardScale> { s.standard }
+
+/// End bands extend outward; each cutoff belongs to the band starting there.
+pub fn Scale.band_at(s: Scale, value: f64) -> view Band fails { MeasurementError } {
+    if !finite(value) { fail .OutOfRange }
+    let index: u64 = 0
+    for i in 1..s.bands.len() {
+        if value < s.bands[i].start { break }
+        index = i
+    }
+    s.bands[index]
+}
+
+pub fn Scale.kind(s: Scale) -> ScaleKind { s.kind }
+pub fn Scale.bands(s: Scale) -> [Band] { s.bands.view_of() }
+
+pub struct Quantity {
+    priv kind: Option<QuantityKind>
+    priv unit: str
+    priv minimum: f64
+    priv maximum: f64
+}
+
+pub fn Quantity.new(kind: Option<QuantityKind>, unit: str, minimum: f64, maximum: f64)
+    -> Quantity fails { MeasurementError } {
+    if minimum == maximum { fail .InvalidBounds }
+    bounded_quantity(kind, unit, minimum, maximum)?
+}
+
+/// Numeric sensors allow a single representable reading. Outlook quantities require a span.
+pub fn NumericSupport.sensor(kind: Option<QuantityKind>, unit: str, minimum: f64, maximum: f64,
+    move scale: Option<Scale>) -> NumericSupport fails { MeasurementError } {
+    NumericSupport.new(bounded_quantity(kind, unit, minimum, maximum)?, move scale)?
+}
+
+priv fn bounded_quantity(kind: Option<QuantityKind>, unit: str, minimum: f64, maximum: f64)
+    -> Quantity fails { MeasurementError } {
+    if !finite(minimum) || !finite(maximum) || minimum > maximum { fail .InvalidBounds }
+    if !fits(unit, 32) { fail .InvalidUnit }
+    if kind is .Some(k) {
+        if !accepts_unit(k, unit) { fail .InvalidUnit }
+    }
+    Quantity { kind, unit: unit.clone(), minimum, maximum }
+}
+
+pub fn Quantity.kind(q: Quantity) -> Option<QuantityKind> { q.kind }
+pub fn Quantity.unit(q: Quantity) -> view str { q.unit }
+pub fn Quantity.minimum(q: Quantity) -> f64 { q.minimum }
+pub fn Quantity.maximum(q: Quantity) -> f64 { q.maximum }
+
+pub fn Quantity.contains(q: Quantity, n: f64) -> bool { n >= q.minimum && n <= q.maximum }
+
+pub struct NumericSupport { priv quantity: Quantity, priv scale: Option<Scale> }
+
+pub fn NumericSupport.new(move quantity: Quantity, move scale: Option<Scale>)
+    -> NumericSupport fails { MeasurementError } {
+    if scale is .Some(s) {
+        if s.standard is .Some(standard) {
+            if standard.unit() != quantity.unit { fail .InvalidUnit }
+        } else {
+            for band in s.bands {
+                if !quantity.contains(band.start) { fail .InvalidScale }
+            }
+        }
+    }
+    NumericSupport { quantity: move quantity, scale: move scale }
+}
+
+pub fn NumericSupport.quantity(s: NumericSupport) -> view Quantity { s.quantity }
+pub fn NumericSupport.scale(s: NumericSupport) -> view Option<Scale> { s.scale }
+
+pub fn NumericSupport.accepts(s: NumericSupport, n: f64) -> bool {
+    // Scale labels never restrict the reading itself.
+    s.quantity.contains(n)
+}
+
+pub struct Measurement { priv support: NumericSupport, priv value: f64 }
+
+pub fn Measurement.support(m: Measurement) -> view NumericSupport { m.support }
+pub fn Measurement.value(m: Measurement) -> f64 { m.value }
+
+pub fn NumericSupport.measure(s: NumericSupport, value: f64) -> Measurement fails { MeasurementError } {
+    if !s.accepts(value) { fail .OutOfRange }
+    Measurement { support: s.clone(), value }
+}
+
+pub fn Category.numeric(c: Category, move scale: Option<Scale>) -> NumericSupport fails { MeasurementError } {
+    let q = Quantity.new(.Some(.CategoryLevel), "1", c.minimum().to_f64(), c.maximum().to_f64())?
+    NumericSupport.new(move q, move scale)?
+}

@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:hearth:schema:entity-type:colortemp:v1:state",
+  "title": "Hearth colortemp/v1 State",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["active", "value"],
+  "properties": {
+    "active": {"type": "boolean"},
+    "value": {
+      "type": "integer",
+      "hearth": {"unit": "/MK", "quantity_kind": "color_temperature", "range": {"minimum": {"root": "support", "path": "/state/minimum"}, "maximum": {"root": "support", "path": "/state/maximum"}}},
+      "minimum": 100,
+      "maximum": 1000
+    }
+  }
+}

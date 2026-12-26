@@ -1,0 +1,33 @@
+namespace sdk
+
+@derive(Copy)
+pub enum FunctionSpecError { InvalidDescription, InvalidTimeout }
+
+pub type TimeoutMs = u64 where self >= 100 && self <= 60000
+
+pub struct FunctionSpec {
+    priv key: FunctionKey
+    priv description: str
+    priv input: ObjectSchema
+    priv output: ObjectSchema
+    priv timeout_ms: TimeoutMs
+}
+
+pub fn FunctionSpec.key(s: FunctionSpec) -> view FunctionKey { s.key }
+pub fn FunctionSpec.description(s: FunctionSpec) -> view str { s.description }
+pub fn FunctionSpec.input(s: FunctionSpec) -> view ObjectSchema { s.input }
+pub fn FunctionSpec.output(s: FunctionSpec) -> view ObjectSchema { s.output }
+pub fn FunctionSpec.timeout_ms(s: FunctionSpec) -> u64 { s.timeout_ms }
+
+pub fn FunctionSpec.new(move key: FunctionKey, description: str, move input: ObjectSchema,
+    move output: ObjectSchema, timeout_ms: u64) -> FunctionSpec fails { FunctionSpecError } {
+    if !fits(description, 2000) || blank(description) { fail .InvalidDescription }
+    let .Some(timeout) = TimeoutMs.check(timeout_ms) else { fail .InvalidTimeout }
+    FunctionSpec { key: move key, description: description.clone(), input: move input, output: move output, timeout_ms: timeout }
+}
+
+pub fn FunctionSpec.same_descriptor(a: FunctionSpec, b: FunctionSpec) -> bool {
+    a.key == b.key && a.description == b.description && a.timeout_ms == b.timeout_ms &&
+        a.input.document().normalized() == b.input.document().normalized() &&
+        a.output.document().normalized() == b.output.document().normalized()
+}

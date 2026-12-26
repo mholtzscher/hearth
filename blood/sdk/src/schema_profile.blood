@@ -1,0 +1,69 @@
+namespace sdk
+
+priv fn scalar_count(text: str) -> u64 {
+    let count: u64 = 0
+    for c in text.chars() { count += 1 }
+    count
+}
+
+priv fn schema_type(name: str) -> bool {
+    name == "null" || name == "boolean" || name == "integer" || name == "number" ||
+        name == "string" || name == "array" || name == "object"
+}
+
+priv fn schema_list(key: str, v: Value) -> bool {
+    if key == "type" && v is .Text(name) { return schema_type(name) }
+    let .Items(xs) = v else { return false }
+    if xs.len() > 64 { return false }
+    // Draft 2020-12 permits empty and repeated enum entries.
+    if key == "enum" { return true }
+    if key == "type" && xs.is_empty() { return false }
+    for i in 0..xs.len() {
+        let .Text(name) = xs[i] else { return false }
+        if key == "type" && !schema_type(name) { return false }
+        for j in 0..i {
+            if xs[i].equivalent(xs[j]) { return false }
+        }
+    }
+    true
+}
+
+priv fn assertion_valid(key: str, v: Value) -> bool {
+    match key {
+        r"$schema" => v is .Text(uri) && uri == "https://json-schema.org/draft/2020-12/schema"
+        "title" | "description" => v is .Text(text) && scalar_count(text) <= 2000
+        "type" | "required" | "enum" => schema_list(key, v)
+        "minLength" | "maxLength" | "minItems" | "maxItems" =>
+            v is .Number(n) && (try n.cardinality()).is_ok()
+        "minimum" | "maximum" | "exclusiveMinimum" | "exclusiveMaximum" => v is .Number(_)
+        "multipleOf" => v is .Number(n) && !n.negative && !n.digits.is_empty()
+        "uniqueItems" => v is .Boolean(_)
+        "const" => true
+        _ => false
+    }
+}
+
+priv fn prepare_child(v: Value, depth: u64, mut nodes: u64) fails { SchemaError } {
+    let .Object(child) = v else { fail .InvalidSchema }
+    prepare_schema(child, depth + 1, mut nodes)?
+}
+
+priv fn prepare_schema(doc: Object, depth: u64, mut nodes: u64) fails { SchemaError } {
+    if depth > 16 || nodes >= 256 { fail .InvalidSchema }
+    nodes += 1
+    for entry in doc.members() {
+        let key = entry.key()
+        let v = entry.value()
+        match key {
+            "properties" => {
+                let .Object(props) = v else { fail .InvalidSchema }
+                for prop in props.members() { prepare_child(prop.value(), depth, mut nodes)? }
+            }
+            "items" => prepare_child(v, depth, mut nodes)?
+            "additionalProperties" => {
+                if !(v is .Boolean(_)) { prepare_child(v, depth, mut nodes)? }
+            }
+            _ => if !assertion_valid(key, v) { fail .InvalidSchema }
+        }
+    }
+}

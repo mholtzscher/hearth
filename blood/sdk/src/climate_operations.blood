@@ -1,0 +1,77 @@
+namespace sdk
+
+@derive(Copy, Eq)
+pub struct ClimateRange { priv low: MilliCelsius, priv high: MilliCelsius }
+
+pub fn ClimateRange.new(low: MilliCelsius, high: MilliCelsius) -> ClimateRange fails { ClimateError } {
+    if low > high { fail .InvalidRange }
+    ClimateRange { low, high }
+}
+
+pub fn ClimateRange.low(r: ClimateRange) -> MilliCelsius { r.low }
+pub fn ClimateRange.high(r: ClimateRange) -> MilliCelsius { r.high }
+
+@derive(Copy, Eq)
+pub enum ClimateControl { FanMode, Humidity, Mode, Range, Target }
+
+pub fn climate_controls() -> Vec<ClimateControl> { [.FanMode, .Humidity, .Mode, .Range, .Target] }
+
+pub fn ClimateControl.name(control: ClimateControl) -> str {
+    match control {
+        .FanMode => "set_fan_mode",
+        .Humidity => "set_humidity",
+        .Mode => "set_mode",
+        .Range => "set_range",
+        .Target => "set_target",
+    }
+}
+
+pub enum ClimateOperation {
+    Mode(ClimateMode),
+    FanMode(ClimateFanMode),
+    Humidity(ClimateHumidity),
+    Range(ClimateRange),
+    Target(MilliCelsius),
+}
+
+priv fn ClimateOperation.control(op: ClimateOperation) -> ClimateControl {
+    match op {
+        .FanMode(_) => .FanMode,
+        .Humidity(_) => .Humidity,
+        .Mode(_) => .Mode,
+        .Range(_) => .Range,
+        .Target(_) => .Target,
+    }
+}
+
+pub fn ClimateOperation.name(op: ClimateOperation) -> str { op.control().name() }
+
+pub fn ClimateOperation.policy(op: ClimateOperation) -> OperationPolicy {
+    OperationPolicy { outcome: .Observed, deadline_ms: 10000 }
+}
+
+pub fn ClimateSupport.advertises(s: ClimateSupport, control: ClimateControl) -> bool {
+    s.operations.contains(control)
+}
+
+pub fn ClimateSupport.supports(s: ClimateSupport, op: ClimateOperation) -> bool {
+    if !s.advertises(op.control()) { return false }
+    match op {
+        .Mode(mode) => s.modes.contains(mode),
+        .FanMode(fan) => s.fan_modes.contains(fan),
+        .Humidity(h) => h >= s.humidity_minimum && h <= s.humidity_maximum,
+        .Range(r) => r.low >= s.temperatures.low && r.high <= s.temperatures.high,
+        .Target(t) => t >= s.temperatures.low && t <= s.temperatures.high,
+    }
+}
+
+pub fn ClimateOperation.satisfies(op: ClimateOperation, state: ClimateState) -> bool {
+    match op {
+        .Mode(mode) => state.mode == mode,
+        .FanMode(fan) => state.fan_mode is .Some(actual) && actual == fan,
+        .Humidity(h) => state.target_humidity is .Some(actual) && actual == h,
+        .Range(r) => state.target_temperature_low is .Some(low) && low == r.low &&
+            state.target_temperature_high is .Some(high) && high == r.high,
+        .Target(t) => state.target_temperature is .Some(actual) && actual == t,
+    }
+}

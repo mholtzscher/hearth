@@ -1,0 +1,45 @@
+namespace sdk
+
+test "thermostat settings can narrow without changing retained report units" {
+    let bounds = ClimateRange.new(MilliCelsius(-10000), MilliCelsius(32000))?
+    let s = ClimateSupport.new([.Off, .Heat], [ClimateFanMode.new("Auto")?], bounds, ClimateHumidity(10.0), ClimateHumidity(80.0), climate_controls())?
+    let next = ClimateSupport.new([.Off], [], ClimateRange.new(MilliCelsius(0), MilliCelsius(0))?, ClimateHumidity(50.0), ClimateHumidity(50.0), [])?
+    assert s.type_id() == "hearth.thermostat/v1"
+    assert s.compatible(next)
+    let report = ClimateState { mode: .Heat, target_temperature: .Some(MilliCelsius(1000000)), current_humidity: .Some(ClimateHumidity(0.0)) }
+    assert s.accepts(report)
+    assert !next.accepts(report)
+    assert !s.accepts(ClimateState { mode: .Off, fan_mode: .Some(ClimateFanMode.new("auto")?) })
+    assert !next.supports(.Mode(.Off))
+    assert s.supports(.Target(MilliCelsius(-10000)))
+    assert !s.supports(.Target(MilliCelsius(-10001)))
+    assert s.supports(.Range(bounds))
+    assert !s.supports(.Range(ClimateRange.new(MilliCelsius(0), MilliCelsius(32001))?))
+    assert !s.supports(.Humidity(ClimateHumidity(80.1)))
+    assert !s.supports(.Mode(.Dry))
+    assert !s.supports(.FanMode(ClimateFanMode.new("auto")?))
+    assert (try ClimateRange.new(MilliCelsius(1), MilliCelsius(0))) is .Err(.InvalidRange)
+    assert (try ClimateSupport.new([.Off, .Off], [], bounds, ClimateHumidity(10.0), ClimateHumidity(80.0), [])) is .Err(.InvalidSupport)
+}
+
+test "observed thermostat controls require exact targets and both range endpoints" {
+    let ops: Vec<ClimateOperation> = [.Mode(.Off), .FanMode(ClimateFanMode.new("Auto")?),
+        .Target(MilliCelsius(-5000)), .Range(ClimateRange.new(MilliCelsius(-5000), MilliCelsius(20000))?), .Humidity(ClimateHumidity(55.5))]
+    let report = ClimateState { mode: .Off, fan_mode: .Some(ClimateFanMode.new("Auto")?),
+        target_temperature: .Some(MilliCelsius(-5000)), target_temperature_low: .Some(MilliCelsius(-5000)),
+        target_temperature_high: .Some(MilliCelsius(20000)), target_humidity: .Some(ClimateHumidity(55.5)) }
+    let partial = ClimateState { mode: .Heat, current_humidity: .Some(ClimateHumidity(55.5)),
+        current_temperature: .Some(MilliCelsius(-5000)), target_temperature_low: .Some(MilliCelsius(-5000)) }
+    for op in ops {
+        assert op.policy().outcome == .Observed
+        assert op.policy().deadline_ms == 10000
+        assert op.satisfies(report)
+        assert !op.satisfies(partial)
+    }
+    report.target_humidity = .Some(ClimateHumidity(55.500001))
+    report.target_temperature_high = .Some(MilliCelsius(20001))
+    report.target_temperature = .Some(MilliCelsius(-4999))
+    assert !ops[2].satisfies(report)
+    assert !ops[3].satisfies(report)
+    assert !ops[4].satisfies(report)
+}

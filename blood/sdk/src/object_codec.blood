@@ -1,0 +1,159 @@
+namespace sdk
+
+@derive(Copy)
+pub enum ObjectError { InvalidValue }
+
+pub fn Object.parse(document: [u8]) -> Object fails { ObjectError } {
+    read_object(document, 16, 65536)?
+}
+
+priv fn read_object(document: [u8], depth: u64, limit: u64) -> Object fails { ObjectError } {
+    let .Ok(text) = try std.text.from_utf8_slice(document) else { fail .InvalidValue }
+    let r = Reader { text: move text, at: 0, left: limit }
+    if !r.consume('{') || depth == 0 { fail .InvalidValue }
+    let root = r.object_body(depth - 1)?
+    if r.peek() != 0 || r.at != r.text.len() { fail .InvalidValue }
+    root
+}
+
+// Charge compact punctuation and decoded tokens, never input whitespace.
+priv struct Reader {
+    priv text: str
+    priv at: u64
+    priv left: u64
+}
+
+priv fn Reader.charge(mut r: Reader, size: u64) fails { ObjectError } {
+    if size > r.left { fail .InvalidValue }
+    r.left -= size
+}
+
+priv fn Reader.peek(mut r: Reader) -> u8 {
+    while r.at < r.text.len() {
+        let c = r.text.byte(r.at)
+        if c != ' ' && c != '\t' && c != '\n' && c != '\r' { return c }
+        r.at += 1
+    }
+    0
+}
+
+priv fn Reader.consume(mut r: Reader, c: u8) -> bool {
+    if r.peek() != c { return false }
+    r.at += 1
+    true
+}
+
+priv fn Reader.string(mut r: Reader) -> str fails { ObjectError } {
+    if !r.consume('"') { fail .InvalidValue }
+    let start = r.at - 1
+    // Each decoded byte can occupy at most six input bytes (\u0000).
+    while r.at < r.text.len() && r.at - start <= 6 * r.left {
+        let c = r.text.byte(r.at)
+        r.at += 1
+        if c == '\\' { r.at += 1 }
+        if c == '"' {
+            let decoded: Result<str, std.json.Bad> = try std.json.decode(r.text[start..r.at])
+            let .Ok(s) = move decoded else { fail .InvalidValue }
+            r.charge(quoted(s).len())?
+            return s
+        }
+    }
+    fail .InvalidValue
+}
+
+priv fn Reader.object_body(mut r: Reader, depth: u64) -> Object fails { ObjectError } {
+    r.charge(2)?
+    let entries: Vec<Member> = []
+    if !r.consume('}') {
+        loop {
+            if entries.len() == 1024 { fail .InvalidValue }
+            let name = r.string()?
+            if !r.consume(':') { fail .InvalidValue }
+            r.charge(1)?
+            let data = r.value(depth)?
+            entries.push(Member { name: move name, data: move data })
+            if r.consume('}') { break }
+            if !r.consume(',') { fail .InvalidValue }
+            r.charge(1)?
+        }
+        entries.sort_by { a, b => a.name.cmp(b.name) }
+        for i in 1..entries.len() {
+            if entries[i - 1].name == entries[i].name { fail .InvalidValue }
+        }
+    }
+    Object { entries: move entries }
+}
+
+priv fn Reader.array_body(mut r: Reader, depth: u64) -> Value fails { ObjectError } {
+    r.charge(2)?
+    let items: Vec<Value> = []
+    if !r.consume(']') {
+        loop {
+            if items.len() == 1024 { fail .InvalidValue }
+            items.push(r.value(depth)?)
+            if r.consume(']') { break }
+            if !r.consume(',') { fail .InvalidValue }
+            r.charge(1)?
+        }
+    }
+    .Items(move items)
+}
+
+priv fn Reader.value(mut r: Reader, depth: u64) -> Value fails { ObjectError } {
+    if depth > 0 && r.consume('{') { return .Object(r.object_body(depth - 1)?) }
+    if depth > 0 && r.consume('[') { return r.array_body(depth - 1)? }
+    if r.peek() == '"' { return .Text(r.string()?) }
+    let start = r.at
+    while r.at < r.text.len() {
+        let c = r.text.byte(r.at)
+        if c <= 32 || c >= 128 || c == ',' || c == ']' || c == '}' { break }
+        r.at += 1
+    }
+    r.charge(r.at - start)?
+    let token = r.text[start..r.at].clone()
+    if token == "true" { return .Boolean(true) }
+    if token == "false" { return .Boolean(false) }
+    if token == "null" { return .Null }
+    let .Ok(n) = try NumberLiteral.parse(token) else { fail .InvalidValue }
+    .Number(move n)
+}
+
+priv fn quoted(s: str) -> str {
+    std.json.encode(s).replace("<", r"\u003c").replace(">", r"\u003e").replace("&", r"\u0026")
+        .replace(" ", r"\u2028").replace(" ", r"\u2029")
+}
+
+pub fn Object.normalized(o: Object) -> str {
+    let out = ""
+    write_object(mut out, o)
+    out
+}
+
+priv fn write_object(mut out: str, o: Object) {
+    out.push("{")
+    for i in 0..o.entries.len() {
+        if i > 0 { out.push(",") }
+        out.push(quoted(o.entries[i].name))
+        out.push(":")
+        write_value(mut out, o.entries[i].data)
+    }
+    out.push("}")
+}
+
+priv fn write_value(mut out: str, v: Value) {
+    match v {
+        .Null => out.push("null")
+        .Boolean(b) => out.push(if b { "true" } else { "false" })
+        .Number(n) => out.push(n.as_str())
+        .Text(s) => out.push(quoted(s))
+        .Object(o) => write_object(mut out, o)
+        .Items(xs) => {
+            out.push("[")
+            for i in 0..xs.len() {
+                if i > 0 { out.push(",") }
+                write_value(mut out, xs[i])
+            }
+            out.push("]")
+        }
+    }
+}

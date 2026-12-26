@@ -1,0 +1,79 @@
+namespace sdk
+
+test "destination order and public lookup follow local keys" {
+    let home = DestinationSpec.new(DestinationKey.parse("household")?, "　Household alerts ")?
+    let alerts = DestinationSpec.new(DestinationKey.parse("alerts")?, "Alerts")?
+    let batch = Destinations.new([move home, move alerts])?
+    assert batch.entries()[0].key().as_str() == "alerts"
+    assert batch.entries()[1].name() == "Household alerts"
+    let id = "ndst_01950000-0000-7000-8000-000000000002"
+    let mapping = batch.mapping([
+        DestinationMapping { key: DestinationKey.parse("household")?, id: DestinationId.parse(id)? },
+        DestinationMapping { key: DestinationKey.parse("alerts")?, id: DestinationId.parse("ndst_01950000-0000-7000-8000-000000000001")? },
+    ])?
+    assert mapping.entries()[0].key.as_str() == "alerts"
+    if mapping.lookup(DestinationKey.parse("household")?) is .Some(found) {
+        assert found.as_str() == id
+    } else { assert false }
+}
+
+test "destination keys and normalized display names respect SDK boundaries" {
+    for invalid in ["", "-bad", "a.b", "a b", "UPPER"] {
+        assert (try DestinationKey.parse(invalid)) is .Err(.InvalidKey)
+    }
+    let raw = ""
+    for _ in 0..63 { raw.push("a") }
+    let key = DestinationKey.parse(raw)?
+    raw.push("a")
+    assert (try DestinationKey.parse(raw)) is .Err(.InvalidKey)
+    assert (try DestinationSpec.new(key.clone(), " \t\n ")) is .Err(.InvalidName)
+    let name = ""
+    for _ in 0..200 { name.push("é") }
+    assert DestinationSpec.new(key.clone(), " $name ")?.name() == name
+    name.push("é")
+    assert (try DestinationSpec.new(move key, name)) is .Err(.InvalidName)
+}
+
+test "destination registration rejects duplicate keys and enforces 1 through 64" {
+    let counts: Vec<u64> = [0, 1, 64, 65]
+    for n in counts {
+        let specs: Vec<DestinationSpec> = []
+        for i in 0..n {
+            specs.push(DestinationSpec.new(DestinationKey.parse("room-$i")?, "Room $i")?)
+        }
+        let result = try Destinations.new(move specs)
+        if n == 0 || n == 65 {
+            assert result is .Err(.EntryCount)
+        } else {
+            assert result?.entries().len() == n
+        }
+    }
+    let a = DestinationSpec.new(DestinationKey.parse("room")?, "First")?
+    let b = DestinationSpec.new(DestinationKey.parse("room")?, "Second")?
+    assert (try Destinations.new([move a, move b])) is .Err(.DuplicateKey)
+}
+
+test "public destination IDs must have the exact prefix and canonical UUIDv7" {
+    for invalid in ["", "ndst_", "dst_01950000-0000-7000-8000-000000000001",
+        "xdst_01950000-0000-7000-8000-000000000001", "ndst_01950000-0000-4000-8000-000000000001",
+        "ndst_01950000-0000-7000-c000-000000000001", "ndst_01950000-0000-7000-8000-00000000000A"] {
+        assert (try DestinationId.parse(invalid)) is .Err(.InvalidId)
+    }
+}
+
+test "a mapping covers the registered keys exactly once with distinct IDs" {
+    let a = DestinationKey.parse("a")?
+    let b = DestinationKey.parse("b")?
+    let batch = Destinations.new([
+        DestinationSpec.new(a.clone(), "A")?, DestinationSpec.new(b.clone(), "B")?,
+    ])?
+    let id = DestinationId.parse("ndst_01950000-0000-7000-8000-000000000001")?
+    let first = DestinationMapping { key: move a, id: id.clone() }
+    let duplicate = DestinationMapping { key: move b, id: move id }
+    let other = DestinationMapping {
+        key: DestinationKey.parse("c")?, id: DestinationId.parse("ndst_01950000-0000-7000-8000-000000000002")?,
+    }
+    assert (try batch.mapping([first.clone()])) is .Err(.InvalidMapping)
+    assert (try batch.mapping([first.clone(), move other])) is .Err(.InvalidMapping)
+    assert (try batch.mapping([move first, move duplicate])) is .Err(.DuplicateId)
+}

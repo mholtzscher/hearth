@@ -1,0 +1,49 @@
+namespace sdk
+
+@derive(Eq, Hash)
+pub struct Revision { priv text: str }
+
+pub fn Revision.parse(text: str) -> Revision fails { IdentityError } {
+    check_id(text, "afc_")?
+    Revision { text: text.clone() }
+}
+
+pub fn Revision.as_str(value: Revision) -> view str { value.text }
+
+@derive(Copy)
+pub enum CatalogError { EntryCount, DuplicateKey, TooLarge, Conflict, Busy, Closed, Storage, Indeterminate }
+
+pub struct Catalog { priv entries: Vec<FunctionSpec> }
+
+pub fn Catalog.new(move entries: Vec<FunctionSpec>) -> Catalog fails { CatalogError } {
+    if entries.is_empty() || entries.len() > 64 { fail .EntryCount }
+    entries.sort_by { a, b => a.key.as_str().cmp(b.key.as_str()) }
+    // Normalized descriptor array: opening bracket, 72 fixed bytes per entry and a comma or closing bracket.
+    let size: u64 = 1
+    for i in 0..entries.len() {
+        let s = entries[i]
+        if i > 0 && s.key == entries[i - 1].key { fail .DuplicateKey }
+        size += 73 + s.key.as_str().len() + quoted(s.description).len() +
+            s.input.document().normalized().len() + s.output.document().normalized().len() +
+            std.text.show(s.timeout_ms()).len()
+        if size > 262144 { fail .TooLarge }
+    }
+    Catalog { entries: move entries }
+}
+
+pub fn Catalog.entries(c: Catalog) -> [FunctionSpec] { c.entries.view_of() }
+
+pub fn Catalog.lookup(c: Catalog, key: FunctionKey) -> Option<view FunctionSpec> {
+    for i in 0..c.entries.len() {
+        if c.entries[i].key == key { return .Some(c.entries[i]) }
+    }
+    .None
+}
+
+pub fn Catalog.same_descriptors(a: Catalog, b: Catalog) -> bool {
+    if a.entries.len() != b.entries.len() { return false }
+    for i in 0..a.entries.len() {
+        if !a.entries[i].same_descriptor(b.entries[i]) { return false }
+    }
+    true
+}

@@ -1,0 +1,53 @@
+namespace sdk
+
+test "reject malformed JSON numbers" {
+    for s in ["", "-", "+1", "01", "-00", ".1", "1.", "1.e2", "1e", "1E+", "1e--1", " 1", "1 ", "1_2", "NaN", "∞", "1界"] {
+        assert (try NumberLiteral.parse(s)) is .Err(.InvalidLiteral)
+    }
+}
+
+test "retain spellings through underflow and finite rounding" {
+    for s in ["0e+00010000", "-0E-10000", "1e-10000", "9007199254740993", "-1.200E+02", "1.7976931348623158e308"] {
+        assert NumberLiteral.parse(s)?.as_str() == s
+    }
+    for s in ["0e10001", "1e-10001", "1e999999999999999999999", "-1e400", "1.7976931348623159e308"] {
+        assert (try NumberLiteral.parse(s)) is .Err(.OutOfRange)
+    }
+}
+
+test "order exact signed magnitudes and equivalent decimals" {
+    let zero = NumberLiteral.parse("-0.0")?
+    assert zero.compare(NumberLiteral.parse("0e10000")?) is .Equal
+    assert zero.compare(NumberLiteral.parse("1e-10000")?) is .Less
+    assert NumberLiteral.parse("-1.001")?.compare(NumberLiteral.parse("-1")?) is .Less
+    assert NumberLiteral.parse("9007199254740993")?.compare(NumberLiteral.parse("9007199254740992")?) is .Greater
+    assert NumberLiteral.parse("123e-2")?.compare(NumberLiteral.parse("1.2300")?) is .Equal
+    assert NumberLiteral.parse("9.99")?.compare(NumberLiteral.parse("10")?) is .Less
+}
+
+test "cardinality saturates only nonnegative integers" {
+    assert NumberLiteral.parse("-0")?.cardinality()? == 0
+    assert NumberLiteral.parse("6553.60e1")?.cardinality()? == 65536
+    assert NumberLiteral.parse("65538")?.cardinality()? == 65537
+    assert NumberLiteral.parse("1e308")?.cardinality()? == 65537
+    assert NumberLiteral.parse("12e2")?.cardinality()? == 1200
+    for s in ["-1", "1e-10000", "65537.1"] {
+        let n = NumberLiteral.parse(s)?
+        assert (try n.cardinality()) is .Err(.InvalidCardinality)
+    }
+}
+
+test "multipleOf uses exact decimals and positive divisors" {
+    let one = NumberLiteral.parse("1")?
+    assert one.is_multiple_of(NumberLiteral.parse("0.125")?)
+    assert !one.is_multiple_of(NumberLiteral.parse("0.08")?)
+    assert !one.is_multiple_of(NumberLiteral.parse("-1")?)
+    assert !one.is_multiple_of(NumberLiteral.parse("0")?)
+    assert one.is_multiple_of(NumberLiteral.parse("25e-10000")?)
+    assert !one.is_multiple_of(NumberLiteral.parse("3e-10000")?)
+    assert NumberLiteral.parse("-0.3")?.is_multiple_of(NumberLiteral.parse("0.1")?)
+    assert !NumberLiteral.parse("0.30000000000000001")?.is_multiple_of(NumberLiteral.parse("0.1")?)
+    assert NumberLiteral.parse("9007199254740993")?.is_multiple_of(NumberLiteral.parse("3")?)
+    assert NumberLiteral.parse("123456789")?.is_multiple_of(NumberLiteral.parse("3803")?)
+    assert !NumberLiteral.parse("123456788")?.is_multiple_of(NumberLiteral.parse("3803")?)
+}

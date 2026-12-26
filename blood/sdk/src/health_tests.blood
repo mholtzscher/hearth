@@ -1,0 +1,98 @@
+namespace sdk
+
+test "healthy evidence preserves the source instant" {
+    let at = std.time.parse_rfc3339("2026-01-02T03:04:05.123456789Z")?
+    let health = Health { status: .Healthy, source_observed_at: at }
+    assert std.time.format_rfc3339(health.source_observed_at) == "2026-01-02T03:04:05.123456789Z"
+}
+
+test "unhealthy evidence requires a checked provider reason and positive revision" {
+    let code = HealthReason.parse("adapter.hearth-adapter-accuweather.http_403")?
+    let health = Health {
+        status: .Unhealthy(move code),
+        source_observed_at: std.time.parse_rfc3339("1970-01-01T00:00:00Z")?,
+    }
+    assert health.source_observed_at.ns == 0
+    if health.status is .Unhealthy(reason) {
+        assert reason.as_str() == "adapter.hearth-adapter-accuweather.http_403"
+    } else { assert false }
+    assert HealthRevision.new(1)?.value() == 1
+    assert (try HealthRevision.new(0)) is .Err(.InvalidRevision)
+    assert (try HealthRevision.new(-1)) is .Err(.InvalidRevision)
+}
+
+test "reasons require bounded lowercase segments in a supported namespace" {
+    for text in ["", "vendor.offline", "adapter", "adapter.", "adapter..a", "adapter.-down",
+        "adapter._bad", "hearth.bad.", "adapter.UP", "adapter.a b", "hearth.é"] {
+        assert (try HealthReason.parse(text)) is .Err(.InvalidReason)
+    }
+    let code = "adapter."
+    for _ in 0..120 { code.push("x") }
+    assert HealthReason.parse(code)?.as_str() == code
+    code.push("x")
+    assert (try HealthReason.parse(code)) is .Err(.InvalidReason)
+}
+
+test "availability separates per-entity evidence from receipt time" {
+    let request = "avl_01950000-0000-7000-8000-000000000001"
+    let first = std.time.parse_rfc3339("2026-02-03T00:00:00.000000001Z")?
+    let second = std.time.parse_rfc3339("2026-02-03T01:00:03+01:00")?
+    let committed = std.time.parse_rfc3339("2026-02-03T00:00:07Z")?
+    let batch = Availability.new(AvailabilityId.parse(request)?, [
+        AvailabilityEntry {
+            entity: EntityId.parse("ent_01950000-0000-7000-8000-000000000001")?,
+            status: .Available, source_observed_at: first,
+        },
+        AvailabilityEntry {
+            entity: EntityId.parse("ent_01950000-0000-7000-8000-000000000002")?,
+            status: .Unavailable(HealthReason.parse("hearth.external_system_unavailable")?),
+            source_observed_at: second,
+        },
+    ])?
+    assert batch.id().as_str() == request
+    assert batch.entries()[0].status is .Available
+    assert batch.entries()[0].source_observed_at.ns == first.ns
+    assert batch.entries()[1].source_observed_at.ns - first.ns == 2999999999
+    if batch.entries()[1].status is .Unavailable(reason) {
+        assert reason.as_str() == "hearth.external_system_unavailable"
+    } else { assert false }
+    let receipt = batch.receipt(committed)
+    assert receipt.count() == 2
+    assert receipt.id().as_str() == request
+    assert receipt.reported_at().ns == committed.ns
+}
+
+test "availability accepts one through 256 distinct entities" {
+    let at = std.time.parse_rfc3339("2026-02-03T00:00:00Z")?
+    let counts: Vec<u64> = [0, 1, 256, 257]
+    for n in counts {
+        let entries: Vec<AvailabilityEntry> = []
+        for i in 0..n {
+            let suffix = 100000000000 + i
+            entries.push(AvailabilityEntry {
+                entity: EntityId.parse("ent_01950000-0000-7000-8000-$suffix")?,
+                status: .Available, source_observed_at: at,
+            })
+        }
+        let id = AvailabilityId.parse("avl_01950000-0000-7000-8000-000000000001")?
+        let result = try Availability.new(move id, move entries)
+        if n == 0 || n == 257 {
+            assert result is .Err(.EntryCount)
+        } else {
+            assert result?.entries().len() == n
+        }
+    }
+}
+
+test "repeated entity identities and noncanonical request IDs are rejected" {
+    let id = AvailabilityId.parse("avl_01950000-0000-7000-8000-000000000001")?
+    let item = AvailabilityEntry {
+        entity: EntityId.parse("ent_01950000-0000-7000-8000-000000000001")?,
+        status: .Available, source_observed_at: std.time.parse_rfc3339("2026-02-03T00:00:00Z")?,
+    }
+    assert (try Availability.new(move id, [item.clone(), move item])) is .Err(.DuplicateEntity)
+    for invalid in ["avl_", "obs_01950000-0000-7000-8000-000000000001",
+        "avl_01950000-0000-4000-8000-000000000001", "avl_01950000-0000-7000-7000-000000000001"] {
+        assert (try AvailabilityId.parse(invalid)) is .Err(.InvalidId)
+    }
+}

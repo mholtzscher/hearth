@@ -1,0 +1,92 @@
+namespace sdk
+
+@derive(Copy, Eq)
+pub enum MediaAction { SetPlayback, SetVolume, SetMuted, NextTrack, PreviousTrack, Seek }
+
+pub fn MediaAction.name(a: MediaAction) -> str {
+    match a {
+        .SetPlayback => "set_playback",
+        .SetVolume => "set_volume",
+        .SetMuted => "set_muted",
+        .NextTrack => "next_track",
+        .PreviousTrack => "previous_track",
+        .Seek => "seek",
+    }
+}
+
+pub struct MediaSupport {
+    priv actions: Vec<MediaAction>
+    priv targets: Vec<PlaybackTarget>
+}
+
+pub fn MediaSupport.new(move actions: Vec<MediaAction>, move targets: Vec<PlaybackTarget>)
+    -> MediaSupport fails { MediaError } {
+    if actions.contains(.SetPlayback) == targets.is_empty() { fail .InvalidSupport }
+    let seen: Vec<MediaAction> = []
+    for action in actions {
+        if seen.contains(action) { fail .InvalidSupport }
+        seen.push(action)
+    }
+    let unique: Vec<PlaybackTarget> = []
+    for target in targets {
+        if unique.contains(target) { fail .InvalidSupport }
+        unique.push(target)
+    }
+    MediaSupport { actions: move actions, targets: move targets }
+}
+
+pub const MEDIA_TYPE: str = "hearth.mediaplayer/v1"
+pub fn MediaSupport.type_id(s: MediaSupport) -> str { MEDIA_TYPE }
+pub fn MediaSupport.actions(s: MediaSupport) -> [MediaAction] { s.actions.view_of() }
+pub fn MediaSupport.targets(s: MediaSupport) -> [PlaybackTarget] { s.targets.view_of() }
+
+/// Operations can change without affecting the interpretation of any reported state.
+pub fn MediaSupport.compatible(s: MediaSupport, current: MediaSupport) -> bool { true }
+pub fn MediaSupport.accepts(s: MediaSupport, state: MediaState) -> bool { true }
+
+@derive(Copy, Eq)
+pub enum MediaOperation {
+    SetPlayback(PlaybackTarget), SetVolume(MediaVolume), SetMuted(bool),
+    NextTrack, PreviousTrack, Seek(MediaSeconds),
+}
+
+pub fn MediaOperation.action(op: MediaOperation) -> MediaAction {
+    match op {
+        .SetPlayback(_) => .SetPlayback,
+        .SetVolume(_) => .SetVolume,
+        .SetMuted(_) => .SetMuted,
+        .NextTrack => .NextTrack,
+        .PreviousTrack => .PreviousTrack,
+        .Seek(_) => .Seek,
+    }
+}
+
+pub fn MediaOperation.name(op: MediaOperation) -> str { op.action().name() }
+
+pub fn MediaSupport.supports(s: MediaSupport, op: MediaOperation) -> bool {
+    if op is .SetPlayback(target) { return s.targets.contains(target) }
+    s.actions.contains(op.action())
+}
+
+pub fn MediaOperation.policy(op: MediaOperation) -> OperationPolicy {
+    let outcome: OperationOutcome = match op {
+        .SetPlayback(_) => .Observed,
+        .SetVolume(_) => .Observed,
+        .SetMuted(_) => .Observed,
+        .NextTrack => .Dispatched,
+        .PreviousTrack => .Dispatched,
+        .Seek(_) => .Dispatched,
+    }
+    OperationPolicy { outcome, deadline_ms: 10000 }
+}
+
+pub fn MediaOperation.satisfies(op: MediaOperation, state: MediaState) -> bool {
+    match op {
+        .SetPlayback(target) => state.playback() == .Known(target),
+        .SetVolume(percent) => state.volume() is .Some(v) && v == percent,
+        .SetMuted(muted) => state.muted() == .Some(muted),
+        .NextTrack => false,
+        .PreviousTrack => false,
+        .Seek(_) => false,
+    }
+}

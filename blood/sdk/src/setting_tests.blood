@@ -1,0 +1,32 @@
+namespace sdk
+
+test "registration can narrow settings and add an interpretation but cannot lose it" {
+    let old = SettingSupport.numeric(0.0, 100.0, .None, .Some("%"), ["previous"])?
+    let next = SettingSupport.numeric(10.0, 10.0, .Some(.Brightness), .Some("%"), [])?
+    assert old.compatible(next)
+    assert !next.compatible(old)
+    assert !old.compatible(SettingSupport.numeric(0.0, 100.0, .None, .None, [])?)
+    assert !next.compatible(SettingSupport.numeric(0.0, 100.0, .Some(.BatteryLevel), .Some("%"), [])?)
+    assert next.accepts(.Value(SettingNumber.new(10.0)?))
+    assert !next.accepts(.Value(SettingNumber.new(10.01)?))
+    assert old.accepts(.Choice(SettingLabel.new("previous")?))
+    assert !next.accepts(.Choice(SettingLabel.new("previous")?))
+}
+
+test "invalid descriptors and empty labels cannot enter the catalog" {
+    assert (try SettingSupport.numeric(1.0, 0.0, .None, .None, [])) is .Err(.InvalidBounds)
+    assert (try SettingSupport.numeric(0.0, 1.0, .Some(.Brightness), .None, [])) is .Err(.InvalidUnit)
+    assert (try SettingSupport.numeric(0.0, 1.0, .Some(.Brightness), .Some("mired"), [])) is .Err(.InvalidUnit)
+    assert (try SettingSupport.enumeration([])) is .Err(.InvalidChoices)
+    assert (try SettingSupport.action(["a", "a"])) is .Err(.InvalidChoices)
+    assert (try SettingLabel.new("")) is .Err(.InvalidValue)
+}
+
+test "numeric evidence requires exact value and matching mode" {
+    let op: SettingOperation = .Value(SettingNumber.new(250.5)?)
+    assert op.satisfies(.Value(SettingNumber.new(250.5)?))
+    assert !op.satisfies(.Value(SettingNumber.new(250.50001)?))
+    assert !op.satisfies(.Choice(SettingLabel.new("250.5")?))
+    assert op.policy() == OperationPolicy { outcome: .Observed, deadline_ms: 10000 }
+    assert op.name() == "set"
+}

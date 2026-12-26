@@ -1,0 +1,38 @@
+namespace sdk
+
+pub struct OwnedMapping {
+    pub binding: BindingKey
+    pub device: DeviceId
+    pub key: EntityKey
+    pub entity: EntityId
+}
+
+pub struct MappingCursor {
+    priv owner: str
+    priv binding: BindingKey
+    priv key: EntityKey
+}
+
+pub struct MappingPage {
+    pub items: Vec<OwnedMapping>
+    pub next: Option<MappingCursor>
+}
+
+@derive(Copy)
+pub enum MappingError { Busy, Closed, StaleGeneration, Storage, Deadline, InvalidCursor }
+
+/// Start with None. Each page contains up to 200 retained mappings.
+/// Only next=None means exhaustion. Positions never grant access to an owner.
+pub service OwnedMappings {
+    fn page(after: Option<MappingCursor>, until: Deadline) -> MappingPage fails { MappingError };
+}
+
+/// Core builds a continuation from the last returned row, excluding lookahead.
+pub fn MappingCursor.after(owner: str, last: OwnedMapping) -> MappingCursor {
+    MappingCursor { owner: owner.clone(), binding: last.binding.clone(), key: last.key.clone() }
+}
+
+pub fn MappingCursor.position(cursor: MappingCursor, owner: str) -> (BindingKey, EntityKey) fails { MappingError } {
+    if cursor.owner != owner { fail .InvalidCursor }
+    (cursor.binding.clone(), cursor.key.clone())
+}

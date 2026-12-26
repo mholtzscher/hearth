@@ -1,0 +1,71 @@
+namespace sdk
+
+/// A map guarantees uniqueness. Restore the ordering required by lookup.
+pub fn Object.from_map(fields: Map<str, Value>) -> Object fails { ObjectError } {
+    let size = container_bytes(fields.len(), 1)?
+    let entries: Vec<Member> = []
+    for key in fields.keys_view() {
+        let .Some(v) = fields.get_view(key) else { fail .InvalidValue }
+        size += member_bytes(key, v, 1)?
+        if size > 65536 { fail .InvalidValue }
+        entries.push(Member { name: key.clone(), data: v.to_owned() })
+    }
+    entries.sort_by { a, b => a.name.cmp(b.name) }
+    Object { entries: move entries }
+}
+
+
+// Count encoding/json's HTML-safe string spelling without building a document.
+pub fn Object.quoted_size(s: str) -> u64 {
+    let size: u64 = 2
+    for c in s.chars() {
+        size += match c {
+            8 | 9 | 10 | 12 | 13 | 34 | 92 => 2
+            38 | 60 | 62 | 8232 | 8233 => 6
+            _ if c < 32 => 6
+            _ if c < 128 => 1
+            _ if c < 2048 => 2
+            _ if c < 65536 => 3
+            _ => 4
+        }
+    }
+    size
+}
+
+priv fn container_bytes(count: u64, depth: u64) -> u64 fails { ObjectError } {
+    if count > 1024 || depth > 16 { fail .InvalidValue }
+    if count == 0 { 2 } else { count + 1 }
+}
+
+priv fn member_bytes(key: str, v: Value, depth: u64) -> u64 fails { ObjectError } {
+    if key.len() > 65536 { fail .InvalidValue }
+    Object.quoted_size(key) + 1 + value_bytes(v, depth + 1)?
+}
+
+priv fn value_bytes(v: Value, depth: u64) -> u64 fails { ObjectError } {
+    match v {
+        .Null => 4
+        .Boolean(b) => if b { 4 } else { 5 }
+        .Number(n) => n.as_str().len()
+        .Text(s) => {
+            if s.len() > 65536 { fail .InvalidValue }
+            Object.quoted_size(s)
+        }
+        .Object(o) => {
+            let size = container_bytes(o.entries.len(), depth)?
+            for m in o.entries {
+                size += member_bytes(m.name, m.data, depth)?
+                if size > 65536 { fail .InvalidValue }
+            }
+            size
+        }
+        .Items(xs) => {
+            let size = container_bytes(xs.len(), depth)?
+            for x in xs {
+                size += value_bytes(x, depth + 1)?
+                if size > 65536 { fail .InvalidValue }
+            }
+            size
+        }
+    }
+}

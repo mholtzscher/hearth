@@ -1,0 +1,97 @@
+namespace sdk
+
+@derive(Copy)
+pub enum HealthValueError { InvalidReason, InvalidRevision }
+
+@derive(Eq)
+pub struct HealthReason { priv code: str }
+
+pub fn HealthReason.parse(code: str) -> HealthReason fails { HealthValueError } {
+    if !fits(code, 128) || !(code.starts_with("adapter.") || code.starts_with("hearth.")) {
+        fail .InvalidReason
+    }
+    let first = true
+    for i in 0..code.len() {
+        let c = code.byte(i)
+        if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') {
+            first = false
+        } else if first {
+            fail .InvalidReason
+        } else if c == '.' {
+            first = true
+        } else if c != '_' && c != '-' {
+            fail .InvalidReason
+        }
+    }
+    if first { fail .InvalidReason }
+    HealthReason { code: code.clone() }
+}
+
+pub fn HealthReason.as_str(reason: HealthReason) -> view str { reason.code }
+
+/// Source instants are mandatory UTC wall times. Timestamp's signed Unix
+/// nanoseconds cannot represent the legacy year-one missing-time sentinel.
+pub enum HealthStatus { Healthy, Unhealthy(HealthReason) }
+pub struct Health { pub status: HealthStatus, pub source_observed_at: std.time.Timestamp }
+
+@derive(Copy, Eq)
+pub struct HealthRevision { priv revision: i64 }
+
+pub fn HealthRevision.new(revision: i64) -> HealthRevision fails { HealthValueError } {
+    if revision < 1 { fail .InvalidRevision }
+    HealthRevision { revision }
+}
+
+pub fn HealthRevision.value(item: HealthRevision) -> i64 { item.revision }
+
+@derive(Copy)
+pub enum HealthError { Busy, Closed, StaleGeneration, Storage, Indeterminate }
+
+@derive(Eq)
+pub struct AvailabilityId { priv text: str }
+
+pub fn AvailabilityId.parse(text: str) -> AvailabilityId fails { IdentityError } {
+    check_id(text, "avl_")?
+    AvailabilityId { text: text.clone() }
+}
+
+pub fn AvailabilityId.as_str(id: AvailabilityId) -> view str { id.text }
+
+pub enum AvailabilityStatus { Available, Unavailable(HealthReason) }
+pub struct AvailabilityEntry {
+    pub entity: EntityId
+    pub status: AvailabilityStatus
+    pub source_observed_at: std.time.Timestamp
+}
+
+@derive(Copy)
+pub enum AvailabilityValueError { EntryCount, DuplicateEntity }
+
+pub struct Availability { priv id: AvailabilityId, priv entries: Vec<AvailabilityEntry> }
+
+pub fn Availability.new(move id: AvailabilityId, move entries: Vec<AvailabilityEntry>)
+    -> Availability fails { AvailabilityValueError } {
+    if entries.is_empty() || entries.len() > 256 { fail .EntryCount }
+    let seen: Set<str> = Set.new()
+    for entry in entries {
+        if !seen.insert(entry.entity.as_str().to_owned()) { fail .DuplicateEntity }
+    }
+    Availability { id: move id, entries: move entries }
+}
+
+pub fn Availability.id(batch: Availability) -> view AvailabilityId { batch.id }
+pub fn Availability.entries(batch: Availability) -> [AvailabilityEntry] { batch.entries.view_of() }
+
+pub struct AvailabilityReceipt { priv id: AvailabilityId, priv reported_at: std.time.Timestamp, priv count: u64 }
+
+pub fn Availability.receipt(batch: Availability, reported_at: std.time.Timestamp) -> AvailabilityReceipt {
+    AvailabilityReceipt { id: batch.id.clone(), reported_at, count: batch.entries.len() }
+}
+
+pub fn AvailabilityReceipt.id(receipt: AvailabilityReceipt) -> view AvailabilityId { receipt.id }
+pub fn AvailabilityReceipt.reported_at(receipt: AvailabilityReceipt) -> std.time.Timestamp { receipt.reported_at }
+pub fn AvailabilityReceipt.count(receipt: AvailabilityReceipt) -> u64 { receipt.count }
+
+pub enum AvailabilityError {
+    Busy, Closed, StaleGeneration, StaleRevision, UnknownEntity(EntityId), Conflict(AvailabilityId), Storage, Indeterminate(AvailabilityId)
+}

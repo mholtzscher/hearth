@@ -1,0 +1,142 @@
+namespace sdk
+
+@derive(Copy)
+pub enum OutlookError { InvalidKey, InvalidSeries, DuplicateKey, InvalidDate, InvalidPeriods, UnknownSeries, InvalidValue, InvalidDetail }
+
+@derive(Eq, Hash)
+pub struct SeriesKey { priv text: str }
+
+pub fn SeriesKey.parse(text: str) -> SeriesKey fails { OutlookError } {
+    if text.is_empty() || text.len() > 32 { fail .InvalidKey }
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c >= 'a' && c <= 'z' { continue }
+        if i == 0 || (c != '_' && !std.text.is_ascii_digit(c)) { fail .InvalidKey }
+    }
+    SeriesKey { text: text.clone() }
+}
+
+pub fn SeriesKey.as_str(k: SeriesKey) -> view str { k.text }
+
+pub struct Detail { priv name: str, priv quantity: Quantity }
+
+pub fn Detail.new(name: str, move quantity: Quantity) -> Detail fails { OutlookError } {
+    if !fits(name, 64) || quantity.kind().is_none() { fail .InvalidDetail }
+    if quantity.minimum() >= quantity.maximum() { fail .InvalidDetail }
+    Detail { name: name.clone(), quantity: move quantity }
+}
+
+pub fn Detail.name(d: Detail) -> view str { d.name }
+pub fn Detail.quantity(d: Detail) -> view Quantity { d.quantity }
+
+pub struct Series {
+    priv key: SeriesKey
+    priv name: str
+    priv support: NumericSupport
+    priv detail: Option<Detail>
+}
+
+pub fn Series.new(move key: SeriesKey, name: str, move support: NumericSupport, move detail: Option<Detail>)
+    -> Series fails { OutlookError } {
+    if !fits(name, 64) || support.quantity().kind().is_none() || support.scale().is_none() { fail .InvalidSeries }
+    if support.quantity().minimum() >= support.quantity().maximum() { fail .InvalidSeries }
+    Series { key: move key, name: name.clone(), support: move support, detail: move detail }
+}
+
+pub fn Series.key(s: Series) -> view SeriesKey { s.key }
+pub fn Series.name(s: Series) -> view str { s.name }
+pub fn Series.support(s: Series) -> view NumericSupport { s.support }
+pub fn Series.detail(s: Series) -> view Option<Detail> { s.detail }
+
+pub struct OutlookSupport { priv series: Vec<Series> }
+
+pub fn OutlookSupport.new(move series: Vec<Series>) -> OutlookSupport fails { OutlookError } {
+    if series.is_empty() || series.len() > 8 { fail .InvalidSeries }
+    for i in 0..series.len() {
+        for j in 0..i {
+            if series[i].key == series[j].key { fail .DuplicateKey }
+        }
+    }
+    OutlookSupport { series: move series }
+}
+
+pub fn OutlookSupport.series(s: OutlookSupport) -> [Series] { s.series.view_of() }
+
+pub struct Date { priv text: str }
+
+pub fn Date.parse(text: str) -> Date fails { OutlookError } {
+    if text.len() != 10 { fail .InvalidDate }
+    let parts: Vec<u64> = [0, 0, 0]
+    let part: u64 = 0
+    for i in 0..10 {
+        let c = text.byte(i)
+        if i == 4 || i == 7 {
+            if c != '-' { fail .InvalidDate }
+            part += 1
+        } else {
+            if !std.text.is_ascii_digit(c) { fail .InvalidDate }
+            parts[part] = parts[part] * 10 + (c - '0').to_u64()
+        }
+    }
+    let y = parts[0]
+    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)
+    let days: Vec<u64> = [0, 31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+    if parts[1] > 12 || parts[2] == 0 || parts[2] > days[parts[1]] { fail .InvalidDate }
+    Date { text: text.clone() }
+}
+
+pub fn Date.as_str(d: Date) -> view str { d.text }
+
+pub struct Period {
+    priv date: Date
+    priv values: Map<SeriesKey, f64>
+    priv details: Map<SeriesKey, f64>
+}
+
+pub fn Period.date(p: Period) -> view Date { p.date }
+pub fn Period.values(p: Period) -> view Map<SeriesKey, f64> { p.values }
+pub fn Period.details(p: Period) -> view Map<SeriesKey, f64> { p.details }
+
+priv fn OutlookSupport.find(s: OutlookSupport, key: SeriesKey) -> view Series fails { OutlookError } {
+    for i in 0..s.series.len() {
+        if s.series[i].key == key { return s.series[i] }
+    }
+    fail .UnknownSeries
+}
+
+priv fn OutlookSupport.check_period(s: OutlookSupport, p: Period) fails { OutlookError } {
+    for key in p.values.keys_view() {
+        let item = s.find(key)?
+        let value = p.values.get(key) ?? fail .InvalidValue
+        if !item.support.accepts(value) { fail .InvalidValue }
+        let .Some(scale) = item.support.scale() else { fail .InvalidSeries }
+        if scale.kind() == .Category && !whole(value) { fail .InvalidValue }
+    }
+    for key in p.details.keys_view() {
+        let item = s.find(key)?
+        let .Some(d) = item.detail else { fail .InvalidDetail }
+        if !d.quantity.contains(p.details.get(key) ?? fail .InvalidDetail) { fail .InvalidDetail }
+    }
+}
+
+pub fn OutlookSupport.period(s: OutlookSupport, move date: Date, move values: Map<SeriesKey, f64>,
+    move details: Map<SeriesKey, f64>) -> Period fails { OutlookError } {
+    let p = Period { date: move date, values: move values, details: move details }
+    s.check_period(p)?
+    p
+}
+
+pub struct DailyOutlook { priv support: OutlookSupport, priv periods: Vec<Period> }
+
+pub fn DailyOutlook.support(o: DailyOutlook) -> view OutlookSupport { o.support }
+pub fn DailyOutlook.periods(o: DailyOutlook) -> [Period] { o.periods.view_of() }
+
+pub fn OutlookSupport.forecast(s: OutlookSupport, move periods: Vec<Period>) -> DailyOutlook fails { OutlookError } {
+    if periods.is_empty() || periods.len() > 8 { fail .InvalidPeriods }
+    for i in 0..periods.len() {
+        if i > 0 && periods[i].date.text <= periods[i - 1].date.text { fail .InvalidPeriods }
+        // A period may have been built against a different declaration.
+        s.check_period(periods[i])?
+    }
+    DailyOutlook { support: s.clone(), periods: move periods }
+}

@@ -1,0 +1,105 @@
+namespace sdk
+
+@derive(Eq, Hash)
+pub struct InvocationId { priv text: str }
+
+pub fn InvocationId.parse(text: str) -> InvocationId fails { IdentityError } {
+    check_id(text, "afi_")?
+    InvocationId { text: text.clone() }
+}
+
+pub fn InvocationId.as_str(value: InvocationId) -> view str { value.text }
+
+@derive(Copy)
+pub enum CallError { InvalidDeadline, InvalidInput, InvalidReason }
+
+pub struct Call {
+    priv id: InvocationId
+    priv revision: Revision
+    priv spec: FunctionSpec
+    priv arguments: CheckedObject
+    priv until: Deadline
+}
+
+pub fn Call.id(s: Call) -> view InvocationId { s.id }
+pub fn Call.revision(s: Call) -> view Revision { s.revision }
+pub fn Call.spec(s: Call) -> view FunctionSpec { s.spec }
+pub fn Call.arguments(s: Call) -> view CheckedObject { s.arguments }
+pub fn Call.until(s: Call) -> Deadline { s.until }
+
+pub fn Call.key(c: Call) -> view FunctionKey { c.spec.key() }
+pub fn Call.output(c: Call) -> view ObjectSchema { c.spec.output() }
+
+// Numeric equivalence is weaker than exact schema identity.
+priv fn checked_against(value: CheckedObject, schema: ObjectSchema) -> bool {
+    value.contract_document().normalized() == schema.document().normalized() && schema.accepts(value.object())
+}
+
+pub fn Call.new(move id: InvocationId, move revision: Revision, move spec: FunctionSpec,
+    move arguments: CheckedObject, until: Deadline) -> Call fails { CallError } {
+    if until.monotonic_ns == 0 { fail .InvalidDeadline }
+    if !checked_against(arguments, spec.input()) { fail .InvalidInput }
+    Call { id: move id, revision: move revision, spec: move spec, arguments: move arguments, until }
+}
+
+pub fn Call.compatible(c: Call, revision: Revision, catalog: Catalog) -> bool {
+    if c.revision != revision { return false }
+    let .Some(s) = catalog.lookup(c.key()) else { return false }
+    c.spec.same_descriptor(s)
+}
+
+priv fn call_reason(text: str) -> str fails { CallError } {
+    if text.is_empty() || text.len() > 128 { fail .InvalidReason }
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') { continue }
+        if i == 0 || (c != '_' && c != '.' && c != '-') { fail .InvalidReason }
+    }
+    text.clone()
+}
+
+pub struct CallFailure { priv code: str }
+
+pub fn CallFailure.parse(text: str) -> CallFailure fails { CallError } {
+    CallFailure { code: call_reason(text)? }
+}
+
+pub fn CallFailure.as_str(reason: CallFailure) -> view str { reason.code }
+
+pub struct NoCall { priv code: str }
+
+pub fn NoCall.parse(text: str) -> NoCall fails { CallError } {
+    NoCall { code: call_reason(text)? }
+}
+
+pub fn NoCall.as_str(reason: NoCall) -> view str { reason.code }
+
+pub struct CallUncertainty { priv code: str }
+
+pub fn CallUncertainty.parse(text: str) -> CallUncertainty fails { CallError } {
+    CallUncertainty { code: call_reason(text)? }
+}
+
+pub fn CallUncertainty.as_str(reason: CallUncertainty) -> view str { reason.code }
+
+pub enum CallOutcome {
+    Succeeded(CheckedObject)
+    Failed(CallFailure)
+    NotExecuted(NoCall)
+    Unknown(CallUncertainty)
+}
+
+priv fn invalid_response() -> CallOutcome {
+    .Unknown(CallUncertainty { code: "invalid_response" })
+}
+
+pub fn Call.result(c: Call, move value: Object) -> CallOutcome {
+    let .Ok(checked) = try c.output().check(move value) else { return invalid_response() }
+    .Succeeded(move checked)
+}
+
+/// The reply owner must apply this to every adapter outcome using the original call.
+pub fn Call.normalize(c: Call, move outcome: CallOutcome) -> CallOutcome {
+    if outcome is .Succeeded(value) && !checked_against(value, c.output()) { return invalid_response() }
+    move outcome
+}

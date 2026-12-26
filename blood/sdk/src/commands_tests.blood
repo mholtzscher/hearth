@@ -1,0 +1,142 @@
+namespace sdk
+
+priv fn sample_command(op: Operation, generation: u64, ns: u64) -> Command fails { IdentityError, CommandError } {
+    Command.new(
+        CommandId.parse("cmd_01912345-6789-7abc-8def-0123456789ab")?,
+        CorrelationId.parse("cor_01912345-6789-7abc-8def-0123456789ac")?,
+        EntityId.parse("ent_01912345-6789-7abc-8def-0123456789ab")?,
+        op, generation, Deadline { monotonic_ns: ns }, std.time.Timestamp { ns: 40 },
+    )?
+}
+
+priv fn command_reply(cell: std.sync.Channel<Option<CommandAnswer>>, op: Operation) -> CommandReply
+    needs { std.sys.Clock } fails { IdentityError, CommandError, ReceiveError } {
+    let request = sample_command(op, 7, std.sys.Clock.now() + 10)?
+    let work = command(move request, cell.sink())
+    match move work {
+        .Command { request, reply } => {
+            assert request.operation() == op
+            move reply
+        }
+        .Function { request: _, reply } => {
+            let _ = discard_call(move reply)
+            fail .Closed
+        }
+        .Notification { request: _, reply } => {
+            let _ = discard_send(move reply)
+            fail .Closed
+        }
+    }
+}
+
+test "command requires a generation and deadline" {
+    let request = sample_command(.CoverStop, 1, 1)?
+    assert (try Command.new(request.id().to_owned(), request.correlation().to_owned(), request.entity().to_owned(),
+        .CoverStop, 0, request.until(), request.dispatched_at())) is .Err(.InvalidGeneration)
+    assert (try Command.new(request.id().to_owned(), request.correlation().to_owned(), request.entity().to_owned(),
+        .CoverStop, 1, Deadline { monotonic_ns: 0 }, request.dispatched_at())) is .Err(.InvalidDeadline)
+}
+
+test "observed acceptance links pre-answer readings without deciding satisfaction" {
+    provide { std.sys.Clock.Test } {
+        let cell = std.sync.Channel.new<Option<CommandAnswer>>(1)
+        defer std.sync.Channel.release(move cell)
+        let reading = Observation.new(
+            ObservationId.parse("obs_01912345-6789-7abc-8def-0123456789ab")?,
+            EntityId.parse("ent_01912345-6789-7abc-8def-0123456789ab")?,
+            .Power(false), std.time.Timestamp { ns: 41 }, .None,
+        )
+        let reply = command_reply(cell, .PowerSet(true))?
+        assert reading.evidence().is_none()
+        std.sys.Clock.Test.advance(std.time.nanos(1))
+        let acceptance = answer(move reply, .Accepted)?
+        assert cell.try_recv() is .Ok(.Some(.Accepted))
+        if acceptance is .Observe(proof) {
+            let wrong = reading.clone()
+            wrong.entity = EntityId.parse("ent_01912345-6789-7abc-8def-0123456789ac")?
+            assert (try linked(proof, move wrong)) is .Err(.WrongEntity)
+            let early = reading.clone()
+            early.adapter_received_at = std.time.Timestamp { ns: 39 }
+            assert (try linked(proof, move early)) is .Err(.BeforeDispatch)
+            let attached = linked(proof, reading.clone())?
+            if attached.evidence() is .Some(bound) {
+                assert bound.command().generation() == 7
+                assert bound.command().id().as_str() == "cmd_01912345-6789-7abc-8def-0123456789ab"
+                assert bound.command().correlation().as_str() == "cor_01912345-6789-7abc-8def-0123456789ac"
+                assert bound.command().entity() == reading.entity
+                assert bound.command().dispatched_at().ns == 40
+                assert bound.command().until().monotonic_ns == std.sys.Clock.now() + 9
+            } else { assert false }
+            assert (try linked(proof, move attached)) is .Err(.AlreadyLinked)
+            std.sys.Clock.Test.advance(std.time.nanos(9))
+            assert (try linked(proof, move reading)) is .Err(.Expired)
+        } else { assert false }
+    }
+}
+
+test "rejection and dispatched acceptance complete without evidence" {
+    provide { std.sys.Clock.Test } {
+        for op in [Operation.PowerSet(true), Operation.CoverStop] {
+            let cell = std.sync.Channel.new<Option<CommandAnswer>>(1)
+            defer std.sync.Channel.release(move cell)
+            let reply = command_reply(cell, op)?
+            if op is .CoverStop {
+                assert answer(move reply, .Accepted)? is .Complete
+                assert cell.try_recv() is .Ok(.Some(.Accepted))
+            } else {
+                assert answer(move reply, .Rejected(.EntityUnavailable))? is .Complete
+                assert cell.try_recv() is .Ok(.Some(.Rejected(.EntityUnavailable)))
+            }
+        }
+    }
+}
+
+test "deadline and closed receiver prevent acceptance" {
+    provide { std.sys.Clock.Test } {
+        for late in [true, false] {
+            let cell = std.sync.Channel.new<Option<CommandAnswer>>(1)
+            defer std.sync.Channel.release(move cell)
+            let reply = command_reply(cell, .PowerSet(true))?
+            if late {
+                std.sys.Clock.Test.advance(std.time.nanos(10))
+                assert (try answer(move reply, .Accepted)) is .Err(.Late)
+            } else {
+                cell.close()
+                assert (try answer(move reply, .Accepted)) is .Err(.Stopped)
+            }
+            assert cell.try_recv().is_err()
+        }
+    }
+}
+
+test "discard publishes abandonment" {
+    provide { std.sys.Clock.Test } {
+        let cell = std.sync.Channel.new<Option<CommandAnswer>>(1)
+        defer std.sync.Channel.release(move cell)
+        let reply = command_reply(cell, .PowerSet(true))?
+        assert discard_command(move reply) is .Submitted
+        assert cell.try_recv() is .Ok(.None)
+    }
+}
+
+test "accepted commands retain owned labels and distinguish trigger from enumeration" {
+    provide { std.sys.Clock.Test } {
+        let cell = std.sync.Channel.new<Option<CommandAnswer>>(1)
+        defer std.sync.Channel.release(move cell)
+        let label = SettingLabel.new("a label longer than inline storage")?
+        let set: Operation = .Setting(.Enumeration(label.clone()))
+        let trigger: Operation = .Setting(.Trigger(move label))
+        let reply = command_reply(cell, set)?
+        let result = answer(move reply, .Accepted)?
+        assert cell.try_recv() is .Ok(.Some(.Accepted))
+        if result is .Observe(proof) {
+            assert proof.command().operation() == set
+            assert proof.command().operation() != trigger
+        } else { assert false }
+        let second = std.sync.Channel.new<Option<CommandAnswer>>(1)
+        defer std.sync.Channel.release(move second)
+        let dispatched = command_reply(second, trigger)?
+        assert answer(move dispatched, .Accepted)? is .Complete
+        assert second.try_recv() is .Ok(.Some(.Accepted))
+    }
+}

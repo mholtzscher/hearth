@@ -1,0 +1,35 @@
+{
+  "cases": [
+    {
+      "name": "boolean-sensor",
+      "support": {"state": {}, "operations": {}},
+      "states": [
+        {"value": true, "valid": true},
+        {"value": false, "valid": true},
+        {"value": "on", "valid": false},
+        {"value": 1, "valid": false}
+      ],
+      "operations": {}
+    },
+    {
+      "name": "contact",
+      "support": {"state": {"binary_kind": "contact"}, "operations": {}},
+      "states": [
+        {"value": true, "valid": true},
+        {"value": false, "valid": true},
+        {"value": "contact", "valid": false}
+      ],
+      "operations": {}
+    },
+    {
+      "name": "vibration",
+      "support": {"state": {"binary_kind": "vibration"}, "operations": {}},
+      "states": [
+        {"value": true, "valid": true},
+        {"value": false, "valid": true},
+        {"value": "vibration", "valid": false}
+      ],
+      "operations": {}
+    }
+  ]
+}

@@ -1,0 +1,51 @@
+namespace sdk
+
+@derive(Copy, Eq)
+pub enum LockTarget { Locked, Unlocked }
+
+pub fn LockTarget.state(target: LockTarget) -> LockState {
+    match target {
+        .Locked => .Locked,
+        .Unlocked => .Unlocked,
+    }
+}
+
+pub enum SettingOperation {
+    Value(SettingNumber),
+    Choice(SettingLabel),
+    Enumeration(SettingLabel),
+    Trigger(SettingLabel),
+    Lock(LockTarget),
+}
+
+pub fn SettingOperation.name(op: SettingOperation) -> str {
+    if op is .Trigger(_) { "trigger" } else { "set" }
+}
+
+pub fn SettingOperation.policy(op: SettingOperation) -> OperationPolicy {
+    match op {
+        .Trigger(_) => OperationPolicy { outcome: .Dispatched, deadline_ms: 10000 },
+        .Lock(_) => OperationPolicy { outcome: .Observed, deadline_ms: 30000 },
+        _ => OperationPolicy { outcome: .Observed, deadline_ms: 10000 },
+    }
+}
+
+pub fn SettingSupport.supports(s: SettingSupport, op: SettingOperation) -> bool {
+    match op {
+        .Value(n) => s.accepts(.Value(n)),
+        .Choice(c) => s.accepts(.Choice(c.clone())),
+        .Enumeration(c) => s.accepts(.Enumeration(c.clone())),
+        .Trigger(t) => s is .Action(a) && a.values().contains(t.value()),
+        .Lock(_) => s is .Lock(set) && set,
+    }
+}
+
+pub fn SettingOperation.satisfies(op: SettingOperation, state: SettingState) -> bool {
+    match op {
+        .Value(n) => state is .Value(v) && v.value() == n.value(),
+        .Choice(c) => state is .Choice(v) && v.value() == c.value(),
+        .Enumeration(c) => state is .Enumeration(v) && v.value() == c.value(),
+        .Trigger(_) => false,
+        .Lock(t) => state is .Lock(v) && v == t.state(),
+    }
+}

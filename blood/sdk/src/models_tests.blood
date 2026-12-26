@@ -1,0 +1,73 @@
+namespace sdk
+
+priv fn spec(key: str, external: str) -> EntitySpec fails { IdentityError, MeasurementError, BindingError } {
+    EntitySpec.new(EntityKey.parse(key)?, external, "Tree Pollen Level", .Numeric(Category.new(1, 5)?.numeric(.None)?), .None)?
+}
+
+test "binding accepts exactly one through 64 entities" {
+    let counts: Vec<u64> = [0, 1, 64, 65]
+    for n in counts {
+        let items: Vec<EntitySpec> = []
+        for i in 0..n {
+            items.push(spec("key-$i", "location/$i")?)
+        }
+        let key = BindingKey.parse("location")?
+        let device = DeviceSpec.new("Station", .None)?
+        let result = try binding(move key, move device, move items)
+        if n == 0 || n == 65 {
+            assert result is .Err(.EntityCount)
+        } else {
+            let site = result?
+            assert site.entities().len() == n
+            assert site.entities()[0].initially_enabled()
+        }
+    }
+}
+
+test "duplicate entity keys and external ids are independently rejected" {
+    let keys: Vec<EntitySpec> = [spec("a", "one")?, spec("a", "two")?]
+    let ids: Vec<EntitySpec> = [spec("a", "one")?, spec("b", "one")?]
+    let key = BindingKey.parse("location")?
+    let device = DeviceSpec.new("Station", .None)?
+    assert (try binding(move key, move device, move keys)) is .Err(.DuplicateKey)
+    let other = BindingKey.parse("location")?
+    let station = DeviceSpec.new("Station", .None)?
+    assert (try binding(move other, move station, move ids)) is .Err(.DuplicateExternalId)
+}
+
+test "descriptor lengths count Unicode scalars" {
+    let name = ""
+    for _ in 0..128 { name.push("é") }
+    let external = "$name$name"
+    assert (try DeviceSpec.new(name, .Some(external.clone()))).is_ok()
+    assert (try DeviceSpec.new("${name}a", .None)) is .Err(.InvalidName)
+    assert (try DeviceSpec.new(name, .Some("${external}a"))) is .Err(.InvalidExternalId)
+}
+
+test "pollen levels include both endpoints and exclude the pollen count" {
+    assert (try Category.new(5, 1)) is .Err(.InvalidBounds)
+    assert (try Category.new(1, 1)) is .Err(.InvalidBounds)
+    let support = Category.new(1, 5)?
+    let valid: Vec<i64> = [1, 4, 5]
+    for level in valid {
+        let value = support.measure(level)?
+        assert value.level() == level
+        assert value.support() == support
+    }
+    let invalid: Vec<i64> = [0, 6, 120]
+    for level in invalid {
+        assert (try support.measure(level)) is .Err(.OutOfRange)
+    }
+}
+
+test "device descriptors default to sensor and expose the canonical kind spelling" {
+    assert DeviceSpec.new("Default", .None)?.kind() == .Sensor
+    assert DeviceSpec.new("Device", .None, .Light)?.kind().as_str() == "light"
+    assert DeviceSpec.new("Device", .None, .Relay)?.kind().as_str() == "relay"
+    assert DeviceSpec.new("Device", .None, .Sensor)?.kind().as_str() == "sensor"
+    assert DeviceSpec.new("Device", .None, .AirPurifier)?.kind().as_str() == "air-purifier"
+    assert DeviceSpec.new("Device", .None, .Lock)?.kind().as_str() == "lock"
+    assert DeviceSpec.new("Device", .None, .Cover)?.kind().as_str() == "cover"
+    assert DeviceSpec.new("Device", .None, .Thermostat)?.kind().as_str() == "thermostat"
+    assert DeviceSpec.new("Device", .None, .Speaker)?.kind().as_str() == "speaker"
+}

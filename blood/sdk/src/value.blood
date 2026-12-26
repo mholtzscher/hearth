@@ -1,0 +1,29 @@
+namespace sdk
+
+pub enum Value {
+    Null
+    Boolean(bool)
+    Number(NumberLiteral)
+    Text(str)
+    Items(Vec<Value>)
+    Object(Object)
+}
+
+/// Function enum and uniqueItems compare mathematical values, including inside containers.
+pub fn Value.equivalent(a: Value, b: Value) -> bool {
+    match a {
+        .Null => b is .Null
+        .Boolean(x) => b is .Boolean(y) && x == y
+        .Number(x) => b is .Number(y) && x.compare(y) is .Equal
+        .Text(x) => b is .Text(y) && x == y
+        .Object(x) => b is .Object(y) && x.equivalent(y)
+        .Items(xs) => {
+            let .Items(ys) = b else { return false }
+            if xs.len() != ys.len() { return false }
+            for i in 0..xs.len() {
+                if !xs[i].equivalent(ys[i]) { return false }
+            }
+            true
+        }
+    }
+}

@@ -1,0 +1,96 @@
+namespace sdk
+
+test "closed objects enforce exact integers, unique arrays and nullable strings" {
+    let schema = ObjectSchema.parse(r#"{"type":"object","additionalProperties":false,"required":["n","values","nullable"],"properties":{"n":{"type":"integer","const":9007199254740993},"values":{"type":"array","minItems":1,"maxItems":2,"uniqueItems":true,"items":{"type":"number","minimum":0,"exclusiveMaximum":5,"multipleOf":0.5}},"nullable":{"type":["string","null"],"minLength":1,"maxLength":3}}}"#)?
+    for doc in [
+        r#"{"n":9007199254740993,"values":[1.0,2e0],"nullable":null}"#,
+        r#"{"nullable":"界界界","values":[0],"n":9007199254740993}"#
+    ] {
+        assert schema.accepts(Object.parse(doc)?)
+    }
+    for doc in [
+        r#"{"n":9007199254740992,"values":[1],"nullable":null}"#,
+        r#"{"n":9007199254740993,"values":[1,1.0],"nullable":null}"#,
+        r#"{"n":9007199254740993,"values":[0.1],"nullable":null}"#,
+        r#"{"n":9007199254740993,"values":[5],"nullable":null}"#,
+        r#"{"n":9007199254740993,"values":[],"nullable":null}"#,
+        r#"{"n":9007199254740993,"values":[1],"nullable":""}"#,
+        r#"{"n":9007199254740993,"values":[1],"nullable":"界界界界"}"#,
+        r#"{"n":9007199254740993,"values":[1]}"#,
+        r#"{"n":9007199254740993,"values":[1],"nullable":null,"secret":"not accepted"}"#,
+        r#"{"n":9007199254740993,"values":[1,2,3],"nullable":null}"#,
+        r#"{"n":9007199254740993,"values":[-1],"nullable":null}"#,
+        r#"{"n":9007199254740993,"values":["1"],"nullable":null}"#
+    ] {
+        assert !schema.accepts(Object.parse(doc)?)
+    }
+}
+
+test "property names and nested literal keywords are data" {
+    let schema = ObjectSchema.parse(r#"{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"$ref":{"const":{"$defs":1,"default":2}},"enum":{"enum":[{"allOf":3}]}},"additionalProperties":{"type":"integer"}}"#)?
+    assert schema.accepts(Object.parse(r#"{"$ref":{"default":2,"$defs":1.0},"enum":{"allOf":3},"extra":4}"#)?)
+    for doc in [r#"{"extra":"4"}"#, r#"{"$ref":{"default":2}}"#, r#"{"enum":{"allOf":4}}"#] {
+        assert !schema.accepts(Object.parse(doc)?)
+    }
+}
+
+test "large cardinalities retain exact spelling and bounded meaning" {
+    for key in ["minItems", "maxItems", "minLength", "maxLength"] {
+        for number in ["18446744073709551616", "1e308"] {
+            let doc = "{\"properties\":{\"n\":{\"$key\":$number}},\"type\":\"object\"}"
+            let s = ObjectSchema.parse(doc)?
+            assert s.document().normalized() == doc
+            let value = if key.ends_with("Length") { r#"{"n":"x"}"# } else { r#"{"n":[1]}"# }
+            assert s.accepts(Object.parse(value)?) == key.starts_with("max")
+        }
+    }
+}
+
+test "exact decimal intervals and divisibility include underflow and integers above 2^53" {
+    let schema = ObjectSchema.parse(r#"{"type":"object","additionalProperties":{"exclusiveMinimum":0,"maximum":9007199254740993,"multipleOf":3e-10000}}"#)?
+    for n in ["3e-10000", "9007199254740993", "0.3"] {
+        assert schema.accepts(Object.parse("{\"n\":$n}")?)
+    }
+    for n in ["0", "1e-10000", "9007199254740992", "9007199254740996", "-3"] {
+        assert !schema.accepts(Object.parse("{\"n\":$n}")?)
+    }
+}
+
+test "enum and uniqueness use mathematical equality recursively" {
+    let schema = ObjectSchema.parse(r#"{"type":"object","enum":[{"x":[1.00,{"a":1e-10000}]}]}"#)?
+    assert schema.accepts(Object.parse(r#"{"x":[1,{"a":0.1e-9999}]}"#)?)
+    assert !schema.accepts(Object.parse(r#"{"x":[1,{"a":0}]}"#)?)
+    let unique = ObjectSchema.parse(r#"{"type":"object","additionalProperties":{"uniqueItems":true}}"#)?
+    assert !unique.accepts(Object.parse(r#"{"x":[{"x":[1,true]},{"x":[1.0,true]}]}"#)?)
+    assert unique.accepts(Object.parse(r#"{"x":[false,0,null,"",{},[]]}"#)?)
+}
+
+test "exact enum boundaries, empty choices and repeated choices" {
+    let choices: Vec<str> = []
+    for i in 0..64 { choices.push("$i") }
+    let s = ObjectSchema.parse("{\"type\":\"object\",\"additionalProperties\":{\"enum\":[${std.text.join(choices, ",")}]}}")?
+    assert s.accepts(Object.parse(r#"{"x":63.00}"#)?)
+    assert !s.accepts(Object.parse(r#"{"x":64}"#)?)
+    let empty = ObjectSchema.parse(r#"{"type":"object","enum":[]}"#)?
+    assert !empty.accepts(Object.parse("{}")?)
+    let repeated = ObjectSchema.parse(r#"{"type":"object","enum":[{},{}]}"#)?
+    assert repeated.accepts(Object.parse("{}")?)
+}
+
+test "value size and container boundaries survive checking" {
+    let s = ObjectSchema.parse(r#"{"type":"object","additionalProperties":{"maxLength":65528,"maxItems":1024}}"#)?
+    let text = "{\"x\":\"${copies("x", 65528)}\"}"
+    assert s.check(Object.parse(text)?)?.object().normalized() == text
+    let items = "{\"x\":[${copies("0,", 1023)}0]}"
+    assert s.accepts(Object.parse(items)?)
+}
+
+test "all JSON types remain distinct without coercion" {
+    let s = ObjectSchema.parse(r#"{"type":"object","required":["x"],"properties":{"x":{"type":["integer","boolean","object"]}}}"#)?
+    for x in ["1.00", "true", "{}"] {
+        assert s.accepts(Object.parse("{\"x\":$x}")?)
+    }
+    for x in ["1.5", "\"1\"", "[]", "null"] {
+        assert !s.accepts(Object.parse("{\"x\":$x}")?)
+    }
+}
