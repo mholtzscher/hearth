@@ -8,8 +8,7 @@ work or proposals awaiting an owner decision.
 
 - [Architecture](architecture/architecture.md): for implementers. Who owns Hearth's responsibilities and what constraints connect them?
 - [Product direction](architecture/product.md): for product and UI contributors. Which household goals and boundaries govern choices?
-- [Adapter health projection](architecture/adapter-health-projection.md): for Core maintainers and operators. How does canonical Adapter health become Entity availability, and why can it lag?
-- [Durable outbox relays](architecture/outbox-relays.md): for Core maintainers. What survives publication faults, and why does lease expiry remain independent?
+- [Adapter health and Entity availability](architecture/adapter-health-projection.md): for Core maintainers and operators. How do authoritative Adapter health and its revision determine Entity availability?
 
 ## Guides
 
@@ -48,13 +47,12 @@ work or proposals awaiting an owner decision.
 - [Step execution storage](reference/automation-step-executions.md): for API and storage implementers. What does the sparse execution trace prove?
 - [Agent-first dashboards](reference/dashboards.md): for UI and client developers. How do view bindings, cards and controls behave?
 - [History queries](reference/history-queries.md): for API clients. What do numeric buckets, coverage and query errors mean?
-- [Ingress dispositions](reference/ingress-disposition-contracts.md): for transport maintainers. Why do Observation, Entity Event and availability faults have different recovery policies?
 - [MCP results and failures](reference/mcp-errors.md): for MCP clients. How do modeled failures, validation and receipts differ from HTTP?
 - [Notifications](reference/notifications.md): for operators and Automation authors. What does a retained notification Attempt establish?
 - [Persistence error contracts](reference/persistence-error-contracts.md): for service and transport maintainers. Which error identities govern reconciliation and precedence?
-- [Platform lifecycle and NATS](reference/platform.md): for contributors. Which shared owner should I reuse, and which policies remain module-owned?
+- [Platform lifecycle](reference/platform.md): for contributors. Which shared owner should I reuse, and which policies remain module-owned?
 - [Service input contracts](reference/service-input-contracts.md): for service callers. Which invalid-input distinctions are actionable?
-- [Scripted simulator](reference/simulator.md): for contributors. How are scenarios declared and controlled, and what can their evidence establish?
+- [Simulator](reference/simulator.md): for contributors. How are simulator instances declared and controlled, and what can their evidence establish?
 - [SQLite mapping standards](reference/sqlite-mapping-standards.md): for persistence contributors. Which row-decoding, file-role and timestamp-compatibility rules apply?
 - [State changes](reference/state-changes.md): for API clients. How are yes/no and text transitions represented and retained?
 - [Quantity metadata and units](reference/units.md): for API and Adapter developers. How do canonical and household read representations differ?
@@ -94,3 +92,4 @@ Records describe decisions at their historical point, not a second current contr
 - [Adopt a shared motion vocabulary for the dashboard](adr/0029-adopt-a-shared-motion-vocabulary.md)
 - [Export telemetry to an external OTLP backend](adr/0030-export-telemetry-to-an-external-otlp-backend.md)
 - [Keep retention in the Collector, outcomes in completion events, and time in spans](adr/0031-keep-retention-in-the-collector-and-outcomes-in-events.md)
+- [Run Hearth in one Blood process](adr/0032-run-hearth-in-one-blood-process.md)

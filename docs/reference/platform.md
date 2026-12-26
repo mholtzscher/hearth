@@ -1,90 +1,117 @@
-# Platform lifecycle and NATS guide
+# Native service lifecycle and worker guide
 
-Use this map when adding or reviewing admission, workers, or NATS endpoints.
-Compare the existing primitive and a module consumer before introducing local
-bookkeeping. Source comments define the full API contracts; this guide explains
-which owner to start from.
+Use this map when adding or reviewing admission, workers, storage writes, or
+service boundaries. Compare an existing primitive and a consumer before
+introducing local bookkeeping. Source comments define the full contracts; this
+guide identifies the owner to start from.
 
 ## Choose the owner
 
-| Need | Shared owner | Module example |
+| Need | Shared owner | Consumers |
 | --- | --- | --- |
-| Admit operations and join their work during shutdown | [`lifecycle.AdmissionGroup`](../../internal/process/lifecycle/admission_group.go) | [Notification sends](../../internal/modules/notifications/service.go), [Function invocations](../../internal/modules/adapters/function_service.go) |
-| Cancel and join a process-owned worker | [`lifecycle.WorkerHandle`](../../internal/process/lifecycle/worker_handle.go) | [History pruning](../../internal/app/hearthd/history_pruning.go) |
-| Serve plain Core NATS request/reply | [`nats.RequestReplyServer`](../../internal/platform/nats/requestreply.go) | [Adapters session endpoints](../../internal/modules/adapters/nats/session.go), [notification registration](../../internal/modules/notifications/nats/registration.go) |
-| Manage a provisioned JetStream consumer | [`nats.Consumer`](../../internal/platform/nats/managed_consumer.go) | [Entity Event ingestion](../../internal/modules/devices/nats/entity_event.go) |
-| Publish durable module-owned outbox work | [`outbox.Relay`](../../internal/platform/outbox/relay.go) | [Device Facts](../../internal/modules/devices/nats/device_fact_relay.go), [Adapter health](../../internal/modules/adapters/nats/health_relay.go) |
-| Encode Hearth envelopes, parse subjects, or propagate tracing | [`natswire`](../../sdk/contracts/v1/natswire) | The module NATS transports above |
+| Admit and drain Core operations | [`runtime.Ingress`](../../blood/hearthd/src/runtime/ingress.blood) and `CoreSender` | public routes, Adapter registration, reports, events, health, catalogs, availability, destinations, mappings |
+| Queue provider work and collect its reply cell | [`runtime.WorkQueue`](../../blood/hearthd/src/runtime/tickets.blood), `Pending`, `Collection`, [`Worker`](../../blood/hearthd/src/runtime/worker.blood) | Adapter workers, simulator control, provider workers |
+| Cancel, join, and fence a worker generation | [`runtime.Lifetime`](../../blood/hearthd/src/runtime/lifetime.blood), `WorkerControl`, `Worker.shutdown`, `Worker.reap` | supervisor and application loop |
+| Bound a terminal write after dispatch | [`storage/write_budget.blood`](../../blood/hearthd/src/storage/write_budget.blood), [`storage/commit.blood`](../../blood/hearthd/src/storage/commit.blood) | `Deliveries`, `Invocations`, `Commands`, Automation cleanup |
+| Cancel a synchronous read from its caller | [`storage/read_cancellation.blood`](../../blood/hearthd/src/storage/read_cancellation.blood), `ReadProbe` | `api.Server.state_read` for HTTP history and state-change queries |
+| Keep an effect reservation until terminal storage resolves | [`deliveries.blood`](../../blood/hearthd/src/deliveries.blood), [`invoking.blood`](../../blood/hearthd/src/invoking.blood), `Commands` | Core writer turn |
+| Recover interrupted work at boot | module recovery operations | `core.notifications.recover`, `core.adapters.recover_invocations`, `core.automations.recover` |
+
+One supervisor owns configuration, signals, exporter, admission, and drain. One
+Core writer runs short domain transactions; readers take consistent snapshots.
+Never wait on provider work, queue capacity, sleeps, or joins on the writer loop.
+Each configured Adapter instance owns one joinable native Blood thread with
+asynchronous transfers or joined blocking helpers. Core and Adapter instances
+communicate only through in-process calls and bounded typed handoffs.
 
 ## Joining and cancellation are different
 
-**AdmissionGroup** closes admission and waits for reservations and their tracked
-children. Waiting does not cancel admitted work. Close admission before waiting
-so an idle observation cannot race new work. Modules decide which operations may
-enter, their deadlines, and whether a public gate must close before an internal
-gate. A mutex protecting those extra policy decisions can still be necessary.
+**Ingress** admits Core work into one 128-slot queue. `Ingress.close` stops
+admission. `Ingress.drain` discards unprocessed requests and releases their reply
+cells; neither joins producers. `CoreSender` hands off with `try_send` and waits
+only until the caller's absolute monotonic deadline. A full or expired handoff
+reports Busy; a closed queue reports Closed; a successful handoff whose reply is
+lost or late reports Indeterminate, including the original report identity where
+one exists. The writer rechecks the active generation and deadline before applying
+work. Never resubmit an operation after Indeterminate.
 
-**WorkerHandle** owns a worker's cancellation and completion. `Stop(ctx)` requests
-cancellation and joins; `Wait(ctx)` only joins. A worker must join its own children
-before returning. Scheduling, retry, and fault decisions stay with its caller.
+**WorkQueue** holds one 16-slot FIFO per Adapter generation shared by
+Notification, Command, and Function tickets. `try_send` returns the item on Full
+or Closed, and `Worker.enqueue`, `enqueue_command`, and `enqueue_call` report
+typed Busy or Closed before work. `Pending` owns one completion cell; only the
+writer's `collect` polls it, without blocking the writer. `Collection`
+distinguishes Waiting, Answer, UnstartedExpired (work never began), Expired (work
+may have begun), Discarded, Stopped, Fenced, and Unavailable. A claim has exactly
+one winner between handoff and cancellation, so losing cancellation means work may
+have begun. A missing route or mismatched generation fences even a timely reply.
 
-**RequestReplyServer** owns subscription activation, callback tracking, envelope
-validation, trace propagation, and reply publication. `Drain()` starts asynchronous
-subscription draining; it does not join callbacks. `Close(ctx)` closes admission,
-unsubscribes, and joins callbacks already admitted, including after connection
-loss. Close does not guarantee completion of queued, unadmitted messages.
+**Worker** owns its joinable thread and generation. The monotonic watchdog arms
+only when queued work or a due timer requires a loop turn. Fifteen seconds without
+service marks the worker stalled; idle time and slow asynchronous transfers alone
+never trigger it, while request deadlines still apply. On stall, exit, or loss the
+supervisor closes the queue, fences the route, ends the generation with
+`hearth.worker_stalled`, `hearth.worker_exited`, or `hearth.core_restarted`,
+records offline health, and marks the Adapter unhealthy with that reason code.
+Late answers cannot revive a fenced generation. Orderly shutdown records runtime
+end reason `stopped` and health reason `hearth.stopped`.
+`Worker.shutdown` requests stopping; `Worker.reap` joins the thread and its
+controls. Cancel and join off the writer loop before replacement. A wedged native
+call leaves other instances usable, but replacing that instance requires an
+operator process restart; a trap stops everyone.
 
-**Consumer** manages a JetStream consume context and joins callbacks plus its
-termination hook. `Stop()` requests stopping; `Drain(ctx)` requests draining and
-joins. Its `Active()` value reports lifecycle activity, not broker health.
-Modules provide message handlers, acknowledgement decisions, and failure hooks.
+**Write budget** is a separate 5-second monotonic deadline armed once per terminal
+write attempt after dispatch. `arm_write_budget` refuses an already expired
+deadline, an open transaction, a read, or an active budget. SQLite's progress
+handler interrupts a long statement with `SQLiteCode(9)`; `commit` rechecks
+expiry before committing, and `commit_write` returns `RolledBack(error)` only
+when rollback succeeds and `Indeterminate(error)` otherwise. Owners clear the
+budget on every exit and classify code 9 as a timeout or canceled read, not as
+success or retry permission. Only `SQLITE_BUSY` on replayable terminal writes
+retries the same proposal and timestamp; retry never enters dispatch.
 
-**Relay** publishes ordered batches and deletes rows only after the expected
-stream acknowledges them. `Drain(ctx)` keeps publication in the original worker
-until empty. A drain deadline cancels the worker but does not prove completion.
-Readiness requires both `Active()` and a nil `Fault()`; transient faults clear
-after delivery recovers. See [outbox relays](../architecture/outbox-relays.md) for timing,
-poison, and source-health isolation.
+**Read probe** lets an HTTP read stop SQLite work when the peer disconnects.
+SQLite checks the probe during statement progress and returns `SQLITE_INTERRUPT`;
+history and state-change owners map that interrupt to `query_canceled` (503),
+while other storage failures remain internal. A read probe is not a shutdown join.
 
-For each primitive, a wait timeout ends the wait rather than proving work has
-exited. Application shutdown keeps dependencies alive until their users have
-joined; see [Core shutdown](../../internal/app/hearthd/shutdown.go).
+For each primitive, a wait timeout ends the wait rather than proving work exited.
+Ingress drain discards pending work. Worker shutdown requests cancellation, and
+`Worker.reap` joins. `Deliveries`, `Invocations`, and `Commands` finish
+before the supervisor stops or SQLite closes. An unresolved transaction fences in
+memory and leaves durable rows for startup recovery
+([application_drain.blood](../../blood/hearthd/src/application_drain.blood)).
 
 ## Keep policy with its owner
 
-For the distinct Observation, Entity Event and availability poison/context
-dispositions and their verified blocking/readiness consequences, see
-[ingress disposition contracts](ingress-disposition-contracts.md).
-
-- Module transports select schemas, validate routes, map domain outcomes, and
-  decide operation deadlines. The request/reply server supplies the common
-  transport mechanism.
-- Modules own JetStream provisioning, consumer acknowledgement/redelivery,
-  outbox storage, deterministic row decoding and message mapping, and safe
-  diagnostics. The platform relay owns publication acknowledgement checks,
-  retry, polling, delivery faults, and cancellation/joining. Application assembly
-  composes public readiness separately from canonical lease-expiry dependencies.
-- Operation persistence failures follow [ADR 0026](../adr/0026-scope-persistence-failures-to-operations.md).
-  Sharing lifecycle mechanics does not turn them into module-wide fault gates.
-- Adapters owns the health outbox relay and WorkQueue stream. Devices owns its
-  durable consumer, projection, report generations, and effective availability.
-  Public health-delivery readiness is composed separately from the existing
-  supervisor's base readiness, so derived failure cannot suppress lease expiry.
-  See [health projection](../architecture/adapter-health-projection.md) for recovery and drain order.
-- The public Adapter SDK owns its Session and Command-serving lifecycle in
-  [`sdk/adapter`](../../sdk/adapter). A Core server is not interchangeable with a
-  concurrent SDK handler merely because both use plain NATS subscriptions.
-- Function catalog registration uses the Core `RequestReplyServer`; invocation
-  uses one runtime-pinned plain request without application retry. The SDK's
-  [FunctionServer](../../sdk/adapter/function_server.go) owns concurrent handlers and
-  joins their actual returns, even after replying at a deadline. Its descriptor
-  preparation and immutable Session catalog remain Function policy.
-- Core joins Automation Runs after agent turns while reserved Function invocations
-  remain admissible, then closes internal Function admission and joins Functions
-  before dependency contexts close. The Zigbee2MQTT process instead closes Function admission and joins its
-  handlers before canceling the runtime and Command server, so MQTT stays usable
-  through graceful draining. A real connection failure may interrupt work.
-  See [Adapter Functions](adapter-functions.md).
-
-When existing semantics differ, record that difference in the review before
-deciding whether to extend the shared owner or keep a module-specific operation.
+- The supervisor owns configuration, signal handling, admission, and drain order.
+  The Core writer owns short transactions, recovery, retention, and direct
+  in-process Fact handoff. Storage owns SQLite, commit classification, write
+  budgets, and read probes; module services own row conversions and durable
+  outcomes.
+- Adapters own provider protocol, credentials, transports, and provider
+  keepalives. Core owns projection, policy, and persistence. A provider failure
+  isolates to its instance instead of becoming a module-wide fault gate.
+- Adapters owns one health record and revision on `adapter_instances`. Devices
+  reads it with `entity_availability_current` in one snapshot. Availability
+  failure cannot undo health or restore routing.
+- Operation persistence failures stay operation-scoped; see
+  [persistence error contracts](persistence-error-contracts.md). They do not gate
+  unrelated writes or readiness.
+- Public readiness is separate from provider health. During startup the process
+  serves `/healthz` 200 on its HTTP listener, `/readyz` 503, and 503
+  startup-in-progress for other requests. After recovery completes, readiness
+  reports the writer and admission as serving and 200 independently of provider
+  success; it withdraws when admission stops or shutdown begins.
+  ([api/startup.blood](../../blood/hearthd/src/api/startup.blood))
+- Simulator control is enabled only by configured `kind: simulator` instances.
+  Configuration rejects any non-numeric-loopback HTTP address when such an
+  instance exists, and the HTTP surface binds numeric loopback. Other providers
+  stay disabled unless configured.
+- Shutdown closes new external work, ordinary reports, automatic Fact admission,
+  sequence admission, and schedule admission together. It drains Agent, then
+  Runs, Functions, Notifications, and Devices/Commands. Reserved dependencies,
+  including linked evidence, commit without new automatic Runs and count
+  suppressed triggers. Core serves completions until workers, helpers, watchers,
+  and pruning have joined, then closes storage and flushes telemetry.
+- When existing semantics differ, record the difference in review before deciding
+  whether to extend the shared owner or keep a module-specific operation.

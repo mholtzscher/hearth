@@ -16,7 +16,7 @@ and daylight-saving decisions.
 Only `id`, `kind`, and `expression` are accepted. Cron Triggers have no Entity,
 comparison, disposition, or duration fields, but can coexist with other Trigger
 families. Expressions are required, non-null, valid UTF-8, and bounded in bytes
-before normalization by the [cron parser](../../internal/modules/automations/schedule_matching.go).
+before normalization by the [cron parser](../../blood/hearthd/src/core/automations/schedule.blood).
 Output trims outer whitespace and joins fields with one ASCII
 space, preserving field spelling and list order.
 
@@ -71,35 +71,44 @@ Several matching Cron Triggers on one Automation produce one decision. Busy
 precedes Conditions and records `automation_busy`; false or unknown Conditions
 record their ordinary Skips. A Skip consumes the occurrence without retry, and
 there is no `stale_fact` Skip or history for missed minutes. Workers start after
-commit. Schedule, Fact, manual, and Held-State admissions remain separate; the
-one-active-Run guard settles races.
+commit. Schedule, Device Fact, Sequence timer, manual, and child invocation
+admissions remain separate; the one-active-Run guard settles races.
 
 ## History and API
 
 Outcomes use the `schedule` cause with matched Trigger IDs or snapshots in
-definition order. There is no Fact or Held-State evidence, due timestamp, or
-timezone field. Ordinary admission and evaluation timestamps provide timing
-evidence. Matching Trigger details appear on Run or Skip detail, not collection
-summaries. Definition writes return the normalized expression; the dashboard
+definition order. There is no Fact evidence, due timestamp, or timezone field.
+Ordinary admission and evaluation timestamps provide timing evidence. Matching
+Trigger details appear on Run or Skip detail, not collection summaries. Definition writes return the normalized expression; the dashboard
 displays it without an Entity link.
 
 ## Ownership and lifecycle
 
-The Automations domain owns restricted parsing and household-local matching.
-The Service prepares Condition snapshots outside SQLite transactions and retries
-snapshot-coverage races within its admission deadline. The repository owns the
-atomic tick and watermark.
+The Automations module owns restricted parsing and household-local matching in
+[schedule.blood](../../blood/hearthd/src/core/automations/schedule.blood) and
+[schedule_zone.blood](../../blood/hearthd/src/core/automations/schedule_zone.blood).
+[schedule_admission.blood](../../blood/hearthd/src/core/automations/schedule_admission.blood)
+evaluates enabled definitions and Conditions in one writer transaction and
+commits outcomes with the watermark; schedule storage owns the atomic tick and
+watermark.
 
-The [app scheduler](../../internal/app/hearthd/schedule_scheduler.go) activates after
-recovery and before readiness, samples on its ticker, and stops before
-Automation admission drains and Runs join. No-match ticks do not fail readiness.
-An unexpected worker failure closes Automation admission, fails readiness, and
-logs `core.automation_schedule_failed`; there is no silent restart or replay.
-See the [module ownership guide](../../internal/modules/automations/README.md).
+[boot_timers](../../blood/hearthd/src/automation_timers.blood) recovers timers and
+activates the scheduler during startup, before readiness. The in-process
+schedule turn in [timer_turn.blood](../../blood/hearthd/src/timer_turn.blood)
+samples wall time and stops admitting schedules once Core stops accepting. A
+no-match tick does not fail readiness or write history. An admission failure
+stops timers, closes Automation admission, cuts the daemon status, and logs
+`hearthd: schedule admission failed: <reason>`; there is no silent restart or
+replay. See the [Automation storage schema](../../blood/hearthd/src/storage/automations_schema.blood).
 
 ## Upgrade and rollback
 
-Cron definitions and `schedule` history need a compatible binary. The original
-schedule migration's Down refuses when schedule history exists. Deleting history
-is not a supported rollback; restore the matching pre-upgrade backup. Later
-development resets are described in the [revision guide](automation-definition-revisions.md).
+Cron definitions, the schedule watermark, and `schedule` history are part of the
+current Blood automation schema. Normal startup accepts only the complete marked
+schema; initialize a fresh path only with explicit `--create`, or convert a
+stopped synthetic Goose36 original offline with
+`hearthd migrate --from SOURCE --to TARGET` into a new path. Migration preserves
+the watermark and retained history. Never lower the watermark or delete history
+to downgrade. Keep the stopped source or a matching pre-upgrade backup with its
+older binary for rollback; an older binary must not open the migrated target.
+See the [revision guide](automation-definition-revisions.md).

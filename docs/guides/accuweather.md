@@ -1,9 +1,10 @@
 # AccuWeather allergy Adapter
 
-`hearth-adapter-accuweather` publishes today's AccuWeather pollen, mold and
-air-quality levels for one configured location, and an allergy outlook for the
-next days. It runs separately from Core and uses the public
-Hearth Adapter SDK.
+The `hearthd` daemon includes the AccuWeather Adapter. Add an `accuweather`
+entry under `adapters`; the daemon runs the Adapter worker in-process alongside
+Core and any other configured Adapters. It publishes today's AccuWeather pollen,
+mold and air-quality levels for one configured location, and an allergy outlook
+for the next days.
 
 The levels are AccuWeather's daily forecast categories, not local measurements.
 For weather conditions, use the [Pirate Weather Adapter](pirateweather.md) or
@@ -16,55 +17,67 @@ your own station.
    reads the 5-day daily forecast with `details=true`, which AccuWeather lists in
    the Starter plan. It does not use the Indices API. If your plan omits forecast
    details, health reports `allergy_data_missing`.
-2. Copy `configs/accuweather.example.yaml` to a private configuration file.
-   Replace the example coordinates. Set `nats_url` to your trusted Hearth NATS
-   endpoint and choose a unique stable `adapter_id`.
-3. Supply the API key in `HEARTH_ACCUWEATHER_API_KEY` through your
-   supervisor or secret manager. Do not put it in YAML, shell arguments, or source
-   control.
-4. Start the companion while Core is running:
+2. Copy [the config example](../../configs/accuweather.example.yaml) to a private
+   daemon configuration file, such as `configs/accuweather.yaml`, or copy its
+   `adapters` entry into your existing `configs/hearthd.yaml`. Replace the
+   example location display name and coordinates. Adapter entries and
+   `settings` are YAML-only. Household settings resolve from CLI flags,
+   `HEARTHD_` environment variables, YAML, then defaults; an explicit
+   `--config` path must exist.
+3. Supply the API key through exactly one of `settings.api_key_env` or
+   `settings.api_key_file`. `api_key_env` names an environment variable, such
+   as the example's `HOME_WEATHER_KEY`. `api_key_file` names a private
+   regular file, at most 4096 bytes, with nonempty single-line text after
+   trimming. Use your supervisor or secret manager. Do not put the key value in
+   YAML, shell arguments, or source control. A missing, ambiguous, empty, or
+   malformed key reference fails startup before any Adapter worker starts.
+4. Supply the household Agent provider credential through your supervisor or
+   secret manager. The example selects OpenAI and needs
+   `HEARTH_OPENAI_API_KEY`. Keep Agent keys out of YAML and command arguments.
+5. Build and start the daemon from the repository root:
 
-```sh
-go run ./adapters/accuweather/cmd/hearth-adapter-accuweather --config /path/to/accuweather.yaml --log-format json
-```
+   ```sh
+   mise run blood-build
+   .data/blood-hearthd/bin/hearthd --config configs/accuweather.yaml --create
+   ```
 
-The release image is `ghcr.io/mholtzscher/hearth/hearth-adapter-accuweather`.
-Mount the configuration read-only and set the key variable on the container. The companion needs outbound
-HTTPS to `dataservice.accuweather.com` and access to the configured NATS server.
-It has no database, local cache, or inbound HTTP server.
+   Use `--create` only when `sqlite_path` does not exist yet; omit it on every
+   later start. Run the daemon in the foreground under your supervisor. SIGINT
+   or SIGTERM cancels provider reads, joins Adapter workers, and closes SQLite.
+   Restart the daemon to apply configuration or credential changes. A failed or
+   stalled Adapter worker is fenced offline and requires a daemon restart.
+
+The Adapter needs outbound HTTPS to `dataservice.accuweather.com`. It has no
+database of its own and no inbound HTTP server. It registers no Functions,
+Commands, or notification destinations.
 
 Configuration fields are:
 
 | Field | Requirement |
 | --- | --- |
-| `adapter_id` | Stable subject-safe slug; one active process per ID |
-| `nats_url` | NATS URL; CLI default is `nats://127.0.0.1:4222` |
-| `location.name` | Trimmed display name, 1–128 characters; becomes the Device name |
-| `location.latitude` | Required finite number between -90 and 90; zero is valid |
-| `location.longitude` | Required finite number between -180 and 180; zero is valid |
-| `poll_interval` | Go duration, default `1h`, range `15m`–`24h` |
+| `kind` | Literal `accuweather` |
+| `adapter_id` | Stable subject-safe slug; unique among configured Adapters |
+| `settings.api_key_env` or `settings.api_key_file` | Exactly one secret reference; environment variable name or private regular file |
+| `settings.location.name` | Trimmed display name, 1–128 characters; becomes the Device name |
+| `settings.location.latitude` | Required finite number between -90 and 90; zero is valid |
+| `settings.location.longitude` | Required finite number between -180 and 180; zero is valid |
+| `settings.poll_interval` | Duration, default `1h`, range `15m`–`24h` |
 
-Restart to apply configuration or credential changes. The CLI also accepts
-`--adapter-id`, `--nats-url`, `--log-level`, and `--log-format`. Environment sources
-use `HEARTH_ADAPTER_ACCUWEATHER_` followed by `CONFIG`, `ADAPTER_ID`, `NATS_URL`,
-`LOG_LEVEL`, or `LOG_FORMAT`.
+The Adapter reads the selected key at startup. Startup diagnostics never print
+the key value. There are no Adapter-specific CLI flags or environment overrides.
 
-The companion reads `HEARTH_ACCUWEATHER_API_KEY` once at startup. The
-value must be nonempty single-line text of at most 4096 bytes after trimming. It
-has no YAML field or CLI option, and startup errors name the variable without its
-value.
-
-The companion converts the coordinates to an AccuWeather location key with one
-geoposition search on its first request, then reuses it until restart. The stable
-Binding key is `location`, so renaming the location or correcting its coordinates
-preserves canonical IDs and Entity enablement. For a different meaningful
-location, use a different Adapter ID so histories do not mix.
+The Adapter converts the coordinates to an AccuWeather location key with one
+geoposition search on its first request after startup, then reuses it until
+restart. The stable Binding key is `location`, so renaming the location or
+correcting its coordinates preserves canonical IDs and Entity enablement. For a
+different meaningful location, use a different Adapter ID so histories do not
+mix.
 
 ## Entities
 
-One virtual Device of kind `sensor` contains a level Entity for each item, a
-count Entity for each pollen and mold item, and an outlook Entity for every
-forecast day (see [Allergy outlook](#allergy-outlook)):
+One Device of kind `sensor` contains a level Entity for each item, a count Entity
+for each pollen and mold item, and an outlook Entity for every forecast day (see
+[Allergy outlook](#allergy-outlook)):
 
 | Item | Level (`numericsensor/v1`) | Count (`numericsensor/v1`) |
 | --- | --- | --- |
@@ -80,7 +93,7 @@ and charts and compares as a plain number in dashboards, history and Automation
 conditions, such as "tree pollen level is at least 4".
 
 Each level's support declares a category
-[scale](../../sdk/entitytypes/README.md#scales) that names every level, so
+[scale](../reference/units.md#read-representations) that names every level, so
 dashboards and the agent show words rather than a bare number:
 
 | Level | Pollen and mold | Air quality |
@@ -109,16 +122,20 @@ day, so compare a few days with AccuWeather's website for your location before
 relying on the levels.
 
 Each poll takes the forecast day whose local date at the location is today for
-the level and count Entities.
-Observations carry the response receive time and no source time, because
-AccuWeather gives no forecast issue time. Equal levels still produce new
-Observation evidence. A missing, non-integer or out-of-range level, or a
-response with no day for today, publishes nothing for that item and reports all
-of its Entities unavailable with `level_unavailable`. A valid level with a
-missing, negative or non-integer count reports only the count unavailable. Core
-retains the last State, and a missing value never becomes zero. With no day for
-today, the outlook is still published, starting at the first later day. There
-are no Commands.
+the level and count Entities. Observations carry the response receive time and
+no source time, because AccuWeather gives no forecast issue time. Equal levels
+still produce new Observation evidence. A missing, non-integer, or out-of-range
+today's level publishes nothing for that item and reports its Entities
+unavailable with `level_unavailable`. A valid level with a missing, negative,
+non-integer, or over-range count reports only the count unavailable with
+`level_unavailable`.
+Core retains the last State, and a missing value never becomes zero. With only
+later forecast days, today's Entities are unavailable and the outlook still
+publishes, starting at the first later day. If the response has no forecast day
+from today onward, the poll fails with `invalid_response`. There are no
+Commands. A disabled Entity stays disabled across restart; the Adapter reports
+availability but skips Observation reports for Entities that registered
+disabled.
 
 ## Allergy outlook
 
@@ -148,44 +165,47 @@ outlook with `get_entity`.
 
 ## Quota and failure recovery
 
-Your plan's quota must cover the location lookup at each start and the scheduled
-polls. The levels are daily forecasts, so the hourly default is enough. It uses
-about 750 calls a month, and the Starter plan allows 15,000. There is no
+Your plan's quota must cover the location lookup at each daemon start and the
+scheduled polls. The levels are daily forecasts, so the hourly default is enough.
+It uses about 750 calls a month, and the Starter plan allows 15,000. There is no
 automatic retry.
 
 Each HTTP attempt has a 10-second deadline and a 1 MiB response limit. Requests send the key in the `Authorization: Bearer` header, never in
 the URL. Redirects are refused.
 
 HTTP 429 starts a cooldown before the next poll. It honors a bounded
-`Retry-After`; otherwise it lasts one poll interval.
+`Retry-After`; otherwise it lasts one poll interval. A shorter `Retry-After`
+never schedules an extra poll.
+
+Health and availability reason codes use the prefix
+`adapter.hearth-adapter-accuweather.`; the table lists their suffixes.
 
 | Evidence | Meaning and action |
 | --- | --- |
-| `provider_authentication` | Check `HEARTH_ACCUWEATHER_API_KEY` and that your plan includes daily forecasts; restart after key changes |
+| `provider_authentication` | Check the configured API key and that your plan includes daily forecasts; restart after key changes |
 | `provider_throttled` | Wait for the cooldown or quota reset |
 | `provider_unavailable` | Network failure, timeout, or any other non-success status; later polls can recover |
-| `invalid_response` | Malformed, oversized, or out-of-order data, or an unusable location key |
+| `invalid_response` | Malformed, oversized, or out-of-order data, no forecast day from today onward, or an unusable location key |
 | `allergy_data_missing` | The forecast has no pollen or air-quality levels on any day; check that your plan returns forecast details |
-| `level_unavailable` | Today's level for one item is missing or invalid; its last State remains readable. The outlook omits that item for that day. |
+| `level_unavailable` | Today's level or count for one item is missing or invalid; its last State remains readable. The outlook omits the invalid level or count for that day. |
 
 Polls establish Adapter health and Entity availability. A failed poll publishes
-nothing, so the outlook and level Entities keep their last State. Shutdown cancels
-outstanding provider reads, joins polling, then releases the Session. No pending
-poll is replayed. The companion registers no Adapter Functions.
+nothing, so the outlook and level Entities keep their last State. Shutdown
+cancels outstanding provider reads, joins polling, and then the daemon fences
+the Adapter generation. No pending poll is replayed. The Adapter registers no
+Adapter Functions.
 
 ## Verification
 
-Unit tests cover decoding, today selection, partial data, polling, throttling, and
-the outlook. Synthetic HTTP integration tests cover transport behavior. The
-production-Core journey checks registration, retained State, the outlook, and
-unavailable items through public boundaries:
-
-```sh
-GO_PACKAGES='./adapters/accuweather/... ./tests/journeys/accuweather' mise run test -- -tags=integration
-```
+Unit tests in `blood/adapters/accuweather/src` cover decoding, today selection,
+partial data, missing-item availability, polling, throttling, and the outlook.
+The default public household journey (`mise run blood-journey-public`,
+implemented by `blood/tests/household.py`) exercises AccuWeather registration,
+separate locations, retained State across restart, and the Automation and
+notification path through public boundaries.
 
 The tests use synthetic responses shaped like AccuWeather's documented ones, so
 they do not establish live compatibility. For a live smoke
-test, set an authorized key and location, start the companion, read its
-Entities through `/v1/entities`, and compare today's levels and the outlook with
-AccuWeather's website for the same location.
+test, set an authorized key and location in the daemon configuration, start
+`hearthd`, read its Entities through `/v1/entities`, and compare today's levels
+and the outlook with AccuWeather's website for the same location.
