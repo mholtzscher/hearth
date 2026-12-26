@@ -1,0 +1,167 @@
+#!/usr/bin/env python3
+"""Compare every SDK example with the native device mappings in an isolated workspace."""
+from collections import Counter
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+TARGET = Path("hearthd/src/core/devices/catalog_examples_tests.blood")
+
+
+def unique(pairs):
+    value = dict(pairs)
+    if len(value) != len(pairs):
+        raise ValueError("duplicate JSON member")
+    return value
+
+
+def parse(text):
+    return json.loads(text, object_pairs_hook=unique)
+
+
+def wire(value):
+    return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+
+
+def corpus():
+    rows, expected, counts = [], [], Counter()
+    ids = set()
+
+    def add(label, support, category, want, state="", operation="", parameters=""):
+        counts[category] += 1
+        rows.append(dict(id=ident, support=wire(support), state=state,
+                         operation=operation, parameters=parameters))
+        expected.append((f"{ident} {label}", want))
+
+    sdk = ROOT / "blood/sdk/entitytypes"
+    directories = {p.parent for p in sdk.glob("*/entitytype.json")}
+    if directories != {p.parent for p in sdk.glob("*/examples.json")}:
+        raise ValueError("SDK manifests and examples do not correspond")
+    for directory in sorted(directories):
+        path = directory / "entitytype.json"
+        manifest = parse(path.read_text("utf-8"))
+        ident = manifest["type"]
+        examples = parse(path.with_name("examples.json").read_text("utf-8"))
+        if ident in ids or not examples["cases"] or set(examples) - {"cases", "invalid_supports"}:
+            raise ValueError(f"{path}: duplicate type, missing cases or unknown collection")
+        ids.add(ident)
+        covered = set()
+        for i, support in enumerate(examples.get("invalid_supports", [])):
+            add(f"invalid_supports[{i}]", support, "invalid_support", ["error", "InvalidSupport"])
+        for index, case in enumerate(examples["cases"]):
+            label = f"cases[{index}] {case['name']}"
+            support = case["support"]
+            add(label, support, "support", [ident, support])
+            for i, item in enumerate(case["states"]):
+                state = item["value"]
+                valid = item["valid"]
+                if type(valid) is not bool:
+                    raise ValueError(f"{label}: invalid state expectation")
+                add(f"{label} states[{i}]", support, "state" if valid else "invalid_state",
+                    [state, state] if valid else ["error", "InvalidState"], wire(state))
+            for name, operation in case["operations"].items():
+                policy = manifest["operations"][name]
+                if set(operation) != {"parameters", "outcomes"}:
+                    raise ValueError(f"{label}: unexpected operation collections")
+                for group in ("parameters", "outcomes"):
+                    for i, item in enumerate(operation[group]):
+                        match = group == "outcomes"
+                        params = item["parameters" if match else "value"]
+                        want = [name, params, policy["outcome"], str(policy["deadline_ms"])]
+                        if match:
+                            if type(item["satisfied"]) is not bool:
+                                raise ValueError(f"{label}: invalid satisfaction expectation")
+                            want.append(wire(item["satisfied"]))
+                            category = "satisfied" if item["satisfied"] else "unsatisfied"
+                        elif item["valid"] is True:
+                            category = "parameters"
+                            covered.add(name)
+                        elif item["valid"] is False:
+                            category = "invalid_parameters"
+                            want = ["error", "InvalidParameters"]
+                        else:
+                            raise ValueError(f"{label}: invalid parameter expectation")
+                        add(f"{label} {name}.{group}[{i}]", support, category, want,
+                            wire(item["state"]) if match else "", name, wire(params))
+        if covered != set(manifest["operations"]):
+            raise ValueError(f"{ident}: missing valid operation examples")
+    baseline = Counter(support=40, invalid_support=16, state=94, invalid_state=142,
+                       parameters=47, invalid_parameters=67, satisfied=38, unsatisfied=44)
+    if len(ids) != 25 or not counts >= baseline:
+        raise ValueError(f"incomplete SDK corpus: {len(ids)} types, {len(rows)} checks")
+    print(f"{len(ids)} types, {len(rows)} checks: {dict(counts)}", flush=True)
+    return rows, expected
+
+
+def native(work, rows):
+    shutil.copytree(ROOT / "blood", work / "blood", ignore=shutil.ignore_patterns(".blood", "cache"))
+    shutil.copyfile(ROOT / "blood/tests/catalog_examples.blood", work / "blood" / TARGET)
+    (work / "scripts").mkdir()
+    shutil.copy2(ROOT / "scripts/test-blood", work / "scripts/test-blood")
+    for name in ("mise.toml", "mise.lock"):
+        (work / name).symlink_to((ROOT / name).resolve())
+    path = work / "inputs.json"
+    path.write_text(wire(rows), encoding="utf-8")
+    env = dict(os.environ, HEARTH_CATALOG_INPUT=str(path), MISE_OFFLINE="1",
+               MISE_AUTO_INSTALL="0", MISE_TASK_RUN_AUTO_INSTALL="0")
+    command = ["mise", "run", "--skip-tools", "blood-test", "--", str(TARGET),
+               "--timeout", "30", "--json"]
+    with subprocess.Popen(command, cwd=work, env=env, stdout=subprocess.PIPE,
+                          text=True, start_new_session=True) as proc:
+        try:
+            output, _ = proc.communicate(timeout=180)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.communicate()
+            raise SystemExit("native catalog test exceeded 180 seconds")
+    if proc.returncode:
+        raise SystemExit(output or f"native test exited {proc.returncode}")
+    verdict = parse(output)
+    if (verdict["requested_engine"] != "native" or verdict["ok"] is not True or verdict["passed"] != 1 or verdict["executed"] != 1
+            or any(verdict[k] != 0 for k in ("cached", "failed", "refused", "omitted", "skipped"))):
+        raise SystemExit(f"incomplete native verdict: {verdict}")
+    return parse(path.with_suffix(".json.results").read_text("utf-8"))
+
+
+def equal(a, b):
+    # Object order and decimal spelling are immaterial. Python equates true with 1.
+    if type(a) in (int, float) and type(b) in (int, float):
+        return a == b
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, dict):
+        return a.keys() == b.keys() and all(equal(a[k], b[k]) for k in a)
+    if isinstance(a, list):
+        return len(a) == len(b) and all(equal(x, y) for x, y in zip(a, b))
+    return a == b
+
+
+def main():
+    rows, expected = corpus()
+    with tempfile.TemporaryDirectory(dir=ROOT) as directory:
+        results = native(Path(directory), rows)
+    if len(results) != len(rows):
+        raise SystemExit(f"received {len(results)} of {len(rows)} results")
+    failures = Counter()
+    for row, (label, want), actual in zip(rows, expected, results, strict=True):
+        if actual[:1] != ["error"]:
+            try:
+                for i in ([0, 1] if row["state"] and not row["operation"] else [1]):
+                    actual[i] = parse(actual[i])
+            except (ValueError, IndexError) as error:
+                raise SystemExit(f"{label}: invalid encoded result: {error}")
+        if not equal(actual, want):
+            failures[row["id"]] += 1
+            print(f"{label}: expected {want!r}, got {actual!r}", file=sys.stderr)
+    print(f"native: 1 executed; {len(rows)} results, {sum(failures.values())} failures across {len(failures)} types")
+    return int(bool(failures))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

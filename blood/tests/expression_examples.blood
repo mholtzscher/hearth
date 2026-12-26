@@ -1,0 +1,132 @@
+namespace hearthd.core.expr
+
+@derive(std.Json)
+priv struct OracleField {
+    priv name: str,
+    priv kind: str,
+    priv count: u64,
+    priv payload: str,
+}
+
+@derive(std.Json)
+priv struct OracleInput {
+    priv source: str,
+    priv initial: bool,
+    priv run_data: Vec<OracleField>,
+    priv trigger_data: Vec<OracleField>,
+    priv vars_data: Vec<OracleField>,
+    priv steps_data: Vec<OracleField>,
+}
+
+test "expression compilation and evaluation match the captured contract" {
+    provide { std.sys.Host } {
+        let base = std.sys.Env.var("HEARTH_EXPR_DIR") ?? ""
+        assert !base.is_empty()
+        for i in 0..153 {
+            let raw = std.sys.Fs.read_text("$base/$i.json")?
+            let item = std.json.decode<OracleInput>(raw)?
+            let reply = match try Program.compile(item.source, item.initial) {
+                .Err(e) => {
+                    if e.located { "compile ${e.code} ${e.start} ${e.end}" }
+                    else { "compile ${e.code}" }
+                }
+                .Ok(program) => accepted_oracle(program, item)
+            }
+            std.sys.write_text("$base/$i.out", reply)?
+        }
+    }
+}
+
+priv fn oracle_error(e: EvalError) -> str {
+    match e {
+        .Limit => "expression_limit"
+        .InvalidValue => "expression_value_invalid"
+        .Runtime => "expression_evaluation"
+    }
+}
+
+priv enum OracleFailure { Fixture, EnvironmentError(EvalError) }
+
+priv fn oracle_read(nodes: Vec<OracleField>, mut at: u64) -> Value fails { OracleFailure } {
+    if at >= nodes.len() { fail .Fixture }
+    let field = nodes[at]
+    at += 1
+    match field.kind {
+        "null" => .Nil
+        "true" => .Boolean(true)
+        "false" => .Boolean(false)
+        "text" => .Text(field.payload.clone())
+        "number" => {
+            // The capture decodes decimal tokens before calling Evaluate.
+            // Use the expression importer's decimal conversion on the original
+            // token without imposing SDK NumberLiteral's exponent bound.
+            let .Ok(v) = try decimal_number(field.payload, true) else { fail .Fixture }
+            v
+        }
+        "array" => {
+            let xs: Vec<Value> = []
+            for i in 0..field.count { xs.push(oracle_read(nodes, mut at)?) }
+            .Array(move xs)
+        }
+        "object" => {
+            let fields: Map<str, Value> = Map.new()
+            for i in 0..field.count {
+                if at >= nodes.len() { fail .Fixture }
+                let key = nodes[at].name.clone()
+                fields.insert(move key, oracle_read(nodes, mut at)?)
+            }
+            .Object(move fields)
+        }
+        _ => { fail .Fixture }
+    }
+}
+
+priv fn oracle_root(nodes: Vec<OracleField>) -> Map<str, Value> fails { OracleFailure } {
+    let at: u64 = 0
+    let .Object(fields) = oracle_read(nodes, mut at)? else { fail .Fixture }
+    if at != nodes.len() { fail .Fixture }
+    fields
+}
+
+priv fn oracle_env(item: OracleInput) -> Environment fails { OracleFailure } {
+    let run = oracle_root(item.run_data)?
+    let trigger = oracle_root(item.trigger_data)?
+    let vars = oracle_root(item.vars_data)?
+    let steps = oracle_root(item.steps_data)?
+    match try Environment.automation(run, trigger, vars, steps, item.initial) {
+        .Ok(env) => env
+        .Err(e) => { fail .EnvironmentError(e) }
+    }
+}
+
+priv fn oracle_json(v: sdk.Value) -> str {
+    match v {
+        .Null => "null"
+        .Boolean(b) => if b { "true" } else { "false" }
+        .Number(n) => n.as_str().to_owned()
+        .Text(s) => std.json.encode(s)
+        .Object(o) => o.normalized()
+        .Items(xs) => {
+            let parts: Vec<str> = []
+            for x in xs { parts.push(oracle_json(x)) }
+            let joined = std.text.join(parts, ",")
+            "[$joined]"
+        }
+    }
+}
+
+priv fn accepted_oracle(program: Program, item: OracleInput) -> str {
+    let env = match try oracle_env(item) {
+        .Err(.Fixture) => { return "ingress fixture" }
+        .Err(.EnvironmentError(e)) => { return "runtime ${oracle_error(e)}" }
+        .Ok(v) => v
+    }
+    let value = match try program.evaluate(env) {
+        .Err(e) => { return "runtime ${oracle_error(e)}" }
+        .Ok(v) => v
+    }
+    match try value.to_sdk() {
+        .Err(e) => "export ${oracle_error(e)}"
+        .Ok(v) => "ok ${oracle_json(v)}"
+    }
+}

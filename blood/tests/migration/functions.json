@@ -1,0 +1,81 @@
+{
+  "adapter_id": "sim-functions",
+  "arguments": {
+    "n": 42
+  },
+  "automation_id": "aut_01a2b07e-b3ac-7b33-bdff-f9feb7517543",
+  "catalog_revision": "afc_01980000-0000-7000-8000-000000000001",
+  "expected_result": {
+    "n": 42
+  },
+  "fingerprint": "sha256-v1:1e7e7e5ab787a0ff230c59ebad4a0448c8f4e237c55267340a7e647838b2debc",
+  "function_key": "inspect",
+  "goose": 36,
+  "invocation_id": "afi_01a2b07e-b3b0-7274-80d6-26e7c448796f",
+  "run_id": "arn_01a2b07e-b3af-7933-bb5c-d9f1d5113137",
+  "runtime_id": "run_01890f47-7a6b-7c4d-8e9f-0123456789ab",
+  "settings": {
+    "functions": [
+      {
+        "description": "Echo the invocation arguments as the successful result.",
+        "echo_arguments": true,
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "key": "inspect",
+        "output_schema": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "timeout_ms": 1000
+      }
+    ]
+  },
+  "source": "synthetic v0.46.0",
+  "step_id": "inspect",
+  "vectors": [
+    {
+      "description": "Echo the invocation arguments as the successful result.",
+      "fingerprint": "sha256-v1:1e7e7e5ab787a0ff230c59ebad4a0448c8f4e237c55267340a7e647838b2debc",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "key": "inspect",
+      "output_schema": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "timeout_ms": 1000
+    },
+    {
+      "description": "Inspect",
+      "fingerprint": "sha256-v1:1e7e7e5ab787a0ff230c59ebad4a0448c8f4e237c55267340a7e647838b2debc",
+      "input_schema": {
+        "additionalProperties": true,
+        "type": "object"
+      },
+      "key": "inspect",
+      "output_schema": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "timeout_ms": 1000
+    },
+    {
+      "description": "Echo the invocation arguments as the successful result.",
+      "fingerprint": "sha256-v1:80e261c79f66f4bc27c1f9e10bb7199dcc8609153fd5121150e7af54ac844f0b",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "key": "inspect",
+      "output_schema": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "timeout_ms": 1001
+    }
+  ]
+}

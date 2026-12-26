@@ -1,0 +1,22 @@
+namespace hearthd.core.views
+
+test "shared view examples exercise writes and recovery reads independently" {
+    provide { std.sys.Host } {
+        let base = std.sys.Env.var("HEARTH_VIEW_DIR") ?? ""
+        assert !base.is_empty()
+        for i in 0..127 {
+            let raw = std.sys.Fs.read_text("$base/$i.json")?
+            let written = match try parse_definition(raw) {
+                .Ok(_) => "ok"
+                .Err(.Size) => "size"
+                .Err(_) => "invalid"
+            }
+            let recovered = match try read_definition(raw) {
+                .Ok(doc) => if doc.raw() == raw { "preserved" } else { "changed" }
+                .Err(.Size) => "size"
+                .Err(_) => "invalid"
+            }
+            std.sys.write_text("$base/$i.out", "$written $recovered")?
+        }
+    }
+}
