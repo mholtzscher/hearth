@@ -9,7 +9,7 @@ require (
 	github.com/moby/moby/api v1.57.1
 	github.com/testcontainers/testcontainers-go v0.45.1-0.20261109125418-f31e98d4ee9b
 	github.com/testcontainers/testcontainers-go/modules/mosquitto v0.45.0
-	github.com/urfave/cli/v3 v3.15.2
+	github.com/urfave/cli/v3 v3.16.2
 )
 
 require (

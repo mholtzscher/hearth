@@ -12,7 +12,7 @@ require (
 	github.com/nats-io/nats.go v1.56.0
 	github.com/stretchr/testify v1.12.1
 	github.com/tadglines/go-pkgs v0.0.0-20210623144937-b983b20f54f9
-	github.com/urfave/cli/v3 v3.15.2
+	github.com/urfave/cli/v3 v3.16.2
 	github.com/vishvananda/netlink v1.3.1
 	github.com/xiam/to v0.0.0-20200126224905-d60d31e03561
 	go.opentelemetry.io/otel v1.48.0
