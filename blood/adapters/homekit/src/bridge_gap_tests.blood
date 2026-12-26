@@ -49,11 +49,11 @@ fails { sdk.BridgeClosed,
     assert sdk.CorePort.report(move initial, gap_limit())?.decision() is .Applied
 
     let w = new_watch(gap_settings()?)
-    let t0 = std.sys.Clock.now()
+    let t0 = std.sys.Clock.now() + 10_000_000_000
     let opening = watch_advance(mut w, t0, std.sys.Clock.wall())?
     assert opening.inventory.is_none() && opening.presses.is_empty()
     gap_health()?
-    let t1 = std.sys.Clock.now()
+    let t1 = std.num.max(t0 + 1_000_000, std.sys.Clock.now())
     let first = watch_advance(mut w, t1, std.sys.Clock.wall())?
     let .Some(initial_inv) = first.inventory else { fail NotFound {} }
     assert initial_inv.devices.len() == 1 && initial_inv.entities.len() == 2
@@ -84,14 +84,18 @@ fails { sdk.BridgeClosed,
     let live_two = gap_event(events, button_id, "double", 65)?
     assert sdk.CorePort.event(move live_two, gap_limit())?.decision() is .Recorded
 
-    let t_discard = std.sys.Clock.now()
+    let t_discard = std.num.max(t_old + 1_000_000, std.sys.Clock.now())
     let stale = watch_advance(mut w, t_discard, std.sys.Clock.wall())?
     assert stale.inventory.is_none() && stale.presses.is_empty()
-    assert w.reading && w.recovering && !w.dirty && !w.interrupted
+    assert w.reading
+    assert w.recovering
+    assert !w.dirty
+    assert !w.interrupted
     let .Some(last_before) = w.last else { fail NotFound {} }
-    assert last_before == initial_inv.read_at && w.pending.len() == 2
+    assert last_before == initial_inv.read_at
+    assert w.pending.len() == 2
     gap_health()?
-    let t_recover = std.sys.Clock.now()
+    let t_recover = std.num.max(t_discard + 1_000_000, std.sys.Clock.now())
     let recovered = watch_advance(mut w, t_recover, std.sys.Clock.wall())?
     let WatchBatch { inventory, presses, wake: _, stale: _ } = move recovered
     let .Some(final_inv) = inventory else { fail NotFound {} }

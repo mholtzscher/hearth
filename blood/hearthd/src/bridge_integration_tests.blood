@@ -4,6 +4,7 @@ priv fn bridge_turn(mut app: Application, mut db: storage.Database, mut s: Super
 needs { telemetry.Completion, storage.SQLite, storage.AdmissionCommit, core.Digest, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     let limit = until_limit()
     while !serve_provider(mut app, mut db, mut s, mut commands) {
+        std.sys.Clock.sleep(std.time.nanos(100_000))
         assert std.sys.Clock.now() < limit.monotonic_ns
     }
 }

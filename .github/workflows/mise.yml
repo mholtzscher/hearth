@@ -70,7 +70,7 @@ jobs:
           persist-credentials: false
       - uses: jdx/mise-action@v5
         with:
-          install_args: github:leostera/semguard
+          install_args: github:leostera/semguard@0.8
       - run: mise run --skip-tools semguard
 
   backend-package:
@@ -114,6 +114,7 @@ jobs:
       - uses: jdx/mise-action@v5
         with:
           cache: true
+          install_args: node pnpm
       - name: Check and test the dashboard and scripts
         run: |
           mise run web-check ::: web-test
@@ -143,6 +144,7 @@ jobs:
       - uses: jdx/mise-action@v5
         with:
           cache: true
+          install_args: node pnpm python
       - run: mise run web-install
       - name: Install Chromium
         run: mise run --skip-deps storybook-browser-install -- --with-deps
@@ -172,6 +174,7 @@ jobs:
       - uses: jdx/mise-action@v5
         with:
           cache: true
+          install_args: node pnpm
       - run: mise run web-install
       - name: Install Chromium
         run: mise run --skip-deps storybook-browser-install -- --with-deps
