@@ -1,0 +1,32 @@
+namespace hearthd.tools
+
+// Core limits each read to 200. Probe beyond a full page in the same read snapshot.
+priv fn destination_page(mut db: hearthd.storage.Database, after: Option<sdk.DestinationId>, limit: u64)
+    -> DestinationPage needs { hearthd.storage.SQLite }
+    fails { hearthd.storage.StorageError, hearthd.core.notifications.Error, ParameterError } {
+    db.begin()?
+    defer db.rollback()?
+    let rows = hearthd.core.notifications.list_destinations(mut db, after, limit.to_i64())?
+    let next: Option<str> = .None
+    if rows.len() == limit {
+        let last = rows[limit - 1].id.clone()
+        if !hearthd.core.notifications.list_destinations(mut db, .Some(last.clone()), 1)?.is_empty() {
+            let c = NotificationCursor { version: 1, kind: "destination", id: last.as_str().to_owned(), time: "", filter: "" }
+            next = .Some(encode_cursor(std.json.encode(c))?)
+        }
+    }
+    let items: Vec<DestinationBody> = []
+    for d in rows {
+        items.push(destination_body(d))
+    }
+    DestinationPage { items, next_cursor: next }
+}
+
+pub fn list_notification_destinations(mut db: hearthd.storage.Database, p: Parameters) -> ToolResult needs { hearthd.storage.SQLite } {
+    p.only(["limit", "cursor"]) catch { e => return invalid_parameters(e) }
+    let page = p.page() catch { e => return notification_page_error(e) }
+    let .Ok(after) = try destination_after(page) else { return invalid_notification() }
+    let loaded: Option<DestinationPage> = try destination_page(mut db, after, page.limit)
+    let .Some(result) = loaded else { return internal_error() }
+    success(result)
+}

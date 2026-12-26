@@ -1,0 +1,9 @@
+namespace hearthd.core.automations
+
+priv fn attempt_proof(n: NotificationEffect, row: hearthd.core.notifications.Attempt) -> Proof fails { ExecutionError } {
+    if row.id != n.attempt.id || row.destination_id != n.destination.as_str() ||
+        row.title != n.title || row.message != n.message { fail .Conflict }
+    let .Terminal { evidence, .. } = row.state else { fail .Pending }
+    .Notification(evidence.clone())
+}
+

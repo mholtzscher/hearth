@@ -1,0 +1,75 @@
+namespace hearthd.core.agent
+
+test "admission keeps drafts durable, repairs history and consumes an open answer once" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("turn.db")?, .Create)?
+        defer db.close()?
+        let settings = model_settings()?
+        let now = std.sys.Clock.now()
+        let at = std.sys.Clock.wall()
+        let c = create_conversation(mut db, at)?
+        let id = ConversationId.parse(c.id)?
+        let cap = sdk.Deadline { monotonic_ns: now + 30000000000 }
+        let input = parse_turn_input(VIEW_BODY)?
+        let first = admit_turn(mut db, settings, id, move input, cap, now)?
+        assert first.deadline.monotonic_ns == cap.monotonic_ns && first.model == settings.model
+        assert first.user is .User { text, context: .Some(.View(_)), .. } && text == "edit"
+        assert first.messages.len() == 1
+        assert first.messages[0] is .User { text, context: .None, .. } && text.starts_with("edit\n\n--- Selected view draft")
+        let rows = list_messages(mut db, c.id)?
+        assert rows.len() == 1 && rows[0].id == first.user_id
+        assert rows[0].message is .User { text, context: .Some(.View(_)), .. } && text == "edit"
+        let call = ToolCall { id: "q", name: "ask_user", arguments: LAMPS }
+        let asked = Message.Assistant(Response { text: "", calls: [move call], continuation: .Some(.Responses("[{}]")) })
+        let _ = append_message(mut db, c.id, asked, at)?
+        let _ = append_message(mut db, c.id, ask_user(LAMPS).tool_message("q"), at)?
+        let pick = r#"{"text":"Lamps","answer":{"call_id":"q","selected":["lamps"]}}"#
+        let next = admit_turn(mut db, settings, id, parse_turn_input(pick)?, cap, now)?
+        assert next.user is .User { context: .None, answer: .Some(_), .. }
+        assert next.messages.len() == 4
+        assert try {
+            let _ = admit_turn(mut db, settings, id, parse_turn_input(pick)?, cap, now)?
+            false
+        } catch {
+            AnswerError.Closed => true,
+            _ => ?,
+        }
+        assert list_messages(mut db, c.id)?.len() == 4
+    }
+}
+
+test "failed user append produces no turn and synthetic repairs are model only" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("rollback.db")?, .Create)?
+        defer db.close()?
+        let settings = model_settings()?
+        let at = std.sys.Clock.wall()
+        let c = create_conversation(mut db, at)?
+        let id = ConversationId.parse(c.id)?
+        let now = std.sys.Clock.now()
+        let cap = sdk.Deadline { monotonic_ns: std.u64.MAX }
+        let _ = append_message(mut db, c.id, user_message("start", .None, .None, .OpenAI)?, at)?
+        let call = ToolCall { id: "missing", name: "read", arguments: "{}" }
+        let pending = Message.Assistant(Response { text: "", calls: [move call], continuation: .Some(.Responses("[{}]")) })
+        let _ = append_message(mut db, c.id, pending, at)?
+        db.batch("CREATE TRIGGER block BEFORE INSERT ON agent_messages BEGIN SELECT RAISE(ABORT,'fault'); END;")?
+        let input = parse_turn_input(VIEW_BODY)?
+        assert try {
+            let _ = admit_turn(mut db, settings, id, input.clone(), cap, now)?
+            false
+        } catch {
+            hearthd.storage.StorageError.SQLiteCode(_) => true,
+            _ => ?,
+        }
+        assert list_messages(mut db, c.id)?.len() == 2
+        db.batch("DROP TRIGGER block")?
+        let turn = admit_turn(mut db, settings, id, move input, cap, now)?
+        assert turn.messages.len() == 4
+        assert turn.messages[2] is .Tool { call_id, .. } && call_id == "missing"
+        assert list_messages(mut db, c.id)?.len() == 3
+    }
+}

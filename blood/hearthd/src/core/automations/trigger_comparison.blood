@@ -1,0 +1,132 @@
+namespace hearthd.core.automations
+
+priv fn numeric_scalar(n: f64) -> Option<Scalar> { decimal_scalar("$n") }
+priv fn integer_scalar(n: i64) -> Option<Scalar> { decimal_scalar("$n") }
+
+priv fn decimal_scalar(raw: str) -> Option<Scalar> {
+    let number = exact_number(raw) ?? return .None
+    .Some(.Number(move number))
+}
+
+priv fn cover_scalar(c: sdk.CoverState, pointer: str) -> Option<Scalar> {
+    if pointer.is_empty() {
+        return state_object(["motion", "position"], { p => cover_leaf(c, p) })
+    }
+    cover_leaf(c, pointer)
+}
+
+priv fn cover_leaf(c: sdk.CoverState, pointer: str) -> Option<Scalar> {
+    match pointer {
+        "/position" => integer_scalar(c.position),
+        "/motion" => .Some(.Text(match c.motion {
+            .Idle => "idle", .Opening => "opening", .Closing => "closing",
+        })),
+        _ => .None,
+    }
+}
+
+priv enum PeriodField { Date, Values, Details, Value { key: sdk.SeriesKey }, Detail { key: sdk.SeriesKey } }
+priv struct PeriodPointer { index: u64, field: PeriodField }
+
+priv fn period_pointer(pointer: str, count: u64) -> Option<PeriodPointer> {
+    let parts = pointer.split("/")
+    if parts.len() < 4 || parts[0] != "" || parts[1] != "periods" { return .None }
+    let index = std.num.parse_u64(parts[2]) ?? return .None
+    if "$index" != parts[2] || index >= count { return .None }
+    if parts.len() == 4 && parts[3] == "date" { return .Some(PeriodPointer { index, field: .Date }) }
+    if parts.len() == 4 && parts[3] == "values" { return .Some(PeriodPointer { index, field: .Values }) }
+    if parts.len() == 4 && parts[3] == "details" { return .Some(PeriodPointer { index, field: .Details }) }
+    if parts.len() != 5 { return .None }
+    // Series keys cannot contain either escaped pointer character.
+    let key = sdk.SeriesKey.parse(parts[4]) ?? return .None
+    let field: PeriodField = match parts[3] {
+        "values" => .Value(move key), "details" => .Detail(move key), _ => return .None,
+    }
+    .Some(PeriodPointer { index, field: move field })
+}
+
+priv fn point_scalar(points: Map<sdk.SeriesKey, f64>, key: sdk.SeriesKey) -> Option<Scalar> {
+    let .Some(n) = points.lookup(key) else { return .None }
+    numeric_scalar(n)
+}
+
+pub fn previous_scalar(value: hearthd.core.devices.HistoryValue, pointer: str) -> Option<Scalar> {
+    match value {
+        .Light(v) => light_scalar(v, pointer),
+        .Climate(v) => climate_scalar(v, pointer),
+        .Media(v) => media_scalar(v, pointer),
+        .Setting(v) => setting_scalar(v, pointer),
+        .Sensor(v) => sensor_scalar(v, pointer),
+        .Forecast(v) => forecast_scalar(v, pointer),
+        .EnumEvent => if pointer.is_empty() { .Some(.Object(Map.new())) } else { .None },
+        .Null => if pointer.is_empty() { .Some(.Null) } else { .None },
+        .Control(.Power(b)) => if pointer.is_empty() { .Some(.Boolean(b)) } else { .None },
+        .Control(.Cover(c)) => cover_scalar(c, pointer),
+        .Numeric(n) => if pointer.is_empty() { numeric_scalar(n) } else { .None },
+        .DailyOutlook(days) => {
+            let .Some(p) = period_pointer(pointer, days.len()) else {
+                return period_container(pointer, days.len(), { i =>
+                    let day = days[i]
+                    let details: Option<Scalar> = if day.details is .Some(points) { .Some(series_object(points)) } else { .None }
+                    outlook_object(day.date, day.values, details)
+                })
+            }
+            let day = days[p.index]
+            match p.field {
+                .Date => .Some(.Text(day.date.as_str().to_owned())),
+                .Values => .Some(series_object(day.values)),
+                .Details => if day.details is .Some(points) { .Some(series_object(points)) } else { .None },
+                .Value(key) => point_scalar(day.values, key),
+                .Detail(key) => {
+                    let .Some(points) = day.details else { return .None }
+                    point_scalar(points, key)
+                },
+            }
+        },
+    }
+}
+
+pub fn selected_scalar(value: sdk.StateValue, pointer: str) -> Option<Scalar> {
+    match value {
+        .Light(v) => light_scalar(v, pointer),
+        .Climate(v) => climate_scalar(v, pointer),
+        .Media(v) => media_scalar(v, pointer),
+        .Setting(v) => setting_scalar(v, pointer),
+        .Sensor(v) => sensor_scalar(v, pointer),
+        .Forecast(v) => forecast_scalar(v, pointer),
+        .EnumEvent => if pointer.is_empty() { .Some(.Object(Map.new())) } else { .None },
+        .Null => if pointer.is_empty() { .Some(.Null) } else { .None },
+        .Power(b) => if pointer.is_empty() { .Some(.Boolean(b)) } else { .None },
+        .Cover(c) => cover_scalar(c, pointer),
+        .Numeric(m) => if pointer.is_empty() { numeric_scalar(m.value()) } else { .None },
+        .DailyOutlook(o) => {
+            let .Some(p) = period_pointer(pointer, o.periods().len()) else {
+                return period_container(pointer, o.periods().len(), { i =>
+                    let day = o.periods()[i]
+                    let details: Option<Scalar> = if day.details().is_empty() { .None } else { .Some(series_object(day.details())) }
+                    outlook_object(day.date(), day.values(), details)
+                })
+            }
+            let day = o.periods()[p.index]
+            match p.field {
+                .Date => .Some(.Text(day.date().as_str().to_owned())),
+                .Values => .Some(series_object(day.values())),
+                .Details => if day.details().is_empty() { .None } else { .Some(series_object(day.details())) },
+                .Value(key) => point_scalar(day.values(), key),
+                .Detail(key) => point_scalar(day.details(), key),
+            }
+        },
+    }
+}
+
+pub fn matches_comparisons(filters: [ScalarComparison], select: str -> Option<Scalar>) -> bool {
+    for filter in filters {
+        let .Some(actual) = select(filter.value_pointer().to_owned()) else { return false }
+        if filter.compare(actual) != .Some(true) { return false }
+    }
+    true
+}
+
+pub fn matches_stage(stage: SequenceStage, value: sdk.StateValue) -> bool {
+    matches_comparisons(stage.comparisons()) { pointer => selected_scalar(value, pointer) }
+}

@@ -1,0 +1,109 @@
+namespace esphome
+
+@derive(Copy)
+priv enum PlanError { Identity, Blocked, DeepSleep, Duplicate, Invalid, Digest, Empty, Limit }
+
+priv struct DevicePlan {
+    priv binding: sdk.Binding,
+    // One target per binding entity, in the same order. Multiple light facets share a key.
+    priv targets: Vec<Target>,
+    priv skipped: Vec<Skipped>,
+    priv unmatched: Vec<str>,
+}
+
+priv struct Target {
+    priv key: u32,
+    priv platform: Platform,
+    priv conversion: Conversion,
+    priv climate: Option<ClimateInfo>,
+}
+
+@derive(Copy)
+priv enum SkipReason { SubDevice, Unsupported, Assumed, Capability, Excluded, Default, Unit, Fan, FanOn, Temperature, Humidity }
+priv struct Skipped { priv reference: str, priv reason: SkipReason }
+
+priv struct Planner {
+    priv mac: str,
+    priv name: str,
+    priv entities: Vec<sdk.EntitySpec> = [],
+    priv targets: Vec<Target> = [],
+    priv skipped: Vec<Skipped> = [],
+}
+
+priv fn plan_device(settings: Settings, expected_mac: str, info: DeviceInfo, inventory: [EntityInfo])
+    -> DevicePlan needs { providerid.Native } fails { PlanError } {
+    let mac = normalize_mac(expected_mac) ?? fail .Identity
+    if normalize_mac(info.mac) != .Some(mac.clone()) { fail .Identity }
+    if settings.blocklist.contains(mac) { fail .Blocked }
+    let include: Vec<str> = []
+    let exclude: Vec<str> = []
+    let configured = false
+    for device in settings.devices {
+        if device.mac == mac {
+            include = device.include.clone()
+            exclude = device.exclude.clone()
+            configured = true
+        }
+    }
+    if !configured && settings.discovery == .Disabled { fail .Blocked }
+    if info.has_deep_sleep { fail .DeepSleep }
+    let name = if !info.friendly_name.is_empty() { info.friendly_name.clone() }
+        else if !info.name.is_empty() { info.name.clone() } else { mac.clone() }
+    let p = Planner { mac: mac.clone(), name: move name }
+    let seen = Set.new<str>()
+    let routes = Set.new<str>()
+    for item in inventory {
+        if item.platform != .Other {
+            if platform_name(item.platform) != item.upstream_type { fail .Invalid }
+            if item.device_id == 0 && !routes.insert("${item.upstream_type}/${item.key}") { fail .Duplicate }
+        }
+        let reference = "${item.upstream_type}/${item.name}"
+        if item.platform != .Other { let _ = seen.insert(reference.clone()) }
+        if eligibility(item, reference, include, exclude) is .Some(reason) {
+            p.skipped.push(Skipped { reference, reason })
+            continue
+        }
+        add_entity(mut p, item, reference)?
+    }
+    if p.entities.is_empty() { fail .Empty }
+    let unmatched: Vec<str> = []
+    for item in include { if !seen.contains(item) { unmatched.push(item.clone()) } }
+    for item in exclude { if !seen.contains(item) { unmatched.push(item.clone()) } }
+    let compact = mac.replace(":", "")
+    let key = sdk.BindingKey.parse("esphome-$compact") ?? fail .Invalid
+    let device = sdk.DeviceSpec.new(display_name(p.name), .Some(mac), device_kind(p.entities)) ?? fail .Invalid
+    let binding = sdk.binding(move key, move device, move p.entities) ?? fail .Duplicate
+    DevicePlan { binding, targets: move p.targets, skipped: move p.skipped, unmatched }
+}
+
+priv fn eligibility(e: EntityInfo, reference: str, include: Vec<str>, exclude: Vec<str>) -> Option<SkipReason> {
+    if e.device_id != 0 { return .Some(.SubDevice) }
+    if e.platform == .Other { return .Some(.Unsupported) }
+    if e.assumed_state && (e.platform == .Switch || e.platform == .Cover || e.platform == .Lock) { return .Some(.Assumed) }
+    if e.platform == .Cover && !e.supports_position { return .Some(.Capability) }
+    if exclude.contains(reference) { return .Some(.Excluded) }
+    if !include.contains(reference) && (e.disabled_by_default || e.category != 0) { return .Some(.Default) }
+    .None
+}
+
+priv fn device_kind(entities: [sdk.EntitySpec]) -> sdk.DeviceKind {
+    let kind: sdk.DeviceKind = .Relay
+    for item in entities {
+        match item.support() {
+            .Cover(_) => return .Cover,
+            .Climate(_) => { kind = .Thermostat },
+            .Sensor(_) | .Numeric(_) if kind != .Thermostat => { kind = .Sensor },
+            .Light(.Brightness) if kind == .Relay => { kind = .Light },
+            _ => (),
+        }
+    }
+    kind
+}
+
+priv fn platform_name(platform: Platform) -> str {
+    match platform {
+        .BinarySensor => "binary_sensor", .Cover => "cover", .Light => "light", .Sensor => "sensor",
+        .Switch => "switch", .TextSensor => "text_sensor", .Climate => "climate", .Number => "number",
+        .Select => "select", .Lock => "lock", .Other => "",
+    }
+}

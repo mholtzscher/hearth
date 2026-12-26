@@ -1,0 +1,107 @@
+namespace sdk
+
+test "unsupported or malformed schema positions reject at registration" {
+    for doc in [
+        r#"{}"#,
+        r#"{"type":["object","null"]}"#,
+        r#"{"type":"object","$ref":"https://invalid.example/schema"}"#,
+        r#"{"type":"object","properties":{"x":{"$ref":"file:///etc/passwd"}}}"#,
+        r#"{"type":"object","$defs":{}}"#,
+        r#"{"type":"object","$id":"urn:custom"}"#,
+        r#"{"type":"object","allOf":[]}"#,
+        r#"{"type":"object","properties":{"x":{"type":"string","pattern":".*"}}}"#,
+        r#"{"type":"object","properties":{"x":{"format":"email"}}}"#,
+        r#"{"type":"object","properties":{"x":{"default":1}}}"#,
+        r#"{"type":"object","$schema":"http://json-schema.org/draft-07/schema#"}"#,
+        r#"{"type":"object","items":[{"type":"number"}]}"#,
+        r#"{"type":"object","required":"x"}"#,
+        r#"{"type":"object","multipleOf":0}"#,
+        r#"{"type":"object","maxItems":-1}"#,
+        r#"{"type":"object","minLength":0.5}"#,
+        r#"{"type":"object","properties":{"x":{"type":"date"}}}"#,
+        r#"{"type":"object","type":"object"}"#,
+        r#"{"type":"object","properties":{"x":{},"\u0078":{}}}"#,
+        r#"{"type":"object","const":{"x":1,"x":2}}"#,
+        r#"{"type":"object"} {}"#,
+        r#"{"type":"object","properties":[]}"#,
+        r#"{"type":"object","items":true}"#,
+        r#"{"type":"object","additionalProperties":null}"#,
+        r#"{"type":"object","uniqueItems":0}"#,
+        r#"{"type":"object","multipleOf":-1}"#,
+        r#"{"type":"object","multipleOf":-0}"#,
+        r#"{"type":"object","minimum":1e400}"#,
+        r#"{"type":"object","maximum":"1"}"#,
+        r#"{"type":"object","exclusiveMaximum":true}"#,
+        r#"{"type":"object","exclusiveMinimum":null}"#,
+        r#"{"type":"object","enum":null}"#,
+        r#"{"type":"object","required":[1]}"#,
+        r#"{"type":"object","required":["a","a"]}"#,
+        r#"{"type":"object","title":false}"#,
+        r#"{"type":"object","description":[]}"#,
+        r#"{"type":"object","maxLength":null}"#,
+        r#"{"type":"object","minItems":1e-10000}"#,
+        r#"{"type":"object","items":{"type":[]}}"#,
+        r#"{"type":"object","items":{"type":[1]}}"#,
+        r#"{"type":"object","items":{"type":["null","null"]}}"#,
+        r#"{"type":"object","items":{"type":["null",true]}}"#,
+        r#"{"type":"object","items":{"type":false}}"#,
+        r#"{"type":"object","items":{"type":["bad"]}}"#
+    ] {
+        assert (try ObjectSchema.parse(doc)) is .Err(.InvalidSchema)
+    }
+    let bytes = std.bytes.of_str(r#"{"type":"object","title":"a"}"#)
+    bytes[bytes.len() - 3] = 255
+    assert (try ObjectSchema.parse(bytes)) is .Err(.InvalidSchema)
+}
+
+test "only schema positions count towards node and nesting limits" {
+    for count in 255..=256 {
+        let doc = r#"{"type":"object","properties":{"#
+        for i in 0..count {
+            if i > 0 { doc.push(",") }
+            doc.push("\"p$i\":{}")
+        }
+        doc.push("}}")
+        assert (try ObjectSchema.parse(doc)).is_ok() == (count == 255)
+    }
+    for n in 15..=16 {
+        let doc = "${copies(r#"{"type":"object","properties":{"x":"#, n)}{}${copies("}}", n)}"
+        assert (try ObjectSchema.parse(doc)).is_ok() == (n == 15)
+    }
+    for n in 47..=48 {
+        let doc = "{\"type\":\"object\",\"const\":${copies("[", n)}0${copies("]", n)}}"
+        assert (try ObjectSchema.parse(doc)).is_ok() == (n == 47)
+    }
+}
+
+test "a schema document reused as a value must fit the value depth limit" {
+    let any = ObjectSchema.parse(r#"{"type":"object"}"#)?
+    for n in 15..=16 {
+        let doc = "{\"type\":\"object\",\"const\":${copies("[", n)}0${copies("]", n)}}"
+        let s = ObjectSchema.parse(doc)?
+        assert any.accepts(s.document()) == (n == 15)
+    }
+}
+
+test "annotation limits count Unicode scalars and schema bytes count normalized text" {
+    for n in 2000..=2001 {
+        let doc = "{\"type\":\"object\",\"description\":\"${copies("界", n)}\"}"
+        assert (try ObjectSchema.parse(doc)).is_ok() == (n == 2000)
+    }
+    let overhead = r#"{"type":"object","const":""}"#.len()
+    for n in 16384..=16385 {
+        let doc = "  {\"type\":\"object\",\"const\":\"${copies("x", n - overhead)}\"}"
+        assert (try ObjectSchema.parse(doc)).is_ok() == (n == 16384)
+    }
+}
+
+test "enum and required allow 64 entries" {
+    for n in 64..=65 {
+        let names: Vec<str> = []
+        for i in 0..n { names.push("\"p$i\"") }
+        for key in ["required", "enum"] {
+            let doc = "{\"type\":\"object\",\"$key\":[${std.text.join(names, ",")}]}"
+            assert (try ObjectSchema.parse(doc)).is_ok() == (n == 64)
+        }
+    }
+}

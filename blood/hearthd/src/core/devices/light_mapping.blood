@@ -1,0 +1,58 @@
+namespace hearthd.core.devices
+
+priv fn light_integer(doc: std.json.Cursor, key: str) -> i64 fails { MappingError } {
+    let field = doc.field(key) ?? fail .InvalidSupport
+    field.as_i64() ?? fail .InvalidSupport
+}
+
+priv fn decode_light_support(id: str, json: str) -> sdk.LightSupport fails { MappingError } {
+    let fixed: Vec<sdk.LightSupport> = [.Brightness, .Hs, .Mode, .Rgb, .Xy]
+    let known: Option<sdk.LightSupport> = .None
+    for s in fixed {
+        if s.type_id() == id { known = .Some(s) }
+    }
+    if known.is_none() && id != sdk.COLOR_TEMPERATURE_ID { fail .UnknownType }
+    let doc = std.json.Cursor.new(json)
+    let _ = members(doc, ["state", "operations"])?
+    let state = doc.field("state") ?? fail .InvalidSupport
+    let operations = doc.field("operations") ?? fail .InvalidSupport
+    if known is .Some(.Mode) {
+        let _ = members(state, [])?
+        let _ = members(operations, [])?
+        return .Mode
+    }
+    let _ = members(operations, ["set"])?
+    let command = operations.field("set") ?? fail .InvalidSupport
+    if known is .Some(s) {
+        let _ = members(state, [])?
+        let _ = members(command, [])?
+        return s
+    }
+    let _ = members(state, ["minimum", "maximum"])?
+    let _ = members(command, ["step"])?
+    let low = light_integer(state, "minimum")?
+    let high = light_integer(state, "maximum")?
+    let step = light_integer(command, "step")?
+    .Temperature(sdk.ColorTemperatureSupport.new(low, high, step) ?? fail .InvalidSupport)
+}
+
+priv fn encode_light_support(s: sdk.LightSupport) -> str {
+    if s is .Mode { return r#"{"state":{},"operations":{}}"# }
+    let .Temperature(t) = s else { return r#"{"state":{},"operations":{"set":{}}}"# }
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.key("state")
+    w.begin_object()
+    w.field("maximum", t.maximum())
+    w.field("minimum", t.minimum())
+    w.end_object()
+    w.key("operations")
+    w.begin_object()
+    w.key("set")
+    w.begin_object()
+    w.field("step", t.step())
+    w.end_object()
+    w.end_object()
+    w.end_object()
+    w.finish()
+}

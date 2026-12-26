@@ -1,0 +1,266 @@
+namespace hearthd
+
+priv fn provider_settings() -> Vec<hearthd.config.Adapter> fails { hearthd.config.Error, std.sys.IoError } {
+    provide { std.sys.MemFs(), std.sys.Env.Test } {
+        std.sys.Env.Test.set("HEARTHD_HOUSEHOLD_TIMEZONE", "UTC")
+        std.sys.Env.Test.set("HEARTHD_SQLITE_PATH", "test.db")
+        std.sys.Env.Test.set("HEARTH_OPENAI_API_KEY", "synthetic")
+        std.sys.Env.Test.set("WEATHER", "private-weather-canary")
+        std.sys.Env.Test.set("HOOK", "https://discord.com/api/webhooks/1/private-hook-canary")
+        std.sys.write_text("key", "0123456789abcdef0123456789abcdef")?
+        std.sys.Env.Test.set("TOKEN", "synthetic")
+        std.sys.write_text("test", """
+            adapters:
+              - kind: discord
+                adapter_id: chat
+                settings: {destinations: {household: {name: Household, webhook_url_env: HOOK}}}
+              - kind: accuweather
+                adapter_id: weather
+                settings: {api_key_env: WEATHER, location: {name: Home, latitude: 45.42, longitude: -75.69}}
+              - kind: whatsapp
+                adapter_id: alerts
+                settings: {recipient_id: 'user:A:b', token_env: TOKEN, destination: {key: mobile, name: Mobile}}
+              - kind: ecowitt
+                adapter_id: station
+                settings:
+                  mqtt: {url: 'mqtt://broker.invalid:1883', topic: 'eco/home'}
+                  station: {gateway_name: Gateway, outdoor_array_name: Array, upload_interval_seconds: 8, passkey_file: key}
+              - kind: pirateweather
+                adapter_id: forecast
+                settings: {api_key_env: WEATHER, location: {name: Cabin, latitude: 45, longitude: -75}}
+            """)?
+        let config = hearthd.config.load(["--config=test"])?
+        move config.adapters
+    }
+}
+
+priv fn household_message() -> sdk.FunctionSpec
+fails { sdk.IdentityError, sdk.SchemaError, sdk.FunctionSpecError } {
+    let input = sdk.ObjectSchema.parse(r#"{"additionalProperties":false,"properties":{"destination":{"description":"Local destination key from the adapter configuration; notification destination display names are not accepted.","enum":["household"],"maxLength":63,"minLength":1,"type":"string"},"text":{"maxLength":2000,"minLength":1,"type":"string"},"title":{"maxLength":256,"type":"string"}},"required":["destination","text"],"type":"object"}"#)?
+    let output = sdk.ObjectSchema.parse(r#"{"additionalProperties":false,"properties":{"destination":{"maxLength":63,"minLength":1,"type":"string"},"receipt":{"maxLength":256,"minLength":1,"type":"string"},"status":{"const":"sent"}},"required":["destination","receipt","status"],"type":"object"}"#)?
+    sdk.FunctionSpec.new(sdk.FunctionKey.parse("send_message")?,
+        "Send a one-off message to a configured Discord destination. Reuses the notification webhook path with one POST and no retry.",
+        move input, move output, 10000)?
+}
+
+test "supervised providers register public metadata, isolate registration failure and stop idle Discord" {
+    provide { std.sys.Host, ProviderLive, std.sys.Threads.Live, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("providers.db")?, .Create)?
+        defer db.close()?
+        let revision = sdk.HealthRevision.new(2)?
+        let id = sdk.DestinationId.parse("ndst_01950000-0000-7000-8000-000000000002")?
+        let expected = household_message()?
+        let catalog_revision = sdk.Revision.parse("afc_01950000-0000-7000-8000-000000000003")?
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let limit = std.sys.Clock.now() + 8_000_000_000
+        start_providers(mut s, mut db, provider_settings()?)?
+        let chat = false
+        let chat_deadline: u64 = 0
+        let registered = false
+        let weather = false
+        let healthy = false
+        let alerts = false
+        let station = false
+        let forecast = false
+        while !weather || !healthy || !alerts || !station || !forecast {
+            assert std.sys.Clock.now() < limit
+            let next = s.try_recv()
+            match move next {
+                .None => continue
+                .Some(work) => match move work {
+                    .Register { adapter_id, generation, until, site, reply } => {
+                        // Reject the first registration before broker connection or HTTPS polling.
+                        if adapter_id == "station" {
+                            assert !station && generation == 4
+                            assert site.key().as_str() == "gateway" && site.device().name() == "Gateway"
+                            assert hearthd.runtime.CoreReply.answer(move reply, .Err(.InvalidMapping))
+                            station = true
+                            continue
+                        }
+                        if adapter_id == "forecast" {
+                            assert !forecast && generation == 5
+                            assert site.key().as_str() == "location" && site.device().name() == "Cabin"
+                            assert hearthd.runtime.CoreReply.answer(move reply, .Err(.InvalidMapping))
+                            forecast = true
+                            continue
+                        }
+                        assert !weather && adapter_id == "weather" && generation == 2
+                        assert until.monotonic_ns > std.sys.Clock.now()
+                        assert site.key().as_str() == "location" && site.device().name() == "Home"
+                        assert site.entities().len() == 10 && site.entities()[0].key().as_str() == "tree-pollen-level"
+                        // Never authorize acquisition in this test.
+                        assert hearthd.runtime.CoreReply.answer(move reply, .Err(.InvalidMapping))
+                        weather = true
+                    }
+                    .Mappings { adapter_id: _, generation: _, until: _, after: _, reply } => {
+                        hearthd.runtime.CoreReply.discard(move reply)
+                        assert false
+                    }
+                    .Destinations { adapter_id, generation, until, entries, reply } => {
+                        if adapter_id == "alerts" {
+                            assert !alerts && generation == 3 && entries.entries().len() == 1
+                            assert entries.entries()[0].key().as_str() == "mobile" && entries.entries()[0].name() == "Mobile"
+                            assert hearthd.runtime.CoreReply.answer(move reply, .Err(.InvalidMapping))
+                            alerts = true
+                            continue
+                        }
+                        assert !chat && adapter_id == "chat" && generation == 1
+                        assert until.monotonic_ns > std.sys.Clock.now()
+                        assert entries.entries().len() == 1
+                        let dest = entries.entries()[0]
+                        assert dest.key().as_str() == "household" && dest.name() == "Household"
+                        let map = entries.mapping([sdk.DestinationMapping { key: dest.key().to_owned(), id: id.clone() }]) ?? {
+                            hearthd.runtime.CoreReply.discard(move reply)
+                            assert false
+                            continue
+                        }
+                        assert hearthd.runtime.CoreReply.answer(move reply, .Ok(move map))
+                        chat_deadline = until.monotonic_ns
+                        chat = true
+                    }
+                    .Catalog { adapter_id, generation, until, catalog, reply } => {
+                        assert chat && !registered && !healthy && adapter_id == "chat" && generation == 1
+                        assert until.monotonic_ns == chat_deadline && until.monotonic_ns > std.sys.Clock.now()
+                        assert catalog.entries().len() == 1 && catalog.entries()[0].same_descriptor(expected)
+                        assert hearthd.runtime.CoreReply.answer(move reply, .Ok(catalog_revision.clone()))
+                        registered = true
+                    }
+                    .Health { adapter_id, generation, until, status, reply } => {
+                        assert chat && registered && !healthy && adapter_id == "chat" && generation == 1
+                        assert until.monotonic_ns > std.sys.Clock.now()
+                        assert until.monotonic_ns == chat_deadline
+                        assert status.status is .Healthy && status.source_observed_at.ns > 0
+                        assert hearthd.runtime.CoreReply.answer(move reply, .Ok(revision))
+                        healthy = true
+                    }
+                    other => { hearthd.runtime.CoreWork.discard(move other); assert false }
+                }
+            }
+        }
+        while s.active_run("weather", 2).is_some() {
+            assert std.sys.Clock.now() < limit
+        }
+        s.check(mut db, std.sys.Clock.wall())?
+        assert hearthd.core.adapters.read_health(mut db, "weather")?.status is .Unhealthy("hearth.worker_exited")
+        assert s.active_run("chat", 1).is_some()
+        for slot in s.slots.view_linear() { assert !slot.worker.bridge_enabled() }
+        s.stop(mut db, std.sys.Clock.wall())?
+        while !s.reap() {
+            assert std.sys.Clock.now() < limit
+        }
+        let stopped = hearthd.core.adapters.read_health(mut db, "chat")?
+        assert !stopped.online && stopped.status is .Unhealthy("hearth.stopped")
+        let rows: u64 = 0
+        db.query("SELECT adapter_id, software_name, software_version FROM adapter_runtimes", []) { row =>
+            assert row[2] is .Text("0.46.0")
+            if row[0] is .Text("chat") { assert row[1] is .Text("hearth-adapter-discord") }
+            else if row[0] is .Text("alerts") { assert row[1] is .Text("hearth-adapter-whatsapp") }
+            else if row[0] is .Text("station") { assert row[1] is .Text("hearth-adapter-ecowitt") }
+            else if row[0] is .Text("forecast") { assert row[1] is .Text("hearth-adapter-pirateweather") }
+            else { assert row[0] is .Text("weather") && row[1] is .Text("hearth-adapter-accuweather") }
+            rows += 1
+            .Ok(())
+        }?
+        assert rows == 5
+    }
+}
+
+test "Music Assistant and Zigbee2MQTT retain legacy software names" {
+    provide { std.sys.MemFs(), std.sys.Env.Test } {
+        std.sys.Env.Test.set("HEARTHD_HOUSEHOLD_TIMEZONE", "UTC")
+        std.sys.Env.Test.set("HEARTHD_SQLITE_PATH", "test.db")
+        std.sys.Env.Test.set("HEARTH_OPENAI_API_KEY", "synthetic")
+        std.sys.write_text("music-token", "synthetic")?
+        std.sys.write_text("test", """
+            adapters:
+              - kind: musicassistant
+                adapter_id: music
+                settings: {server_url: 'http://music-assistant:8095', token_file: music-token}
+              - kind: zigbee2mqtt
+                adapter_id: zigbee
+                settings: {mqtt: {url: 'mqtt://zigbee-broker:1883', base_topic: zigbee2mqtt}}
+            """)?
+        let config = hearthd.config.load(["--config=test"])?
+        assert provider_software(config.adapters[1].settings) == "hearth-adapter-zigbee2mqtt"
+        assert provider_software(config.adapters[0].settings) == "hearth-adapter-music-assistant"
+    }
+}
+
+priv fn homekit_provider(path: str) -> hearthd.config.Adapter fails { NotFound } {
+    let .Some(settings) = homekit.Settings.new("Hearth", path.clone(), [], 15_000_000_000, .Celsius, 21063) else { fail NotFound {} }
+    hearthd.config.Adapter { adapter_id: "home", settings: .HomeKit(move settings) }
+}
+
+test "HomeKit provider owns bridge authority until exit fences its generation" {
+    provide { std.sys.Host, ProviderLive, std.sys.Threads.Live, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("homekit.db")?, .Create)?
+        defer db.close()?
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let limit = std.sys.Clock.now() + 8_000_000_000
+        start_providers(mut s, mut db, [homekit_provider(dir.join("private")?)?])?
+        let generation = s.slots[0].generation
+        assert generation == 1 && s.slots[0].worker.bridge_enabled()
+        let revision = sdk.HealthRevision.new(1)?
+        let snapshot_seen = false
+        let health_seen = false
+        while !health_seen {
+            assert std.sys.Clock.now() < limit
+            let next = s.try_recv()
+            match move next {
+                .None => continue
+                .Some(work) => match move work {
+                    .BridgeSnapshot { adapter_id, generation: actual, until, reply } => {
+                        assert !snapshot_seen && adapter_id == "home" && actual == generation
+                        assert until.monotonic_ns > std.sys.Clock.now()
+                        assert hearthd.runtime.SnapshotReply.answer(move reply, .Err(.Closed))
+                        snapshot_seen = true
+                    }
+                    .Health { adapter_id, generation: actual, until, status, reply } => {
+                        assert snapshot_seen && !health_seen && adapter_id == "home" && actual == generation
+                        assert until.monotonic_ns > std.sys.Clock.now()
+                        assert status.status is .Unhealthy(reason) && reason.as_str() == "adapter.hearth-adapter-homekit.facts_unavailable"
+                        assert hearthd.runtime.CoreReply.answer(move reply, .Ok(revision))
+                        health_seen = true
+                    }
+                    other => { hearthd.runtime.CoreWork.discard(move other); assert false }
+                }
+            }
+        }
+        while s.active_run("home", generation).is_some() { assert std.sys.Clock.now() < limit }
+        assert !bridge_enabled(s, "home", generation)
+        s.check(mut db, std.sys.Clock.wall())?
+        let health = hearthd.core.adapters.read_health(mut db, "home")?
+        assert health.status is .Unhealthy("hearth.worker_exited")
+        let rows: u64 = 0
+        db.query("SELECT adapter_id, software_name, software_version FROM adapter_runtimes", []) { row =>
+            assert row[0] is .Text("home") && row[1] is .Text("hearth-adapter-homekit") && row[2] is .Text("0.46.0")
+            rows += 1
+            .Ok(())
+        }?
+        assert rows == 1
+        s.stop(mut db, std.sys.Clock.wall())?
+        while !s.reap() { assert std.sys.Clock.now() < limit }
+    }
+}
+
+test "ESPHome retains its legacy software name" {
+    provide { std.sys.MemFs(), std.sys.Env.Test } {
+        std.sys.Env.Test.set("HEARTHD_HOUSEHOLD_TIMEZONE", "UTC")
+        std.sys.Env.Test.set("HEARTHD_SQLITE_PATH", "test.db")
+        std.sys.Env.Test.set("HEARTH_OPENAI_API_KEY", "synthetic")
+        std.sys.write_text("test", """
+            adapters:
+              - kind: esphome
+                adapter_id: sensors
+                settings: {discovery: {enabled: true}}
+            """)?
+        let config = hearthd.config.load(["--config=test"])?
+        assert provider_software(config.adapters[0].settings) == "hearth-adapter-esphome"
+    }
+}

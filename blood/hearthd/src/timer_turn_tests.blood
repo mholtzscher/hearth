@@ -1,0 +1,64 @@
+namespace hearthd
+
+priv fn turn_time(second: i64) -> std.time.Timestamp { std.time.Timestamp { ns: second * 1000000000 } }
+
+test "writer yields after 100 due holds and resumes only while accepting" {
+    provide { telemetry.Completion.Discard, std.sys.Host, storage.SQLite, core.Digest, storage.AdmissionCommit.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("holds.db")?, .Create)?
+        defer db.close()?
+        let site = core.devices.garden(mut db, turn_time(0))?
+        let timers = provide { TimerClock(turn_time(0)) } { boot_timers(mut db, "UTC")? }
+        let entity = site.entity.as_str()
+        let raw = """
+            {"name":"Hold","enabled":true,"triggers":[{"id":"tree","kind":"sequence","stages":[{"entity_id":"$entity","for_seconds":2,
+            "comparisons":[{"value_pointer":"","operator":"gte","operand":4}]}]}],
+            "steps":[{"id":"send","kind":"notification","destination_id":"ndst_01950000-0000-7000-8000-000000000002","title":"","message":"ok"}]}
+            """
+        for i in 0..200 {
+            let _ = core.automations.create(mut db, core.automations.parse_create(raw)?, turn_time(0))?
+        }
+        provide { TimerClock(turn_time(1)) } {
+            let fact = core.devices.report_tree(mut db, site, "1", 4.0)?
+            assert core.automations.admit_since(mut db, move fact, turn_time(1), timers.startup)?.is_empty()
+        }
+        provide { TimerClock(turn_time(3)) } {
+            assert sequence_turn(mut timers, mut db, true) is .Admitted(a) && a.backlog && a.launches.len() == 100
+            assert schedule_turn(mut timers, mut db, true) is .Admitted(b) && !b.backlog
+            assert sequence_turn(mut timers, mut db, true) is .Admitted(c) && !c.backlog && c.launches.len() == 100
+            assert sequence_turn(mut timers, mut db, true) is .Idle
+        }
+        provide { TimerClock(turn_time(4)) } {
+            assert sequence_turn(mut timers, mut db, false) is .Idle
+            assert schedule_turn(mut timers, mut db, true) is .Idle
+        }
+    }
+}
+
+priv layer LostTimerCommit: storage.AdmissionCommit needs { storage.SQLite } {
+    fn finish(mut db: storage.Database) -> storage.Commit {
+        assert db.commit_write() is .Committed
+        .Indeterminate(.SQLiteCode(10))
+    }
+}
+
+test "uncertain timer admission stops both clocks until a fresh boot" {
+    provide { telemetry.Completion.Discard, std.sys.Host, storage.SQLite, LostTimerCommit } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("lost.db")?, .Create)?
+        defer db.close()?
+        let timers = provide { TimerClock(turn_time(0)) } { boot_timers(mut db, "UTC")? }
+        provide { TimerClock(turn_time(60)) } {
+            assert schedule_turn(mut timers, mut db, true) is .StopWriter
+            assert !db.transaction_open()
+        }
+        provide { TimerClock(turn_time(120)) } {
+            assert schedule_turn(mut timers, mut db, true) is .Idle
+            assert sequence_turn(mut timers, mut db, true) is .Idle
+            let next = boot_timers(mut db, "UTC")?
+            assert next.startup.ns == turn_time(120).ns && !next.stopped
+        }
+    }
+}

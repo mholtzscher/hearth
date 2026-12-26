@@ -1,0 +1,137 @@
+namespace hearthd.simulator
+
+priv const CYCLE_ROW: str = r#"[{"binding_key":"plug","name":"Plug","kind":"relay","entities":[{"key":"power","name":"Power","type":"hearth.power/v1","support":{"state":{},"operations":{"set":{}}},"initial":false,"source_time_offset":"-24h","received_time_offset":"+2m","outputs":{"interval":"5s","values":[true,false]}}]}]"#
+
+priv layer ScriptPort(out: view std.sync.Channel<sdk.Observation>, reject: bool, unhealthy: bool): sdk.CorePort {
+    fn register(move site: sdk.Binding, until: sdk.Deadline) -> sdk.Registration fails { sdk.RegistrationError } {
+        let id = sdk.EntityId.parse(LIGHT) ?? fail .InvalidMapping
+        let entities: Map<sdk.EntityKey, sdk.Registered> = Map.new()
+        entities.insert(site.entities()[0].key().to_owned(), sdk.Registered { id: move id, enabled: true })
+        let device = sdk.DeviceId.parse("dev_01912345-6789-7abc-8def-0123456789ab") ?? fail .InvalidMapping
+        sdk.Registration { device: move device, entities: move entities }
+    }
+
+    fn health(move status: sdk.Health, until: sdk.Deadline) -> sdk.HealthRevision fails { sdk.HealthError } {
+        assert (status.status is .Unhealthy(_)) == unhealthy
+        sdk.HealthRevision.new(5) ?? fail .Storage
+    }
+
+    fn availability(revision: sdk.HealthRevision, move update: sdk.Availability, until: sdk.Deadline)
+    -> sdk.AvailabilityReceipt fails { sdk.AvailabilityError } {
+        assert !unhealthy && revision.value() == 5
+        update.receipt(update.entries()[0].source_observed_at)
+    }
+
+    fn report(move reading: sdk.Observation, until: sdk.Deadline) -> sdk.Receipt fails { sdk.ReportError } {
+        let decision: sdk.Decision = if reject { .Rejected(.UnsupportedValue) } else { .Duplicate }
+        let receipt = sdk.Receipt.observation(reading.id.clone(), decision)
+        assert out.try_send(move reading).is_ok()
+        move receipt
+    }
+
+    fn event(move event: sdk.EntityEvent, until: sdk.Deadline) -> sdk.EventReceipt fails { sdk.EventError } {
+        event.receipt(.Duplicate)
+    }
+
+    fn catalog(move catalog: sdk.Catalog, until: sdk.Deadline) -> sdk.Revision fails { sdk.CatalogError } {
+        fail .Closed
+    }
+
+    fn destinations(move entries: sdk.Destinations, until: sdk.Deadline) -> sdk.DestinationMap fails { sdk.DestinationError } {
+        fail .InvalidMapping
+    }
+}
+
+test "script cycle pauses, resumes and coalesces overdue periods" {
+    let out = std.sync.Channel.new<sdk.Observation>(8)
+    defer std.sync.Channel.release(move out)
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, Control, ScriptPort(out, false, false) } {
+        let d = Devices.start(parse_devices(CYCLE_ROW)?)?
+        let id = sdk.EntityId.parse(LIGHT)?
+        assert d.entity(id)?.current is .Some(.State(.Power(true)))
+        assert d.entities()[0].rule("set") is .Accept { publish: true, .. }
+        assert !d.update()?
+        d.set_paused(id, true)?
+        assert d.next_deadline().is_none()
+        std.sys.Clock.Test.advance(std.time.nanos(6000000000))
+        assert !d.update()?
+        d.set_paused(id, false)?
+        assert d.next_deadline() is .Some(at) && at.monotonic_ns == std.sys.Clock.now() + 5000000000
+        std.sys.Clock.Test.advance(std.time.nanos(15000000000))
+        assert d.update()?
+        assert !d.update()?
+        assert d.entity(id)?.current is .Some(.State(.Power(false)))
+        std.sys.Clock.Test.advance(std.time.nanos(5000000000))
+        assert d.update()?
+        assert d.entity(id)?.current is .Some(.State(.Power(true)))
+    }
+}
+
+test "unavailable startup stays silent and rejected manual report updates worker current" {
+    let out = std.sync.Channel.new<sdk.Observation>(8)
+    defer std.sync.Channel.release(move out)
+    let raw = CYCLE_ROW.replace(r#""initial":false"#, r#""initial":false,"available":false,"availability_reason":"adapter.offline""#)
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, Control, ScriptPort(out, true, false) } {
+        let d = Devices.start(parse_devices(raw)?)?
+        let id = sdk.EntityId.parse(LIGHT)?
+        assert out.try_recv().is_err() && d.next_deadline().is_none()
+        d.mark_available(id)?
+        assert d.next_deadline().is_some()
+        assert (try d.publish_value(id, .State(.Power(true)), .None)) is .Err(.Rejected(.UnsupportedValue))
+        assert d.entity(id)?.current is .Some(.State(.Power(true)))
+    }
+}
+
+test "unhealthy omission preserves adapter and source offsets and returns acknowledged id" {
+    let out = std.sync.Channel.new<sdk.Observation>(8)
+    defer std.sync.Channel.release(move out)
+    let raw = CYCLE_ROW.replace(r#""kind":"relay""#, r#""kind":"relay","health":"unhealthy:adapter.offline","omit_availability_when_unhealthy":true"#)
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, Control, ScriptPort(out, false, true) } {
+        let d = Devices.start(parse_devices(raw)?)?
+        assert out.try_recv().is_ok()
+        let now = std.sys.Clock.wall()
+        let result = d.publish_value(sdk.EntityId.parse(LIGHT)?, .State(.Power(false)), .None)?
+        let .Ok(reading) = out.try_recv() else { assert false; return }
+        assert result is .Observation(id) && id == reading.id
+        assert reading.adapter_received_at.ns == now.ns + 120000000000
+        assert reading.source_updated_at is .Some(at) && at.ns == now.ns - 86400000000000
+    }
+}
+
+test "duplicate event acknowledges event id without materializing state" {
+    let out = std.sync.Channel.new<sdk.Observation>(8)
+    defer std.sync.Channel.release(move out)
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, Control, ScriptPort(out, false, false) } {
+        let d = Devices.start(parse_devices(BUTTON_ROW)?)?
+        let id = sdk.EntityId.parse(LIGHT)?
+        assert d.entity(id)?.info().current is .Some(.Event(first)) && first.as_str() == "double_press"
+        std.sys.Clock.Test.advance(std.time.seconds(30))
+        assert d.update()?
+        assert d.entity(id)?.info().current is .Some(.Event(next)) && next.as_str() == "single_press"
+        let name = sdk.EventName.parse("single_press")?
+        assert d.publish_value(id, .Event(move name), .None)? is .Event(_)
+        assert d.entity(id)?.current is .Some(.Event(_)) && out.try_recv().is_err()
+    }
+}
+
+test "expired proof leaves the reading ordinary" {
+    let out = std.sync.Channel.new<sdk.Observation>(8)
+    defer std.sync.Channel.release(move out)
+    let replies = std.sync.Channel.new<Option<sdk.CommandAnswer>>(1)
+    defer std.sync.Channel.release(move replies)
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, Control, ScriptPort(out, false, false) } {
+        let d = Devices.start(parse_devices(CYCLE_ROW)?)?
+        assert out.try_recv().is_ok()
+        let work = sdk.command(command(LIGHT, .PowerSet(false), 7)?, replies.sink())
+        match move work {
+            .Command { request, reply } => {
+                let .Observe(proof) = sdk.answer(move reply, .Accepted)? else { assert false; return }
+                std.sys.Clock.Test.advance(std.time.seconds(5))
+                let _ = d.publish_value(request.entity(), .State(.Power(false)), .Some(move proof))?
+                assert out.try_recv() is .Ok(reading) && reading.evidence().is_none()
+            }
+            .Function { request: _, reply } => { let _ = sdk.discard_call(move reply); assert false }
+            .Notification { request: _, reply } => { let _ = sdk.discard_send(move reply); assert false }
+        }
+    }
+}

@@ -1,0 +1,32 @@
+namespace hearthd.core.automations
+
+test "current and previous Cover objects select independent State and sequence uses current" {
+    provide { std.sys.Host } {
+        let old = sdk.CoverState { position: sdk.CoverPosition(40), motion: .Idle }
+        let now = sdk.CoverState { position: sdk.CoverPosition(25), motion: .Closing }
+        let current = r#"{"motion":"closing","position":25.0}"#
+        let previous = r#"{"position":40,"motion":"idle"}"#
+        let text = household().replace("gte", "eq").replace("\"operand\":4", "\"operand\":$current")
+            .replace("\"comparisons\":", "\"previous_comparisons\":[{\"value_pointer\":\"\",\"operator\":\"eq\",\"operand\":$previous}],\"comparisons\":")
+        let definition = parse_create(text)?
+        let reading = hearthd.core.devices.matching_reading(HOME_TREE, .Cover(now), .Present(.Control(.Cover(old))), .Applied)?
+        assert matched_triggers(definition, reading) == ["tree-high"]
+        let reversed = hearthd.core.devices.matching_reading(HOME_TREE, .Cover(old), .Present(.Control(.Cover(now))), .Applied)?
+        assert matched_triggers(definition, reversed).is_empty()
+        let stage = SequenceStage.new(sdk.EntityId.parse(HOME_TREE)?, [ScalarComparison.new("", .Eq, decode_scalar(current)?)?], 1)?
+        assert matches_stage(stage, .Cover(now))
+        assert !matches_stage(stage, .Cover(old))
+    }
+}
+
+test "hourly period array and present empty objects are comparable" {
+    let start = sdk.ForecastStart.parse("2026-11-09T19:00:00Z")?
+    let weather = sdk.ForecastWeather.new(move start, .None, .None, Map.new())?
+    let hour = sdk.HourlyPeriod.new(move weather, .Some(0.0), .None)?
+    let f: sdk.ForecastState = .Hourly(sdk.HourlyForecast.new([move hour])?)
+    let period = r#"{"temperature":0,"starts_at":"2026-11-09T19:00:00Z"}"#
+    catalog_pair(.Forecast(f.clone()), .Forecast(f.clone()), "/periods", decode_scalar("[$period]")?)?
+    catalog_pair(.Forecast(f.clone()), .Forecast(f.clone()), "/periods/0", decode_scalar(period)?)?
+    catalog_pair(.Setting(.Stateless), .Setting(.Stateless), "", decode_scalar("{}")?)?
+    catalog_pair(.EnumEvent, .EnumEvent, "", decode_scalar("{}")?)?
+}

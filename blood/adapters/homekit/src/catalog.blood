@@ -1,0 +1,22 @@
+namespace homekit
+
+priv fn functions() -> sdk.Catalog
+    fails { sdk.IdentityError, sdk.SchemaError, sdk.FunctionSpecError, sdk.CatalogError } {
+    sdk.Catalog.new([
+        sdk.FunctionSpec.new(sdk.FunctionKey.parse("list_accessories")?,
+            "List exposed accessories and candidate Devices. Truncated indicates omitted entries.",
+            sdk.ObjectSchema.parse(empty_input_schema())?, sdk.ObjectSchema.parse(list_output_schema())?, 10000)?,
+        sdk.FunctionSpec.new(sdk.FunctionKey.parse("expose_device")?,
+            "Expose or replace a Device as a HomeKit accessory.",
+            sdk.ObjectSchema.parse(expose_input_schema())?, sdk.ObjectSchema.parse(accessory_schema())?, 30000)?,
+        sdk.FunctionSpec.new(sdk.FunctionKey.parse("unexpose_device")?,
+            "Remove a Device from HomeKit while retaining its identifiers.",
+            sdk.ObjectSchema.parse(unexpose_input_schema())?, sdk.ObjectSchema.parse(unexpose_output_schema())?, 30000)?,
+        sdk.FunctionSpec.new(sdk.FunctionKey.parse("pairing_info")?,
+            "Get pairing status and, only while unpaired, the setup credentials. Function history retains credentials for 30 days.",
+            sdk.ObjectSchema.parse(empty_input_schema())?, sdk.ObjectSchema.parse(pairing_output_schema())?, 10000)?,
+        sdk.FunctionSpec.new(sdk.FunctionKey.parse("reset_pairing")?,
+            "Reset every HomeKit pairing: every iPhone loses the bridge and Home must be set up again. New setup credentials are retained in Function history for 30 days.",
+            sdk.ObjectSchema.parse(reset_input_schema())?, sdk.ObjectSchema.parse(pairing_output_schema())?, 30000)?,
+    ])?
+}

@@ -1,0 +1,17 @@
+namespace hearthd.core.devices
+
+priv enum PendingCommand { None, Skipped, Ready(hearthd.telemetry.Published) }
+
+priv fn command_report(item: CommandRecord) -> PendingCommand {
+    let record = hearthd.telemetry.command(item.identity.id, item.entity, command_status(item.state),
+        command_failure_code(item.state), item.requested_at, item.completed_at) ?? return .Skipped
+    .Ready(move record)
+}
+
+priv fn publish_command(report: PendingCommand) needs { hearthd.telemetry.Completion } {
+    match report {
+        .None => (),
+        .Skipped => hearthd.telemetry.Completion.skipped(),
+        .Ready(record) => hearthd.telemetry.Completion.publish(record),
+    }
+}

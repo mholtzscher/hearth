@@ -1,0 +1,76 @@
+namespace hearthd.runtime
+
+priv fn replace_after_join(mut worker: Lifetime, generation: u64) -> bool {
+    if generation <= worker.generation || !(worker.phase is .Joined) { return false }
+    worker.generation = generation
+    worker.phase = .Idle
+    true
+}
+
+test "arrivals cannot postpone the first unserviced turn" {
+    let w = Lifetime.start(1)
+    assert w.observe(1, 10, .Queued).is_none()
+    assert w.observe(1, 15_000_000_009, .Queued).is_none()
+    assert w.routes(1)
+    assert w.observe(1, 15_000_000_010, .Check) is .Some(.Stalled)
+    assert !w.routes(1)
+    assert !replace_after_join(mut w, 2)
+}
+
+test "idle and asynchronous transfer time do not require turns" {
+    let w = Lifetime.start(1)
+    assert w.observe(1, 90_000_000_000, .Check).is_none()
+    assert w.observe(1, 90_000_000_001, .Queued).is_none()
+    dequeued(mut w, 91_000_000_000, false)
+    assert w.observe(1, 600_000_000_000, .Check).is_none()
+    assert w.routes(1)
+}
+
+test "service with remaining work starts a fresh interval" {
+    let w = Lifetime.start(1)
+    assert w.observe(1, 0, .Queued).is_none()
+    dequeued(mut w, 10_000_000_000, true)
+    assert w.observe(1, 24_999_999_999, .Check).is_none()
+    dequeued(mut w, 25_000_000_000, true)
+    assert w.observe(1, 25_000_000_000, .Check) is .Some(.Stalled)
+    dequeued(mut w, 25_000_000_000, false)
+    assert !w.routes(1)
+}
+
+test "overdue timer counts from expiration even with a newer arrival" {
+    let w = Lifetime.start(1)
+    assert w.observe(1, 0, .TimerDue(100)).is_none()
+    assert w.observe(1, 15_000_000_099, .Queued).is_none()
+    assert w.observe(1, 15_000_000_100, .TimerDue(100)) is .Some(.Stalled)
+}
+
+test "exit fences replies and replacement requires the right join" {
+    let w = Lifetime.start(7)
+    assert w.observe(7, 0, .Exit) is .Some(.Exited)
+    assert !w.routes(7)
+    w.joined(6)
+    assert !replace_after_join(mut w, 8)
+    w.joined(7)
+    assert !w.routes(7)
+    assert !replace_after_join(mut w, 7)
+    assert replace_after_join(mut w, 8)
+    assert !w.routes(7)
+    assert w.observe(7, 1, .Exit).is_none()
+    assert w.routes(8)
+}
+
+test "shutdown immediately fences a live route and preserves orderly stop" {
+    let w = Lifetime.start(4)
+    assert w.observe(4, 0, .Queued).is_none()
+    assert w.observe(4, 1, .Shutdown) is .Some(.Stopped)
+    assert !w.routes(4)
+    assert w.observe(4, 2, .Exit).is_none()
+    assert !replace_after_join(mut w, 5)
+}
+
+test "runtime history uses the storage end reason codes" {
+    assert EndReason.code(.Stalled) == "hearth.worker_stalled"
+    assert EndReason.code(.Exited) == "hearth.worker_exited"
+    assert EndReason.code(.Stopped) == "stopped"
+    assert EndReason.code(.CoreRestarted) == "hearth.core_restarted"
+}

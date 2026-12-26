@@ -1,0 +1,83 @@
+namespace accuweather
+
+pub enum WorkerError {
+    InvalidConfig, InvalidMapping, InvalidEvidence, WrongReceipt,
+    Registration(sdk.RegistrationError), Health(sdk.HealthError),
+    Availability(sdk.AvailabilityError), Report(sdk.ReportError), Rejected(sdk.RejectionCode),
+}
+
+priv fn deadline(ns: u64) -> sdk.Deadline needs { std.sys.Clock } {
+    sdk.Deadline { monotonic_ns: std.sys.Clock.now() + ns }
+}
+
+priv fn service(until: sdk.Deadline) -> bool needs { sdk.Inbox, sdk.Turn, std.sys.Clock } {
+    if sdk.Turn.cancelled() { return false }
+    let work = sdk.Inbox.receive(until) catch {
+        sdk.ReceiveError.Timeout => return !sdk.Turn.cancelled(),
+        sdk.ReceiveError.Closed => return false,
+    }
+    match move work {
+        .Command { request: _, reply } => { let _ = sdk.discard_command(move reply) }
+        .Function { request: _, reply } => { let _ = sdk.discard_call(move reply) }
+        .Notification { request: _, reply } => { let _ = sdk.discard_send(move reply) }
+    }
+    !sdk.Turn.cancelled()
+}
+
+priv fn fetch(mut client: Client, request: Request, key: str) -> Option<Action>
+needs { transport.Https, sdk.Inbox, sdk.Turn, std.sys.Clock } {
+    let handle = transport.Handle.new()
+    defer transport.Https.close(move handle)
+    transport.Https.start(mut handle, .Get, request.url, key, [], MAX_BODY, 10_000) catch {
+        transport.StartError {} => return .Some(.Failed { reason: "provider_unavailable" }),
+    }
+    while !sdk.Turn.cancelled() {
+        if transport.Https.poll(mut handle, 50) is .Some(response) {
+            return .Some(finish(mut client, request.lookup, response, std.sys.Clock.wall()))
+        }
+        if !service(deadline(1_000_000)) { return .None }
+    }
+    .None
+}
+
+pub fn run(name: str, latitude: f64, longitude: f64, poll_interval: std.time.Duration, key: str)
+needs { sdk.CorePort, sdk.Turn, sdk.Inbox, transport.Https, std.sys.Clock, std.sys.Random } fails { WorkerError } {
+    if !(latitude >= -90.0 && latitude <= 90.0 && longitude >= -180.0 && longitude <= 180.0) ||
+        poll_interval < std.time.seconds(900) || poll_interval > std.time.seconds(86400) ||
+        key.trim().is_empty() || key.len() > 4096 || key.contains("\r") || key.contains("\n") {
+        fail .InvalidConfig
+    }
+    let site = location(name.trim()) ?? fail .InvalidConfig
+    if sdk.Turn.cancelled() { return }
+    let registered = sdk.CorePort.register(site.clone(), deadline(10_000_000_000)) catch { e => fail .Registration(e) }
+    validate(site, registered)?
+    let client = new_client(latitude, longitude, poll_interval)
+    defer sdk.Turn.schedule(.None)
+    while !sdk.Turn.cancelled() {
+        sdk.Turn.schedule(.None)
+        let action = begin(client, std.sys.Clock.wall())
+        loop {
+            if sdk.Turn.cancelled() { return }
+            match move action {
+                .Fetch { request } => {
+                    let .Some(next) = fetch(mut client, request, key) else { return }
+                    action = move next
+                }
+                .Failed { reason } => {
+                    let status = sdk.Health { status: .Unhealthy(reason_code(reason)?), source_observed_at: std.sys.Clock.wall() }
+                    let _ = sdk.CorePort.health(move status, deadline(10_000_000_000)) catch { e => fail .Health(e) }
+                    break
+                }
+                .Ready { states, received } => {
+                    publish(registered, states, received)?
+                    break
+                }
+            }
+        }
+        let next = deadline(poll_interval.ns.to_u64())
+        sdk.Turn.schedule(.Some(next))
+        while std.sys.Clock.now() < next.monotonic_ns {
+            if !service(next) { return }
+        }
+    }
+}

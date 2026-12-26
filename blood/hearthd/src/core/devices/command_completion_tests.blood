@@ -1,0 +1,36 @@
+namespace hearthd.core.devices
+
+test "only a newly committed terminal transition owns completion" {
+    let counts = hearthd.telemetry.counters()
+    defer { Shared.release_mutex(move counts) }
+    provide { hearthd.telemetry.Completion.Recording(counts), std.sys.Host, hearthd.storage.SQLite, hearthd.storage.AdmissionCommit.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("link.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.Timestamp { ns: 100 }
+        let run = projection_seed(mut db, at)?
+        db.batch("""
+            UPDATE entities SET type_id='hearth.power/v1',support_json='{"state":{},"operations":{"set":{}}}'
+            """)?
+        let entity = observation("1", 4.0)?.entity
+        let route: Option<str> = .Some(run.clone())
+        let first = start_command(mut db, reserve_command_identity()?, entity, .PowerSet(true), route, at)?
+        let next = start_command(mut db, reserve_command_identity()?, entity, .PowerSet(false), route, at)?
+        let match_id = proof_reading(first, "1", true)?
+        let _ = accepted_reading(project_for_generation(mut db, "one", run, 7, match_id.clone(), at, true)?)?
+        assert hearthd.telemetry.total(counts, "hearth.commands hearth.status=satisfied") == 1
+        let reversal = proof_reading(first, "2", false)?
+        let _ = accepted_reading(project_for_generation(mut db, "one", run, 7, move reversal, at, true)?)?
+        let result = complete_command(mut db, first.identity.id, .Some(.Rejected), at)?
+        assert result is .AlreadyRecorded(winner) && winner.state is .Satisfied(id) && id == match_id.id && winner.accepted_at.is_none()
+        assert complete_command(mut db, next.identity.id, .None, at)? is .Accepted(_)
+        assert complete_command(mut db, next.identity.id, .None, at)? is .AlreadyRecorded(_)
+        assert complete_command(mut db, next.identity.id, .Some(.OutcomeTimeout), next.deadline)? is .Terminal(_)
+        assert hearthd.telemetry.total(counts, "hearth.commands hearth.status=satisfied") == 1
+        assert hearthd.telemetry.total(counts, "hearth.commands hearth.status=outcome_timeout hearth.failure_code=outcome_timeout") == 1
+        assert hearthd.telemetry.cardinality(counts) == 2
+        assert hearthd.telemetry.skipped_count(counts) == 0
+        assert !db.transaction_open()
+    }
+}

@@ -1,0 +1,13 @@
+namespace hearthd.core.expr
+
+test "base64 standard padding line breaks and UTF8" {
+    let b = Budget.new()
+    assert base64_text("é", true, mut b)? is .Text("w6k=")
+    assert base64_text("w6\r\nk=", false, mut b)? is .Text("é")
+    assert (try base64_text("/w==", false, mut b)) is .Err(.Runtime)
+}
+
+test "standard decoder ignores unused tail bits" {
+    let b = Budget.new()
+    assert base64_text("YR==", false, mut b)? is .Text("a")
+}

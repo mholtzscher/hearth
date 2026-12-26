@@ -1,0 +1,76 @@
+namespace homekit
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct RoleAssignment {
+    pub entity_id: str,
+    pub role: str,
+    pub inverted: bool = false,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Exposure {
+    pub device_id: str,
+    pub kind: str,
+    pub name: str = "",
+    pub entities: Vec<RoleAssignment>,
+    pub aid: u64,
+    pub slots: Map<str, u64>,
+    pub exposed_at: str,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Allocation { aid: u64, slots: Map<str, u64> }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Setup { code: str, id: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct BridgeFile {
+    version: u64,
+    setup: Setup,
+    pair_epoch: u64 = 0,
+    next_aid: u64,
+    exposures: Map<str, Exposure>,
+    retired: Map<str, Allocation>,
+}
+
+priv fn check_slots(device: str, aid: u64, slots: Map<str, u64>, next: u64, mut seen: Set<u64>) fails { StoreError } {
+    if device.is_empty() || aid < 2 || aid >= next || !seen.insert(aid) { fail .Invalid }
+    let used = Set.new<u64>()
+    for key in slots.keys_view() {
+        let cut = key.find("/") ?? fail .Invalid
+        let slot = slots.get(key) ?? fail .Invalid
+        if cut == 0 || cut + 1 == key.len() || slot == 0 || slot >= 65535 || !used.insert(slot) { fail .Invalid }
+    }
+}
+
+priv fn slot_key(a: RoleAssignment) -> str fails { StoreError } {
+    if a.role.is_empty() || a.role.contains("/") || a.entity_id.is_empty() { fail .Invalid }
+    "${a.role}/${a.entity_id}"
+}
+
+priv fn validate_file(f: BridgeFile) fails { StoreError } {
+    if f.version != 1 || f.next_aid < 2 || f.exposures.len() > 149 || !valid_setup(f.setup) { fail .Invalid }
+    let seen = Set.new<u64>()
+    for id in f.exposures.keys_view() {
+        let .Some(e) = f.exposures.get_view(id) else { fail .Invalid }
+        if e.device_id != id || e.kind.is_empty() || e.exposed_at.starts_with("0001-01-01T00:00:00Z") { fail .Invalid }
+        if (try std.time.parse_rfc3339(e.exposed_at)).is_err() { fail .Invalid }
+        check_slots(id, e.aid, e.slots, f.next_aid, mut seen)?
+        let active = Set.new<str>()
+        for a in e.entities {
+            let key = slot_key(a)?
+            if !e.slots.contains(key) || !active.insert(move key) { fail .Invalid }
+        }
+    }
+    for id in f.retired.keys_view() {
+        if f.exposures.contains(id) { fail .Invalid }
+        let .Some(r) = f.retired.get_view(id) else { fail .Invalid }
+        check_slots(id, r.aid, r.slots, f.next_aid, mut seen)?
+    }
+}

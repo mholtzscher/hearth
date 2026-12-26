@@ -1,0 +1,352 @@
+namespace zigbee2mqtt
+
+priv struct Script { step: Shared<Atomic<u64>> }
+
+priv fn step(s: Script) -> u64 { s.step.with { a => a.load(.Acquire) } }
+priv fn tick(s: Script, n: u64) {
+    assert step(s) == n
+    s.step.with { a => a.store(n + 1, .Release) }
+}
+
+priv fn packet(text: str, retained: bool = false, ns: u64 = 2) -> mqtt.Message {
+    mqtt.Message { payload: std.bytes.of_str(text), retained, received_ns: ns, received_at: std.time.Timestamp { ns: 1789223404000000000 } }
+}
+
+priv fn sample_id() -> sdk.EntityId fails { sdk.IdentityError } {
+    sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789ab")?
+}
+
+priv fn release_script(move s: Script) {
+    let Script { step } = move s
+    Shared.release_atomic(move step)
+}
+
+priv layer Broker(move s: Script): mqtt.Bridge needs { mqtt.Bridge } {
+    defer release_script(move s)
+    fn open(mut handle: mqtt.BridgeHandle, host: str, port: u64, client_id: str, base: str) fails { mqtt.OpenError } {
+        assert client_id.starts_with("hearth-z2m-") && client_id.len() == 23 && base == "z"
+        tick(s, 1)
+    }
+    fn poll(mut handle: mqtt.BridgeHandle, wait_ms: u64) -> mqtt.BridgeEvent {
+        let n = step(s)
+        tick(s, n)
+        let topic = "z/fixture-button-3rsb"
+        let action = packet(r#"{"action":"single"}"#)
+        match n {
+            2 => .Ready,
+            3 | 4 => .Delivery { topic, message: move action },
+            5 => .Delivery { topic, message: packet(r#"{"action":"single"}"#, true) },
+            6 => .Delivery { topic: "$topic/availability", message: packet(r#"{"state":"online"}"#, true) },
+            7 => .Delivery { topic: "z/bridge/devices", message: packet(button_sample().replace("battery", "unknown").replace("linkquality", "ignored")) },
+            8 => .Delivery { topic: "z/bridge/info", message: packet(sample_bridge()) },
+            9 => .Delivery { topic: "z/bridge/state", message: packet(r#"{"state":"online"}"#) },
+            10 => .Idle,
+            17 => .Delivery { topic, message: packet(r#"{"action":"invalid"}"#) },
+            18 => .Delivery { topic: "z/bridge/state", message: packet(r#"{"state":"offline"}"#) },
+            20 => .Disconnected,
+            _ => { assert false; .Stopped }
+        }
+    }
+    fn publish(mut handle: mqtt.BridgeHandle, topic: str, payload: [u8]) -> mqtt.Ticket fails { mqtt.PublishError } {
+        tick(s, 30)
+        assert topic == "z/lamp/get" && (std.text.from_utf8_slice(payload) ?? fail .NotAdmitted) == r#"{"state":""}"#
+        fail .NotAdmitted
+    }
+    fn sealed(handle: mqtt.BridgeHandle) -> bool { false }
+    fn stop(mut handle: mqtt.BridgeHandle) { assert false }
+    fn close(move handle: mqtt.BridgeHandle) {
+        if step(s) < 30 { tick(s, 21) }
+        mqtt.Bridge.close(move handle)
+    }
+}
+
+priv layer Control(s: view Script): sdk.Turn {
+    fn cancelled() -> bool { step(s) >= 23 }
+    fn schedule(next: Option<sdk.Deadline>) {}
+}
+
+priv layer Empty: sdk.Inbox {
+    fn receive(until: sdk.Deadline) -> sdk.AdapterWork fails { sdk.ReceiveError } { fail .Timeout }
+}
+
+priv layer Owned(s: view Script): sdk.OwnedMappings {
+    fn page(after: Option<sdk.MappingCursor>, until: sdk.Deadline) -> sdk.MappingPage fails { sdk.MappingError } {
+        tick(s, 13)
+        let item = sdk.OwnedMapping {
+            binding: sdk.BindingKey.parse("z2m-00124b0024abcd04") ?? fail .Storage,
+            key: sdk.EntityKey.parse("action") ?? fail .Storage,
+            device: sdk.DeviceId.parse("dev_01912345-6789-7abc-8def-0123456789ab") ?? fail .Storage,
+            entity: sample_id() ?? fail .Storage,
+        }
+        sdk.MappingPage { items: [move item], next: .None }
+    }
+}
+
+priv layer Recorder(s: view Script, out: view std.sync.Channel<sdk.Observation>): sdk.CorePort {
+    fn register(move site: sdk.Binding, until: sdk.Deadline) -> sdk.Registration fails { sdk.RegistrationError } {
+        tick(s, 11)
+        assert site.entities().len() == 1 && site.entities()[0].key().as_str() == "action"
+        let entities: Map<sdk.EntityKey, sdk.Registered> = Map.new()
+        entities.insert(site.entities()[0].key().to_owned(), sdk.Registered { id: sample_id() ?? fail .Storage, enabled: true })
+        sdk.Registration { device: sdk.DeviceId.parse("dev_01912345-6789-7abc-8def-0123456789ab") ?? fail .Storage, entities: move entities }
+    }
+    fn health(move status: sdk.Health, until: sdk.Deadline) -> sdk.HealthRevision fails { sdk.HealthError } {
+        if step(s) == 9 {
+            assert status.status is .Unhealthy(code) && code.as_str() == "adapter.hearth-adapter-zigbee2mqtt.invalid_inventory"
+            tick(s, 9)
+        } else if step(s) == 10 {
+            assert status.status is .Unhealthy(code) && code.as_str() == "adapter.hearth-adapter-zigbee2mqtt.incompatible_configuration"
+            tick(s, 10)
+        } else if status.status is .Healthy { tick(s, 12) }
+        else if status.status is .Unhealthy(code) && code.as_str().ends_with("bridge_offline") { tick(s, 19) }
+        else { tick(s, 22) }
+        sdk.HealthRevision.new(1) ?? fail .Storage
+    }
+    fn availability(revision: sdk.HealthRevision, move update: sdk.Availability, until: sdk.Deadline)
+        -> sdk.AvailabilityReceipt fails { sdk.AvailabilityError } {
+        tick(s, 14)
+        assert update.entries().len() == 1 && update.entries()[0].status is .Available
+        update.receipt(std.time.Timestamp { ns: 1789223404000000000 })
+    }
+    fn report(move reading: sdk.Observation, until: sdk.Deadline) -> sdk.Receipt fails { sdk.ReportError } {
+        let receipt = sdk.Receipt.observation(reading.id.clone(), .Applied)
+        if reading.evidence().is_some() {
+            tick(s, 31)
+        } else {
+            let n = step(s)
+            assert n >= 32
+            tick(s, n)
+        }
+        assert out.try_send(move reading).is_ok()
+        receipt
+    }
+    fn event(move event: sdk.EntityEvent, until: sdk.Deadline) -> sdk.EventReceipt fails { sdk.EventError } {
+        assert event.name().as_str() == "single"
+        if step(s) == 15 { tick(s, 15) } else { tick(s, 16) }
+        event.receipt(.Recorded)
+    }
+    fn catalog(move catalog: sdk.Catalog, until: sdk.Deadline) -> sdk.Revision fails { sdk.CatalogError } {
+        tick(s, 0)
+        assert catalog.entries()[0].key().as_str() == "refresh_entity"
+        sdk.Revision.parse("afc_01912345-6789-7abc-8def-0123456789ab") ?? fail .Storage
+    }
+    fn destinations(move entries: sdk.Destinations, until: sdk.Deadline) -> sdk.DestinationMap fails { sdk.DestinationError } {
+        fail .InvalidMapping
+    }
+}
+
+priv fn drain_entity_id(i: u64) -> sdk.EntityId fails { sdk.IdentityError } {
+    let suffix = "0123456789a"
+    let c = suffix[i..i + 1].clone()
+    sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789a$c")?
+}
+
+priv layer DrainBroker(move s: Script): mqtt.Bridge needs { mqtt.Bridge } {
+    defer release_script(move s)
+    fn open(mut handle: mqtt.BridgeHandle, host: str, port: u64, client_id: str, base: str) fails { mqtt.OpenError } {
+        assert host == "broker" && port == 1883 && client_id == "hearth-z2m-0123456789ab" && base == "z"
+    }
+    fn poll(mut handle: mqtt.BridgeHandle, wait_ms: u64) -> mqtt.BridgeEvent {
+        let n = s.step.with { a => a.fetch_add(1, .AcqRel) }
+        match n {
+            0 => .Ready,
+            1 => .Delivery { topic: "z/bridge/devices", message: packet(gradient_sample()) },
+            2 => .Delivery { topic: "z/bridge/info", message: packet(sample_bridge()) },
+            3 => .Delivery { topic: "z/bridge/state", message: packet(r#"{"state":"online"}"#) },
+            4 => .Idle,
+            5 => .Delivery { topic: "z/fixture-gradient-lamp", message: packet(r#"{"state":"ON"}"#) },
+            6 | 7 => .Idle,
+            _ => { assert false; .Stopped }
+        }
+    }
+    fn publish(mut handle: mqtt.BridgeHandle, topic: str, payload: [u8]) -> mqtt.Ticket fails { mqtt.PublishError } {
+        fail .NotAdmitted
+    }
+    fn sealed(handle: mqtt.BridgeHandle) -> bool { false }
+    fn stop(mut handle: mqtt.BridgeHandle) {}
+    fn close(move handle: mqtt.BridgeHandle) { mqtt.Bridge.close(move handle) }
+}
+
+priv layer DrainMappings: sdk.OwnedMappings {
+    fn page(after: Option<sdk.MappingCursor>, until: sdk.Deadline) -> sdk.MappingPage fails { sdk.MappingError } {
+        sdk.MappingPage { items: [], next: .None }
+    }
+}
+
+priv layer DrainCore(reports: view std.sync.Channel<bool>): sdk.CorePort {
+    fn register(move site: sdk.Binding, until: sdk.Deadline) -> sdk.Registration fails { sdk.RegistrationError } {
+        let entities: Map<sdk.EntityKey, sdk.Registered> = Map.new()
+        for i in 0..site.entities().len() {
+            let id = drain_entity_id(i) ?? fail .InvalidMapping
+            entities.insert(site.entities()[i].key().to_owned(), sdk.Registered { id, enabled: false })
+        }
+        let device = sdk.DeviceId.parse("dev_01912345-6789-7abc-8def-0123456789ab") ?? fail .InvalidMapping
+        sdk.Registration { device, entities: move entities }
+    }
+    fn health(move status: sdk.Health, until: sdk.Deadline) -> sdk.HealthRevision fails { sdk.HealthError } {
+        assert status.status is .Healthy
+        sdk.HealthRevision.new(1) ?? fail .Storage
+    }
+    fn availability(revision: sdk.HealthRevision, move update: sdk.Availability, until: sdk.Deadline)
+        -> sdk.AvailabilityReceipt fails { sdk.AvailabilityError } {
+        update.receipt(std.time.Timestamp { ns: 1 })
+    }
+    fn report(move reading: sdk.Observation, until: sdk.Deadline) -> sdk.Receipt fails { sdk.ReportError } {
+        assert reports.try_send(reading.evidence().is_some()).is_ok()
+        if reading.evidence().is_none() { fail .Closed }
+        sdk.Receipt.observation(reading.id.clone(), .Applied)
+    }
+    fn event(move event: sdk.EntityEvent, until: sdk.Deadline) -> sdk.EventReceipt fails { sdk.EventError } {
+        fail .Closed
+    }
+    fn catalog(move catalog: sdk.Catalog, until: sdk.Deadline) -> sdk.Revision fails { sdk.CatalogError } {
+        fail .Closed
+    }
+    fn destinations(move entries: sdk.Destinations, until: sdk.Deadline)
+        -> sdk.DestinationMap fails { sdk.DestinationError } {
+        fail .Closed
+    }
+}
+
+priv layer DrainInbox(answers: view std.sync.Channel<Option<sdk.CommandAnswer>>,
+    calls: view std.sync.Channel<Option<sdk.CallOutcome>>, call: view sdk.Call,
+    step: view Shared<Atomic<u64>>): sdk.Inbox needs { std.sys.Clock } {
+    fn receive(until: sdk.Deadline) -> sdk.AdapterWork fails { sdk.ReceiveError } {
+        let n = step.with { a => a.fetch_add(1, .AcqRel) }
+        if n == 0 {
+            let id = sdk.CommandId.parse("cmd_01912345-6789-7abc-8def-0123456789ab") ?? fail .Closed
+            let corr = sdk.CorrelationId.parse("cor_01912345-6789-7abc-8def-0123456789ab") ?? fail .Closed
+            let entity = drain_entity_id(0) ?? fail .Closed
+            let request = sdk.Command.new(id, corr, entity, .PowerSet(true), 1,
+                sdk.Deadline { monotonic_ns: std.sys.Clock.now() + 10_000_000_000 }, std.sys.Clock.wall()) ?? fail .Closed
+            return sdk.command(move request, answers.sink())
+        }
+        if n == 1 { return sdk.call(call.to_owned(), calls.sink()) }
+        fail .Closed
+    }
+}
+
+priv layer DrainTurn: sdk.Turn {
+    fn cancelled() -> bool { false }
+    fn schedule(next: Option<sdk.Deadline>) {}
+}
+
+test "drain Closed on ordinary state keeps servicing work before abandoning pending commands" {
+    let broker = Script { step: Shared.new_atomic(0) }
+    defer release_script(move broker)
+    let inbox_step: Shared<Atomic<u64>> = Shared.new_atomic(0)
+    defer Shared.release_atomic(move inbox_step)
+    let reports = std.sync.Channel.new<bool>(4)
+    defer std.sync.Channel.release(move reports)
+    let answers = std.sync.Channel.new<Option<sdk.CommandAnswer>>(4)
+    defer std.sync.Channel.release(move answers)
+    let calls = std.sync.Channel.new<Option<sdk.CallOutcome>>(4)
+    defer std.sync.Channel.release(move calls)
+    let catalog = refresh_catalog()?
+    let revision = sdk.Revision.parse("afc_01912345-6789-7abc-8def-0123456789ab")?
+    let spec = catalog.entries()[0].clone()
+    let args = spec.input().check(sdk.Object.parse(r#"{"entity_id":"ent_01912345-6789-7abc-8def-0123456789ff"}"#)?)?
+    let call = sdk.Call.new(sdk.InvocationId.parse("afi_01912345-6789-7abc-8def-0123456789ab")?,
+        revision.clone(), spec, move args, sdk.Deadline { monotonic_ns: 10_000_000_000 })?
+    let functions = Functions { catalog, revision }
+    provide { mqtt.BridgeLive, providerid.Native, std.sys.Clock.Test, std.sys.Random.Fixed,
+        DrainMappings, DrainCore(reports), DrainInbox(answers, calls, call, inbox_step), DrainTurn } {
+        provide { DrainBroker(Script { step: broker.step.share() }) } {
+            let settings = Settings.new("broker", 1883, "z") ?? fail WorkerError.InvalidConfig
+            let .Closed = generation(settings, "hearth-z2m-0123456789ab", functions)? else { assert false; return }
+            assert reports.try_recv() is .Ok(false)
+            let .Ok(.Some(.NotExecuted(code))) = calls.try_recv() else { assert false; return }
+            assert code.as_str() == "entity_unavailable"
+            assert answers.try_recv() is .Ok(.Some(.Rejected(.EntityUnavailable)))
+        }
+    }
+}
+
+test "bridge gates registration and replays two live occurrences after availability then joins before retry" {
+    let s = Script { step: Shared.new_atomic(0) }
+    defer release_script(move s)
+    let out = std.sync.Channel.new<sdk.Observation>(1)
+    defer std.sync.Channel.release(move out)
+    provide { mqtt.BridgeLive, providerid.Native, std.sys.Clock.Test, std.sys.Random.Fixed, Recorder(s, out), Control(s), Empty, Owned(s) } {
+        provide { Broker(Script { step: s.step.share() }) } {
+            let settings = Settings.new("broker", 1883, "z") ?? fail WorkerError.InvalidConfig
+            run("zigbee2mqtt", move settings)?
+        }
+    }
+    assert step(s) == 23
+}
+test "queue preserves fresh events, moves replacements last and rejects overflow" {
+    let pending: Vec<Buffered> = []
+    let regular = device_topic("z", "z/one", packet("{}")) ?? fail DiscoveryError.Malformed
+    let action = device_topic("z", "z/one", packet(r#"{"action_left":"hold"}"#)) ?? fail DiscoveryError.Malformed
+    assert enqueue(mut pending, regular.clone())
+    assert enqueue(mut pending, action.clone())
+    assert enqueue(mut pending, regular.clone())
+    assert pending.len() == 2 && pending[0].occurrence && !pending[1].occurrence
+    for _ in 2..1024 { assert enqueue(mut pending, action.clone()) }
+    assert enqueue(mut pending, regular.clone())
+    assert !enqueue(mut pending, action.clone())
+    assert pending.len() == 1024 && !pending[1023].occurrence
+    for topic in ["z/one/set", "z/one/get", "z/bridge", "z/a/b/availability", "other/one"] {
+        assert device_topic("z", topic, packet("{}")).is_none()
+    }
+}
+
+test "offline or incompatible bridge invalidates cached availability but preserves pending actions" {
+    let script = Script { step: Shared.new_atomic(19) }
+    defer release_script(move script)
+    let out = std.sync.Channel.new<sdk.Observation>(1)
+    defer std.sync.Channel.release(move out)
+    provide { std.sys.Clock.Test, Recorder(script, out) } {
+        let s = session()
+        let action = device_topic("z", "z/one", packet(r#"{"action":"single"}"#)) ?? fail DiscoveryError.Malformed
+        let available = device_topic("z", "z/one/availability", packet(r#"{"state":"online"}"#)) ?? fail DiscoveryError.Malformed
+        s.presence.insert("old", decode_presence(available.message) ?? fail DiscoveryError.Malformed)
+        s.buffered.push(move action)
+        s.buffered.push(move available)
+        bridge_document(mut s, "state", packet(r#"{"state":"offline"}"#))?
+        assert s.active.is_none() && s.presence.len() == 0 && !s.online
+        assert s.buffered.len() == 1 && s.buffered[0].occurrence
+        script.step.with { a => a.store(22, .Release) }
+        bridge_document(mut s, "info", packet(sample_bridge().replace("false", "true")))?
+        assert s.info.is_none() && step(script) == 23
+    }
+}
+
+test "retained mappings distinguish disabled, missing device and removed capability" {
+    let doc = inventory(button_sample())?
+    let binding = "z2m-00124b0024abcd04"
+    assert missing_reason(doc, binding) == "capability_missing"
+    assert missing_reason(doc, "other") == "device_missing"
+    let disabled = inventory(button_sample().replace("\"disabled\":false", "\"disabled\":true"))?
+    assert missing_reason(disabled, binding) == "device_disabled"
+    assert decode_presence(packet("online")).is_none()
+    assert decode_presence(packet(r#"{"state":"online","state":"offline"}"#)).is_none()
+    assert decode_presence(packet(r#"{"state":"offline"}"#)) is .Some(e) && !e.online
+}
+
+test "missing optimism then incompatible info recover to healthy on the same session" {
+    let script = Script { step: Shared.new_atomic(9) }
+    defer release_script(move script)
+    let out = std.sync.Channel.new<sdk.Observation>(1)
+    defer std.sync.Channel.release(move out)
+    provide { mqtt.BridgeLive, std.sys.Clock.Test, std.sys.Random.Fixed, Recorder(script, out), Control(script), Owned(script) } {
+        let h = mqtt.BridgeHandle.new()
+        defer mqtt.Bridge.close(move h)
+        provide { Broker(Script { step: script.step.share() }) } {
+            let s = session()
+            let d = dispatch()
+            bridge_document(mut s, "state", packet(r#"{"state":"online"}"#))?
+            bridge_document(mut s, "devices", packet(button_sample().replace("battery", "unknown").replace("linkquality", "ignored")))?
+            bridge_document(mut s, "info", packet(sample_bridge().replace("\"optimistic\":false", "")))?
+            activate(mut s, h, mut d)?
+            assert step(script) == 10 && s.active.is_none()
+            bridge_document(mut s, "info", packet(sample_bridge().replace("false", "true")))?
+            activate(mut s, h, mut d)?
+            assert step(script) == 11 && s.active.is_none()
+            bridge_document(mut s, "info", packet(sample_bridge()))?
+            activate(mut s, h, mut d)?
+            assert step(script) == 14 && s.active is .Some(routes) && routes.items.len() == 1
+        }
+    }
+}

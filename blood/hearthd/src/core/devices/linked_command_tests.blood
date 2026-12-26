@@ -1,0 +1,158 @@
+namespace hearthd.core.devices
+
+priv fn proof_reading(item: CommandRecord, suffix: str, on: bool) -> sdk.Observation
+    needs { std.sys.Clock } fails { sdk.CommandError, sdk.IdentityError, sdk.AnswerError, sdk.LinkError, NotFound } {
+    let cell = std.sync.Channel.new<Option<sdk.CommandAnswer>>(1)
+    defer std.sync.Channel.release(move cell)
+    let request = sdk.Command.new(item.identity.id.clone(), item.identity.correlation.clone(), item.entity.clone(),
+        item.operation, 7, sdk.Deadline { monotonic_ns: std.sys.Clock.now() + 1000000000 }, item.requested_at)?
+    let work = sdk.command(move request, cell.sink())
+    let result = match move work {
+        .Command { request: _, reply } => sdk.answer(move reply, .Accepted)?
+        .Function { request: _, reply } => { let _ = sdk.discard_call(move reply); fail NotFound {} }
+        .Notification { request: _, reply } => {
+            let _ = sdk.discard_send(move reply)
+            fail NotFound {}
+        }
+    }
+    let .Observe(proof) = result else { fail NotFound {} }
+    let reading = sdk.Observation.new(sdk.ObservationId.parse("obs_01950000-0000-7000-8000-00000000000$suffix")?,
+        item.entity.clone(), .Power(on), item.requested_at, .None)
+    sdk.linked(proof, move reading)?
+}
+
+test "a requested match survives reversal and delayed acceptance; unchanged accepted evidence wins during drain" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.telemetry.Completion.Discard } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("link.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.Timestamp { ns: 100 }
+        let run = projection_seed(mut db, at)?
+        db.batch("""
+            UPDATE entities SET type_id='hearth.power/v1',support_json='{"state":{},"operations":{"set":{}}}'
+            """)?
+        let entity = observation("1", 4.0)?.entity
+        let route: Option<str> = .Some(run.clone())
+        let first = start_command(mut db, reserve_command_identity()?, entity, .PowerSet(true), route, at)?
+        let next = start_command(mut db, reserve_command_identity()?, entity, .PowerSet(false), route, at)?
+        let match_id = proof_reading(first, "1", true)?
+        let _ = accepted_reading(project_for_generation(mut db, "one", run, 7, match_id.clone(), at, true)?)?
+        let matched = get_command(mut db, first.identity.id)?
+        assert matched.state is .Satisfied(id) && id == match_id.id
+        assert matched.accepted_at.is_none()
+        let reversal = proof_reading(first, "2", false)?
+        let _ = accepted_reading(project_for_generation(mut db, "one", run, 7, move reversal, at, true)?)?
+        let reversed = get_command(mut db, first.identity.id)?
+        assert reversed.state is .Satisfied(id) && id == match_id.id
+        assert reversed.accepted_at.is_none()
+        let winner = accept_command(mut db, first.identity.id, at)?
+        assert winner.state is .Satisfied(id) && id == match_id.id
+        assert winner.accepted_at.is_none()
+        let stored = get_command(mut db, first.identity.id)?
+        assert stored.state is .Satisfied(id) && id == match_id.id
+        assert stored.accepted_at.is_none()
+        assert accept_command(mut db, next.identity.id, at)?.state is .Accepted
+        db.batch("UPDATE entities SET enabled=0")?
+        let wrong = proof_reading(next, "3", true)?
+        assert no_fact(project_for_generation(mut db, "one", run, 7, move wrong, at, true)?) is .Rejected(.Disabled)
+        let same = proof_reading(next, "4", false)?
+        assert no_fact(project(mut db, "one", run, move same, at)?) is .Rejected(.Disabled)
+        let last = proof_reading(next, "5", false)?
+        let fact = accepted_reading(project_for_generation(mut db, "one", run, 7, last.clone(), at, false)?)?
+        assert fact.disposition() == .Unchanged
+        assert get_command(mut db, next.identity.id)?.state is .Satisfied(id) && id == last.id
+        expect_projection_row(mut db, "SELECT observation_id FROM entity_states", [.Text(last.id.as_str().to_owned())])?
+    }
+}
+
+test "a requested command satisfies a fresh value-changing linked reading while disabled" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.telemetry.Completion.Discard } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("link.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.Timestamp { ns: 100 }
+        let run = projection_seed(mut db, at)?
+        db.batch("""
+            UPDATE entities SET type_id='hearth.power/v1',support_json='{"state":{},"operations":{"set":{}}}'
+            """)?
+        let seed = observation("1", 4.0)?
+        let entity = seed.entity.clone()
+        seed.value = .Power(true)
+        let initial = accepted_reading(project_for_generation(mut db, "one", run, 7, move seed, at, true)?)?
+        assert initial.disposition() == .Applied && initial.value() is .Power(true)
+        let route: Option<str> = .Some(run.clone())
+        let item = start_command(mut db, reserve_command_identity()?, entity, .PowerSet(false), route, at)?
+        assert get_command(mut db, item.identity.id)?.state is .Requested
+        db.batch("UPDATE entities SET enabled=0")?
+        let matching = proof_reading(item, "2", false)?
+        let fact = accepted_reading(project_for_generation(mut db, "one", run, 7, matching.clone(), at, true)?)?
+        assert fact.disposition() == .Applied
+        assert fact.value() is .Power(false)
+        expect_projection_row(mut db, "SELECT value_json,observation_id FROM entity_states",
+            [.Text("false"), .Text(matching.id.as_str().to_owned())])?
+        let stored = get_command(mut db, item.identity.id)?
+        assert stored.state is .Satisfied(id) && id == matching.id
+        assert stored.accepted_at.is_none()
+    }
+}
+
+test "ineligible links only project ordinary State and failed satisfaction rolls back evidence" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.telemetry.Completion.Discard } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("link.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.Timestamp { ns: 100 }
+        let run = projection_seed(mut db, at)?
+        db.batch("""
+            UPDATE entities SET type_id='hearth.power/v1',support_json='{"state":{},"operations":{"set":{}}}'
+            """)?
+        let entity = observation("1", 4.0)?.entity
+        let route: Option<str> = .Some(run.clone())
+        let item = start_command(mut db, reserve_command_identity()?, entity, .PowerSet(true), route, at)?
+        provide { std.sys.Clock.Test } {
+            let expired = proof_reading(item, "0", true)?
+            std.sys.Clock.Test.advance(std.time.nanos(1000000000))
+            let result = try project_for_generation(mut db, "one", run, 7, move expired, at, false)
+            match move result {
+                .Ok(p) => { let _ = no_fact(move p); assert false }
+                .Err(e) => assert e is .Closed
+            }
+        }
+        let wrong = item.clone()
+        wrong.identity.correlation = reserve_command_identity()?.correlation
+        let _ = accepted_reading(project_for_generation(mut db, "one", run, 7, proof_reading(wrong, "1", true)?, at, true)?)?
+        let _ = accepted_reading(project_for_generation(mut db, "one", run, 8, proof_reading(item, "2", true)?, at, true)?)?
+        let early = proof_reading(item, "3", true)?
+        early.adapter_received_at = std.time.Timestamp { ns: 99 }
+        let _ = accepted_reading(project_for_generation(mut db, "one", run, 7, move early, at, true)?)?
+        let late = std.time.Timestamp { ns: item.deadline.ns + 1 }
+        let _ = accepted_reading(project_for_generation(mut db, "one", run, 7, proof_reading(item, "4", true)?, late, true)?)?
+        wrong = item.clone()
+        wrong.operation = .PowerSet(false)
+        let _ = accepted_reading(project_for_generation(mut db, "one", run, 7, proof_reading(wrong, "5", false)?, at, true)?)?
+        let invalid = proof_reading(item, "6", true)?
+        invalid.value = observation("1", 4.0)?.value
+        assert no_fact(project_for_generation(mut db, "one", run, 7, move invalid, at, true)?) is .Rejected(.UnsupportedValue)
+        assert no_fact(project_for_generation(mut db, "one", "old", 7, proof_reading(item, "7", true)?, at, true)?) is .Rejected(.StaleRuntime)
+        assert get_command(mut db, item.identity.id)?.state is .Requested
+        db.batch("""
+            CREATE TRIGGER refuse BEFORE UPDATE OF status ON commands WHEN NEW.status='satisfied'
+            BEGIN SELECT RAISE(ABORT,'forced'); END;
+            """)?
+        let sample = proof_reading(item, "8", true)?
+        let result = try project_for_generation(mut db, "one", run, 7, move sample, at, true)
+        match move result {
+            .Ok(p) => { let _ = no_fact(move p); assert false }
+            .Err(e) => assert e is .Storage
+        }
+        expect_projection_row(mut db, "SELECT count(*),(SELECT substr(observation_id,-1) FROM entity_states) FROM observations",
+            [.Integer(7), .Text("5")])?
+        assert get_command(mut db, item.identity.id)?.state is .Requested
+        assert fail_command(mut db, item.identity.id, .Rejected, at)?.state is .Failed(.Rejected)
+        let _ = accepted_reading(project_for_generation(mut db, "one", run, 7, proof_reading(item, "9", true)?, at, true)?)?
+        assert get_command(mut db, item.identity.id)?.state is .Failed(.Rejected)
+    }
+}

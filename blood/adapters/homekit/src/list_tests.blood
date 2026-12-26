@@ -1,0 +1,76 @@
+namespace homekit
+
+test "list names binary candidates and unmapped entities and offers power alternatives once" {
+    let inv = plan_inventory(.Sensor, [.Sensor(.Binary(.None)), .Power])?
+    let expected = sdk.Object.parse(r#"{"paired":true,"accessory_count":0,"accessory_limit":149,"accessories":[],"truncated":false,"candidates":[{"device_id":"dev_01912345-6789-7abc-8def-0123456789ab","name":"Ignored","device_kind":"sensor","default_kind":"sensor","allowed_kinds":["sensor","switch","outlet"],"proposed":[],"unresolved":[{"role":"binary_sensor","reason":"class_required","candidates":[{"entity_id":"ent_01912345-6789-7abc-8def-0123456789a2","name":"Ignored"}]}],"unmapped":[{"entity_id":"ent_01912345-6789-7abc-8def-0123456789a1","name":"Ignored"}]}]}"#)?
+    assert list_accessories(inv, Map.new(), true)?.equivalent(expected)
+    inv.devices[0].kind = .Speaker
+    let truncated = false
+    let .Some(row) = describe_candidate(inv.devices[0], inv, mut truncated)? else { fail sdk.ObjectError.InvalidValue }
+    assert row.lookup("default_kind").is_none()
+    assert row.lookup("allowed_kinds") is .Some(.Items(kinds)) && kinds.len() == 2
+    assert row.lookup("proposed") is .Some(.Items(items)) && items.is_empty()
+    inv.entities.clear()
+    assert describe_candidate(inv.devices[0], inv, mut truncated)?.is_none()
+}
+
+test "list excludes exposed devices and reports disabled absent unavailable and event-only sources" {
+    let presses = sdk.EventSupport.new([sdk.EventName.parse("single")?])?
+    let inv = plan_inventory(.Relay, [.Power, .EnumEvent(presses)])?
+    let e = selection(inv, "switch", [plan_item(2, "on"), plan_item(1, "button")])
+    assert accessory_status(e, inv) == "unreachable"
+    inv.entities[1].enabled = true
+    assert accessory_status(e, inv) == "partially_unreachable"
+    inv.entities[0].enabled = true
+    inv.entities[0].state = .Some(sdk.BridgeReading {
+        observation_id: sdk.ObservationId.parse("obs_01912345-6789-7abc-8def-0123456789ab")?,
+        observed_at: std.time.Timestamp { ns: 123 }, receive_order: 1, value: .Power(true),
+    })
+    assert accessory_status(e, inv) == "reachable"
+    inv.entities[1].availability = .Unavailable
+    assert accessory_status(e, inv) == "partially_unreachable"
+    inv.entities.clear()
+    assert accessory_status(e, inv) == "missing"
+    let exposures: Map<str, Exposure> = Map.new()
+    exposures.insert(e.device_id.clone(), e.clone())
+    let list = list_accessories(inv, exposures, false)?
+    assert list.lookup("accessories") is .Some(.Items(rows)) && rows.len() == 1
+    assert list.lookup("candidates") is .Some(.Items(rows)) && rows.is_empty()
+}
+
+test "oversized inferred assignments are refused before saving and listed as a bounded prefix" {
+    let inv = plan_inventory(.Relay, [.Power])?
+    for i in 100..612 {
+        let entity = inv.entities[0].clone()
+        entity.id = sdk.EntityId.parse("ent_01912345-6789-7abc-8def-012345678$i")?
+        inv.entities.push(move entity)
+    }
+    let args = sdk.Object.parse(r#"{"device_id":"dev_01912345-6789-7abc-8def-0123456789ab"}"#)?
+    assert (try desired_exposure(args, inv)) is .Err(e) && e.reason == "result_too_large"
+    let truncated = false
+    let .Some(row) = describe_candidate(inv.devices[0], inv, mut truncated)? else { fail sdk.ObjectError.InvalidValue }
+    assert truncated && row.lookup("proposed") is .Some(.Items(items)) && items.len() == 512
+}
+
+test "byte truncation reserves escaped names and still includes later smaller candidates" {
+    let inv = plan_inventory(.Relay, [.Power])?
+    let large = ""
+    for _ in 0..6000 { large.push("&") }
+    let original = inv.devices[0].clone()
+    inv.devices[0].name = large.clone()
+    inv.devices.push(sdk.BridgeDevice {
+        id: sdk.DeviceId.parse("dev_01912345-6789-7abc-8def-0123456789ad")?, name: "Last", kind: .Sensor,
+    })
+    inv.devices.push(sdk.BridgeDevice {
+        id: sdk.DeviceId.parse("dev_01912345-6789-7abc-8def-0123456789ac")?, name: large.clone(), kind: .Sensor,
+    })
+    let list = list_accessories(inv, Map.new(), false)?
+    assert list.lookup("truncated") is .Some(.Boolean(true))
+    assert list.lookup("candidates") is .Some(.Items(rows)) && rows.len() == 2
+    let encoded = list.normalized()
+    assert encoded.len() <= 65536 && encoded.contains("Last") && encoded.contains(original.id.as_str())
+    assert encoded == list_accessories(inv, Map.new(), false)?.normalized()
+    inv.devices[0].name.push(large)
+    let args = sdk.Object.parse(r#"{"device_id":"dev_01912345-6789-7abc-8def-0123456789ab"}"#)?
+    assert (try desired_exposure(args, inv)) is .Err(e) && e.reason == "result_too_large"
+}

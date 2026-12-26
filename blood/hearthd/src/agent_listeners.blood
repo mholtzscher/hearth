@@ -1,0 +1,98 @@
+namespace hearthd
+
+priv enum AgentListener {
+    Reply(api.Token),
+    Stream { token: api.Token, writer: AgentWriter },
+}
+
+pub struct AgentListeners { priv clients: Map<u64, AgentListener> }
+
+pub fn AgentListeners.new() -> AgentListeners { AgentListeners { clients: Map.new() } }
+
+priv fn agent_token_alive(server: api.Server, token: api.Token) -> bool needs { api.Http } {
+    (try server.drained(token)).is_ok()
+}
+
+// Only after preflight and admission. A failed open never owns the turn.
+pub fn AgentListeners.attach(mut l: AgentListeners, mut server: api.Server, handle: u64, token: api.Token, stream: bool)
+    needs { api.Http, std.sys.Clock } fails { api.HttpError } {
+    if l.clients.contains(handle) { fail .Invalid }
+    if stream {
+        api.begin_agent_stream(mut server, token)?
+        l.clients.insert(handle, .Stream { token, writer: AgentWriter { since: .Some(std.sys.Clock.now()) } })
+    } else {
+        let _ = server.managed(token)?
+        l.clients.insert(handle, .Reply(token))
+    }
+}
+
+priv fn end_agent_stream(mut server: api.Server, token: api.Token) needs { api.Http } {
+    server.end(token) ?? return
+}
+
+// Forward all events including the terminal event. Ordinary completion
+// separately carries artifacts or the precise HTTP classification.
+pub fn AgentListeners.emit(mut l: AgentListeners, mut server: api.Server, handle: u64, event: core.agent.TurnEvent)
+    needs { api.Http, std.sys.Clock } {
+    let .Some(client) = l.clients.remove(handle) else { return }
+    match move client {
+        .Reply(token) => l.clients.insert(handle, .Reply(token)),
+        .Stream { token, writer } => {
+            if enqueue_agent_frame(mut writer, event, std.sys.Clock.now()) {
+                l.clients.insert(handle, .Stream { token, writer: move writer })
+            } else {
+                end_agent_stream(mut server, token)
+            }
+        }
+    }
+}
+
+priv fn AgentListeners.reply_token(mut l: AgentListeners, handle: u64) -> Option<api.Token> {
+    if l.clients.get_view(handle) is .Some(.Reply(_)) {
+        let .Some(.Reply(token)) = l.clients.remove(handle) else { return .None }
+        return .Some(token)
+    }
+    .None
+}
+
+pub fn AgentListeners.success(mut l: AgentListeners, mut server: api.Server, handle: u64, reply: str,
+    names: Vec<str>, artifacts: [core.agent.Artifact]) needs { api.Http } {
+    let .Some(token) = l.reply_token(handle) else { return }
+    server.respond(token, api.agent_turn_response(reply, names, artifacts)) ?? return
+}
+
+pub fn AgentListeners.failure(mut l: AgentListeners, mut server: api.Server, handle: u64, error: api.AgentTurnError)
+    needs { api.Http } {
+    let .Some(token) = l.reply_token(handle) else { return }
+    server.respond(token, api.agent_turn_error(error)) ?? return
+}
+
+pub fn AgentListeners.advance(mut l: AgentListeners, mut server: api.Server) needs { api.Http, std.sys.Clock } {
+    let handles: Vec<u64> = []
+    for key in l.clients.keys_view() { handles.push(key) }
+    for handle in handles {
+        let .Some(client) = l.clients.remove(handle) else { continue }
+        match move client {
+            .Reply(token) => {
+                if agent_token_alive(server, token) { l.clients.insert(handle, .Reply(token)) }
+            }
+            .Stream { token, writer } => {
+                if poll_agent_writer(mut writer, mut server, token, std.sys.Clock.now()) ?? false {
+                    l.clients.insert(handle, .Stream { token, writer: move writer })
+                } else {
+                    end_agent_stream(mut server, token)
+                }
+            }
+        }
+    }
+}
+
+// Server.close owns the single shared 100 ms flush budget.
+pub fn AgentListeners.close(mut l: AgentListeners, mut server: api.Server) needs { api.Http } {
+    for handle in l.clients.keys_view() {
+        if l.clients.get_view(handle) is .Some(.Stream { token, .. }) {
+            end_agent_stream(mut server, token)
+        }
+    }
+    l.clients = Map.new()
+}

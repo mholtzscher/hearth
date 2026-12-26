@@ -1,0 +1,52 @@
+namespace hearthd.simulator
+
+pub struct EntityPlan {
+    priv initial: Option<sdk.StateValue>,
+    priv values: Vec<ScriptedValue>,
+    priv interval_ns: i64,
+    priv availability: sdk.AvailabilityStatus,
+    priv source_offset_ns: i64,
+    priv received_offset_ns: i64,
+    priv commands: Map<str, CommandRule>,
+}
+
+pub fn EntityPlan.initial(p: EntityPlan) -> view Option<sdk.StateValue> { p.initial }
+pub fn EntityPlan.values(p: EntityPlan) -> [ScriptedValue] { p.values.view_of() }
+pub fn EntityPlan.interval_ns(p: EntityPlan) -> i64 { p.interval_ns }
+pub fn EntityPlan.availability(p: EntityPlan) -> view sdk.AvailabilityStatus { p.availability }
+pub fn EntityPlan.source_offset_ns(p: EntityPlan) -> i64 { p.source_offset_ns }
+pub fn EntityPlan.received_offset_ns(p: EntityPlan) -> i64 { p.received_offset_ns }
+
+priv fn parse_entity(binding: str, separator: str, raw: str) -> (sdk.EntitySpec, EntityPlan) fails { ScenarioError } {
+    let row = fields(raw, ["key", "name", "type", "support", "initial", "outputs", "commands",
+        "available", "availability_reason", "source_time_offset", "received_time_offset"])?
+    let key = text(row, "key")?
+    let id = sdk.EntityKey.parse(key) ?? fail .Entity
+    let name = text(row, "name")?
+    if name.trim().is_empty() { fail .Entity }
+    let schema = row.get("support") ?? fail .Support
+    let support = hearthd.core.devices.decode_support(text(row, "type")?, schema) ?? fail .Support
+    let initial: Option<sdk.StateValue> = .None
+    if support is .EnumEvent(_) {
+        if row.contains("initial") { fail .Value }
+    } else {
+        let .State(value) = parse_value(support, row.get("initial") ?? fail .Value)? else { fail .Value }
+        initial = .Some(move value)
+    }
+    let outputs = fields(row.lookup("outputs") ?? "{}", ["interval", "values"])?
+    let values: Vec<ScriptedValue> = []
+    for token in elements(outputs.lookup("values") ?? "[]")? {
+        values.push(parse_value(support, token)?)
+    }
+    let interval_ns = offset(outputs, "interval")?
+    if interval_ns <= 0 && (values.len() > 1 || outputs.contains("interval")) { fail .Interval }
+    let plan = EntityPlan {
+        initial: move initial, values: move values, interval_ns,
+        availability: availability(row)?,
+        source_offset_ns: offset(row, "source_time_offset")?,
+        received_offset_ns: offset(row, "received_time_offset")?,
+        commands: commands(row.lookup("commands") ?? "{}", schema)?,
+    }
+    let spec = sdk.EntitySpec.new(move id, "$binding$separator$key", name, move support, .None) ?? fail .Entity
+    (move spec, move plan)
+}

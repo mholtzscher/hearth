@@ -1,0 +1,25 @@
+namespace hearthd.config
+
+priv fn scripted_settings(doc: yaml.Doc, node: yaml.NodeId) -> Settings fails { Error } {
+    let fields = mapping(doc, node, ["devices", "notifications", "functions"])?
+    let devices: Vec<hearthd.simulator.DevicePlan> = []
+    if fields.len() == 0 {
+        devices = hearthd.simulator.default_devices() ?? fail .InvalidAdapter
+    } else if fields.lookup("devices") is .Some(rows) {
+        let raw = scripted_devices_json(doc, rows)?
+        // The legacy list may be explicitly empty on a capability-only adapter.
+        if raw != "[]" { devices = hearthd.simulator.parse_devices(raw) ?? fail .InvalidAdapter }
+    }
+    let notifications: Option<hearthd.simulator.NotificationPlan> = .None
+    if fields.lookup("notifications") is .Some(rows) {
+        notifications = hearthd.simulator.parse_notifications(scripted_devices_json(doc, rows)?) ?? fail .InvalidAdapter
+    }
+    let functions: Option<hearthd.simulator.FunctionPlan> = .None
+    if fields.lookup("functions") is .Some(rows) {
+        functions = hearthd.simulator.parse_functions(scripted_devices_json(doc, rows)?) ?? fail .InvalidAdapter
+    }
+    if devices.is_empty() && notifications.is_none() && functions.is_none() { fail .InvalidAdapter }
+    .Simulator { profile: hearthd.simulator.Profile {
+        devices: move devices, notifications: move notifications, functions: move functions,
+    } }
+}

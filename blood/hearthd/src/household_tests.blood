@@ -1,0 +1,383 @@
+namespace hearthd
+
+priv const ALERT: str = "High tree pollen"
+priv const MESSAGE: str = "Tree pollen is high today"
+priv const FIRST_TREE: str = "obs_01950000-0000-7000-8000-000000000001"
+priv const EQUAL_TREE: str = "obs_01950000-0000-7000-8000-000000000002"
+priv const LATER_TREE: str = "obs_01950000-0000-7000-8000-000000000003"
+
+priv fn healthy_gate() needs { std.sys.Clock, sdk.CorePort } {
+    let health = sdk.Health { status: .Healthy, source_observed_at: std.sys.Clock.wall() }
+    assert (try sdk.CorePort.health(move health, until_limit())).is_ok()
+}
+
+priv fn receive_alert(decimal: str) needs { std.sys.Clock, sdk.CorePort, sdk.Inbox } {
+    let response = try sdk.Inbox.receive(until_limit())
+    match move response {
+        .Err(_) => assert false,
+        .Ok(work) => match move work {
+            .Command { request: _, reply } => {
+                let _ = sdk.discard_command(move reply)
+                assert false
+            }
+            .Function { request: _, reply } => { let _ = sdk.discard_call(move reply); assert false }
+            .Notification { request, reply } => {
+                assert request.destination() == "household"
+                assert request.title() == ALERT && request.message() == MESSAGE
+                // The writer can inspect the committed Attempt while the reply is held.
+                healthy_gate()
+                let receipt: Option<sdk.ProviderReceipt> = try sdk.ProviderReceipt.parse(decimal)
+                assert receipt.is_some()
+                assert sdk.finish_send(move reply, .Accepted(move receipt)) is .Submitted
+            },
+        },
+    }
+}
+
+priv fn tree_reports(mode: str) needs { std.sys.Clock, sdk.CorePort, sdk.Inbox }
+    fails { sdk.MeasurementError, sdk.IdentityError, sdk.BindingError, sdk.RegistrationError, NotFound,
+        sdk.DestinationValueError, sdk.DestinationError, sdk.ReportError } {
+    let reading = writer_reading()?
+    healthy_gate()
+    let room = sdk.DestinationSpec.new(sdk.DestinationKey.parse("household")?, "Household alerts")?
+    let map = sdk.CorePort.destinations(sdk.Destinations.new([move room])?, until_limit())?
+    assert map.entries()[0].key.as_str() == "household"
+    let first = sdk.CorePort.report(reading.clone(), until_limit())?
+    assert first.id().as_str() == FIRST_TREE && first.decision() is .Applied
+    let support = sdk.Category.new(1, 5)?.numeric(.None)?
+    if mode == "normal" {
+        receive_alert("123456789")
+        reading.id = sdk.ObservationId.parse(EQUAL_TREE)?
+        reading.adapter_received_at = std.sys.Clock.wall()
+        let equal = sdk.CorePort.report(reading.clone(), until_limit())?
+        assert equal.id().as_str() == EQUAL_TREE && equal.decision() is .Unchanged
+        reading.value = .Numeric(support.measure(2.0)?)
+        let duplicate = sdk.CorePort.report(reading.clone(), until_limit())?
+        assert duplicate.id().as_str() == EQUAL_TREE && duplicate.decision() is .Duplicate
+    }
+    if mode != "blocked" {
+        reading.id = sdk.ObservationId.parse(LATER_TREE)?
+        reading.value = .Numeric(support.measure(5.0)?)
+        reading.adapter_received_at = std.sys.Clock.wall()
+        let later = sdk.CorePort.report(move reading, until_limit())?
+        assert later.id().as_str() == LATER_TREE && later.decision() is .Applied
+        receive_alert("987654321")
+    }
+    healthy_gate()
+}
+
+pub fn serve_household(mode: str) needs { std.sys.Clock, sdk.CorePort, sdk.Inbox } {
+    let result: Option<()> = try tree_reports(mode)
+    assert result.is_some()
+}
+
+priv layer HiddenCommit: hearthd.storage.AdmissionCommit needs { hearthd.storage.SQLite } {
+    fn finish(mut db: hearthd.storage.Database) -> hearthd.storage.Commit {
+        assert db.commit_write() is .Committed
+        .Indeterminate(.SQLiteCode(10))
+    }
+}
+
+priv layer HiddenRollback: hearthd.storage.AdmissionCommit needs { hearthd.storage.SQLite } {
+    fn finish(mut db: hearthd.storage.Database) -> hearthd.storage.Commit {
+        assert (try db.rollback()).is_ok()
+        .Indeterminate(.SQLiteCode(10))
+    }
+}
+
+priv fn rule(entity: sdk.EntityId, destination: sdk.DestinationId) -> hearthd.core.automations.Definition
+    fails { hearthd.core.automations.DefinitionError } {
+    hearthd.core.automations.parse_create("""
+        {"name":"High tree pollen","enabled":true,"triggers":[{"id":"tree-high","kind":"observation",
+        "entity_id":"${entity.as_str()}","dispositions":["applied"],"comparisons":[{"value_pointer":"","operator":"gte","operand":4}]}],
+        "steps":[{"id":"notify","kind":"notification","destination_id":"${destination.as_str()}",
+        "title":"High tree pollen","message":"Tree pollen is high today"}]}
+        """)?
+}
+
+priv fn lost_result(mut db: hearthd.storage.Database, move fact: hearthd.core.devices.DeviceFact, blocked: bool, startup: std.time.Timestamp)
+    needs { telemetry.Completion, hearthd.storage.SQLite, hearthd.storage.AdmissionCommit, std.sys.Clock, std.sys.Random }
+    fails { hearthd.storage.StorageError, std.os.Errno } {
+    let unresolved = try {
+        let _ = hearthd.core.automations.admit_since(mut db, move fact, std.sys.Clock.wall(), startup)?
+        assert false
+        false
+    } catch {
+        hearthd.core.automations.AdmissionError.IndeterminateCleaned(_) => false,
+        hearthd.core.automations.AdmissionError.Unresolved(_) => true,
+        hearthd.core.automations.AdmissionError.RolledBack(_) => { assert false; false },
+        _ => ?,
+    }
+    assert unresolved == blocked && !db.transaction_open()
+}
+
+priv fn deliver_alert(mut db: hearthd.storage.Database, mut s: Supervisor, mut runs: Runs,
+    mut deliveries: Deliveries, move launch: hearthd.core.automations.Launch, automation: str,
+    destination: sdk.DestinationId, runtime: str, fact_id: str, emitted: std.time.Timestamp, first: bool) -> str
+    needs { telemetry.Completion, hearthd.storage.SQLite, std.sys.Clock, std.sys.Random, hearthd.core.Digest, storage.AdmissionCommit }
+    fails { hearthd.storage.StorageError, hearthd.core.automations.HistoryError, hearthd.core.notifications.Error, NotFound } {
+    let run = launch.run.clone()
+    let commands = Commands.new()
+    defer finish_commands(move commands)
+    let calls = Invocations.new()
+    defer finish_invocations(move calls)
+    assert runs.start(move launch)
+    assert runs.advance(mut db, mut s, mut commands, mut deliveries, mut calls, true).is_empty()
+    assert runs.advance(mut db, mut s, mut commands, mut deliveries, mut calls, true).is_empty()
+    let running = hearthd.core.automations.get_history(mut db, automation, run.as_str().to_owned())?
+    assert running.summary.kind is .Run(.Running)
+    let .Run(detail) = running.detail else { fail NotFound {} }
+    assert detail.executions.len() == 1 && detail.executions[0].phase is .Running
+    assert detail.initialization is .Initialized(_)
+    let .Notification(pending_step) = detail.executions[0].evidence else { fail NotFound {} }
+    let id = pending_step.attempt_id.clone()
+    let gate = take_write(s)
+    let pending: Option<hearthd.core.notifications.Attempt> = try hearthd.core.notifications.get_attempt(mut db, id)
+    if pending is .Some(item) { assert item.state is .Running } else { assert false }
+    without_fact(write(mut db, s, move gate, true))
+    let until = until_limit()
+    let completed = false
+    while !runs.is_empty() {
+        assert std.sys.Clock.now() < until.monotonic_ns
+        let results = deliveries.advance(mut db, s)
+        for event in results {
+            if event is .Committed(item) { assert item.id == id } else { assert false }
+            assert runs.delivery(event)
+        }
+        let ended = runs.advance(mut db, mut s, mut commands, mut deliveries, mut calls, true)
+        for result in ended {
+            assert !completed && result.run == run && result.outcome is .Succeeded
+            completed = true
+        }
+    }
+    assert completed && deliveries.is_empty()
+    let entry = hearthd.core.automations.get_history(mut db, automation, run.as_str().to_owned())?
+    assert entry.summary.kind is .Run(.Succeeded) && entry.summary.id == run.as_str()
+    let .DeviceFact(fact) = entry.summary.source else { fail NotFound {} }
+    let .Observation { id: observation, disposition, value, previous } = fact.evidence else { fail NotFound {} }
+    assert fact.fact_id.as_str() == fact_id && fact.emitted_at == emitted && disposition is .Applied
+    let .Observation { rule } = detail.snapshot.triggers()[0].body else { fail NotFound {} }
+    assert fact.entity == rule.entity_id
+    if first {
+        assert observation.as_str() == FIRST_TREE && value.json() == "4" && previous.is_none()
+    } else {
+        assert observation.as_str() == LATER_TREE && value.json() == "5"
+        if previous is .Some(n) { assert n.json() == "4" } else { assert false }
+    }
+    let .Run(done) = entry.detail else { fail NotFound {} }
+    assert done.initialization is .Initialized(_) && done.matched_trigger_ids == ["tree-high"] && done.executions.len() == 1
+    let step = done.executions[0]
+    assert step.control.id == "notify" && step.control.sequence == 0 && step.phase is .Succeeded
+    assert step.control.transition is .Succeeded && step.failure_code.is_none()
+    let .Notification(proof) = step.evidence else { fail NotFound {} }
+    assert proof.attempt_id == id && proof.outcome is .Some(.Accepted(.None))
+    if proof.inputs is .Some(inputs) { assert inputs.title == ALERT && inputs.message == MESSAGE } else { assert false }
+    let attempt = hearthd.core.notifications.get_attempt(mut db, id)?
+    assert attempt.id == id && attempt.destination_id == destination.as_str()
+    assert attempt.local_key == "household" && attempt.runtime_id == runtime
+    assert attempt.title == ALERT && attempt.message == MESSAGE
+    if attempt.state is .Terminal { completed_at: _, evidence: .Accepted(.Some(receipt)) } {
+        let expected = if first { "123456789" } else { "987654321" }
+        assert receipt == expected
+    } else { assert false }
+    move id
+}
+
+priv fn logical_start() -> std.time.Timestamp {
+    provide { std.sys.Clock.Test } { std.sys.Clock.wall() }
+}
+
+priv fn household_flow(path: str, mode: str, entry: (move hearthd.runtime.WorkerContext<hearthd.config.Adapter>) -> ()) needs { telemetry.Completion, hearthd.storage.SQLite, std.sys.Clock,
+    std.sys.Threads, std.sys.Random, hearthd.core.Digest }
+    fails { hearthd.storage.StorageError, hearthd.storage.SchemaError, hearthd.core.adapters.HealthError,
+        std.os.Errno, std.sys.IoError, hearthd.core.notifications.Error, hearthd.core.automations.DefinitionError,
+        hearthd.core.automations.DefinitionFailure,
+        hearthd.core.automations.AdmissionError, hearthd.core.automations.HistoryError, hearthd.core.devices.HistoryError,
+        hearthd.core.automations.ExecutionError, NotFound } {
+    let normal = mode == "normal"
+    let blocked = mode == "blocked"
+    let automation = ""
+    let attempts: Vec<str> = []
+    let count: u64 = if normal { 2 } else if blocked { 0 } else { 1 }
+    let histories: u64 = if normal || mode == "committed" { 2 } else { 1 }
+    {
+        let db = hearthd.storage.Database.boot(path, .Create)?
+        defer db.close()?
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let deliveries = Deliveries.new()
+        defer finish_deliveries(move deliveries)
+        let runs = Runs.new()
+        let generation = s.start(mut db, settings(mode), "synthetic", "1", std.sys.Clock.wall(), entry)?
+        let runtime = s.active_run(mode, generation) ?? ""
+        for _ in 0..3 { without_fact(write(mut db, s, take_write(s), true)) }
+        let entities = hearthd.core.devices.list_entities(mut db, hearthd.core.devices.EntityFilter {}, .None, 10)?
+        assert entities.items.len() == 1 && entities.items[0].adapter_id == mode
+        let entity = entities.items[0].id.clone()
+        if entities.items[0].support is .Numeric(support) {
+            let q = support.quantity()
+            assert q.kind() is .Some(.CategoryLevel) && q.unit() == "1"
+            assert q.minimum() == 1.0 && q.maximum() == 5.0
+        } else { assert false }
+        let rooms = hearthd.core.notifications.list_destinations(mut db, .None, 10)?
+        assert rooms.len() == 1 && rooms[0].available && rooms[0].name == "Household alerts"
+        let destination = rooms[0].id.clone()
+        let saved = hearthd.core.automations.create(mut db, rule(entity, destination)?, std.sys.Clock.wall())?
+        automation = saved.id.clone()
+        if blocked {
+            db.batch("""
+                CREATE TEMP TRIGGER block_cleanup BEFORE UPDATE ON automation_history
+                WHEN NEW.run_failure_code='executor_fault' BEGIN SELECT RAISE(ABORT,'fault'); END
+                """)?
+        }
+        let startup = logical_start()
+        let reports: u64 = if normal { 4 } else if blocked { 1 } else { 2 }
+        for index in 0..reports {
+            let first = index == 0
+            let equal = normal && index == 1
+            let duplicate = normal && index == 2
+            let hidden = !normal && first
+            let work = take_write(s)
+            let launches: Vec<hearthd.core.automations.Launch> = []
+            let fact_id = ""
+            let emitted = std.time.Timestamp { ns: 0 }
+            // Only ingress and the admission decision use logical time. Worker
+            // deadlines and the barrier watchdog remain on the live clock.
+            provide { std.sys.Clock.Test } {
+                std.sys.Clock.Test.advance(std.time.nanos((index + 1) * 1000000000))
+                let fact = write(mut db, s, move work, true)
+                match move fact {
+                    .None => assert duplicate,
+                    .Some(item) => {
+                        assert !duplicate
+                        let order: i64 = if first { 1 } else if equal || !normal { 2 } else { 3 }
+                        let expected = if first { FIRST_TREE } else if equal { EQUAL_TREE } else { LATER_TREE }
+                        if item.body() is .Reading(r) {
+                            assert r.id().as_str() == expected && r.entity() == entity
+                            assert r.receive_order() == order && r.runtime_id() == runtime
+                            assert (r.disposition() is .Unchanged) == equal
+                        } else { assert false }
+                        fact_id = item.body().fact_id().as_str().to_owned()
+                        emitted = item.body().emitted_at()
+                        assert emitted == std.sys.Clock.wall()
+                        if hidden {
+                            if mode == "rollback" {
+                                provide { HiddenRollback } { lost_result(mut db, move item, false, startup)? }
+                            } else {
+                                provide { HiddenCommit } { lost_result(mut db, move item, blocked, startup)? }
+                            }
+                        } else {
+                            provide { hearthd.storage.AdmissionCommit.Live } {
+                                launches = hearthd.core.automations.admit_since(mut db, move item, std.sys.Clock.wall(), startup)?
+                            }
+                        }
+                    },
+                }
+            }
+            if hidden || duplicate || equal {
+                assert launches.is_empty() && deliveries.is_empty() && runs.is_empty()
+                if duplicate || equal {
+                    let .Some(current) = hearthd.core.devices.get_entity(mut db, entity)? else { fail NotFound {} }
+                    let .Some(state) = current.state else { fail NotFound {} }
+                    assert state.observation_id.as_str() == EQUAL_TREE && state.receive_order == 2
+                    if state.value is .Numeric(n) { assert n == 4.0 } else { assert false }
+                }
+                let page = hearthd.core.automations.list_history(mut db, automation, .Some(.All), .None, 10)?
+                if mode == "rollback" { assert page.items.is_empty() }
+                else {
+                    assert page.items.len() == 1
+                    if hidden {
+                        let .DeviceFact(source) = page.items[0].source else { fail NotFound {} }
+                        assert source.fact_id.as_str() == fact_id
+                        if blocked { assert page.items[0].kind is .Run(.Running) }
+                        else {
+                            assert page.items[0].kind is .Run(.Interrupted)
+                            assert page.items[0].failure_code == .Some("executor_fault")
+                        }
+                    }
+                }
+                assert hearthd.core.notifications.list_attempts(mut db, .None, .None, 10)?.len() == attempts.len()
+            } else {
+                assert launches.len() == 1
+                let id = provide { storage.AdmissionCommit.Live } {
+                    deliver_alert(mut db, mut s, mut runs, mut deliveries, launches.pop()?,
+                        automation, destination, runtime, fact_id, emitted, first)?
+                }
+                assert !attempts.contains(id)
+                attempts.push(move id)
+            }
+        }
+        without_fact(write(mut db, s, take_write(s), true))
+        assert attempts.len() == count
+        let history = hearthd.core.devices.state_history(mut db, entity, .All, .None, 10)?
+        let size: u64 = if normal { 3 } else if blocked { 1 } else { 2 }
+        assert history.items.len() == size && history.next.is_none()
+        let initial = history.items[size - 1]
+        assert initial.id.as_str() == FIRST_TREE && initial.order == 1
+        if initial.evidence is .Applied(.Numeric(n)) { assert n == 4.0 } else { assert false }
+        if normal {
+            let same = history.items[1]
+            assert same.id.as_str() == EQUAL_TREE && same.order == 2
+            if same.evidence is .Unchanged(.Numeric(n)) { assert n == 4.0 } else { assert false }
+        }
+        if !blocked {
+            let latest = history.items[0]
+            assert latest.id.as_str() == LATER_TREE && latest.order == size.to_i64()
+            if latest.evidence is .Applied(.Numeric(n)) { assert n == 5.0 } else { assert false }
+        }
+        finish_writer(mut s, mut db)?
+    }
+    // No acquisition worker is started on the reopened store.
+    let db = hearthd.storage.Database.boot(path, .Existing)?
+    defer db.close()?
+    let now = std.sys.Clock.wall()
+    hearthd.core.adapters.recover(mut db, now)?
+    hearthd.core.notifications.recover(mut db, now)?
+    hearthd.core.automations.recover(mut db, now)?
+    let page = hearthd.core.automations.list_history(mut db, automation, .Some(.All), .None, 10)?
+    assert page.items.len() == histories
+    let successes: u64 = 0
+    for row in page.items {
+        if row.kind is .Run(.Succeeded) { successes += 1 }
+        else {
+            let .DeviceFact(source) = row.source else { fail NotFound {} }
+            let .Observation { id, .. } = source.evidence else { fail NotFound {} }
+            assert row.kind is .Run(.Interrupted) && id.as_str() == FIRST_TREE
+            let reason = if blocked { "core_restarted" } else { "executor_fault" }
+            assert row.failure_code == .Some(reason)
+            let interrupted = hearthd.core.automations.get_history(mut db, automation, row.id)?
+            if interrupted.detail is .Run(run) { assert run.executions.is_empty() } else { assert false }
+        }
+    }
+    assert successes == count
+    // A typed Step read cannot expose stray persisted provider fields.
+    check_rows(mut db, """
+        SELECT count(*) FROM automation_step_executions e, json_tree(e.evidence_json) field
+        WHERE field.key IN ('receipt','provider_receipt') OR CAST(field.atom AS TEXT) IN ('123456789','987654321')
+        """, 0)?
+    let retained = hearthd.core.notifications.list_attempts(mut db, .None, .None, 10)?
+    assert retained.len() == count
+    for item in retained { assert attempts.contains(item.id) }
+}
+
+test "household tree reports send once per applied match through the SDK Inbox" {
+    provide { telemetry.Completion.Discard, std.sys.Host, std.sys.Threads.Live, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        household_flow(dir.join("tree.db")?, "normal") { move ctx =>
+            provide { std.sys.Clock.Live } { hearthd.runtime.household_inbox(move ctx) }
+        }?
+    }
+}
+
+test "hidden admission results suppress delivery, resolved cases admit again, recovery never replays" {
+    provide { telemetry.Completion.Discard, std.sys.Host, std.sys.Threads.Live, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        for mode in ["committed", "rollback", "blocked"] {
+            household_flow(dir.join("$mode.db")?, mode) { move ctx =>
+                provide { std.sys.Clock.Live } { hearthd.runtime.household_inbox(move ctx) }
+            }?
+        }
+    }
+}

@@ -1,0 +1,5 @@
+namespace hearthd
+
+pub fn StarterClients.list(c: StarterClients) -> api.Response {
+    api.list_agent_starter_questions(c.refresh.read())
+}

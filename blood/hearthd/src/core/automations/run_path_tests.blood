@@ -1,0 +1,44 @@
+namespace hearthd.core.automations
+
+priv fn path_fixture(arms: bool) -> Definition fails { DefinitionError } {
+    let condition = r#"{"id":"ok","kind":"trigger","trigger_ids":["start"]}"#
+    let leaf = r#"{"id":"leaf","kind":"delay","duration_ms":1}"#
+    let branch = r#"{"id":"one","conditions":COND,"steps":[LEAF]}"#.replace("COND", condition).replace("LEAF", leaf)
+    let fallback = if arms { ",\"default\":[${leaf.replace("leaf", "defaulted")}]" } else { "" }
+    let other = if arms { ",\"else\":[${leaf.replace("leaf", "other")}]" } else { "" }
+    let choose = "{\"id\":\"pick\",\"kind\":\"choose\",\"branches\":[$branch]$fallback}"
+    let outer = "{\"id\":\"outer\",\"kind\":\"if\",\"conditions\":$condition,\"then\":[$choose,${leaf.replace("leaf", "inner")}]$other}"
+    parse_create("{\"name\":\"Path\",\"enabled\":true,\"triggers\":[{\"id\":\"start\",\"kind\":\"cron\",\"expression\":\"0 7 * * *\"}],\"steps\":[$outer,${leaf.replace("leaf", "tail")}]}")?
+}
+
+test "nested selection returns through inner and outer siblings in reach order" {
+    let path = RunPath.new(path_fixture(true)?)
+    path.advance(0, "outer", .If, .Selected(.Then))?
+    path.advance(1, "pick", .Choose, .Selected(.Chosen("one")))?
+    assert path.status() == .Running
+    let ids = ["leaf", "inner", "tail"]
+    for i in 0..3 {
+        let .Some(step) = path.current() else { fail PathError.Stopped }
+        assert step.id() == ids[i] && path.sequence() == i + 2
+        path.advance(i + 2, ids[i], .Delay, .Succeeded)?
+    }
+    assert path.status() == .Succeeded && path.current().is_none()
+    assert (try path.advance(5, "tail", .Delay, .Succeeded)).is_err()
+}
+
+test "incorrect controls cannot consume or repeat a reach" {
+    let path = RunPath.new(path_fixture(true)?)
+    assert (try path.advance(1, "outer", .If, .Selected(.Then))).is_err()
+    assert (try path.advance(0, "tail", .Delay, .Succeeded)).is_err()
+    assert (try path.advance(0, "outer", .Choose, .Selected(.Default))).is_err()
+    assert (try path.advance(0, "outer", .If, .Succeeded)).is_err()
+    path.advance(0, "outer", .If, .Selected(.Else))?
+    assert (try path.advance(1, "outer", .If, .Selected(.Else))).is_err()
+    assert (try path.advance(1, "other", .Delay, .Selected(.Then))).is_err()
+    path.advance(1, "other", .Delay, .Running)?
+    assert (try path.advance(1, "other", .Delay, .Running)).is_err()
+    assert path.sequence() == 1
+    path.advance(1, "other", .Delay, .Interrupted)?
+    assert path.status() == .Interrupted && path.current().is_none()
+    assert (try path.advance(2, "tail", .Delay, .Succeeded)).is_err()
+}

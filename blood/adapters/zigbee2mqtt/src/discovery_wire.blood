@@ -1,0 +1,135 @@
+namespace zigbee2mqtt
+
+@derive(Copy, Eq)
+priv enum DiscoveryError { Malformed, Incompatible }
+
+priv struct BridgeInfo { version: str }
+
+priv fn check_object(doc: std.json.Cursor, complete: bool = false) fails { DiscoveryError } {
+    let fields = doc
+    let names: Set<str> = Set.new()
+    loop {
+        let .Some(pair) = fields.next_field() ?? fail .Malformed else { break }
+        if !names.insert(pair.key_str() ?? fail .Malformed) { fail .Malformed }
+    }
+    if complete && !fields.at_end() { fail .Malformed }
+}
+
+priv fn bridge_info(body: [u8]) -> BridgeInfo fails { DiscoveryError } {
+    std.bytes.validate_utf8(body) ?? fail .Malformed
+    let root = std.json.Cursor.new(body)
+    check_object(root, true)?
+    let version = string_field(root, "version")?
+    let config = root.field("config") ?? fail .Malformed
+    check_object(config)?
+    let mqtt_config = config.field("mqtt") ?? fail .Malformed
+    let availability = config.field("availability") ?? fail .Malformed
+    let options = config.field("device_options") ?? fail .Malformed
+    check_object(mqtt_config)?
+    check_object(availability)?
+    check_object(options)?
+    if version.is_empty() { fail .Malformed }
+    let protocol = std.json.decode<i64>(raw_field(mqtt_config, "version")) ?? fail .Malformed
+    let enabled = std.json.decode<bool>(raw_field(availability, "enabled")) ?? fail .Malformed
+    let optimistic = std.json.decode<bool>(raw_field(options, "optimistic")) ?? fail .Malformed
+    if protocol != 4 || !enabled || optimistic { fail .Incompatible }
+    BridgeInfo { version: move version }
+}
+
+priv fn string_field(doc: std.json.Cursor, name: str) -> str fails { DiscoveryError } {
+    let value = doc.field(name) ?? return ""
+    value.as_str() ?? fail .Malformed
+}
+
+priv fn raw_field(doc: std.json.Cursor, name: str) -> str {
+    let value = doc.field(name) ?? return ""
+    std.text.from_utf8_slice(value.raw() ?? return "") ?? ""
+}
+
+priv enum Scalar { Null, Bool(bool), Text(str), Number(sdk.NumberLiteral) }
+
+priv fn scalar(text: str) -> Option<Scalar> {
+    match text {
+        "null" => .Some(.Null),
+        "true" => .Some(.Bool(true)),
+        "false" => .Some(.Bool(false)),
+        _ => {
+            if text.starts_with("\"") { return .Some(.Text(std.json.decode<str>(text) ?? return .None)) }
+            .Some(.Number(sdk.NumberLiteral.parse(text) ?? return .None))
+        }
+    }
+}
+
+priv fn same_scalar(a: Scalar, b: Scalar) -> bool {
+    match a {
+        .Null => b is .Null,
+        .Bool(x) => b is .Bool(y) && x == y,
+        .Text(x) => b is .Text(y) && x == y,
+        .Number(x) => b is .Number(y) && x.compare(y) == .Equal,
+    }
+}
+
+priv struct Pair { on: Scalar, off: Scalar }
+
+priv struct Expose {
+    family: str
+    name: str
+    property: str
+    endpoint: str
+    access: u64
+    unit: str
+    minimum: str
+    maximum: str
+    pair: Option<Pair>
+    values: Vec<str>
+    previous: Option<bool>
+    features: Vec<Expose>
+}
+
+priv fn pair_values(doc: std.json.Cursor) -> Option<Pair> {
+    let on = scalar(raw_field(doc, "value_on")) ?? return .None
+    let off = scalar(raw_field(doc, "value_off")) ?? return .None
+    if same_scalar(on, off) { return .None }
+    .Some(Pair { on: move on, off: move off })
+}
+
+priv fn integer_bound(raw: str) -> Option<u64> {
+    let number = sdk.NumberLiteral.parse(raw) ?? return .None
+    .Some(number.cardinality() ?? return .None)
+}
+
+priv fn previous_choice(doc: std.json.Cursor) -> Option<bool> {
+    let presets = doc.field("presets") ?? return .Some(false)
+    let found = false
+    loop {
+        let .Some(preset) = presets.next_elem() ?? return .None else { break }
+        check_object(preset) ?? return .None
+        if (string_field(preset, "name") ?? "") == "previous" {
+            if found || integer_bound(raw_field(preset, "value")) != .Some(65535) { return .None }
+            found = true
+        }
+    }
+    .Some(found)
+}
+
+priv fn read_exposes(doc: std.json.Cursor, field: str, depth: u64) -> Vec<Expose> fails { DiscoveryError } {
+    let items = doc.field(field) ?? return []
+    let result: Vec<Expose> = []
+    loop {
+        let .Some(item) = items.next_elem() ?? fail .Malformed else { break }
+        if depth == 0 { fail .Malformed }
+        check_object(item)?
+        let access = std.json.decode<u64>(raw_field(item, "access")) ?? 0
+        result.push(Expose {
+            family: string_field(item, "type") ?? "",
+            name: string_field(item, "name") ?? "",
+            property: string_field(item, "property") ?? "",
+            endpoint: string_field(item, "endpoint")?,
+            access, unit: string_field(item, "unit") ?? "?",
+            minimum: raw_field(item, "value_min"), maximum: raw_field(item, "value_max"),
+            pair: pair_values(item), values: std.json.decode<Vec<str>>(raw_field(item, "values")) ?? [],
+            previous: previous_choice(item), features: read_exposes(item, "features", depth - 1)?,
+        })
+    }
+    result
+}

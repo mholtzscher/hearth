@@ -1,0 +1,45 @@
+namespace hearthd.core.automations
+
+pub type RetentionLimit = u64 where self > 0 && self <= 1000
+
+@derive(Copy, Eq)
+pub struct Pruned {
+    pub history: i64
+    pub revisions: i64
+}
+
+/// One writer turn. The limit applies independently to each table.
+pub fn prune_batch(mut db: hearthd.storage.Database, cutoff: std.time.Timestamp, limit: RetentionLimit)
+    -> Pruned needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    db.begin()?
+    errdefer {
+        if db.transaction_open() { let _ = try db.rollback() }
+    }
+    let history: i64 = 0
+    db.query("""
+        DELETE FROM automation_history WHERE id IN (
+            SELECT id FROM automation_history WHERE recorded_at < ?
+              AND (kind='skip' OR run_status <> 'running')
+            ORDER BY recorded_at,id LIMIT ?
+        ) RETURNING id
+        """, [.Text(hearthd.core.storage_time(cutoff)), .Integer(limit.to_i64())]) { _ =>
+        history += 1
+        .Ok(())
+    }?
+    let revisions: i64 = 0
+    db.query("""
+        DELETE FROM automation_definition_revisions WHERE (automation_id,revision) IN (
+            SELECT r.automation_id,r.revision FROM automation_definition_revisions r
+            WHERE NOT EXISTS (SELECT 1 FROM automations a
+                WHERE a.id=r.automation_id AND a.revision=r.revision)
+              AND NOT EXISTS (SELECT 1 FROM automation_history h
+                WHERE h.automation_id=r.automation_id AND h.definition_revision=r.revision)
+            ORDER BY r.automation_id,r.revision LIMIT ?
+        ) RETURNING revision
+        """, [.Integer(limit.to_i64())]) { _ =>
+        revisions += 1
+        .Ok(())
+    }?
+    db.commit()?
+    Pruned { history, revisions }
+}

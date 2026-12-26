@@ -1,0 +1,42 @@
+namespace esphome
+
+@derive(Copy)
+priv enum Conversion { Identity, Celsius, Fahrenheit, Pascal, Kilopascal }
+priv struct SensorRow { priv support: sdk.Support, priv conversion: Conversion = .Identity }
+
+priv fn sensor_row(kind: str, unit: str) -> Option<SensorRow> {
+    if kind == "temperature" && (unit == "°C" || unit == "°F") {
+        let conversion: Conversion = if unit == "°C" { .Celsius } else { .Fahrenheit }
+        return .Some(SensorRow { support: .Sensor(.Temperature), conversion })
+    }
+    if kind == "humidity" && unit == "%" { return .Some(SensorRow { support: .Sensor(.RelativeHumidity) }) }
+    if kind == "pressure" || kind == "atmospheric_pressure" {
+        let conversion: Option<Conversion> = match unit {
+            "hPa" => .Some(.Identity), "Pa" => .Some(.Pascal), "kPa" => .Some(.Kilopascal), _ => .None,
+        }
+        if conversion is .Some(c) { return .Some(SensorRow { support: .Sensor(.Pressure), conversion: c }) }
+    }
+    let numeric = numeric_sensor(kind, unit) ?? return .None
+    .Some(SensorRow { support: .Numeric(move numeric) })
+}
+
+priv fn numeric_sensor(kind: str, unit: str) -> sdk.NumericSupport fails { sdk.MeasurementError } {
+    let scale: Option<sdk.Scale> = .None
+    if kind == "pm25" && unit == "µg/m³" {
+        let standard: sdk.StandardScale = .EPAPM25
+        scale = .Some(standard.resolve(unit)?)
+    }
+    let (quantity, low, high, label): (Option<sdk.QuantityKind>, f64, f64, str) = match kind {
+        "carbon_dioxide" if unit == "ppm" => (.Some(.CarbonDioxide), 0.0, 40000.0, "ppm"),
+        "pm1" | "pm25" | "pm4" | "pm10" if unit == "µg/m³" => (.Some(.ParticulateMatter), 0.0, 1000.0, "µg/m³"),
+        "aqi" if unit.is_empty() => (.Some(.AirQualityIndex), 0.0, 500.0, "index"),
+        "illuminance" if unit == "lx" => (.Some(.Illuminance), 0.0, 200000.0, "lx"),
+        "battery" if unit == "%" => (.Some(.BatteryLevel), 0.0, 100.0, "%"),
+        "voltage" if unit == "V" => (.Some(.Voltage), 0.0, 1000000.0, "V"),
+        "current" if unit == "A" => (.Some(.ElectricCurrent), 0.0, 1000000.0, "A"),
+        "power" if unit == "W" => (.Some(.ElectricalPower), -1000000000.0, 1000000000.0, "W"),
+        "energy" if unit == "kWh" => (.Some(.Energy), 0.0, 1000000000000000.0, "kWh"),
+        _ => (.None, -1000000000000.0, 1000000000000.0, if unit.is_empty() { "1" } else { unit.clone() }),
+    }
+    sdk.NumericSupport.sensor(quantity, label, low, high, move scale)?
+}

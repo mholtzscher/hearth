@@ -1,0 +1,204 @@
+namespace hearthd.core.devices
+
+/// Canonical units and values, before presentation conversions. An absent
+/// selector differs from a catalogued field without a reading.
+@derive(Copy, Eq)
+pub enum Sample { Missing, Null, Number(f64) }
+
+@derive(Eq)
+pub struct QuantityLeaf {
+    pub path: str
+    pub unit: Option<str>
+    pub kind: Option<sdk.QuantityKind>
+    pub sample: Sample
+}
+
+priv fn field_quantity(move path: str, move unit: str, kind: Option<sdk.QuantityKind>) -> QuantityLeaf {
+    QuantityLeaf { path: move path, unit: .Some(move unit), kind, sample: .Missing }
+}
+
+priv fn light_fields(s: sdk.LightSupport) -> Vec<QuantityLeaf> {
+    match s {
+        .Brightness => [field_quantity("", "%", .Some(.Brightness))],
+        .Hs => [field_quantity("/hue", "deg", .Some(.ColorHue)), field_quantity("/saturation", "%", .Some(.ColorSaturation))],
+        .Mode => [],
+        .Rgb => [field_quantity("/blue", "1", .None), field_quantity("/green", "1", .None), field_quantity("/red", "1", .None)],
+        .Temperature(_) => [field_quantity("/value", "/MK", .Some(.ColorTemperature))],
+        .Xy => [field_quantity("/x", "10*-4", .Some(.Chromaticity)), field_quantity("/y", "10*-4", .Some(.Chromaticity))],
+    }
+}
+
+/// Only these fixed fields participate in minute cells, including when
+/// optional fields disappear. Period arrays have no history selectors.
+pub fn numeric_fields(s: sdk.Support) -> Vec<QuantityLeaf> {
+    match s {
+        .Numeric(n) => [field_quantity("", n.quantity().unit().to_owned(), n.quantity().kind())],
+        .Cover(_) => [field_quantity("/position", "%", .None)],
+        .Light(light) => light_fields(light),
+        .Climate(_) => [
+            field_quantity("/current_humidity", "%", .Some(.RelativeHumidity)),
+            field_quantity("/current_temperature", "mCel", .Some(.Temperature)),
+            field_quantity("/target_humidity", "%", .Some(.RelativeHumidity)),
+            field_quantity("/target_temperature", "mCel", .Some(.Temperature)),
+            field_quantity("/target_temperature_high", "mCel", .Some(.Temperature)),
+            field_quantity("/target_temperature_low", "mCel", .Some(.Temperature)),
+        ],
+        .Media(_) => [
+            field_quantity("/duration_seconds", "s", .Some(.Duration)),
+            field_quantity("/position_seconds", "s", .Some(.Duration)),
+            field_quantity("/volume_percent", "%", .None),
+        ],
+        .Setting(.Numeric(n)) => [QuantityLeaf { path: "/value", unit: n.unit().to_owned(), kind: n.kind(), sample: .Missing }],
+        .Setting(_) => [],
+        .Sensor(sensor) => {
+            let unit = match sensor {
+                .Temperature => "mCel",
+                .Speed => "m/s",
+                .Pressure => "hPa",
+                .RelativeHumidity => "%",
+                .Binary(_) => return [],
+                .Text => return [],
+            }
+            [field_quantity("", move unit, sensor.quantity_kind())]
+        },
+        .Power => [],
+        .EnumEvent => [],
+        .DailyOutlook(_) => [],
+        .Forecast(_) => [],
+    }
+}
+
+priv fn measured(mut fields: Vec<QuantityLeaf>, path: str, n: f64) {
+    for f in mut fields {
+        if f.path == path {
+            f.sample = .Number(n)
+            return
+        }
+    }
+}
+
+priv fn light_samples(mut fields: Vec<QuantityLeaf>, state: sdk.LightState) {
+    match state {
+        .Brightness(n) => measured(mut fields, "", n.to_f64()),
+        .Mode(_) => (),
+        .Hs { color, .. } => {
+            measured(mut fields, "/hue", color.hue().to_f64())
+            measured(mut fields, "/saturation", color.saturation().to_f64())
+        },
+        .Rgb { color, .. } => {
+            measured(mut fields, "/red", color.red().to_f64())
+            measured(mut fields, "/green", color.green().to_f64())
+            measured(mut fields, "/blue", color.blue().to_f64())
+        },
+        .Temperature { value, .. } => measured(mut fields, "/value", value.to_f64()),
+        .Xy { color, .. } => {
+            measured(mut fields, "/x", color.x().to_f64())
+            measured(mut fields, "/y", color.y().to_f64())
+        },
+    }
+}
+
+priv fn climate_samples(mut fields: Vec<QuantityLeaf>, c: sdk.ClimateState) {
+    if c.current_humidity is .Some(n) { measured(mut fields, "/current_humidity", n) }
+    if c.target_humidity is .Some(n) { measured(mut fields, "/target_humidity", n) }
+    if c.current_temperature is .Some(n) { measured(mut fields, "/current_temperature", n.to_f64()) }
+    if c.target_temperature is .Some(n) { measured(mut fields, "/target_temperature", n.to_f64()) }
+    if c.target_temperature_low is .Some(n) { measured(mut fields, "/target_temperature_low", n.to_f64()) }
+    if c.target_temperature_high is .Some(n) { measured(mut fields, "/target_temperature_high", n.to_f64()) }
+}
+
+priv fn period_sample(mut fields: Vec<QuantityLeaf>, move path: str, q: sdk.Quantity, n: f64) {
+    fields.push(QuantityLeaf { path: move path, unit: .Some(q.unit().to_owned()), kind: q.kind(), sample: .Number(n) })
+}
+
+priv fn outlook_samples(mut fields: Vec<QuantityLeaf>, o: sdk.DailyOutlook) {
+    for i in 0..o.periods().len() {
+        let day = o.periods()[i]
+        for series in o.support().series() {
+            let key = series.key()
+            if day.values().lookup(key) is .Some(n) {
+                period_sample(mut fields, "/periods/$i/values/${key.as_str()}", series.support().quantity(), n)
+            }
+            if series.detail() is .Some(d) && day.details().lookup(key) is .Some(n) {
+                period_sample(mut fields, "/periods/$i/details/${key.as_str()}", d.quantity(), n)
+            }
+        }
+    }
+}
+
+priv fn weather_samples(mut fields: Vec<QuantityLeaf>, i: u64, weather: sdk.ForecastWeather) {
+    for metric in sdk.forecast_metrics() {
+        let .Some(n) = weather.measurements().lookup(metric) else { continue }
+        let path = "/periods/$i/${metric.as_str()}"
+        let leaf = match metric {
+            .PrecipitationProbability => field_quantity(move path, "%", .Some(.PrecipitationProbability)),
+            .PrecipitationRate => field_quantity(move path, "mm/h", .Some(.PrecipitationRate)),
+            .Humidity => field_quantity(move path, "%", .Some(.RelativeHumidity)),
+            .Pressure => field_quantity(move path, "hPa", .Some(.AtmosphericPressure)),
+            .WindSpeed => field_quantity(move path, "m/s", .Some(.Speed)),
+            .WindGust => field_quantity(move path, "m/s", .Some(.Speed)),
+            .WindDirection => field_quantity(move path, "deg", .Some(.WindDirection)),
+            .CloudCover => field_quantity(move path, "%", .Some(.CloudCover)),
+            .UvIndex => field_quantity(move path, "index", .Some(.UVIndex)),
+        }
+        leaf.sample = .Number(n)
+        fields.push(move leaf)
+    }
+}
+
+priv fn air_temperature(mut fields: Vec<QuantityLeaf>, move path: str, value: Option<f64>) {
+    if value is .Some(n) {
+        fields.push(QuantityLeaf { path: move path, unit: .Some("Cel"), kind: .Some(.Temperature), sample: .Number(n) })
+    }
+}
+
+priv fn forecast_samples(mut fields: Vec<QuantityLeaf>, state: sdk.ForecastState) {
+    match state {
+        .Daily(days) => for i in 0..days.periods().len() {
+            let day = days.periods()[i]
+            weather_samples(mut fields, i, day.weather())
+            air_temperature(mut fields, "/periods/$i/temperature_min", day.temperature_min())
+            air_temperature(mut fields, "/periods/$i/temperature_max", day.temperature_max())
+        },
+        .Hourly(hours) => for i in 0..hours.periods().len() {
+            let hour = hours.periods()[i]
+            weather_samples(mut fields, i, hour.weather())
+            air_temperature(mut fields, "/periods/$i/temperature", hour.temperature())
+            air_temperature(mut fields, "/periods/$i/apparent_temperature", hour.apparent_temperature())
+        },
+    }
+}
+
+/// The projection owner supplies normalized State and its matching support.
+pub fn quantities(s: sdk.Support, value: sdk.StateValue) -> Vec<QuantityLeaf> {
+    let fields = numeric_fields(s)
+    match value {
+        .Null => for f in mut fields { f.sample = .Null },
+        .Numeric(m) => measured(mut fields, "", m.value()),
+        .Cover(c) => measured(mut fields, "/position", c.position.to_f64()),
+        .Light(light) => light_samples(mut fields, light),
+        .Climate(c) => climate_samples(mut fields, c),
+        .Media(m) => {
+            if m.duration() is .Some(n) { measured(mut fields, "/duration_seconds", n.to_f64()) }
+            if m.position() is .Some(p) { measured(mut fields, "/position_seconds", p.seconds().to_f64()) }
+            if m.volume() is .Some(n) { measured(mut fields, "/volume_percent", n.to_f64()) }
+        },
+        .Setting(setting) => if setting is .Value(n) { measured(mut fields, "/value", n.value()) },
+        .Sensor(sensor) => {
+            if sensor is .Number(r) { measured(mut fields, "", r.value()) }
+            if sensor is .Temperature(n) { measured(mut fields, "", n.to_f64()) }
+        },
+        .DailyOutlook(o) => outlook_samples(mut fields, o),
+        .Forecast(f) => forecast_samples(mut fields, f),
+        .Power(_) => (),
+        .EnumEvent => (),
+    }
+    move fields
+}
+
+priv fn select_quantity(fields: Vec<QuantityLeaf>, path: str) -> Option<view QuantityLeaf> {
+    for field in fields {
+        if field.path == path { return .Some(field) }
+    }
+    .None
+}

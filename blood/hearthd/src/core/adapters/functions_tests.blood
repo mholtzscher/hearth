@@ -1,0 +1,68 @@
+namespace hearthd.core.adapters
+
+test "catalog retries preserve revision and registration time; replacement fences the old owner" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("registry.db")?, .Create)?
+        defer db.close()?
+        let a = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let b = std.time.parse_rfc3339("2026-01-02T00:00:00Z")?
+        let doc = r#"{"key":"inspect","description":"Inspect","input_schema":{"type":"object"},"output_schema":{"type":"object"},"timeout_ms":1000}"#
+        let other = doc.replace("inspect", "status")
+        let catalog = decode_catalog("[$other,$doc]")?
+        let key = sdk.FunctionKey.parse("inspect")?
+        assert (try list_functions(mut db, "bridge")) is .Err(.AdapterNotFound)
+        let run = activate(mut db, "bridge", "bridge", "1", a)?
+        assert list_functions(mut db, "bridge")?.is_empty()
+        let revision = register_catalog(mut db, "bridge", run, catalog, a)?
+        let listed = list_functions(mut db, "bridge")?
+        assert listed.len() == 2
+        assert listed[0].descriptor.key().as_str() == "inspect"
+        assert listed[0].callable && listed[0].runtime_id == run
+        assert listed[0].revision == revision
+        assert listed[0].fingerprint.as_str() == "sha256-v1:f527a6cf069eea12f79d697c3895935a3e605ef3d07e244524a5472ab34058c3"
+        assert register_catalog(mut db, "bridge", run, decode_catalog("[$doc,$other]")?, b)? == revision
+        expect_health(mut db, "SELECT registered_at FROM adapter_function_catalogs", .Text(hearthd.core.storage_time(a)))?
+        expect_health(mut db, "SELECT functions_json FROM adapter_function_catalogs", .Text("[$doc,$other]"))?
+        let changed = decode_catalog("[$doc,$other]".replace("Inspect", "New"))?
+        assert (try register_catalog(mut db, "bridge", run, changed, b)) is .Err(.Conflict)
+        fence(mut db, "bridge", run, .Stopped, b)?
+        assert !get_function(mut db, "bridge", key)?.callable
+        let next = activate(mut db, "bridge", "bridge", "2", b)?
+        assert !get_function(mut db, "bridge", key)?.callable
+        assert (try register_catalog(mut db, "bridge", run, catalog, b)) is .Err(.Closed)
+        let replacement = decode_catalog("[$other]")?
+        assert register_catalog(mut db, "bridge", next, replacement, b)? != revision
+        assert (try get_function(mut db, "bridge", key)) is .Err(.FunctionNotFound)
+        db.execute("UPDATE adapter_function_catalogs SET functions_json='[]'", [])?
+        assert (try list_functions(mut db, "bridge")) is .Err(.Storage)
+        assert (try register_catalog(mut db, "bridge", next, replacement, b)) is .Err(.Storage)
+    }
+}
+
+priv layer LostCatalogCommit: hearthd.storage.AdmissionCommit needs { hearthd.storage.SQLite } {
+    fn finish(mut db: hearthd.storage.Database) -> hearthd.storage.Commit {
+        assert db.commit_write() is .Committed
+        .Indeterminate(.SQLiteCode(10))
+    }
+}
+
+test "a lost registration outcome remains indeterminate and retry finds the committed revision" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("lost.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let run = activate(mut db, "bridge", "bridge", "1", at)?
+        let catalog = decode_catalog(r#"[{"key":"inspect","description":"Inspect","input_schema":{"type":"object"},"output_schema":{"type":"object"},"timeout_ms":1000}]"#)?
+        provide { LostCatalogCommit } {
+            assert (try register_checked(mut db, "bridge", run, catalog, at)) is .Err(.Indeterminate)
+        }
+        assert !db.transaction_open()
+        let found = list_functions(mut db, "bridge")?
+        assert found.len() == 1
+        assert register_catalog(mut db, "bridge", run, catalog, at)? == found[0].revision
+    }
+}

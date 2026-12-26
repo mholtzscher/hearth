@@ -1,0 +1,126 @@
+namespace hearthd.runtime
+
+// A held report lets the supervisor advance logical time between worker
+// actions. Real time bounds the barrier only.
+priv fn pause_turn() needs { sdk.CorePort, std.sys.Clock } {
+    let reading: Option<sdk.Observation> = try sample_reading()
+    match move reading {
+        .None => { assert false }
+        .Some(item) => {
+            let result = try sdk.CorePort.report(move item, deadline(std.sys.Clock.now() + 5000000000))
+            assert result is .Err(.Indeterminate(_))
+        }
+    }
+}
+
+priv fn wait_for_cancel() needs { sdk.Turn, std.sys.Clock } {
+    let limit = std.sys.Clock.now() + 5000000000
+    while !sdk.Turn.cancelled() && std.sys.Clock.now() < limit {}
+    assert sdk.Turn.cancelled()
+}
+
+priv fn turn_ticket(mut worker: Worker, text: str, until: sdk.Deadline) -> Pending<sdk.SendOutcome> needs { std.sys.Clock } {
+    loop {
+        let result = worker.enqueue(send(text, until))
+        match move result {
+            .Accepted(item) => break move item
+            .Refused(_) | .Ended(_) => { assert false }
+        }
+    }
+}
+
+priv fn inbox_entry(move context: WorkerContext<str>) needs { std.sys.Clock } {
+    let WorkerContext { sender, inbox, control, settings: _ } = move context
+    provide { WorkerControl.Bound(control), WorkerInbox.Bound(move inbox, control), CoreSender.Bound(sender) } {
+        pause_turn()
+        let result = try sdk.Inbox.receive(deadline(std.sys.Clock.now() + 5000000000))
+        pause_turn()
+        assert respond(move result)
+        pause_turn()
+        wait_for_cancel()
+    }
+    CoreSender.release(move sender)
+    WorkerControl.release(move control)
+}
+
+priv fn timer_entry(move context: WorkerContext<str>) needs { std.sys.Clock } {
+    provide { WorkerControl.Bound(context.control), CoreSender.Bound(context.sender) } {
+        sdk.Turn.schedule(.Some(deadline(0)))
+        pause_turn()
+        sdk.Turn.schedule(.Some(deadline(30000000000)))
+        pause_turn()
+        sdk.Turn.schedule(.None)
+        pause_turn()
+        sdk.Turn.schedule(.Some(deadline(100000000000)))
+        pause_turn()
+        wait_for_cancel()
+    }
+    WorkerContext.release(move context)
+}
+
+test "live inbox counts cancelled expired and delivered tickets once each" {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        let core = Ingress.new()
+        let worker = start_worker(core, "blocked", "inbox") { move context =>
+            provide { std.sys.Clock.Live } { inbox_entry(move context) }
+        }
+        let ready = barrier(core)
+        let until = deadline(std.sys.Clock.now() + 60000000000)
+        let expired = provide { std.sys.Clock.Test } {
+            turn_ticket(mut worker, "expired", deadline(1))
+        }
+        let cancelled = provide { std.sys.Clock.Test } {
+            turn_ticket(mut worker, "cancelled", until)
+        }
+        cancel(move cancelled)
+        let live = provide { std.sys.Clock.Test } {
+            turn_ticket(mut worker, "7919", until)
+        }
+        CoreReply.discard(move ready)
+        let held = barrier(core)
+        // The first poll is already past the original queue watchdog.
+        assert worker.check(60000000000).is_none()
+        assert worker.observed == 3
+        assert worker.routes(1)
+        CoreReply.discard(move held)
+        let served = barrier(core)
+        assert worker.check(75000000000).is_none()
+        let result = worker.collect(move live)
+        match move result {
+            .Answer(value) => { assert value is .Accepted(.Some(_)) }
+            .Waiting(left) => { cancel(move left); assert false }
+            .Discarded | .Stopped | .Expired | .Fenced | .Unavailable | .UnstartedExpired => { assert false }
+        }
+        cancel(move expired)
+        assert worker.shutdown(75000000000) is .Some(.Stopped)
+        CoreReply.discard(move served)
+        let _ = join_worker(move worker)
+        Ingress.drain(move core)
+    }
+}
+
+test "worker replaces and clears due timers but an unserviced poll fences at fifteen seconds" {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        let core = Ingress.new()
+        let worker = start_worker(core, "blocked", "timer") { move context =>
+            provide { std.sys.Clock.Live } { timer_entry(move context) }
+        }
+        let first = barrier(core)
+        assert worker.check(14999999999).is_none()
+        CoreReply.discard(move first)
+        let second = barrier(core)
+        assert worker.check(15000000000).is_none()
+        assert worker.check(30000000000).is_none()
+        CoreReply.discard(move second)
+        let cleared = barrier(core)
+        assert worker.check(90000000000).is_none()
+        CoreReply.discard(move cleared)
+        let missed = barrier(core)
+        assert worker.check(114999999999).is_none()
+        assert worker.check(115000000000) is .Some(.Stalled)
+        assert !worker.routes(1)
+        CoreReply.discard(move missed)
+        let _ = join_worker(move worker)
+        Ingress.drain(move core)
+    }
+}

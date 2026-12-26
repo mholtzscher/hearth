@@ -1,0 +1,38 @@
+namespace pirateweather
+
+priv fn descriptor(key: str, name: str, move support: sdk.Support) -> sdk.EntitySpec fails { WeatherError } {
+    let slug = sdk.EntityKey.parse(key) ?? fail .InvalidMapping
+    sdk.EntitySpec.new(slug.clone(), entity_external_id(slug), name, move support, .None) ?? fail .InvalidMapping
+}
+
+priv fn binding(name: str) -> sdk.Binding fails { WeatherError } {
+    let key = location_key() ?? fail .InvalidMapping
+    let device = sdk.DeviceSpec.new(name, .Some(key.as_str().to_owned())) ?? fail .InvalidMapping
+    let entities: Vec<sdk.EntitySpec> = []
+    for f in fields() {
+        let support = field_support(f) ?? fail .InvalidMapping
+        entities.push(descriptor(f.key, f.name, move support)?)
+    }
+    entities.push(descriptor("hourly-forecast", "Hourly forecast", .Forecast(.Hourly))?)
+    entities.push(descriptor("daily-forecast", "Daily forecast", .Forecast(.Daily))?)
+    sdk.binding(move key, move device, move entities) ?? fail .InvalidMapping
+}
+
+priv struct Routes { ids: Map<str, sdk.EntityId> }
+
+priv fn routes(reg: sdk.Registration) -> Routes fails { WeatherError } {
+    let keys: Vec<str> = []
+    for f in fields() { keys.push(f.key.clone()) }
+    keys.push("hourly-forecast")
+    keys.push("daily-forecast")
+    if reg.entities.len() != keys.len() { fail .InvalidMapping }
+    let ids: Map<str, sdk.EntityId> = Map.new()
+    let seen: Set<str> = Set.new()
+    for key in keys {
+        let slug = sdk.EntityKey.parse(key) ?? fail .InvalidMapping
+        let .Some(entry) = reg.entities.get_view(slug) else { fail .InvalidMapping }
+        if !seen.insert(entry.id.as_str().to_owned()) { fail .InvalidMapping }
+        ids.insert(key.clone(), entry.id.clone())
+    }
+    Routes { ids: move ids }
+}

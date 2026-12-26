@@ -1,0 +1,81 @@
+namespace homekit
+
+priv struct Events {
+    refresh: bool = false,
+    results: Vec<WriteResult> = [],
+    presses: Vec<ReadyPress> = [],
+    expires: u64 = 0,
+}
+
+priv fn queue_presses(mut events: Events, presses: Vec<ReadyPress>, now: u64) {
+    if now >= events.expires { events.presses.clear() }
+    if events.presses.is_empty() { events.expires = now.saturating_add(30_000_000_000) }
+    for press in presses {
+        if events.presses.len() == 64 { break }
+        events.presses.push(press)
+    }
+}
+
+priv fn flush_events(mut server: hap.Server, mut b: Bridge) needs { hap.Hap } fails { hap.Error } {
+    // Each accepted restore or press is irreversible. Retain just the
+    // unaccepted suffix on backpressure, without copying it on every send.
+    for i in 0..b.events.results.len() {
+        if (try settle_writes(mut server, mut b.plan, b.inventory, [b.events.results[i]])) is .Err(e) {
+            b.events.results = b.events.results.slice(i, b.events.results.len())
+            fail e
+        }
+    }
+    b.events.results.clear()
+    if b.events.refresh {
+        refresh_values(mut server, mut b.plan, b.inventory, b.writes)?
+        b.events.refresh = false
+    }
+    for i in 0..b.events.presses.len() {
+        if (try send_presses(mut server, [b.events.presses[i]])) is .Err(e) {
+            b.events.presses = b.events.presses.slice(i, b.events.presses.len())
+            fail e
+        }
+    }
+    b.events.presses.clear()
+}
+
+priv fn service_bridge(mut server: hap.Server, mut b: Bridge, now: u64)
+    needs { hap.Hap, sdk.BridgePort } fails { hap.Error } {
+    if b.events.results.is_empty() {
+        b.events.results = advance_writes(mut b.writes, b.inventory, now)
+    }
+    if (try flush_events(mut server, mut b)) is .Err(e) {
+        if !(e is .Busy) || !b.events.results.is_empty() { fail e }
+    }
+    serve_callbacks(mut server, b.plan, b.inventory, mut b.writes, now)?
+}
+
+priv fn update_inventory(mut b: Bridge, move batch: WatchBatch, now: u64) {
+    let fresh = batch.inventory.is_some()
+    match move batch.inventory {
+        .None => {},
+        .Some(inv) => {
+            if b.reload.is_none() && topology_changed(selected_devices(b.store), b.inventory, inv) {
+                schedule_reload(mut b, now)
+            }
+            b.inventory = move inv
+            b.events.refresh = true
+        },
+    }
+    if batch.stale {
+        if !b.stale || fresh {
+            for entity in mut b.inventory.entities { entity.availability = .Unavailable }
+            b.events = Events {}
+            let _ = abandon_writes(mut b.writes)
+            b.writes = new_writes()
+        }
+        b.watch.pending.clear()
+    } else if b.reload.is_none() {
+        queue_presses(mut b.events, batch.presses, now)
+    }
+    b.stale = batch.stale
+    if b.watch.recovering {
+        if b.lost.is_none() { b.lost = .Some(now) }
+        b.events.presses.clear()
+    } else { b.lost = .None }
+}

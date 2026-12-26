@@ -1,0 +1,14 @@
+namespace hearthd.simulator
+
+pub enum ScriptedValue { State(sdk.StateValue), Event(sdk.EventName) }
+
+pub fn parse_value(support: sdk.Support, raw: str) -> ScriptedValue fails { ScenarioError } {
+    if support is .EnumEvent(events) {
+        let name_text = std.json.decode<str>(raw) ?? fail .Value
+        let name = sdk.EventName.parse(name_text) ?? fail .Value
+        if !events.contains(name) { fail .Value }
+        return .Event(move name)
+    }
+    if raw.trim() == "null" { fail .Value }
+    .State(hearthd.core.devices.decode_state(support, raw) ?? fail .Value)
+}

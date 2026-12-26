@@ -1,0 +1,90 @@
+namespace hearthd
+
+priv fn command_entity(mut db: hearthd.storage.Database) -> sdk.EntityId
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, sdk.IdentityError } {
+    let entity = sdk.EntityId.parse("ent_01950000-0000-7000-8000-000000000001")?
+    db.begin()?
+    db.batch("""
+        INSERT INTO devices(id,kind,name,created_at,updated_at)
+        VALUES('dev_01950000-0000-7000-8000-000000000001','weather','Station','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z');
+        INSERT INTO entities(id,device_id,name,type_id,support_json,created_at,updated_at,enabled)
+        SELECT 'ent_01950000-0000-7000-8000-000000000001',id,'Shade','hearth.cover/v1',
+          '{"operations":{"set":{},"stop":{}},"state":{}}',
+          created_at,updated_at,1 FROM devices;
+        INSERT INTO adapter_bindings(adapter_id,binding_key,device_id,external_device_id,created_at,updated_at)
+        SELECT 'one','station',id,'station',created_at,updated_at FROM devices;
+        INSERT INTO adapter_entity_mappings(adapter_id,binding_key,entity_key,entity_id,external_entity_id,created_at,updated_at)
+        SELECT 'one','station','temp',id,'temp',created_at,updated_at FROM entities;
+        """)?
+    db.commit()?
+    move entity
+}
+
+priv fn finish_commands(move owner: Commands) {
+    loop (current: Commands = move owner) {
+        assert current.is_empty()
+        let result = Commands.finish(move current)
+        match move result {
+            .None => break
+            .Some(left) => continue(move left)
+        }
+    }
+}
+
+priv fn command_worker(move ctx: hearthd.runtime.WorkerContext<hearthd.config.Adapter>) needs { std.sys.Clock } {
+    let limit = until_limit()
+    for i in 0..3 {
+        let result = try hearthd.runtime.receive(ctx.inbox, limit)
+        match move result {
+            .Err(_) => { assert false }
+            .Ok(job) => match move job {
+                .Function { request: _, reply } => { let _ = sdk.discard_call(move reply); assert false }
+                .Notification { request: _, reply } => { let _ = sdk.discard_send(move reply); assert false }
+                .Command { request, reply } => {
+                    assert request.generation() > 0
+                    let answer: sdk.CommandAnswer = if i == 1 { .Rejected(.UpstreamRejected) } else { .Accepted }
+                    let published = try sdk.answer(move reply, answer)
+                    if i == 2 { assert published is .Ok(.Observe(_)) }
+                    else { assert published is .Ok(.Complete) }
+                    ctx.control.serviced()
+                }
+            }
+        }
+    }
+    signal_dequeue(move ctx, limit)
+}
+
+priv fn observed_worker(move ctx: hearthd.runtime.WorkerContext<hearthd.config.Adapter>) needs { std.sys.Clock } {
+    let limit = until_limit()
+    {
+        let result = try hearthd.runtime.receive(ctx.inbox, limit)
+        match move result {
+            .Err(_) => { assert false }
+            .Ok(job) => match move job {
+                .Function { request: _, reply } => { let _ = sdk.discard_call(move reply); assert false }
+                .Notification { request: _, reply } => { let _ = sdk.discard_send(move reply); assert false }
+                .Command { request, reply } => {
+                    assert request.generation() > 0
+                    if request.operation() is .CoverSet(50) {
+                        assert (try sdk.answer(move reply, .Accepted)) is .Ok(.Observe(_))
+                    } else {
+                        let _ = sdk.discard_command(move reply)
+                    }
+                    ctx.control.serviced()
+                }
+            }
+        }
+    }
+    signal_dequeue(move ctx, limit)
+}
+
+priv fn signal_dequeue(move ctx: hearthd.runtime.WorkerContext<hearthd.config.Adapter>, limit: sdk.Deadline)
+    needs { std.sys.Clock } {
+    provide { hearthd.runtime.CoreSender.Bound(ctx.sender) } {
+        let reading: Option<sdk.Observation> = try observation()
+        if reading is .Some(item) {
+            let _ = try sdk.CorePort.report(item.clone(), limit)
+        } else { assert false }
+    }
+    parked_delivery_worker(move ctx)
+}

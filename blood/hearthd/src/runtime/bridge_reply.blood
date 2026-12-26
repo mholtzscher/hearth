@@ -1,0 +1,55 @@
+namespace hearthd.runtime
+
+pub linear struct SnapshotReply { priv bridge: Bridge, priv id: u64 }
+pub linear struct BridgeReply { priv bridge: Bridge, priv id: u64 }
+
+/// Only the reservation's owner can finish it. Transfer the inventory by
+/// ownership; no storage, waiting for capacity or external calls under lock.
+pub fn SnapshotReply.answer(move reply: SnapshotReply,
+    move result: Result<sdk.BridgeInventory, sdk.BridgeSnapshotError>) -> bool needs { std.sys.Clock } {
+    let SnapshotReply { bridge, id } = move reply
+    defer drop_bridge(move bridge)
+    let now = std.sys.Clock.now()
+    let value: Option<Result<sdk.BridgeInventory, sdk.BridgeSnapshotError>> = .Some(move result)
+    bridge.state.with { lock => lock.with { s =>
+        if s.closed || id != s.snapshot_id { return false }
+        let .Some(slot) = std.mem.replace(mut s.snapshot, .None) else { return false }
+        let timely = now < slot.until.monotonic_ns
+        slot.answer = if timely { std.mem.replace(mut value, .None) } else { .Some(.Err(.Deadline)) }
+        s.snapshot = .Some(move slot)
+        timely
+    } }
+}
+
+pub fn SnapshotReply.discard(move reply: SnapshotReply) {
+    let SnapshotReply { bridge, id } = move reply
+    bridge.state.with { lock => lock.with { s =>
+        if s.snapshot_id == id {
+            if std.mem.replace(mut s.snapshot, .None) is .Some(slot) {
+                s.snapshot = .Some(BridgeSlot { until: slot.until, answer: .Some(.Err(.Closed)) })
+            }
+        }
+    } }
+    drop_bridge(move bridge)
+}
+
+priv fn complete_bridge(move reply: BridgeReply, move outcome: sdk.BridgeOutcome, now: u64) -> bool {
+    let BridgeReply { bridge, id } = move reply
+    defer drop_bridge(move bridge)
+    let value: Option<sdk.BridgeOutcome> = .Some(move outcome)
+    bridge.state.with { lock => lock.with { s =>
+        let .Some(slot) = s.commands.remove(id) else { return false }
+        let timely = now < slot.until.monotonic_ns
+        slot.answer = if timely { std.mem.replace(mut value, .None) } else { .Some(.Indeterminate(.None)) }
+        s.commands.insert(id, move slot)
+        timely
+    } }
+}
+
+pub fn BridgeReply.answer(move reply: BridgeReply, move outcome: sdk.BridgeOutcome) -> bool needs { std.sys.Clock } {
+    complete_bridge(move reply, move outcome, std.sys.Clock.now())
+}
+
+pub fn BridgeReply.discard(move reply: BridgeReply) {
+    let _ = complete_bridge(move reply, .Indeterminate(.None), 0)
+}

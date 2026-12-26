@@ -1,0 +1,50 @@
+namespace hearthd.simulator
+
+priv const REV: str = "afc_01912345-1234-7123-8123-123456789abc"
+priv const FIRST: str = "afi_01912345-1234-7123-8123-123456789abc"
+priv const SECOND: str = "afi_01912345-1234-7123-8123-123456789abd"
+
+priv layer CatalogPort: sdk.CorePort {
+    fn register(move site: sdk.Binding, until: sdk.Deadline) -> sdk.Registration fails { sdk.RegistrationError } {
+        fail .Closed
+    }
+    fn event(move event: sdk.EntityEvent, until: sdk.Deadline) -> sdk.EventReceipt fails { sdk.EventError } {
+        fail .Closed
+    }
+
+    fn catalog(move catalog: sdk.Catalog, until: sdk.Deadline) -> sdk.Revision fails { sdk.CatalogError } {
+        assert catalog.entries().len() == 5
+        sdk.Revision.parse(REV) ?? fail .Closed
+    }
+
+    fn health(move status: sdk.Health, until: sdk.Deadline) -> sdk.HealthRevision fails { sdk.HealthError } {
+        fail .Closed
+    }
+    fn availability(revision: sdk.HealthRevision, move update: sdk.Availability, until: sdk.Deadline)
+    -> sdk.AvailabilityReceipt fails { sdk.AvailabilityError } {
+        fail .Closed
+    }
+    fn report(move reading: sdk.Observation, until: sdk.Deadline) -> sdk.Receipt fails { sdk.ReportError } {
+        fail .Closed
+    }
+    fn destinations(move entries: sdk.Destinations, until: sdk.Deadline) -> sdk.DestinationMap fails { sdk.DestinationError } {
+        fail .InvalidMapping
+    }
+}
+
+
+priv layer FunctionTurn(stopped: bool): sdk.Turn {
+    fn cancelled() -> bool { stopped }
+    fn schedule(next: Option<sdk.Deadline>) {}
+}
+
+test "scripted catalog has one open echo and four plain contracts" {
+    let catalog = function_catalog()?
+    assert catalog.entries().len() == 5
+    for spec in catalog.entries() {
+        let key = spec.key().as_str()
+        assert spec.timeout_ms() == (if key == "hold" { 30000 } else { 1000 })
+        assert spec.input().document().normalized() == spec.output().document().normalized()
+        assert spec.input().document().normalized() == (if key == "inspect" { r#"{"additionalProperties":true,"type":"object"}"# } else { r#"{"type":"object"}"# })
+    }
+}

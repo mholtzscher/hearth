@@ -1,0 +1,111 @@
+namespace hearthd.core.devices
+
+pub fn FactBody.bridge_change(body: FactBody) -> sdk.BridgeChange {
+    match body {
+        .Reading(_) => .Refresh,
+        .Occurrence(o) => .Occurrence(sdk.BridgeOccurrence {
+            entity: o.entity().to_owned(), id: o.id().to_owned(), name: o.name().to_owned(),
+            emitted_at: o.event.emitted_at(), receive_order: o.receive_order(),
+        }),
+    }
+}
+
+priv fn bridge_kind(raw: str) -> sdk.DeviceKind fails { hearthd.storage.StorageError } {
+    let kinds: Vec<sdk.DeviceKind> = [.Light, .Relay, .Sensor, .AirPurifier, .Lock, .Cover, .Thermostat, .Speaker]
+    for kind in kinds {
+        if kind.as_str() == raw { return kind }
+    }
+    fail .InvalidColumn
+}
+
+priv fn bridge_value(value: HistoryValue) -> Option<sdk.BridgeValue> {
+    match value {
+        .Null | .EnumEvent => .None,
+        .Control(.Power(on)) => .Some(.Power(on)),
+        .Control(.Cover(state)) => .Some(.Cover(state)),
+        .Numeric(n) => .Some(.Numeric(n)),
+        .DailyOutlook(days) => {
+            let result: Vec<sdk.BridgeDay> = []
+            for day in days {
+                result.push(sdk.BridgeDay {
+                    date: day.date.clone(), values: day.values.clone(), details: day.details.clone(),
+                })
+            }
+            .Some(.DailyOutlook(move result))
+        },
+        .Light(state) => .Some(.Light(state)),
+        .Climate(state) => .Some(.Climate(state.clone())),
+        .Media(state) => .Some(.Media(state.clone())),
+        .Setting(state) => .Some(.Setting(state.clone())),
+        .Sensor(state) => .Some(.Sensor(state.clone())),
+        .Forecast(state) => .Some(.Forecast(state.clone())),
+    }
+}
+
+priv fn bridge_reading(row: Vec<hearthd.storage.Value>, support: sdk.Support)
+    -> Option<sdk.BridgeReading> fails { hearthd.storage.StorageError } {
+    if row[7] is .Null { return .None }
+    let .Some(value) = bridge_value(retained_value(support, entity_text(row[8])?)?) else { return .None }
+    let .Integer(order) = row[10] else { fail .InvalidColumn }
+    if order < 1 { fail .InvalidColumn }
+    .Some(sdk.BridgeReading {
+        observation_id: sdk.ObservationId.parse(entity_text(row[7])?) ?? fail .InvalidColumn,
+        observed_at: instant(row[9])?, receive_order: order, value: move value,
+    })
+}
+
+priv fn bridge_entity(row: Vec<hearthd.storage.Value>) -> sdk.BridgeEntity fails { hearthd.storage.StorageError } {
+    let support = decode_support(entity_text(row[4])?, entity_text(row[5])?) ?? fail .InvalidColumn
+    let availability: sdk.BridgeAvailability = match row[6] {
+        .Text("available") => .Available,
+        .Text("unavailable") => .Unavailable,
+        .Text("unknown") => .Unknown,
+        _ => fail .InvalidColumn,
+    }
+    let state = bridge_reading(row, support)?
+    sdk.BridgeEntity {
+        id: sdk.EntityId.parse(entity_text(row[0])?) ?? fail .InvalidColumn,
+        device_id: sdk.DeviceId.parse(entity_text(row[1])?) ?? fail .InvalidColumn,
+        name: entity_text(row[2])?, enabled: row[3] == .Integer(1),
+        support: move support, availability, state: move state,
+    }
+}
+
+/// One read transaction includes empty devices and every mapped entity.
+/// Match current_pair's health fence without reconstructing transition history.
+pub fn bridge_inventory(mut db: hearthd.storage.Database, now: std.time.Timestamp) -> sdk.BridgeInventory
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    db.begin()?
+    defer db.rollback()?
+    let devices: Vec<sdk.BridgeDevice> = []
+    db.query("SELECT id,coalesce(name_override,name),kind FROM devices ORDER BY id", []) { row =>
+        let .Text(raw) = row[0] else { return .Err(.InvalidColumn) }
+        let .Ok(id) = try sdk.DeviceId.parse(raw) else { return .Err(.InvalidColumn) }
+        let .Text(name) = row[1] else { return .Err(.InvalidColumn) }
+        let .Text(label) = row[2] else { return .Err(.InvalidColumn) }
+        let .Ok(kind) = try bridge_kind(label) else { return .Err(.InvalidColumn) }
+        devices.push(sdk.BridgeDevice { id: move id, name: name.clone(), kind })
+        .Ok(())
+    }?
+    let entities: Vec<sdk.BridgeEntity> = []
+    db.query("""
+        SELECT e.id,e.device_id,coalesce(e.name_override,e.name),e.enabled,e.type_id,e.support_json,
+            CASE a.health_status WHEN 'unhealthy' THEN 'unavailable' WHEN 'unknown' THEN 'unknown'
+                 WHEN 'healthy' THEN coalesce(c.status,'unknown') END,
+            s.observation_id,s.value_json,s.observed_at,s.receive_order
+        FROM entities e JOIN adapter_entity_mappings m ON m.entity_id=e.id
+        LEFT JOIN adapter_instances a ON a.adapter_id=m.adapter_id
+        LEFT JOIN entity_availability_current c ON c.entity_id=e.id AND c.adapter_id=a.adapter_id
+            AND c.runtime_id=a.active_runtime_id AND c.runtime_id=a.health_runtime_id
+            AND c.health_revision=a.health_revision
+        LEFT JOIN entity_states s ON s.entity_id=e.id
+        ORDER BY e.id
+        """, []) { row =>
+        match try bridge_entity(row) {
+            .Ok(item) => entities.push(move item),
+            .Err(error) => return .Err(error),
+        }
+        .Ok(())
+    }?
+    sdk.BridgeInventory { devices: move devices, entities: move entities, read_at: now }
+}

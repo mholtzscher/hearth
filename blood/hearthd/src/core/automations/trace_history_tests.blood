@@ -1,0 +1,65 @@
+namespace hearthd.core.automations
+
+priv fn trace_fixture(steps: str) -> Definition fails { DefinitionError } {
+    parse_create("{\"name\":\"History\",\"enabled\":true,\"triggers\":[{\"id\":\"start\",\"kind\":\"cron\",\"expression\":\"0 7 * * *\"}],\"steps\":[$steps]}")?
+}
+
+priv fn trace_init(d: Definition) -> RunInitialization fails { hearthd.storage.StorageError } {
+    decode_run_initialization(d, "recorded", .Some(r#"{"kind":"initialized","recorded_at":"2026-10-11T10:00:00Z","values":{}}"#))?
+}
+
+test "nested selected history validates matched trigger evidence, sequence and selected siblings" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("nested.db")?, .Create)?
+        defer db.close()?
+        seed_history(mut db)?
+        let id = RunId.parse("arn_01950000-0000-7000-8000-000000000020")?
+        let pinned = path_fixture(true)?
+        let init = trace_init(pinned)?
+        let at = "2026-10-11T10:00:00.000000000Z"
+        let evaluation = r#"{"evaluated_at":"2026-10-11T10:00:00Z","result":"true","nodes":[{"id":"ok","kind":"trigger","result":"true","matched_trigger_ids":["start"]}]}"#
+        let first = "{\"evaluations\":[{\"evaluation\":$evaluation}],\"outcome\":\"then\"}"
+        let pick = "{\"evaluations\":[{\"branch_id\":\"one\",\"evaluation\":$evaluation}],\"outcome\":\"branch\",\"selected_branch_id\":\"one\"}"
+        db.batch("""
+            DELETE FROM automation_step_executions;
+            INSERT INTO automation_step_executions VALUES
+            ('${id.as_str()}','outer',0,'if','succeeded','$at','$at','$first'),
+            ('${id.as_str()}','pick',1,'choose','succeeded','$at','$at','$pick'),
+            ('${id.as_str()}','leaf',2,'delay','succeeded','$at','$at','{}'),
+            ('${id.as_str()}','inner',3,'delay','succeeded','$at','$at','{}'),
+            ('${id.as_str()}','tail',4,'delay','succeeded','$at','$at','{}');
+            """)?
+        let rows = read_run_steps(mut db, id, pinned, ["start"], .Succeeded, .None, init)?
+        assert rows.len() == 5 && rows[1].control.transition is .Selected(.Chosen("one"))
+        assert rows[0].evidence_json() == first
+        assert (try read_run_steps(mut db, id, pinned, [], .Succeeded, .None, init)).is_err()
+        db.execute("INSERT INTO automation_definition_revisions VALUES (?,2,?)",
+            [.Text(HISTORY_PARENT), .Text(encode_definition(pinned))])?
+        db.batch("""
+            UPDATE automation_history SET automation_name='Path',revision=2,definition_revision=2,
+                run_source='schedule',run_status='succeeded',run_completed_at=run_started_at,
+                run_matched_trigger_ids_json='["start"]',fact_id=NULL,fact_family=NULL,fact_entity_id=NULL,
+                fact_variant=NULL,fact_causation_id=NULL,fact_value_json=NULL,fact_emitted_at=NULL;
+            """)?
+        let entry = get_history(mut db, HISTORY_PARENT, HISTORY_RUN)?
+        let .Run(run) = entry.detail else { fail NotFound {} }
+        assert run.executions.len() == 5 && run.executions[1].control.transition is .Selected(.Chosen("one"))
+        assert run.executions[2].control.id == "leaf" && run.executions[4].control.id == "tail"
+        db.batch("UPDATE automation_step_executions SET step_id='defaulted' WHERE sequence=2")?
+        assert rejected_history(mut db, HISTORY_RUN)?
+        db.batch("UPDATE automation_step_executions SET step_id='leaf' WHERE sequence=2")?
+        // Simulate corruption that would normally be prevented on insert.
+        db.batch("PRAGMA ignore_check_constraints=ON")?
+        for change in ["step_id='defaulted' WHERE sequence=2", "sequence=5 WHERE sequence=2",
+            "sequence=5 WHERE sequence=2; UPDATE automation_step_executions SET sequence=2 WHERE sequence=3; UPDATE automation_step_executions SET sequence=3 WHERE sequence=5",
+            "started_at='2026-10-11T10:00:00+01:00' WHERE sequence=4",
+            "phase='running',completed_at=NULL WHERE sequence=3", "kind='command' WHERE sequence=4",
+            "completed_at='2026-10-11T10:00:01Z' WHERE sequence=1"] {
+            db.batch("SAVEPOINT damage; UPDATE automation_step_executions SET $change")?
+            assert (try read_run_steps(mut db, id, pinned, ["start"], .Succeeded, .None, init)).is_err()
+            db.batch("ROLLBACK TO damage; RELEASE damage")?
+        }
+    }
+}

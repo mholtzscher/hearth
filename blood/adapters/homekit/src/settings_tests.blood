@@ -1,0 +1,9 @@
+namespace homekit
+
+test "pairing storage requires an absolute path and bridge limits count characters" {
+    let name = std.text.repeat("é", 64)
+    assert Settings.new(name.clone(), "/data", [], 15000000000, .Celsius, 1024).is_some()
+    assert Settings.new("${name}x", "/data", [], 15000000000, .Celsius, 1024).is_none()
+    assert Settings.new("Hearth", "data", [], 60000000000, .Celsius, 21063).is_none()
+    assert Settings.new("Hearth", "/data", [], 600000000001, .Fahrenheit, 21063).is_none()
+}

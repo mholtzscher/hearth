@@ -1,0 +1,80 @@
+namespace hearthd
+
+priv layer StarterModel(start_allowed: bool, valid: bool): transport.ModelIO needs { transport.ModelIO } {
+    fn start(url: str, bearer: str, session: transport.ModelSession, payload: [u8], timeout_ms: u64)
+        -> transport.ModelStream fails { transport.StartError } {
+        assert start_allowed && timeout_ms > 0
+        transport.ModelStream.inert()
+    }
+    fn poll(mut stream: transport.ModelStream) -> transport.ModelPoll {
+        assert !start_allowed
+        let body = r#"{"starter_questions":[{"title":"Today","prompt":"How warm?"},{"title":"Power","prompt":"What changed?"},{"title":"Water","prompt":"How much?"}]}"#
+        let text = std.json.encode(if valid { body } else { "{}" })
+        let output = "[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":$text}]}]"
+        let data = "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":$output}}\n\n"
+        .Chunk { status: 200, bytes: std.bytes.of_str(data) }
+    }
+    fn close(move stream: transport.ModelStream) { transport.ModelIO.close(move stream) }
+}
+
+test "starter callers share one generation and disconnect cancels only a manual leader" {
+    provide { std.sys.Host, std.sys.Threads.Live, api.Http, storage.SQLite, transport.Live, StarterModel(false, true) } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("clients.db")?, .Create)?
+        defer db.close()?
+        let s = api.Server.open("127.0.0.1", 0)?
+        defer s.close()
+        let addr = std.sys.SocketAddr.localhost(s.bound_port())
+        let zone = core.automations.ScheduleZone.utc()
+        let c = StarterClients.new(cycle_settings()?)
+        defer c.close()
+        for mode in ["follower", "leader", "invalid", "stop"] {
+            let a = std.sys.Net.connect(addr, .None)?
+            defer std.sys.Net.close_quiet(move a)
+            let b = std.sys.Net.connect(addr, .None)?
+            defer std.sys.Net.close_quiet(move b)
+            let first = starter_token(mut s, a, true)?
+            let second = starter_token(mut s, b, true)?
+            let peer = std.sys.Net.connect(addr, .None)?
+            let gone = starter_token(mut s, peer, true) catch {
+                _ => {
+                    std.sys.Net.close_quiet(move peer)
+                    fail NotFound {}
+                }
+            }
+            assert c.manual(first, false) is .Some(closed) && closed.status == 503
+            if mode == "leader" { assert c.manual(gone, true).is_none() }
+            assert c.manual(first, true).is_none()
+            assert c.manual(first, true).is_none()
+            provide { StarterModel(true, false) } { c.advance(mut s, mut db, zone, "metric") }
+            assert (try s.managed(first)) is .Ok(false)
+            assert c.manual(second, true).is_none()
+            if mode == "follower" { assert c.manual(gone, true).is_none() }
+            std.sys.Net.close_quiet(move peer)
+            let until = std.sys.Clock.now() + 2000000000
+            while agent_token_alive(s, gone) {
+                assert std.sys.Clock.now() < until
+                s.step()?
+            }
+            if mode == "stop" {
+                c.shutdown(mut s)
+                assert c.manual(first, true) is .Some(stopped) && stopped.status == 503
+            }
+            provide { StarterModel(false, mode != "invalid") } { c.advance(mut s, mut db, zone, "metric") }
+            c.advance(mut s, mut db, zone, "metric")
+            assert c.callers.len() == 0
+            for text in [response(mut s, a)?, response(mut s, b)?] {
+                if mode == "follower" {
+                    assert text.starts_with("HTTP/1.1 200") && text.contains("How warm?")
+                    assert text.contains("Link: </schemas/StarterQuestionsBody.json>")
+                } else if mode == "invalid" {
+                    assert text.starts_with("HTTP/1.1 502") && text.contains("starter question generation failed")
+                } else {
+                    assert text.starts_with("HTTP/1.1 503") && text.contains("starter question refresh canceled")
+                }
+            }
+            assert c.list().body.contains("How warm?")
+        }
+    }
+}

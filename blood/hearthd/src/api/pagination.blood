@@ -1,0 +1,30 @@
+namespace hearthd.api
+
+priv fn limit_detail(field: str, error: LimitError) -> ValidationDetail {
+    let location = "query.$field"
+    match error {
+        .InvalidInteger(raw) => ValidationDetail {
+            message: "invalid integer",
+            location: location.clone(),
+            value: .Str(raw.clone()),
+        },
+        .BelowMinimum(value) => ValidationDetail {
+            message: "expected number >= 1",
+            location: location.clone(),
+            value: std.json.Value.from_i64(value),
+        },
+        .AboveMaximum(value) => ValidationDetail {
+            message: "expected number <= 200",
+            location: location.clone(),
+            value: std.json.Value.from_i64(value),
+        },
+    }
+}
+
+priv fn limit_problem(field: str, error: LimitError) -> Response {
+    validation_problem(422, [limit_detail(field, error)])
+}
+
+priv fn page_limit_or_problem(target: Target) -> u64 fails { Response } {
+    target.page_limit() catch { error => fail limit_problem("limit", error) }
+}

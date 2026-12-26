@@ -1,0 +1,92 @@
+namespace accuweather
+
+priv fn reply(status: u64, body: str, retry: str = "") -> transport.Response {
+    transport.Response {
+        status, body: std.bytes.of_str(body), retry_after: retry.clone(),
+        read_error: false, over_limit: false,
+    }
+}
+
+priv fn failure(action: Action) -> str {
+    let .Failed { reason } = action else { return "" }
+    reason.clone()
+}
+
+test "lookup retries invalid keys, caches a successful key and delivers today's states" {
+    let client = new_client(45.42, -75.69, std.time.seconds(3600))
+    let now = received()
+    let .Fetch { request: first } = begin(client, now) else { assert false; return }
+    assert first.lookup && first.url == "https://dataservice.accuweather.com/locations/v1/cities/geoposition/search?q=45.42%2C-75.69"
+    assert failure(finish(mut client, first.lookup, reply(200, r#"{"Key":"../x"}"#), now)) == "invalid_response"
+    let .Fetch { request: retry } = begin(client, now) else { assert false; return }
+    assert retry.lookup && retry.url == first.url
+    let next = finish(mut client, retry.lookup, reply(200, r#"{"Key":"55487"}"#), now)
+    let .Fetch { request } = next else { assert false; return }
+    assert !request.lookup && request.url == "https://dataservice.accuweather.com/forecasts/v1/daily/5day/55487?details=true&language=en-us"
+    let body = response_with(r#"{"Name":"Tree","Category":"Low","CategoryValue":1,"Value":0}"#)
+    let done = finish(mut client, request.lookup, reply(200, body), now)
+    let .Ready { states, received: at } = done else { assert false; return }
+    assert at == now && states.len() == 10 && number(states[1]) == .Some(0.0)
+    let .Fetch { request: cached } = begin(client, now) else { assert false; return }
+    assert cached.url == request.url
+    let .Fetch { request: restarted } = begin(new_client(45.42, -75.69, std.time.seconds(3600)), now) else { assert false; return }
+    assert restarted.lookup
+}
+
+test "status and body failures expose only safe reason codes" {
+    let client = new_client(45.42, -75.69, std.time.seconds(3600))
+    let now = received()
+    let statuses: Vec<u64> = [0, 204, 301, 400, 401, 403, 404, 500, 503]
+    for status in statuses {
+        let result = finish(mut client, true, reply(status, "sensitive"), now)
+        let reason = if status == 401 || status == 403 { "provider_authentication" } else { "provider_unavailable" }
+        assert failure(result) == reason
+    }
+    let response = reply(200, "sensitive")
+    response.read_error = true
+    assert failure(finish(mut client, false, response, now)) == "provider_unavailable"
+    response.read_error = false
+    response.over_limit = true
+    assert failure(finish(mut client, false, response, now)) == "invalid_response"
+    assert failure(finish(mut client, false, reply(200, "{}"), now)) == "invalid_response"
+    assert failure(finish(mut client, false, reply(200, response_with("")), now)) == "allergy_data_missing"
+}
+
+test "429 blocks both stages until the deadline and retains the successful location" {
+    let client = new_client(45.42, -75.69, std.time.seconds(3600))
+    let now = received()
+    let later = std.time.add(now, std.time.seconds(3600))?
+    assert failure(finish(mut client, true, reply(429, ""), now)) == "provider_throttled"
+    assert failure(begin(client, std.time.add(now, std.time.seconds(3599))?)) == "provider_throttled"
+    let .Fetch { request } = begin(client, later) else { assert false; return }
+    assert request.lookup
+    let _ = finish(mut client, true, reply(200, r#"{"Key":"55487"}"#), later)
+    assert failure(finish(mut client, false, reply(429, "", "120"), later)) == "provider_throttled"
+    assert failure(begin(client, std.time.add(later, std.time.seconds(119))?)) == "provider_throttled"
+    let deadline = std.time.add(later, std.time.seconds(120))?
+    let .Fetch { request: resumed } = begin(client, deadline) else { assert false; return }
+    assert !resumed.lookup && resumed.url.contains("/5day/55487?")
+    let body = response_with(r#"{"Name":"Grass","Category":"High","CategoryValue":4,"Value":87}"#)
+    let completed = std.time.add(deadline, std.time.seconds(2))?
+    let result = finish(mut client, resumed.lookup, reply(200, body), completed)
+    let .Ready { states, received: at } = result else { assert false; return }
+    assert at == completed && states.len() == 10
+    assert states[2].key == "grass-pollen-level" && number(states[2]) == .Some(4.0)
+    assert states[3].key == "grass-pollen-count" && number(states[3]) == .Some(87.0)
+    let .Fetch { request: cached } = begin(client, completed) else { assert false; return }
+    assert !cached.lookup && cached.url == resumed.url
+}
+
+test "Retry-After honors seconds and HTTP dates up to 31 days" {
+    let now = std.time.parse_rfc3339("2026-11-12T00:00:00Z")?
+    assert retry_after("0", now) == .Some(std.time.seconds(0))
+    assert retry_after("+120", now) == .Some(std.time.seconds(120))
+    assert retry_after("2678400", now) == .Some(std.time.seconds(2678400))
+    for date in ["Thu, 12 Nov 2026 00:03:00 GMT", "Thursday, 12-Nov-26 00:03:00 GMT", "Thu Nov 12 00:03:00 2026"] {
+        assert retry_after(date, now) == .Some(std.time.seconds(180))
+    }
+    for bad in ["", "-1", "2678401", "9999999999999999999999", "soon", "Thu, 12 Nov 2026 00:00:00 PST",
+        "Wed, 11 Nov 2026 23:59:59 GMT", "Mon, 14 Dec 2026 00:00:00 GMT"] {
+        assert retry_after(bad, now).is_none()
+    }
+}

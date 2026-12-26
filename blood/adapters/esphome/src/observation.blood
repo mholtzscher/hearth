@@ -1,0 +1,79 @@
+namespace esphome
+
+priv enum Projection { Ignored, Readings(Vec<Reading>) }
+priv struct Reading { priv key: sdk.EntityKey, priv value: Option<sdk.StateValue> }
+@derive(Copy)
+priv enum ReadingError { InvalidState, Unregistered, Disabled }
+
+priv fn observation(item: Reading, registration: sdk.Registration, move id: sdk.ObservationId,
+    received: std.time.Timestamp) -> sdk.Observation fails { ReadingError } {
+    let registered = registration.entities.get_view(item.key) ?? fail .Unregistered
+    let state = item.value ?? fail .InvalidState
+    sdk.Observation.new(move id, registered.id.clone(), state.clone(), received, .None)
+}
+
+priv fn state_platform(value: NativeState) -> Platform {
+    match value {
+        .Sensor(_) => .Sensor,
+        .BinarySensor(_) => .BinarySensor,
+        .TextSensor(_) => .TextSensor,
+        .Switch(_) => .Switch,
+        .Lock(_) => .Lock,
+        .Light(_) => .Light,
+        .Cover { .. } => .Cover,
+        .Climate(_) => .Climate,
+        .Number(_) => .Number,
+        .Select(_) => .Select,
+    }
+}
+
+// Invalid facets carry no value. A bad color must not suppress a valid light power observation.
+priv fn project(plan: DevicePlan, update: StateUpdate) -> Projection {
+    if update.device_id != 0 || update.missing { return .Ignored }
+    match update.value {
+        .Number(n) | .Sensor(n) if !n.is_finite() => return .Ignored,
+        _ => (),
+    }
+    let platform = state_platform(update.value)
+    let items: Vec<Reading> = []
+    for i in 0..plan.targets.len() {
+        let target = plan.targets[i]
+        if target.key != update.key || target.platform != platform { continue }
+        let entity = plan.binding.entities()[i]
+        items.push(Reading { key: entity.key().to_owned(), value: project_value(target, entity.support(), update.value) })
+    }
+    if items.is_empty() { .Ignored } else { .Readings(move items) }
+}
+
+priv fn project_value(target: Target, support: sdk.Support, value: NativeState) -> Option<sdk.StateValue> {
+    match value {
+        .BinarySensor(on) => .Some(.Sensor(.Binary(on))),
+        .Switch(on) => .Some(.Power(on)),
+        .TextSensor(text) => .Some(.Sensor(sdk.SensorState.text(text.clone()) ?? return .None)),
+        .Sensor(n) => sensor_value(target.conversion, support, n),
+        .Light(light) => light_value(support, light),
+        .Cover { position, operation } => {
+            if !valid_fraction(position) { return .None }
+            let motion: sdk.CoverMotion = match operation {
+                "idle" => .Idle, "opening" => .Opening, "closing" => .Closing, _ => return .None,
+            }
+            let percent = sdk.CoverPosition.check(rounded(position * 100.0)) ?? return .None
+            .Some(.Cover(sdk.CoverState { position: percent, motion }))
+        },
+        .Lock(state) => {
+            let lock: sdk.LockState = match state {
+                "locked" => .Locked, "unlocked" => .Unlocked, "unknown" => .Unknown,
+                "jammed" => .Jammed, "locking" => .Locking, "unlocking" => .Unlocking, _ => return .None,
+            }
+            .Some(.Setting(.Lock(lock)))
+        },
+        .Select(label) => setting_value(support, .Enumeration(sdk.SettingLabel.new(label) ?? return .None)),
+        .Number(n) => setting_value(support, .Value(sdk.SettingNumber.new(n) ?? return .None)),
+        .Climate(state) => climate_value(target.climate ?? return .None, support, state),
+    }
+}
+
+priv fn setting_value(support: sdk.Support, move value: sdk.SettingState) -> Option<sdk.StateValue> {
+    if support is .Setting(s) && s.accepts(value) { return .Some(.Setting(move value)) }
+    .None
+}

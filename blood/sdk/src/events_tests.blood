@@ -1,0 +1,40 @@
+namespace sdk
+
+test "event support rejects empty repeated and oversized declarations and preserves order" {
+    assert (try EventSupport.new([])).is_err()
+    let a = EventName.parse("a")?
+    assert (try EventSupport.new([a.clone(), EventName.parse("b")?, a.clone()])).is_err()
+    let names: Vec<EventName> = []
+    for i in 0..64 { names.push(EventName.parse("button_$i")?) }
+    let support = EventSupport.new(names.clone())?
+    assert support.names().len() == 64
+    for i in 0..64 {
+        assert support.names()[i] == names[i]
+        assert support.contains(names[i])
+    }
+    assert !support.contains(a)
+    names.push(move a)
+    assert (try EventSupport.new(move names)).is_err()
+}
+
+test "event construction checks membership and retains immutable evidence and typed receipt identity" {
+    let support = EventSupport.new([EventName.parse("press")?])?
+    let uuid = "01912345-6789-7abc-8def-0123456789ab"
+    let id = EventId.parse("evt_$uuid")?
+    let entity = EntityId.parse("ent_$uuid")?
+    let correlation = CorrelationId.parse("cor_$uuid")?
+    let at = std.time.Timestamp { ns: 1777687200000000001 }
+    assert (try support.event(id.clone(), entity.clone(), EventName.parse("release")?, at, correlation.clone())).is_err()
+    let event = support.event(move id, move entity, EventName.parse("press")?, at, move correlation)?
+    assert event.id().as_str() == "evt_$uuid"
+    assert event.entity().as_str() == "ent_$uuid"
+    assert event.name().as_str() == "press"
+    assert event.emitted_at().ns == at.ns
+    assert event.correlation().as_str() == "cor_$uuid"
+    let receipt = event.receipt(.Rejected(.EntityDisabled))
+    assert receipt.id() == event.id()
+    assert receipt.decision() is .Rejected(.EntityDisabled)
+    assert event.receipt(.Recorded).decision() is .Recorded
+    assert event.receipt(.Duplicate).decision() is .Duplicate
+    assert event.receipt(.Conflict).decision() is .Conflict
+}

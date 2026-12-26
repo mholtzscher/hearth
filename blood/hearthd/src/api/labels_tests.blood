@@ -1,0 +1,57 @@
+namespace hearthd.api
+
+test "Label HTTP lifecycle preserves timestamps on reads and reports conflicts" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+        defer db.close()?
+        let media: Option<str> = .Some("application/merge-patch+json; charset=utf-8")
+        assert list_labels(mut db).body == "{\"items\":[]}"
+        let created = create_label(mut db, .Some("application/json"), "{\"name\":\"Office\",\"kind\":\"area\"}")
+        assert created.status == 201
+        let label = std.json.decode<LabelBody>(created.body)?
+        assert label.kind == "area" && label.created_at == label.updated_at
+        let target = Target.parse("/v1/labels/${label.id}")?
+        assert update_label(mut db, target, media, "{}").body == created.body
+        assert update_label(mut db, target, media, "{\"name\":null}").status == 422
+        assert update_label(mut db, target, media, "{\"kind\":\"tag\"}").status == 422
+        let conflict = create_label(mut db, .None, "{\"name\":\"office\",\"kind\":\"tag\"}")
+        assert conflict.status == 409 && conflict.body.contains("label_name_conflict")
+        assert metadata_error(.LabelLimitReached).body.contains("label_limit_reached")
+        assert create_label(mut db, .None, "{\"kind\":\"tag\",\"name\":\"A\",\"id\":1}").status == 422
+        assert update_label(mut db, target, media, "{\"name\":\"Study\"}").status == 200
+        assert list_labels(mut db).body.contains("Study")
+        let deleted = delete_label(mut db, target)
+        assert deleted.status == 204 && deleted.body.is_empty()
+        assert update_label(mut db, target, media, "{}").status == 404
+        assert delete_label(mut db, target).status == 404
+    }
+}
+
+test "Label HTTP validation preserves v0.46 errors and submitted values" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+        defer db.close()?
+        let truncated = create_label(mut db, .None, "{")
+        assert truncated.status == 400 && truncated.content_type == "application/problem+json"
+        assert truncated.body == r#"{"title":"Bad Request","status":400,"detail":"validation failed","errors":[{"message":"unexpected end of JSON input","location":"body","value":"{"}]}"#
+        let target = Target.parse("/v1/labels/invalid")?
+        let patch = update_label(mut db, target, .Some("application/merge-patch+json"), "{\"name\":\n")
+        assert patch.status == 400
+        assert patch.body.contains(r#""errors":[{"message":"unexpected end of JSON input","location":"body","value":"{\"name\":\n"}]"#)
+        let missing = create_label(mut db, .None, "{}")
+        assert missing.status == 422
+        assert missing.body == r#"{"title":"Unprocessable Entity","status":422,"detail":"validation failed","errors":[{"message":"expected required property kind to be present","location":"body","value":{}},{"message":"expected required property name to be present","location":"body","value":{}}]}"#
+        let partial = create_label(mut db, .None, r#"{"kind":"tag"}"#)
+        assert partial.body.contains(r#""errors":[{"message":"expected required property name to be present","location":"body","value":{"kind":"tag"}}]"#)
+        let unknown = create_label(mut db, .None, r#"{"id":1,"kind":"tag","name":"A"}"#)
+        assert unknown.body.contains(r#""errors":[{"message":"unexpected property","location":"body.id","value":{"id":1,"kind":"tag","name":"A"}}]"#)
+        let invalid = create_label(mut db, .None, r#"{"kind":"room","name":"A"}"#)
+        assert invalid.body.contains(r#""errors":[{"message":"expected value to be one of \"area, tag\"","location":"body.kind","value":"room"}]"#)
+        assert create_label(mut db, .Some("text/plain"), "{").status == 415
+        assert list_labels(mut db).body == "{\"items\":[]}"
+    }
+}

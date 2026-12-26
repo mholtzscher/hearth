@@ -1,0 +1,54 @@
+namespace homekit
+
+priv enum Prepared {
+    Reply(sdk.CallOutcome),
+    Expose(Exposure),
+    Unexpose(str),
+    Reset,
+}
+
+priv fn refused_call(reason: str) -> sdk.CallOutcome fails { sdk.CallError } {
+    .NotExecuted(sdk.NoCall.parse(reason)?)
+}
+
+priv fn checked_result(call: sdk.Call, move result: Result<sdk.Object, sdk.ObjectError>)
+    -> sdk.CallOutcome fails { sdk.CallError } {
+    if result is .Ok(value) {
+        if (try call.output().check(move value)) is .Ok(checked) { return .Succeeded(move checked) }
+    }
+    .Failed(sdk.CallFailure.parse("invalid_response")?)
+}
+
+/// None means Core has not yet supplied a snapshot. Pairing status is needed only for reads.
+priv fn prepare(call: sdk.Call, catalog: sdk.Catalog, revision: sdk.Revision,
+    inventory: Option<sdk.BridgeInventory>, exposures: Map<str, Exposure>, pairing: PairingStatus)
+    -> Prepared fails { sdk.CallError } {
+    if !call.compatible(revision, catalog) {
+        let code = if catalog.lookup(call.key()).is_none() { "function_unavailable" } else { "catalog_changed" }
+        return .Reply(refused_call(code)?)
+    }
+    let args = call.arguments().object()
+    match call.key().as_str() {
+        "pairing_info" => .Reply(pairing_info(call, pairing)?),
+        "reset_pairing" => {
+            if text_argument(args, "confirm") != "reset_all_homekit_pairings" {
+                return .Reply(refused_call("invalid_arguments")?)
+            }
+            .Reset
+        },
+        "unexpose_device" => .Unexpose(text_argument(args, "device_id")),
+        "list_accessories" => {
+            let .Some(inv) = inventory else { return .Reply(refused_call("core_unreachable")?) }
+            let .Ready { count, .. } = pairing else { return .Reply(refused_call("bridge_busy")?) }
+            .Reply(checked_result(call, try list_accessories(inv, exposures, count > 0))?)
+        },
+        "expose_device" => {
+            let .Some(inv) = inventory else { return .Reply(refused_call("core_unreachable")?) }
+            match try desired_exposure(args, inv) {
+                .Ok(e) => .Expose(move e),
+                .Err(err) => .Reply(refused_call(err.reason)?),
+            }
+        },
+        _ => .Reply(refused_call("function_unavailable")?),
+    }
+}

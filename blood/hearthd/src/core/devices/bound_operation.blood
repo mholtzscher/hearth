@@ -1,0 +1,41 @@
+namespace hearthd.core.devices
+
+pub fn operation_supported(s: sdk.Support, name: str) -> bool {
+    match s {
+        .Power => name == "set",
+        .Cover(c) => (name == "set" && c.set) || (name == "stop" && c.stop),
+        .Light(light) => name == "set" && !(light is .Mode),
+        .Climate(climate) => {
+            for control in climate.operations() {
+                if control.name() == name { return true }
+            }
+            false
+        },
+        .Media(media) => {
+            for action in media.actions() {
+                if action.name() == name { return true }
+            }
+            false
+        },
+        .Setting(setting) => {
+            if setting is .Lock(set) && !set { return false }
+            name == setting_action(setting.type_id())
+        },
+        .Numeric(_) => false,
+        .DailyOutlook(_) => false,
+        .Sensor(_) => false,
+        .Forecast(_) => false,
+        .EnumEvent(_) => false,
+    }
+}
+
+pub fn bound_operation(s: sdk.Support, name: str, args: sdk.Object) -> sdk.Operation fails { MappingError } {
+    live_operation(s, name, .Bound(args.clone()))?
+}
+
+priv fn live_operation(s: sdk.Support, name: str, fields: OperationFields) -> sdk.Operation fails { MappingError } {
+    if !operation_supported(s, name) { fail .UnsupportedOperation }
+    let op = intrinsic_operation(type_id(s), name, fields) ?? fail .InvalidParameters
+    if !s.supports(op) { fail .InvalidParameters }
+    op
+}

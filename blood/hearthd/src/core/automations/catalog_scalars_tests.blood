@@ -1,0 +1,79 @@
+namespace hearthd.core.automations
+
+priv fn catalog_pair(current: sdk.StateValue, prior: hearthd.core.devices.HistoryValue,
+    path: str, expected: Scalar) fails { ComparisonError } {
+    let filter = ScalarComparison.new(path, .Eq, expected.clone())?
+    assert matches_comparisons([filter.clone()], { p => selected_scalar(current, p) })
+    assert matches_comparisons([move filter], { p => previous_scalar(prior, p) })
+}
+
+test "color coordinates and mode use State units and names" {
+    let xy: sdk.LightState = .Xy { active: false, color: sdk.ColorXy.new(5001, 3500)? }
+    catalog_pair(.Light(xy), .Light(xy), "/x", decode_scalar("5001")?)?
+    catalog_pair(.Light(xy), .Light(xy), "/active", .Boolean(false))?
+    catalog_pair(.Light(.Mode(.Temperature)), .Light(.Mode(.Temperature)), "", .Text("color_temp"))?
+    assert selected_scalar(.Light(xy), "/x/").is_none()
+}
+
+test "climate and sensors preserve signed millicelsius and absent targets" {
+    let t = sdk.MilliCelsius(-1234)
+    let c = sdk.ClimateState { mode: .Heat, current_temperature: .Some(t) }
+    catalog_pair(.Climate(c.clone()), .Climate(c.clone()), "/current_temperature", decode_scalar("-1234")?)?
+    catalog_pair(.Sensor(.Temperature(t)), .Sensor(.Temperature(t)), "", decode_scalar("-1234")?)?
+    assert previous_scalar(.Climate(move c), "/target_temperature").is_none()
+    assert selected_scalar(.Sensor(.Binary(false)), "/value").is_none()
+}
+
+test "media separates missing volume from false mute and preserves position anchor" {
+    let anchor = "2026-11-21T20:15:03Z"
+    let position = sdk.MediaPosition.new(sdk.MediaSeconds(15), anchor)?
+    let m = sdk.MediaState.new(.Known(.Paused), .Grouped, .None, .Some(false),
+        .Some("Track"), .None, .None, .None, .Some(move position), .None)?
+    catalog_pair(.Media(m.clone()), .Media(m.clone()), "/position_anchored_at", .Text(anchor.clone()))?
+    catalog_pair(.Media(m.clone()), .Media(m.clone()), "/muted", .Boolean(false))?
+    catalog_pair(.Media(m.clone()), .Media(m.clone()), "/playback", .Text("paused"))?
+    assert selected_scalar(.Media(move m), "/volume_percent").is_none()
+}
+
+test "setting modes expose only their own fields and empty objects differ from null" {
+    let n: sdk.SettingState = .Value(sdk.SettingNumber.new(1.23456789012345)?)
+    catalog_pair(.Setting(n.clone()), .Setting(n.clone()), "/value", decode_scalar("1.23456789012345")?)?
+    assert previous_scalar(.Setting(move n), "/choice").is_none()
+    catalog_pair(.Setting(.Lock(.Jammed)), .Setting(.Lock(.Jammed)), "", .Text("jammed"))?
+    catalog_pair(.Setting(.Stateless), .Setting(.Stateless), "", decode_scalar("{}")?)?
+    catalog_pair(.EnumEvent, .EnumEvent, "", decode_scalar("{}")?)?
+    assert previous_scalar(.EnumEvent, "/value").is_none()
+    assert selected_scalar(.Null, "") is .Some(.Null)
+    assert previous_scalar(.Null, "/value").is_none()
+}
+
+test "hourly paths require a canonical index and an available scalar" {
+    let start = sdk.ForecastStart.parse("2026-11-09T19:00:00Z")?
+    let weather = sdk.ForecastWeather.new(move start, .None, .None, Map.new())?
+    let hour = sdk.HourlyPeriod.new(move weather, .Some(0.0), .None)?
+    let f: sdk.ForecastState = .Hourly(sdk.HourlyForecast.new([move hour])?)
+    catalog_pair(.Forecast(f.clone()), .Forecast(f.clone()), "/periods/0/temperature", decode_scalar("0")?)?
+    catalog_pair(.Forecast(f.clone()), .Forecast(f.clone()), "/periods/0",
+        decode_scalar(r#"{"starts_at":"2026-11-09T19:00:00Z","temperature":0}"#)?)?
+    for p in ["periods/0/temperature", "/periods/00/temperature", "/periods/+0/temperature",
+        "/periods/1/temperature", "/periods/0/temperature/", "/periods/0/apparent_temperature",
+        "/periods/0/date", "/periods/0/~2"] {
+        assert selected_scalar(.Forecast(f.clone()), p).is_none()
+        assert previous_scalar(.Forecast(f.clone()), p).is_none()
+    }
+}
+
+test "daily forecasts select weather and date from the requested period" {
+    let days: Vec<sdk.DailyPeriod> = []
+    for d in 10..12 {
+        let date = sdk.Date.parse("2026-11-$d")?
+        let start = sdk.ForecastStart.parse("2026-11-${d}T06:00:00Z")?
+        let metrics: Map<sdk.ForecastMetric, f64> = Map.new()
+        metrics.insert(.Humidity, d.to_f64())
+        let weather = sdk.ForecastWeather.new(move start, .None, .None, move metrics)?
+        days.push(sdk.DailyPeriod.new(move weather, move date, .None, .None)?)
+    }
+    let f: sdk.ForecastState = .Daily(sdk.DailyForecast.new(move days)?)
+    catalog_pair(.Forecast(f.clone()), .Forecast(f.clone()), "/periods/1/date", .Text("2026-11-11"))?
+    catalog_pair(.Forecast(f.clone()), .Forecast(move f), "/periods/1/humidity", decode_scalar("11")?)?
+}

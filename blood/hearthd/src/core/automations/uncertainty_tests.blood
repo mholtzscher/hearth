@@ -1,0 +1,230 @@
+namespace hearthd.core.automations
+
+test "one pinned Run per enabled match at 30 seconds; stale precedes busy with ordered trigger snapshots" {
+    provide { hearthd.telemetry.Completion.Discard, std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("admission.db")?, .Create)?
+        defer db.close()?
+        let at = std.sys.Clock.wall()
+        let site = hearthd.core.devices.garden(mut db, at)?
+        let entity = site.entity.as_str()
+        let extra = "{\"id\":\"also\",\"kind\":\"observation\",\"entity_id\":\"$entity\",\"dispositions\":[\"applied\"],\"comparisons\":[]}"
+        let miss = extra.replace("also", "miss").replace("applied", "unchanged")
+        let json = household().replace(HOME_TREE, entity).replace("],\"steps\"", ",$miss,$extra],\"steps\"")
+        let saved = create(mut db, parse_create(json)?, at)?
+        let _ = create(mut db, parse_create(json.replace("true", "false"))?, at)?
+        let _ = create(mut db, parse_create(household().replace(HOME_TREE, entity).replace("gte", "lt"))?, at)?
+        provide { hearthd.storage.AdmissionCommit.Live } {
+            let first = hearthd.core.devices.report_tree(mut db, site, "1", 4.0)?
+            let id = first.body().fact_id().as_str().to_owned()
+            let emitted = first.body().emitted_at()
+            let boundary = std.time.Timestamp { ns: emitted.ns + 30000000000 }
+            let launches = admit(mut db, move first, boundary)?
+            assert launches.len() == 1 && !db.transaction_open()
+            assert encode_definition(launches[0].pinned) == json
+            let run = launches[0].run.as_str()
+            assert run.starts_with("arn_")
+            let seen = false
+            db.query("""
+                SELECT id,automation_id,revision,definition_revision,run_source,run_status,run_matched_trigger_ids_json,
+                    fact_id,fact_family,fact_entity_id,fact_variant,fact_causation_id,fact_value_json,
+                    fact_previous_value_json,fact_emitted_at,condition_decision_json,data_evidence
+                FROM automation_history
+                """, []) { row =>
+                assert !seen
+                let expected: Vec<hearthd.storage.Value> = [.Text(run.to_owned()), .Text(saved.id.clone()), .Integer(1),
+                    .Integer(1), .Text("device_fact"), .Text("running"), .Text("[\"tree-high\",\"also\"]"),
+                    .Text(id.clone()), .Text("observation"), .Text(entity.to_owned()), .Text("applied"),
+                    .Text("obs_01950000-0000-7000-8000-000000000001"), .Text("4"), .Null,
+                    .Text(hearthd.core.storage_time(emitted)), .Text("{\"mode\":\"not_configured\",\"bypass_requested\":false}"), .Text("recorded")]
+                assert row == expected
+                seen = true
+                .Ok(())
+            }?
+            assert seen
+            let busy = hearthd.core.devices.report_tree(mut db, site, "2", 5.0)?
+            assert admit(mut db, move busy, std.sys.Clock.wall())?.is_empty()
+            let stale = hearthd.core.devices.report_tree(mut db, site, "3", 4.0)?
+            let late = std.time.Timestamp { ns: stale.body().emitted_at().ns + 30000000001 }
+            assert admit(mut db, move stale, late)?.is_empty()
+            expect_count(mut db, "SELECT count(*) FROM automation_history", 3)?
+            expect_count(mut db, """
+                SELECT count(*) FROM automation_history WHERE kind='skip' AND substr(id,1,4)='ask_'
+                AND skip_source='device_fact' AND definition_revision IS NULL
+                AND json_array_length(skip_matched_triggers_json)=2
+                AND json_extract(skip_matched_triggers_json,'$[0].id')='tree-high'
+                AND json_extract(skip_matched_triggers_json,'$[0].comparisons[0].operand')=4
+                AND json_extract(skip_matched_triggers_json,'$[1].id')='also'
+                AND ((skip_reason='automation_busy' AND fact_previous_value_json='4' AND fact_value_json='5')
+                  OR (skip_reason='stale_fact' AND fact_previous_value_json='5' AND fact_value_json='4'))
+                """, 2)?
+            let cursor = RunExecution.new(mut db, launches[0].clone())?
+            assert cursor.run_id() == launches[0].run
+            assert cursor.transition(mut db, .Advance, boundary, true)? is .Ready
+            assert cursor.transition(mut db, .Advance, boundary, true)? is .Reserved(.Notification(_))
+        }
+    }
+}
+
+priv layer LostCommit: hearthd.storage.AdmissionCommit needs { hearthd.storage.SQLite } {
+    fn finish(mut db: hearthd.storage.Database) -> hearthd.storage.Commit {
+        assert db.transaction_open()
+        assert db.commit_write() is .Committed
+        .Indeterminate(.SQLiteCode(10))
+    }
+}
+
+priv layer LostRollback: hearthd.storage.AdmissionCommit needs { hearthd.storage.SQLite } {
+    fn finish(mut db: hearthd.storage.Database) -> hearthd.storage.Commit {
+        assert db.transaction_open()
+        assert (try db.rollback()).is_ok()
+        .Indeterminate(.SQLiteCode(10))
+    }
+}
+
+priv layer KnownRollback: hearthd.storage.AdmissionCommit needs { hearthd.storage.SQLite } {
+    fn finish(mut db: hearthd.storage.Database) -> hearthd.storage.Commit {
+        assert db.transaction_open()
+        assert (try db.rollback()).is_ok()
+        .RolledBack(.SQLiteCode(10))
+    }
+}
+
+priv fn failed_admission(mut db: hearthd.storage.Database, move fact: hearthd.core.devices.DeviceFact)
+    -> AdmissionError needs { hearthd.telemetry.Completion, hearthd.storage.SQLite, hearthd.storage.AdmissionCommit, std.sys.Random, std.sys.Clock }
+    fails { hearthd.storage.StorageError, std.os.Errno } {
+    try {
+        let _ = admit(mut db, move fact, std.sys.Clock.wall())?
+        assert false
+        .Unresolved(.InvalidInput)
+    } catch {
+        AdmissionError.RolledBack(e) => .RolledBack(e),
+        AdmissionError.IndeterminateCleaned(e) => .IndeterminateCleaned(e),
+        AdmissionError.Unresolved(e) => .Unresolved(e),
+        _ => ?,
+    }
+}
+
+test "lost commits clean only attempted Runs, rollback leaves no outcome, and recovery never replays" {
+    provide { hearthd.telemetry.Completion.Discard, std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        for mode in ["committed", "rolled-back", "known", "blocked"] {
+            let path = dir.join("$mode.db")?
+            let committed = mode == "committed" || mode == "blocked"
+            let total: i64 = if mode == "committed" { 5 } else { 3 }
+            {
+                let db = hearthd.storage.Database.boot(path, .Create)?
+                defer db.close()?
+                let at = std.sys.Clock.wall()
+                let site = hearthd.core.devices.garden(mut db, at)?
+                let json = household().replace(HOME_TREE, site.entity.as_str())
+                let _ = create(mut db, parse_create(json)?, at)?
+                provide { hearthd.storage.AdmissionCommit.Live } {
+                    let first = hearthd.core.devices.report_tree(mut db, site, "1", 4.0)?
+                    assert admit(mut db, move first, std.sys.Clock.wall())?.len() == 1
+                }
+                let _ = create(mut db, parse_create(json.replace("High tree pollen", "Second"))?, at)?
+                if mode == "blocked" {
+                    db.batch("""
+                        CREATE TEMP TRIGGER block_cleanup BEFORE UPDATE ON automation_history
+                        WHEN NEW.run_failure_code='executor_fault' BEGIN SELECT RAISE(ABORT,'fault'); END
+                        """)?
+                }
+                let second = hearthd.core.devices.report_tree(mut db, site, "2", 5.0)?
+                if mode == "known" {
+                    provide { KnownRollback } {
+                        assert failed_admission(mut db, move second)? is .RolledBack(.SQLiteCode(10))
+                    }
+                } else if mode == "rolled-back" {
+                    provide { LostRollback } {
+                        assert failed_admission(mut db, move second)? is .IndeterminateCleaned(.SQLiteCode(10))
+                    }
+                } else {
+                    provide { LostCommit } {
+                        let result = failed_admission(mut db, move second)?
+                        if mode == "blocked" { assert result is .Unresolved(.SQLiteCode(10)) }
+                        else { assert result is .IndeterminateCleaned(.SQLiteCode(10)) }
+                    }
+                }
+                assert !db.transaction_open()
+                expect_count(mut db, "SELECT count(*) FROM observations", 2)?
+                expect_count(mut db, "SELECT count(*) FROM automation_history WHERE automation_name='High tree pollen' AND run_status='running'", 1)?
+                expect_count(mut db, "SELECT count(*) FROM automation_history WHERE skip_reason='automation_busy'", if committed { 1 } else { 0 })?
+                expect_count(mut db, "SELECT count(*) FROM automation_history WHERE automation_name='Second' AND run_status='interrupted' AND run_failure_code='executor_fault'", if mode == "committed" { 1 } else { 0 })?
+                expect_count(mut db, "SELECT count(*) FROM automation_history", if committed { 3 } else { 1 })?
+                expect_count(mut db, "SELECT count(*) FROM automation_step_executions", 0)?
+                expect_count(mut db, "SELECT count(*) FROM notification_attempts", 0)?
+                if mode != "blocked" {
+                    provide { hearthd.storage.AdmissionCommit.Live } {
+                        let next = hearthd.core.devices.report_tree(mut db, site, "3", 4.0)?
+                        let launches = admit(mut db, move next, std.sys.Clock.wall())?
+                        assert launches.len() == 1 && launches[0].pinned.name() == "Second"
+                        let cursor = RunExecution.new(mut db, launches[0].clone())?
+                        assert cursor.run_id() == launches[0].run
+                        assert cursor.transition(mut db, .Advance, std.sys.Clock.wall(), true)? is .Ready
+                        let n = next_notification(mut db, mut cursor, std.sys.Clock.wall())?
+                        let id = launches[0].run.as_str()
+                        let key = n.attempt.as_str()
+                        expect_count(mut db, """
+                            SELECT count(*) FROM automation_step_executions WHERE run_id='$id' AND phase='running'
+                            AND json_extract(evidence_json,'$.attempt_id')='$key'
+                            """, 1)?
+                    }
+                    expect_count(mut db, """
+                        SELECT count(*) FROM automation_history WHERE run_status='running'
+                        AND fact_previous_value_json='5' AND fact_value_json='4'
+                        AND fact_causation_id='obs_01950000-0000-7000-8000-000000000003'
+                        """, 1)?
+                } else {
+                    expect_count(mut db, "SELECT count(*) FROM automation_history WHERE run_status='running'", 2)?
+                }
+            }
+            let reopened = hearthd.storage.Database.boot(path, .Existing)?
+            defer reopened.close()?
+            recover(mut reopened, std.sys.Clock.wall())?
+            expect_count(mut reopened, "SELECT count(*) FROM automation_history", total)?
+            expect_count(mut reopened, "SELECT count(*) FROM automation_history WHERE run_failure_code='core_restarted'", 2)?
+            expect_count(mut reopened, "SELECT count(*) FROM automation_history WHERE run_status='running'", 0)?
+            expect_count(mut reopened, "SELECT count(*) FROM automation_step_executions WHERE phase='interrupted'", if mode == "blocked" { 0 } else { 1 })?
+            expect_count(mut reopened, "SELECT count(*) FROM notification_attempts", 0)?
+        }
+    }
+}
+
+test "a failure on the second history insert rolls back both outcomes and retains Devices evidence" {
+    provide { hearthd.telemetry.Completion.Discard, std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("atomic.db")?, .Create)?
+        defer db.close()?
+        let at = std.sys.Clock.wall()
+        let site = hearthd.core.devices.garden(mut db, at)?
+        let json = household().replace(HOME_TREE, site.entity.as_str())
+        let _ = create(mut db, parse_create(json)?, at)?
+        let _ = create(mut db, parse_create(json.replace("High tree pollen", "Second"))?, at)?
+        db.batch("""
+            CREATE TEMP TRIGGER block_second BEFORE INSERT ON automation_history
+            WHEN EXISTS(SELECT 1 FROM automation_history) BEGIN SELECT RAISE(ABORT,'fault'); END
+            """)?
+        provide { hearthd.storage.AdmissionCommit.Live } {
+            let first = hearthd.core.devices.report_tree(mut db, site, "1", 4.0)?
+            let failed: Option<Vec<Launch>> = try admit(mut db, move first, std.sys.Clock.wall())
+            assert failed.is_none() && !db.transaction_open()
+            expect_count(mut db, "SELECT count(*) FROM observations", 1)?
+            expect_count(mut db, "SELECT count(*) FROM automation_history", 0)?
+            db.batch("DROP TRIGGER block_second")?
+            let same = hearthd.core.devices.report_tree(mut db, site, "2", 4.0)?
+            assert admit(mut db, move same, std.sys.Clock.wall())?.is_empty()
+            let next = hearthd.core.devices.report_tree(mut db, site, "3", 5.0)?
+            let launches = admit(mut db, move next, std.sys.Clock.wall())?
+            assert launches.len() == 2 && launches[0].run != launches[1].run
+
+            expect_count(mut db, """
+                SELECT count(*) FROM automation_history WHERE fact_value_json='5' AND fact_previous_value_json='4'
+                AND fact_causation_id='obs_01950000-0000-7000-8000-000000000003'
+                """, 2)?
+        }
+    }
+}

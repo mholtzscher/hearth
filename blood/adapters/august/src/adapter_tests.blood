@@ -1,0 +1,468 @@
+namespace august
+
+priv struct Trace { priv step: Shared<Atomic<u64>> }
+
+priv fn Trace.at(t: Trace) -> u64 { t.step.with { a => a.load(.Acquire) } }
+priv fn Trace.advance(t: Trace) { t.step.with { a => a.store(a.load(.Acquire) + 1, .Release) } }
+priv fn Trace.share(t: Trace) -> Trace { Trace { step: t.step.share() } }
+priv fn release(move t: Trace) {
+    let Trace { step } = move t
+    Shared.release_atomic(move step)
+}
+
+priv layer Control(t: view Trace): sdk.Turn, sdk.Inbox, sdk.OwnedMappings {
+    fn cancelled() -> bool { false }
+    fn schedule(next: Option<sdk.Deadline>) {}
+    fn page(after: Option<sdk.MappingCursor>, until: sdk.Deadline) -> sdk.MappingPage fails { sdk.MappingError } {
+        assert t.at() == 0 && after.is_none()
+        t.advance()
+        sdk.MappingPage { items: [], next: .None }
+    }
+    fn receive(until: sdk.Deadline) -> sdk.AdapterWork fails { sdk.ReceiveError } {
+        if t.at() == 5 || t.at() == 7 || t.at() == 9 {
+            t.advance()
+            fail .Timeout
+        }
+        if t.at() >= 12 { fail .Closed }
+        fail .Timeout
+    }
+}
+
+priv layer Time(move t: Trace): std.sys.Clock {
+    defer release(move t)
+    fn now() -> u64 { if t.at() >= 10 { 180000000000 } else if t.at() >= 8 { 120000000000 } else if t.at() >= 6 { 60000000000 } else { 0 } }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: 1700000000000000000 } }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 { 0 }
+    fn sleep(d: std.time.Duration) { assert false }
+}
+
+priv layer Requests(move t: Trace): transport.ProviderHttp {
+    defer release(move t)
+    fn start(mut handle: transport.Handle, request: transport.ProviderRequest, url: str, json: [u8], max_bytes: u64, timeout_ms: u64)
+    fails { transport.StartError } {
+        assert max_bytes == 1048576 && timeout_ms == 10000
+        match request {
+            .AugustPost(h) => {
+                assert t.at() == 1 && h.token == "" && url.ends_with("/session")
+                assert text(document(json) ?? fail transport.StartError {}, "password") == " x "
+            }
+            .AugustGet(h) => {
+                assert h.token == "synthetic" && json.len() == 0
+                if t.at() == 2 { assert url.ends_with("/users/locks/mine") }
+                else if t.at() == 4 || t.at() == 6 || t.at() == 11 { assert url.ends_with("/status") }
+                else { assert url.ends_with("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA") }
+            }
+            _ => { assert false }
+        }
+    }
+}
+
+priv layer Responses(move t: Trace): transport.Https needs { transport.Https } {
+    defer release(move t)
+    fn start(mut handle: transport.Handle, method: transport.Method, url: str, bearer: str, json: [u8], max_bytes: u64, timeout_ms: u64)
+    fails { transport.StartError } { assert false }
+    fn poll(mut handle: transport.Handle, max_wait_ms: u64) -> Option<transport.Response> {
+        assert max_wait_ms == 0
+        let n = t.at()
+        t.advance()
+        let raw = r#"{"LockName":"Cloud","LockID":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","currentFirmwareVersion":"v","skuNumber":"AUG-SL05-M01-G01","LockStatus":{"status":"locked","doorState":"open"},"battery":0.4,"Bridge":{"operative":true,"status":{"current":"online"}}}"#
+        match n {
+            1 => .Some(reply(200, r#"{"vPassword":true,"vInstallId":true,"expiresAt":"2030-01-01T00:00:00Z"}"#)),
+            2 => .Some(reply(200, r#"{"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA":{"LockName":"Cloud","UserType":"superuser"}}"#)),
+            3 | 10 => .Some(reply(200, raw)),
+            4 | 11 => .Some(reply(200, r#"{"status":"lock","doorState":"closed"}"#)),
+            6 => .Some(reply(503, "")),
+            8 => .Some(reply(200, raw.replace("online", "offline"))),
+            _ => { assert false; .None }
+        }
+    }
+    fn close(move handle: transport.Handle) { transport.cancel(move handle) }
+}
+
+priv layer Core(t: view Trace): sdk.CorePort {
+    fn register(move site: sdk.Binding, until: sdk.Deadline) -> sdk.Registration fails { sdk.RegistrationError } {
+        assert site.key().as_str() == "front" && site.device().name() == "Entry"
+        assert site.entities().len() == 3 && site.device().kind() == .Lock
+        assert site.entities()[0].support() is .Setting(.Lock(false))
+        assert site.entities()[1].support() is .Sensor(.Binary(.None))
+        assert site.entities()[2].name() == "Reported battery estimate"
+        let entities: Map<sdk.EntityKey, sdk.Registered> = Map.new()
+        for i in 0..3 {
+            let spec = site.entities()[i]
+            let id = sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789a$i") ?? fail .InvalidMapping
+            entities.insert(spec.key().to_owned(), sdk.Registered { id: move id, enabled: true })
+        }
+        let device = sdk.DeviceId.parse("dev_01912345-6789-7abc-8def-0123456789ab") ?? fail .InvalidMapping
+        sdk.Registration { device: move device, entities: move entities }
+    }
+    fn event(move event: sdk.EntityEvent, until: sdk.Deadline) -> sdk.EventReceipt fails { sdk.EventError } { fail .Closed }
+    fn catalog(move catalog: sdk.Catalog, until: sdk.Deadline) -> sdk.Revision fails { sdk.CatalogError } { fail .Closed }
+    fn destinations(move entries: sdk.Destinations, until: sdk.Deadline) -> sdk.DestinationMap fails { sdk.DestinationError } { fail .InvalidMapping }
+    fn health(move status: sdk.Health, until: sdk.Deadline) -> sdk.HealthRevision fails { sdk.HealthError } {
+        assert status.status is .Healthy && t.at() == 3
+        sdk.HealthRevision.new(23) ?? fail .Storage
+    }
+    fn availability(revision: sdk.HealthRevision, move update: sdk.Availability, until: sdk.Deadline)
+    -> sdk.AvailabilityReceipt fails { sdk.AvailabilityError } {
+        assert revision.value() == 23
+        for entry in update.entries() {
+            if t.at() == 7 || t.at() == 9 { assert entry.status is .Unavailable(_) }
+            else { assert entry.status is .Available }
+        }
+        update.receipt(std.time.Timestamp { ns: 1 })
+    }
+    fn report(move reading: sdk.Observation, until: sdk.Deadline) -> sdk.Receipt fails { sdk.ReportError } {
+        assert t.at() == 4 || t.at() == 5 || t.at() == 11 || t.at() == 12
+        if reading.entity.as_str().ends_with("a0") { assert reading.value is .Setting(.Lock(.Locked)) }
+        if reading.entity.as_str().ends_with("a2") {
+            let .Numeric(n) = reading.value else { fail .Storage }
+            assert n.value() == 40.0
+        }
+        sdk.Receipt.observation(move reading.id, .Applied)
+    }
+}
+
+test "lock construction refuses commands and failed status requires explicit online detail for recovery" {
+    let t = Trace { step: Shared.new_atomic(0) }
+    defer release(move t)
+    provide { transport.Live, Time(t.share()), std.sys.Random.Fixed, Control(t), Core(t) } {
+        provide { Requests(t.share()), Responses(t.share()) } {
+            let key = sdk.BindingKey.parse("front")?
+            assert Lock.new(move key, std.text.repeat("a", 32), "Entry", true).is_none()
+            assert t.at() == 0
+            run(sample()?)?
+            assert t.at() == 12
+        }
+    }
+}
+
+priv layer PendingRequests(move t: Trace): transport.ProviderHttp {
+    defer release(move t)
+    fn start(mut handle: transport.Handle, request: transport.ProviderRequest, url: str, json: [u8], max_bytes: u64, timeout_ms: u64)
+    fails { transport.StartError } {
+        if t.at() == 0 {
+            assert request is .PubNubGet && timeout_ms == 310000 && json.len() == 0
+            assert url.ends_with("/front/0?tt=0&uuid=hearth-august")
+        } else {
+            assert t.at() == 1 && request is .AugustGet(_) && timeout_ms == 10000
+            assert url.ends_with("/status")
+        }
+        t.advance()
+    }
+}
+
+priv layer PendingResponses(move closed: Trace): transport.Https needs { transport.Https } {
+    defer release(move closed)
+    fn start(mut handle: transport.Handle, method: transport.Method, url: str, bearer: str, json: [u8], max_bytes: u64, timeout_ms: u64)
+    fails { transport.StartError } { assert false }
+    fn poll(mut handle: transport.Handle, max_wait_ms: u64) -> Option<transport.Response> {
+        assert max_wait_ms == 0
+        .None
+    }
+    fn close(move handle: transport.Handle) {
+        closed.advance()
+        transport.cancel(move handle)
+    }
+}
+
+test "long poll leaves independent status live, fencing and stopping close their own handles" {
+    let t = Trace { step: Shared.new_atomic(0) }
+    let closed = Trace { step: Shared.new_atomic(0) }
+    defer release(move t)
+    defer release(move closed)
+    let s = sample()?
+    let m = Monitor { devices: [Device { online: true, membership: .Owner, channel: "front" }] }
+    m.session.token = "paired"
+    m.session.expires = std.time.Timestamp { ns: 1900000000000000000 }
+    reconcile(mut m, s)
+    provide { transport.Live, Time(t.share()), std.sys.Random.Fixed, Control(t), Core(t) } {
+        provide { PendingRequests(t.share()), PendingResponses(closed.share()) } {
+            let active = Vec.new_linear<Transfer>()
+            defer close_all(move active)
+            dispatch(mut m, s, mut active)?
+            assert t.at() == 1 && m.subscribed
+            assert poll(mut active, m.epoch, m.generation).is_empty()
+            m.pending.push(Job { kind: .Status })
+            dispatch(mut m, s, mut active)?
+            assert m.reading == 1 && t.at() == 2 && closed.at() == 0
+            fence(mut m)
+            assert poll(mut active, m.epoch, m.generation).is_empty()
+            assert closed.at() == 1
+        }
+    }
+    assert closed.at() == 2
+}
+
+test "stale responses cannot resurrect a previous account or subscription" {
+    let t = Trace { step: Shared.new_atomic(0) }
+    defer release(move t)
+    let s = sample()?
+    let m = Monitor { devices: [Device {}] }
+    let old = m.epoch
+    let ticket = m.generation
+    reset(mut m)
+    provide { Time(t.share()), std.sys.Random.Fixed, Control(t), Core(t) } {
+        let received = std.sys.Clock.wall()
+        finish(mut m, s, Completion { job: Job { kind: .Inventory }, epoch: old, token: "", response: reply(200, "{}"), received })?
+        finish(mut m, s, Completion { job: Job { kind: .Subscribe }, epoch: ticket, token: "", response: reply(200, r#"{"t":{"t":"123","r":1},"m":[]}"#), received })?
+        assert m.token == "0" && m.shard.is_none() && m.revision.is_none()
+    }
+}
+
+test "only matching 401 invalidates session and queues one retry per read" {
+    let t = Trace { step: Shared.new_atomic(0) }
+    defer release(move t)
+    let s = sample()?
+    let m = Monitor { devices: [Device {}], reading: 2 }
+    m.session.token = "new"
+    provide { Time(t.share()), std.sys.Random.Fixed, Control(t), Core(t) } {
+        let received = std.sys.Clock.wall()
+        let job = Job { kind: .Status }
+        finish(mut m, s, Completion { job, epoch: 1, token: "old", response: reply(401, ""), received })?
+        assert m.session.token == "new" && m.pending.len() == 1 && m.pending[0].retried
+        finish(mut m, s, Completion { job, epoch: 1, token: "new", response: reply(401, ""), received })?
+        assert m.session.token.is_empty() && m.pending.len() == 2 && m.pending[1].retried
+    }
+}
+
+test "ordering survives unavailability and rejects older, absent and equal conflicting evidence" {
+    let entity = sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789ab")?
+    let at = std.time.Timestamp { ns: 20 }
+    let f = Field { key: "lock", entity, source: .Some(at), last: .Some(.Bolt(.Locked)) }
+    assert !accepts(f, .None, .Bolt(.Locked))
+    assert !accepts(f, .Some(std.time.Timestamp { ns: 19 }), .Bolt(.Locked))
+    assert !accepts(f, .Some(at), .Bolt(.Unlocked))
+    assert accepts(f, .Some(at), .Bolt(.Locked))
+    assert accepts(f, .Some(std.time.Timestamp { ns: 21 }), .Bolt(.Unlocked))
+}
+
+test "push ingress over capacity fences all queued evidence and requires reconciliation" {
+    let t = Trace { step: Shared.new_atomic(0) }
+    defer release(move t)
+    let m = Monitor { devices: [Device {}], subscribed: true }
+    m.targets.push(Target { index: 0, channel: "front", id: "a" })
+    let frame = r#"{"c":"front","d":{"status":"lock"}}"#
+    let messages = std.text.repeat("$frame,", 128)
+    let body = "{\"t\":{\"t\":\"1\",\"r\":0},\"m\":[$messages$frame]}"
+    assert (try batch(body, m.targets)) is .Err(.Overflow)
+    provide { Time(t.share()) } {
+        receive_push(mut m, Completion { job: Job { kind: .Subscribe }, epoch: 1, token: "", response: reply(200, body), received: std.sys.Clock.wall() })
+        assert m.targets.is_empty() && m.queue.is_empty() && m.retry_at == .Some(1000000000)
+        assert m.generation == 2 && !m.subscribed
+    }
+}
+
+priv layer Unhealthy(t: view Trace): sdk.CorePort {
+    fn register(move site: sdk.Binding, until: sdk.Deadline) -> sdk.Registration fails { sdk.RegistrationError } { fail .Closed }
+    fn event(move event: sdk.EntityEvent, until: sdk.Deadline) -> sdk.EventReceipt fails { sdk.EventError } { fail .Closed }
+    fn catalog(move catalog: sdk.Catalog, until: sdk.Deadline) -> sdk.Revision fails { sdk.CatalogError } { fail .Closed }
+    fn destinations(move entries: sdk.Destinations, until: sdk.Deadline) -> sdk.DestinationMap fails { sdk.DestinationError } { fail .InvalidMapping }
+    fn health(move status: sdk.Health, until: sdk.Deadline) -> sdk.HealthRevision fails { sdk.HealthError } {
+        let .Unhealthy(reason) = status.status else { fail .Closed }
+        let codes = ["session_expired", "validation_required", "validation_required"]
+        assert reason.as_str() == "adapter.hearth-adapter-august.${codes[t.at()]}"
+        t.advance()
+        sdk.HealthRevision.new(25) ?? fail .Storage
+    }
+    fn availability(revision: sdk.HealthRevision, move update: sdk.Availability, until: sdk.Deadline)
+    -> sdk.AvailabilityReceipt fails { sdk.AvailabilityError } { fail .Closed }
+    fn report(move reading: sdk.Observation, until: sdk.Deadline) -> sdk.Receipt fails { sdk.ReportError } { fail .Closed }
+}
+
+test "second unauthorized response fences all in-flight work; unpaired login blocks further transport" {
+    let t = Trace { step: Shared.new_atomic(0) }
+    defer release(move t)
+    let s = sample()?
+    let m = Monitor { devices: [Device { online: true }], reading: 2 }
+    m.devices[0].membership = .Owner
+    m.devices[0].channel = "front"
+    reconcile(mut m, s)
+    let generation = m.generation
+    m.session.token = "second"
+    provide { transport.Live, Time(t.share()), std.sys.Random.Fixed, Control(t), Unhealthy(t) } {
+        provide { PendingRequests(t.share()), PendingResponses(t.share()) } {
+            let received = std.sys.Clock.wall()
+            finish(mut m, s, Completion { job: Job { kind: .Status, retried: true }, epoch: 1, token: "second", response: reply(401, ""), received })?
+            assert m.generation != generation && m.targets.is_empty()
+            assert t.at() == 1 && m.epoch == 2 && m.reading == 0 && !m.devices[0].online && m.session.token.is_empty()
+            let raw = r#"{"vPassword":true,"vInstallId":false,"expiresAt":"2030-01-01T00:00:00Z"}"#
+            finish(mut m, s, Completion { job: Job { kind: .Login }, epoch: 2, token: "", response: reply(200, raw), received })?
+            assert m.session.blocked == .Some(.Validation) && t.at() == 2
+            let active = Vec.new_linear<Transfer>()
+            defer close_all(move active)
+            m.pending.push(Job { kind: .Inventory })
+            dispatch(mut m, s, mut active)?
+            assert t.at() == 3 && m.pending.is_empty()
+        }
+    }
+}
+
+test "queued recovery coalesces repeated messages; offline detail cannot be replaced by push" {
+    let t = Trace { step: Shared.new_atomic(0) }
+    defer release(move t)
+    let revision = sdk.HealthRevision.new(23)?
+    let m = Monitor { devices: [Device { membership: .Owner }], revision: .Some(revision) }
+    let event = Event { index: 0, report: Report { lock: .Some(.Locked) } }
+    for _ in 0..4 {
+        m.queue.push(Pending { event, received: std.time.Timestamp { ns: 1 } })
+    }
+    provide { Time(t.share()), std.sys.Random.Fixed, Control(t), Core(t) } {
+        deliver(mut m)?
+        assert m.pending.len() == 1 && m.pending[0].kind == .Detail && m.queue.len() == 4
+        m.devices[0].busy = false
+        m.pending.clear()
+        deliver(mut m)?
+        assert m.queue.is_empty() && m.pending.is_empty() && !m.devices[0].online
+    }
+}
+
+test "disabled or failed publications cannot commit a newer high-water mark" {
+    let t = Trace { step: Shared.new_atomic(0) }
+    defer release(move t)
+    let entity = sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789ab")?
+    let f = Field { key: "lock", entity, last: .Some(.Bolt(.Locked)), source: .Some(std.time.Timestamp { ns: 10 }) }
+    provide { Time(t.share()), std.sys.Random.Fixed, Unhealthy(t) } {
+        let now = std.sys.Clock.wall()
+        assert (try observe(mut f, .Bolt(.Unlocked), now, .Some(now))) is .Err(.Closed)
+        assert f.source == .Some(std.time.Timestamp { ns: 10 }) && f.last == .Some(.Bolt(.Locked))
+        f.enabled = false
+        observe(mut f, .Bolt(.Unlocked), now, .Some(now))?
+        assert f.source == .Some(std.time.Timestamp { ns: 10 }) && f.last == .Some(.Bolt(.Locked))
+    }
+}
+
+test "failed inventory preserves membership while complete role changes suppress acquisition" {
+    let t = Trace { step: Shared.new_atomic(0) }
+    defer release(move t)
+    let m = Monitor { devices: [Device { membership: .Owner, online: true }] }
+    reset(mut m)
+    assert m.devices[0].membership is .Owner && !m.devices[0].online
+    let s = sample()?
+    let listing = r#"{"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA":{"LockName":"Front","UserType":"guest"}}"#
+    provide { Time(t.share()), std.sys.Random.Fixed, Control(t), Core(t) } {
+        for _ in 0..3 { t.advance() }
+        inventory_ready(mut m, s, inventory(listing, s.locks)?)?
+        assert m.devices[0].membership is .Guest && m.pending.is_empty()
+        inventory_ready(mut m, s, inventory("{}", s.locks)?)?
+        assert m.devices[0].membership is .Missing && m.pending.is_empty()
+        inventory_ready(mut m, s, inventory(listing.replace("guest","superuser"), s.locks)?)?
+        assert m.devices[0].membership is .Owner && m.pending.len() == 1 && m.pending[0].kind == .Detail
+    }
+}
+
+test "successful authorized read rotates only its own token retaining known expiry" {
+    let t = Trace { step: Shared.new_atomic(0) }
+    defer release(move t)
+    let s = sample()?
+    let expiry = std.time.Timestamp { ns: 1900000000000000000 }
+    let m = Monitor { devices: [Device {}], reading: 2, session: Session { token: "first", expires: expiry } }
+    provide { Time(t.share()), std.sys.Random.Fixed, Control(t), Core(t) } {
+        for _ in 0..3 { t.advance() }
+        let received = std.sys.Clock.wall()
+        let job = Job { kind: .Inventory }
+        finish(mut m, s, Completion { job, epoch: 1, token: "first", response: reply(200, "{}"), received })?
+        assert m.session.token == "synthetic" && m.session.expires == expiry
+        let stale = reply(200, "{}")
+        stale.august_access_token = "stale"
+        finish(mut m, s, Completion { job, epoch: 1, token: "first", response: move stale, received })?
+        assert m.session.token == "synthetic" && m.session.expires == expiry
+    }
+}
+
+test "changed channels drop the old cursor and require a new inventory before subscribing" {
+    let s = sample()?
+    let m = Monitor { devices: [Device { membership: .Owner, online: true, channel: "a" }] }
+    reconcile(mut m, s)
+    let generation = m.generation
+    m.token = "4321"
+    m.devices[0].channel = "b"
+    reconcile(mut m, s)
+    assert m.targets.is_empty() && m.generation > generation && m.token == "0" && m.retry_at == .Some(0)
+}
+
+priv layer ResumeRequests(move calls: Trace): transport.ProviderHttp {
+    defer release(move calls)
+    fn start(mut handle: transport.Handle, request: transport.ProviderRequest, url: str, json: [u8], max_bytes: u64, timeout_ms: u64)
+    fails { transport.StartError } {
+        assert json.len() == 0
+        match calls.at() {
+            0 => { assert request is .PubNubGet && url.ends_with("/front/0?tr=2&tt=11&uuid=hearth-august") }
+            1 => { assert request is .PubNubGet && url.ends_with("/front/0?tr=2&tt=12&uuid=hearth-august") }
+            2 => { assert request is .AugustGet(_) && url.ends_with("/locks/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA") }
+            3 => { assert request is .PubNubGet && url.ends_with("/front/0?tr=2&tt=13&uuid=hearth-august") }
+            _ => { assert false }
+        }
+        calls.advance()
+    }
+}
+
+// Inject completed batches separately, recording each next request through the real loop.
+priv fn push_turn(mut m: Monitor, s: Settings, ticket: u64, body: str)
+needs { transport.ProviderHttp, transport.Https, sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random } fails { WorkerError } {
+    let active = Vec.new_linear<Transfer>()
+    defer close_all(move active)
+    finish(mut m, s, Completion { job: Job { kind: .Subscribe }, epoch: ticket, token: "",
+        response: reply(200, body), received: std.sys.Clock.wall() })?
+    step(mut m, s, mut active)?
+}
+
+test "last offline target advances separate cursors and coalesces recovery until online detail" {
+    let t = Trace { step: Shared.new_atomic(0) }
+    let calls = Trace { step: Shared.new_atomic(0) }
+    let closed = Trace { step: Shared.new_atomic(0) }
+    defer release(move closed)
+    defer release(move t)
+    defer release(move calls)
+    let s = sample()?
+    let m = Monitor { devices: [Device { membership: .Owner, online: true, channel: "front" }],
+        revision: .Some(sdk.HealthRevision.new(23)?), poll_at: 300000000000 }
+    m.session = Session { token: "paired", expires: std.time.Timestamp { ns: 1900000000000000000 } }
+    reconcile(mut m, s)
+    let ticket = m.generation
+    for _ in 0..7 { t.advance() }
+    provide { transport.Live, Time(t.share()), std.sys.Random.Fixed, Control(t), Core(t) } {
+        provide { ResumeRequests(calls.share()), PendingResponses(closed.share()) } {
+            register(mut m.devices[0].fields, s.locks[0], "Cloud")?
+            for f in mut m.devices[0].fields { f.available = true }
+            push_turn(mut m, s, ticket, r#"{"t":{"t":"11","r":2},"m":[{"c":"front","d":{"status":"unlock","error":{"restCode":98}}}]}"#)?
+            assert calls.at() == 1 && m.generation == ticket && !m.devices[0].online && m.subscribed
+            for f in m.devices[0].fields { assert !f.available }
+            push_turn(mut m, s, ticket, r#"{"t":{"t":"12","r":2},"m":[{"c":"front","d":{"status":"lock"}}]}"#)?
+            assert calls.at() == 3 && m.reading == 1 && m.queue.len() == 1 && !m.devices[0].online
+            push_turn(mut m, s, ticket, r#"{"t":{"t":"13","r":2},"m":[{"c":"front","d":{"doorState":"open"}}]}"#)?
+            assert calls.at() == 4 && m.reading == 1 && m.queue.len() == 2 && !m.devices[0].online
+            assert closed.at() == 4
+            for _ in 0..4 { t.advance() }
+            let raw = r#"{"LockName":"Cloud","LockID":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","currentFirmwareVersion":"v","skuNumber":"AUG-SL05-M01-G01","pubsubChannel":"front","LockStatus":{"status":"locked","doorState":"closed"},"battery":0.4,"Bridge":{"operative":true,"status":{"current":"online"}}}"#
+            finish(mut m, s, Completion { job: Job { kind: .Detail }, epoch: 1, token: "paired",
+                response: reply(200, raw), received: std.sys.Clock.wall() })?
+            deliver(mut m)?
+            assert m.devices[0].online && m.devices[0].fields[1].last == .Some(.Door(true))
+            assert m.queue.is_empty() && idle(m) && m.generation == ticket && calls.at() == 4
+        }
+    }
+}
+
+test "complete inventory fences queued and late batches immediately on removal or role loss" {
+    let t = Trace { step: Shared.new_atomic(0) }
+    defer release(move t)
+    for _ in 0..3 { t.advance() }
+    let s = sample()?
+    let roles: Vec<Membership> = [.Guest, .Missing]
+    provide { Time(t.share()), std.sys.Random.Fixed, Control(t), Core(t) } {
+        for role in roles {
+            let m = Monitor { devices: [Device { membership: .Owner, online: true, channel: "front" }],
+                revision: .Some(sdk.HealthRevision.new(23)?), cycling: true, refreshing: true }
+            reconcile(mut m, s)
+            let ticket = m.generation
+            let batch = Completion { job: Job { kind: .Subscribe }, epoch: ticket, token: "", received: std.sys.Clock.wall(),
+                response: reply(200, r#"{"t":{"t":"11","r":2},"m":[{"c":"front","d":{"status":"lock"}}]}"#) }
+            finish(mut m, s, batch)?
+            assert m.queue.len() == 1
+            inventory_ready(mut m, s, [role])?
+            assert m.generation != ticket && m.targets.is_empty() && m.queue.is_empty()
+            finish(mut m, s, batch)?
+            assert m.queue.is_empty() && m.token == "0" && !m.devices[0].online && idle(m)
+        }
+    }
+}

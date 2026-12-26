@@ -1,0 +1,86 @@
+namespace hearthd.core.devices
+
+test "command names and parameters round trip through enabled operations" {
+    let cover: sdk.Support = .Cover(sdk.CoverSupport { set: true, stop: true })
+    for json in [r#"{"value":true}"#, r#"{"value":false}"#] {
+        let op = decode_operation(.Power, "set", json)?
+        assert operation_name(op) == "set"
+        assert encode_parameters(op) == json
+    }
+    for json in [r#"{"position":0}"#, r#"{"position":50}"#, r#"{"position":100}"#] {
+        let op = decode_operation(cover, "set", json)?
+        assert operation_name(op) == "set"
+        assert encode_parameters(op) == json
+    }
+    let stop = decode_operation(cover, "stop", " { } ")?
+    assert operation_name(stop) == "stop"
+    assert encode_parameters(stop) == "{}"
+}
+
+test "unsupported operations are distinct from invalid parameters" {
+    let cover: sdk.Support = .Cover(sdk.CoverSupport { set: true, stop: true })
+    let monitor: sdk.Support = .Cover(sdk.CoverSupport { set: false, stop: false })
+    for name in ["set", "stop", "open"] {
+        assert (try decode_operation(monitor, name, "{}")) is .Err(.UnsupportedOperation)
+    }
+    assert (try decode_operation(.Power, "stop", "{}")) is .Err(.UnsupportedOperation)
+    for bad in ["{}", "null", "true", r#"{"value":1}"#, r#"{"value":null}"#,
+        r#"{"value":true,"v\u0061lue":false}"#, r#"{"value":"on"}"#,
+        r#"{"value":false,"value":true}"#, r#"{"value":false,"other":0}"#] {
+        assert (try decode_operation(.Power, "set", bad)) is .Err(.InvalidParameters)
+    }
+    for bad in ["{}", r#"{"position":-1}"#, r#"{"position":101}"#, r#"{"position":50.5}"#,
+        r#"{"position":50.0}"#, r#"{"position":5e1}"#, r#"{"position":null}"#,
+        r#"{"position":"50"}"#, r#"{"position":false}"#, r#"{"position":1,"position":2}"#,
+        r#"{"position":50,"stop":true}"#] {
+        assert (try decode_operation(cover, "set", bad)) is .Err(.InvalidParameters)
+    }
+    for bad in ["null", "[]", "{} {}", r#"{"stop":true}"#, r#"{"position":0}"#] {
+        assert (try decode_operation(cover, "stop", bad)) is .Err(.InvalidParameters)
+    }
+}
+
+priv fn check_operation(s: sdk.Support, id: str, name: str, raw: str) fails { MappingError } {
+    let op = decode_operation(s, name, raw)?
+    assert operation_supported(s, name)
+    let args = sdk.Object.parse(raw) ?? fail .InvalidParameters
+    assert bound_operation(s, name, args)? == op
+    assert operation_name(op) == name
+    assert encode_parameters(op) == raw
+    assert stored_operation(id, name, raw)? == op
+}
+
+test "group commands keep their names and typed parameters through storage" {
+    check_operation(.Light(.Brightness), "hearth.brightness/v1", "set", r#"{"value":75}"#)?
+    check_operation(.Light(.Hs), "hearth.colorhs/v1", "set", r#"{"hue":120,"saturation":80}"#)?
+    check_operation(.Light(.Rgb), "hearth.colorrgb/v1", "set", r#"{"blue":255,"green":128,"red":0}"#)?
+    check_operation(.Light(.Xy), "hearth.colorxy/v1", "set", r#"{"x":3125,"y":3291}"#)?
+    let temp = decode_light_support(sdk.COLOR_TEMPERATURE_ID,
+        r#"{"state":{"maximum":500,"minimum":153},"operations":{"set":{"step":10}}}"#)?
+    check_operation(.Light(temp), sdk.COLOR_TEMPERATURE_ID, "set", r#"{"value":370}"#)?
+    let climate: sdk.Support = .Climate(decode_climate_support(sdk.CLIMATE_TYPE, CLIMATE_EXAMPLE)?)
+    check_operation(climate, sdk.CLIMATE_TYPE, "set_fan_mode", r#"{"fan_mode":"Auto"}"#)?
+    check_operation(climate, sdk.CLIMATE_TYPE, "set_mode", r#"{"mode":"heat"}"#)?
+    check_operation(climate, sdk.CLIMATE_TYPE, "set_range", r#"{"high":32000,"low":-10000}"#)?
+    check_operation(climate, sdk.CLIMATE_TYPE, "set_target", r#"{"temperature":32000}"#)?
+    check_operation(climate, sdk.CLIMATE_TYPE, "set_humidity", r#"{"humidity":55.5}"#)?
+    let media: sdk.Support = .Media(decode_media_support(sdk.MEDIA_TYPE,
+        r#"{"state":{},"operations":{"next_track":{},"previous_track":{},"seek":{},"set_muted":{},"set_playback":{"states":["playing","idle"]},"set_volume":{}}}"#)?)
+    check_operation(media, sdk.MEDIA_TYPE, "seek", r#"{"position_seconds":42}"#)?
+    check_operation(media, sdk.MEDIA_TYPE, "next_track", "{}")?
+    check_operation(media, sdk.MEDIA_TYPE, "previous_track", "{}")?
+    check_operation(media, sdk.MEDIA_TYPE, "set_muted", r#"{"muted":false}"#)?
+    check_operation(media, sdk.MEDIA_TYPE, "set_playback", r#"{"state":"idle"}"#)?
+    check_operation(media, sdk.MEDIA_TYPE, "set_volume", r#"{"percent":100}"#)?
+    let numeric: sdk.Support = .Setting(decode_setting_support(sdk.NUMERIC_SETTING,
+        r#"{"state":{"choices":["previous"],"maximum":454,"minimum":142},"operations":{"set":{}}}"#)?)
+    check_operation(numeric, sdk.NUMERIC_SETTING, "set", r#"{"mode":"value","value":250.5}"#)?
+    check_operation(numeric, sdk.NUMERIC_SETTING, "set", r#"{"choice":"previous","mode":"choice"}"#)?
+    let choice = decode_setting_support(sdk.ENUM_SETTING,
+        r#"{"state":{"choices":["on","off"]},"operations":{"set":{}}}"#)?
+    check_operation(.Setting(choice), sdk.ENUM_SETTING, "set", r#"{"value":"on"}"#)?
+    let action = decode_setting_support(sdk.ENUM_ACTION,
+        r#"{"state":{},"operations":{"trigger":{"values":["blink"]}}}"#)?
+    check_operation(.Setting(action), sdk.ENUM_ACTION, "trigger", r#"{"name":"blink"}"#)?
+    check_operation(.Setting(.Lock(true)), sdk.LOCK, "set", r#"{"value":"locked"}"#)?
+}

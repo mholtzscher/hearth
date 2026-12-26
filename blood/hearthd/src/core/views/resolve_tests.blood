@@ -1,0 +1,153 @@
+namespace hearthd.core.views
+
+priv fn view_site(key: str, move support: sdk.Support) -> sdk.Binding fails { sdk.IdentityError, sdk.BindingError } {
+    let item = sdk.EntitySpec.new(sdk.EntityKey.parse("reading")?, key, "Reading", move support, .Some(false))?
+    sdk.binding(sdk.BindingKey.parse(key)?, sdk.DeviceSpec.new("Station", .Some(key.clone()))?, [move item])?
+}
+
+priv fn view_source(site: sdk.Registration, name: str) -> str fails { sdk.IdentityError, NotFound } {
+    let item = site.entities.get(sdk.EntityKey.parse("reading")?)?
+    source_json(1, name).replace("ent_01900000-0000-7000-8000-000000000001", item.id.as_str())
+}
+
+test "strict bindings see uncommitted support without closing the caller transaction" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("views.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-03-01T00:00:00Z")?
+        let run = hearthd.core.adapters.activate(mut db, "one", "weather", "1", at)?
+        let site = view_site("home", .Numeric(sdk.Category.new(1, 5)?.numeric(.None)?))?
+        let registration = hearthd.core.devices.register(mut db, "one", run, site, at)?
+        let src = view_source(registration, "numericsensor")?
+        let raw = test_view("{\"type\":\"Metric\",\"props\":{\"source\":$src,\"range\":true,\"trend\":\"24h\"}}")
+        let metric = parse_definition(raw)?
+        let gauge = parse_definition(test_view("{\"type\":\"Gauge\",\"props\":{\"source\":$src}}"))?
+        let card = test_view(r#"{"type":"Device","props":{"device":{"kind":"device","device_id":"dev_01900000-0000-7000-8000-000000000000"}}}"#)
+        db.begin()?
+        validate_bindings(mut db, parse_definition(card.replace("dev_01900000-0000-7000-8000-000000000000", registration.device.as_str()))?)?
+        let rejected_device = try {
+            validate_bindings(mut db, parse_definition(card)?)?
+            false
+        } catch {
+            BindingError.Device => true,
+            _ => ?,
+        }
+        assert rejected_device
+        validate_bindings(mut db, metric)?
+        let rejected_scale = try {
+            validate_bindings(mut db, gauge)?
+            false
+        } catch {
+            BindingError.Scale => true,
+            _ => ?,
+        }
+        assert rejected_scale
+        let wrong = parse_definition(raw.replace("numericsensor", "brightness"))?
+        let rejected_type = try {
+            validate_bindings(mut db, wrong)?
+            false
+        } catch {
+            BindingError.Type => true,
+            _ => ?,
+        }
+        assert rejected_type
+        let missing = parse_definition(raw.replace(src, source_json(2, "numericsensor")))?
+        let rejected_entity = try {
+            validate_bindings(mut db, missing)?
+            false
+        } catch {
+            BindingError.Entity => true,
+            _ => ?,
+        }
+        assert rejected_entity
+        db.batch("UPDATE entities SET support_json='{}'")?
+        let rejected_invalidcolumn = try {
+            validate_bindings(mut db, metric)?
+            false
+        } catch {
+            hearthd.storage.StorageError.InvalidColumn => true,
+            _ => ?,
+        }
+        assert rejected_invalidcolumn
+        assert read_definition(raw)?.title() == "Example"
+        db.rollback()?
+        validate_bindings(mut db, metric)?
+    }
+}
+
+test "shared axes and toggle metrics use the actual units and device owners" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("views.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-03-01T00:00:00Z")?
+        let run = hearthd.core.adapters.activate(mut db, "one", "weather", "1", at)?
+        let site = view_site("home", .Numeric(sdk.Category.new(1, 5)?.numeric(.None)?))?
+        let other = view_site("other", .Numeric(sdk.NumericSupport.sensor(.None, "V", 0.0, 20.0, .None)?))?
+        let switch = view_site("switch", .Power)?
+        let a = view_source(hearthd.core.devices.register(mut db, "one", run, site, at)?, "numericsensor")?
+        let b = view_source(hearthd.core.devices.register(mut db, "one", run, other, at)?, "numericsensor")?
+        let power = view_source(hearthd.core.devices.register(mut db, "one", run, switch, at)?, "power")?
+        let rows = "[{\"source\":$a},{\"source\":$b}]"
+        let ranking = parse_definition(test_view("{\"type\":\"Ranking\",\"props\":{\"title\":\"Rank\",\"rows\":$rows}}"))?
+        let props = "{\"source\":$power,\"metric\":{\"source\":$a,\"window\":\"24h\"}}"
+        let toggle = parse_definition(test_view("{\"type\":\"ToggleTile\",\"props\":$props}"))?
+        db.begin()?
+        let rejected_ranking = try {
+            validate_bindings(mut db, ranking)?
+            false
+        } catch {
+            BindingError.Ranking => true,
+            _ => ?,
+        }
+        assert rejected_ranking
+        let rejected_toggle = try {
+            validate_bindings(mut db, toggle)?
+            false
+        } catch {
+            BindingError.Toggle => true,
+            _ => ?,
+        }
+        assert rejected_toggle
+        db.rollback()?
+    }
+}
+
+test "purifier levels require ordered numbers and modes cap at five" {
+    let levels: sdk.Support = .Setting(sdk.SettingSupport.enumeration(["1", "2", "3", "4", "5", "6"])?)
+    check_choices(.Levels, levels)?
+    assert (try check_choices(.Modes, levels)) is .Err(.Modes)
+    let modes: sdk.Support = .Setting(sdk.SettingSupport.enumeration(["2", "1"])?)
+    check_choices(.Modes, modes)?
+    assert (try check_choices(.Levels, modes)) is .Err(.Levels)
+}
+
+test "a declared scale enables gauges and outlook series are selected by key" {
+    let bands: Vec<sdk.Band> = [sdk.Band.new(1.0, "Low", .Normal)?, sdk.Band.new(2.0, "High", .High)?]
+    let scale = sdk.Scale.new(.Category, move bands)?
+    let sensor = sdk.Category.new(1, 2)?.numeric(.Some(move scale))?
+    let src = source_json(1, "numericsensor")
+    let gauge = parse_definition(test_view("{\"type\":\"Gauge\",\"props\":{\"source\":$src}}"))?
+    let .Entity(b) = gauge.references()[0] else {
+        assert false
+        return
+    }
+    assert binding_unit(b, .Numeric(sensor.clone()))? == "1"
+    let series = sdk.Series.new(sdk.SeriesKey.parse("grass")?, "Grass", move sensor, .None)?
+    let outlook: sdk.Support = .DailyOutlook(sdk.OutlookSupport.new([move series])?)
+    let source = source_json(1, "dailyoutlook")
+    let raw = test_view("{\"type\":\"Outlook\",\"props\":{\"source\":$source,\"series\":[\"grass\",\"tree\"]}}")
+    let d = parse_definition(raw)?
+    let .Entity(forecast) = d.references()[0] else {
+        assert false
+        return
+    }
+    let .Err(error) = try binding_unit(forecast, outlook) else {
+        assert false
+        return
+    }
+    assert error.reason() == "Outlook series \"tree\" is not in this Entity's forecast"
+}

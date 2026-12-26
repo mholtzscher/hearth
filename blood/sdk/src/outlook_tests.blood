@@ -1,0 +1,154 @@
+namespace sdk
+
+priv fn series_sample(key: str, counted: bool) -> Series fails { OutlookError, MeasurementError } {
+    let bands: Vec<Band> = [Band.new(1.0, "Low", .Normal)?, Band.new(2.0, "High", .High)?]
+    let s = Category.new(1, 2)?.numeric(.Some(Scale.new(.Category, move bands)?))?
+    let detail: Option<Detail> = .None
+    if counted {
+        detail = .Some(Detail.new("Count", Quantity.new(.Some(.AllergenConcentration), "/m³", 0.0, 1000000.0)?)?)
+    }
+    Series.new(SeriesKey.parse(key)?, "Tree Pollen", move s, move detail)?
+}
+
+priv fn points(key: str, n: f64) -> Map<SeriesKey, f64> fails { OutlookError } {
+    let values: Map<SeriesKey, f64> = Map.new()
+    values.insert(SeriesKey.parse(key)?, n)
+    values
+}
+
+test "calendar dates reject impossible days and noncanonical dates" {
+    for text in ["2025-02-29", "1900-02-29", "2026-04-31", "2026-13-01", "2026-00-00", "2026-1-01", "2026.12.01"] {
+        assert (try Date.parse(text)) is .Err(.InvalidDate)
+    }
+    assert Date.parse("2000-02-29")?.as_str() == "2000-02-29"
+}
+
+test "series keys and counts are bounded and unique" {
+    for key in ["", "1x", "_x", "A", "tree-pollen", "abcdefghijklmnopqrstuvwxyz1234567"] {
+        assert (try SeriesKey.parse(key)) is .Err(.InvalidKey)
+    }
+    let a = series_sample("a", false)?
+    assert (try OutlookSupport.new([a.clone(), move a])) is .Err(.DuplicateKey)
+    assert (try OutlookSupport.new([])) is .Err(.InvalidSeries)
+    let items: Vec<Series> = []
+    for i in 0..8 { items.push(series_sample("item_$i", false)?) }
+    assert OutlookSupport.new(items.clone())?.series().len() == 8
+    items.push(series_sample("extra", false)?)
+    assert (try OutlookSupport.new(move items)) is .Err(.InvalidSeries)
+}
+
+test "forecast preserves missing readings and zero details and rechecks declarations" {
+    let s = OutlookSupport.new([series_sample("tree_pollen", true)?])?
+    let d = Date.parse("2024-02-29")?
+    let day = s.period(d.clone(), Map.new(), points("tree_pollen", 0.0)?)?
+    let o = s.forecast([day.clone()])?
+    assert o.periods()[0].values().is_empty()
+    assert o.periods()[0].details().get(SeriesKey.parse("tree_pollen")?)? == 0.0
+    let other = OutlookSupport.new([series_sample("tree_pollen", false)?])?
+    assert (try other.forecast([move day])) is .Err(.InvalidDetail)
+    let unknown = points("other", 1.0)?
+    assert (try s.period(d.clone(), move unknown, Map.new())) is .Err(.UnknownSeries)
+    let invalid: Vec<f64> = [0.0, 1.5, 3.0]
+    for n in invalid {
+        let values = points("tree_pollen", n)?
+        assert (try s.period(d.clone(), move values, Map.new())) is .Err(.InvalidValue)
+    }
+    let details = points("tree_pollen", 1000001.0)?
+    assert (try s.period(move d, Map.new(), move details)) is .Err(.InvalidDetail)
+}
+
+test "forecasts need one through eight strictly increasing days" {
+    let s = OutlookSupport.new([series_sample("a", false)?])?
+    assert (try s.forecast([])) is .Err(.InvalidPeriods)
+    let days: Vec<Period> = []
+    for i in 1..=8 {
+        days.push(s.period(Date.parse("2026-01-0$i")?, points("a", 1.0)?, Map.new())?)
+    }
+    assert s.forecast(days.clone())?.periods().len() == 8
+    assert (try s.forecast([days[1].clone(), days[0].clone()])) is .Err(.InvalidPeriods)
+    assert (try s.forecast([days[1].clone(), days[1].clone()])) is .Err(.InvalidPeriods)
+    days.push(s.period(Date.parse("2026-01-09")?, Map.new(), Map.new())?)
+    assert (try s.forecast(move days)) is .Err(.InvalidPeriods)
+}
+
+test "one binding carries five scaled levels, four concentrations and their daily outlook" {
+    let keys: Vec<str> = ["tree-pollen", "grass-pollen", "ragweed-pollen", "mold", "air-quality"]
+    let names: Vec<str> = ["Tree Pollen", "Grass Pollen", "Ragweed Pollen", "Mold", "Air Quality"]
+    let count = Quantity.new(.Some(.AllergenConcentration), "/m³", 0.0, 1000000.0)?
+    let entities: Vec<EntitySpec> = []
+    let series: Vec<Series> = []
+    let values: Map<SeriesKey, f64> = Map.new()
+    let details: Map<SeriesKey, f64> = Map.new()
+    let readings: Vec<StateValue> = []
+    for i in 0..keys.len() {
+        let key = keys[i]
+        let name = names[i]
+        let field = SeriesKey.parse(key.replace("-", "_"))?
+        let counted = i < 4
+        let labels: Vec<str> = if counted {
+            ["Low", "Moderate", "High", "Very high", "Extreme"]
+        } else {
+            ["Good", "Moderate", "Unhealthy for sensitive groups", "Unhealthy", "Very unhealthy", "Hazardous"]
+        }
+        let bands: Vec<Band> = []
+        for j in 0..labels.len() {
+            let concern: Concern = if j == 0 { .Normal } else if j < 3 { .Elevated } else { .High }
+            bands.push(Band.new((j + 1).to_f64(), labels[j], concern)?)
+        }
+        let level = Category.new(1, labels.len().to_i64())?.numeric(.Some(Scale.new(.Category, move bands)?))?
+        entities.push(EntitySpec.new(EntityKey.parse("$key-level")?, "location/$key-level", "$name Level",
+            .Numeric(level.clone()), .None)?)
+        values.insert(field.clone(), labels.len().to_f64())
+        readings.push(.Numeric(level.measure(labels.len().to_f64())?))
+        let detail: Option<Detail> = .None
+        if counted {
+            let s = NumericSupport.new(count.clone(), .None)?
+            readings.push(.Numeric(s.measure(0.0)?))
+            entities.push(EntitySpec.new(EntityKey.parse("$key-count")?, "location/$key-count", "$name Count",
+                .Numeric(move s), .None)?)
+            detail = .Some(Detail.new("Count", count.clone())?)
+            details.insert(field.clone(), 0.0)
+        }
+        series.push(Series.new(move field, name, move level, move detail)?)
+    }
+    let outlook = OutlookSupport.new(move series)?
+    let day = outlook.period(Date.parse("2026-12-25")?, move values, move details)?
+    readings.push(.DailyOutlook(outlook.forecast([move day])?))
+    entities.push(EntitySpec.new(EntityKey.parse("allergy-outlook")?, "location/allergy-outlook",
+        "Allergy Outlook", .DailyOutlook(move outlook), .None)?)
+    let site = binding(BindingKey.parse("location")?, DeviceSpec.new("Station", .None)?, move entities)?
+    assert site.entities().len() == 10
+    assert readings.len() == 10
+    if readings[9] is .DailyOutlook(o) {
+        assert o.periods()[0].values().get(SeriesKey.parse("air_quality")?)? == 6.0
+        assert o.periods()[0].details().len() == 4
+    } else { assert false }
+}
+
+test "singleton sensor ranges cannot become outlook series or details" {
+    let scale = StandardScale.parse("who_uv")?.resolve("index")?
+    let sensor = NumericSupport.sensor(.Some(.UVIndex), "index", 3.0, 3.0, .Some(move scale))?
+    assert sensor.measure(3.0)?.value() == 3.0
+    let quantity = sensor.quantity().to_owned()
+    assert (try Detail.new("UV", move quantity)) is .Err(.InvalidDetail)
+    let key = SeriesKey.parse("uv")?
+    assert (try Series.new(move key, "UV", move sensor, .None)) is .Err(.InvalidSeries)
+}
+
+test "only category outlook values require whole levels, including when a forecast reuses a period" {
+    let series = series_sample("level", true)?
+    assert series.support().measure(1.5)?.value() == 1.5
+    let categories = OutlookSupport.new([move series])?
+    let date = Date.parse("2026-12-25")?
+    let endpoints: Vec<f64> = [1.0, 2.0]
+    for value in endpoints {
+        let day = categories.period(date.clone(), points("level", value)?, points("level", 0.5)?)?
+        assert day.details().get(SeriesKey.parse("level")?)? == 0.5
+    }
+    let scale = StandardScale.parse("who_uv")?.resolve("index")?
+    let uv = NumericSupport.sensor(.Some(.UVIndex), "index", 1.0, 2.0, .Some(move scale))?
+    let continuous = OutlookSupport.new([Series.new(SeriesKey.parse("level")?, "UV", move uv, .None)?])?
+    let day = continuous.period(move date, points("level", 1.5)?, Map.new())?
+    assert day.values().get(SeriesKey.parse("level")?)? == 1.5
+    assert (try categories.forecast([move day])) is .Err(.InvalidValue)
+}

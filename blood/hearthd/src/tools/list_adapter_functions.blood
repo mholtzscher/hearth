@@ -1,0 +1,33 @@
+namespace hearthd.tools
+
+pub fn list_adapter_functions(mut db: hearthd.storage.Database, p: Parameters) -> ToolResult
+    needs { hearthd.storage.SQLite, hearthd.core.Digest } {
+    p.only(["adapter_id", "limit", "cursor"]) catch { e => return invalid_parameters(e) }
+    let adapter = p.text("adapter_id") catch { e => return invalid_parameters(e) }
+    let page = p.page() catch { e => return invalid_parameters(e) }
+    let after = ""
+    let revision = ""
+    if page.cursor is .Some(token) {
+        let c = position(token, adapter, "functions") ?? return invalid_function_input()
+        if !c.id.is_empty() || !c.time.is_empty() { return invalid_function_input() }
+        let _ = sdk.Revision.parse(c.revision) ?? return invalid_function_input()
+        let _ = sdk.FunctionKey.parse(c.key) ?? return invalid_function_input()
+        after = c.key.clone()
+        revision = c.revision.clone()
+    }
+    let functions = hearthd.core.adapters.list_functions(mut db, adapter) catch { e => return discovery_failure(e) }
+    if !revision.is_empty() && (functions.is_empty() || functions[0].revision.as_str() != revision) {
+        return failure("catalog_changed", "catalog_changed", "{}")
+    }
+    let items: Vec<str> = []
+    for item in functions {
+        if item.descriptor.key().as_str() <= after { continue }
+        if items.len() == page.limit {
+            return function_page(items, .Some(FunctionPosition { version: 1, kind: "functions",
+                adapter_id: adapter.clone(), revision: item.revision.as_str().to_owned(), key: after.clone() }))
+        }
+        after = item.descriptor.key().as_str().to_owned()
+        items.push(function_document(item, false))
+    }
+    function_page(items, .None)
+}

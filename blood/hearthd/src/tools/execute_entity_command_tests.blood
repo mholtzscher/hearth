@@ -1,0 +1,15 @@
+namespace hearthd.tools
+
+test "command diagnostics name only schema fields and distinguish bad types" {
+    let missing = command_diagnostics(.Power, "set", r#"{"private":true}"#)
+    assert missing.text() == r#"{"diagnostics":[{"code":"unknown_property","path":"","allowed":["value"]},{"code":"missing_property","path":"/value"}],"failure_code":"invalid_request","message":"invalid command parameters"}"#
+    let wrong = command_diagnostics(.Power, "set", r#"{"value":"private"}"#)
+    assert wrong.text() == r#"{"diagnostics":[{"code":"type_mismatch","path":"/value"}],"failure_code":"invalid_request","message":"invalid command parameters"}"#
+    let empty = command_diagnostics(.Cover(sdk.CoverSupport { set: true, stop: true }), "stop", r#"{"private":1}"#)
+    assert empty.text() == r#"{"diagnostics":[{"code":"unknown_property","path":""}],"failure_code":"invalid_request","message":"invalid command parameters"}"#
+}
+
+test "upstream rejection and persisted status have different names" {
+    let reply = command_failure("cmd_1", "upstream_rejected", "upstream rejected command")
+    assert reply.text() == r#"{"command_id":"cmd_1","failure_code":"upstream_rejected","message":"upstream rejected command","status":"rejected"}"#
+}

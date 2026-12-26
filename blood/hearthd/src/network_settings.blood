@@ -1,0 +1,26 @@
+namespace hearthd.config
+
+priv fn zigbee2mqtt_settings(doc: yaml.Doc, node: yaml.NodeId) -> zigbee2mqtt.Settings fails { Error } {
+    let fields = mapping(doc, node, ["mqtt"])?
+    let mqtt = mapping(doc, fields.lookup("mqtt") ?? fail .InvalidAdapter, ["url", "base_topic"])?
+    let url = setting(doc, mqtt, "url", "")?
+    provider_endpoint(url, ["mqtt", "tcp"], false)?
+    let (host, port) = broker(url)?
+    zigbee2mqtt.Settings.new(move host, port, setting(doc, mqtt, "base_topic", "")?) ?? fail .InvalidAdapter
+}
+
+priv fn zwavejs_settings(doc: yaml.Doc, node: yaml.NodeId) -> zwavejs.Settings fails { Error } {
+    let fields = mapping(doc, node, ["zwave_js"])?
+    let ws = mapping(doc, fields.lookup("zwave_js") ?? fail .InvalidAdapter, ["url"])?
+    let url = setting(doc, ws, "url", "")?
+    provider_endpoint(url, ["ws"], false)?
+    zwavejs.Settings.new(move url) ?? fail .InvalidAdapter
+}
+
+priv fn musicassistant_settings(doc: yaml.Doc, node: yaml.NodeId) -> musicassistant.Settings needs { std.sys.Env, std.sys.Fs } fails { Error } {
+    let fields = mapping(doc, node, ["server_url", "token_env", "token_file"])?
+    let url = setting(doc, fields, "server_url", "")?
+    provider_endpoint(url, ["http", "https"], true)?
+    let token = reference(doc, fields, "token")?
+    musicassistant.Settings.new(url, token.value) ?? fail .SecretUnavailable
+}

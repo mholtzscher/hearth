@@ -1,0 +1,59 @@
+namespace pirateweather
+
+pub enum WorkerError {
+    InvalidConfig, InvalidMapping, InvalidEvidence, WrongReceipt,
+    Registration(sdk.RegistrationError), Catalog(sdk.CatalogError), Health(sdk.HealthError),
+    Availability(sdk.AvailabilityError), Report(sdk.ReportError), Rejected(sdk.RejectionCode),
+}
+
+priv fn deadline(ns: u64) -> sdk.Deadline needs { std.sys.Clock } {
+    sdk.Deadline { monotonic_ns: std.sys.Clock.now().saturating_add(ns) }
+}
+
+pub fn run(name: str, latitude: f64, longitude: f64, poll_interval_ns: u64, key: str)
+needs { sdk.CorePort, sdk.Inbox, sdk.Turn, transport.Https, std.sys.Clock, std.sys.Random, std.sys.Fs }
+fails { WorkerError } {
+    if poll_interval_ns > 86_400_000_000_000 { fail .InvalidConfig }
+    let interval = std.time.Duration { ns: poll_interval_ns.to_i64() }
+    let .Some(client) = new_client(latitude, longitude, interval, key) else { fail .InvalidConfig }
+    let location = name.trim()
+    let site = binding(location) ?? fail .InvalidConfig
+    let catalog = functions() ?? fail .InvalidMapping
+    if sdk.Turn.cancelled() { return }
+    let until = deadline(10_000_000_000)
+    let reg = sdk.CorePort.register(move site, until) catch { e => fail .Registration(e) }
+    let mapped = routes(reg) ?? fail .InvalidMapping
+    if sdk.Turn.cancelled() { return }
+    let revision = sdk.CorePort.catalog(catalog.clone(), deadline(10_000_000_000)) catch { e => fail .Catalog(e) }
+    let active = Vec.new_linear<Job>()
+    defer sdk.Turn.schedule(.None)
+    defer Vec.drain_with(move active) { move job => cancel_job(move job) }
+    let due: Option<sdk.Deadline> = .Some(deadline(0))
+    while !sdk.Turn.cancelled() {
+        let result = advance(mut client, location, mut active)
+        if sdk.Turn.cancelled() { return }
+        if due is .Some(at) && std.sys.Clock.now() >= at.monotonic_ns {
+            due = .None
+            result = begin_periodic(client, mut active)
+        }
+        if result is .Some(outcome) {
+            if periodic(mapped, interval, outcome)? {
+                due = .Some(deadline(poll_interval_ns))
+            } else {
+                due = .None
+            }
+        }
+        if sdk.Turn.cancelled() { return }
+        let wake = next_turn(due, active)
+        sdk.Turn.schedule(.Some(wake))
+        let work = sdk.Inbox.receive(wake) catch {
+            sdk.ReceiveError.Timeout => { continue }
+            sdk.ReceiveError.Closed => { return }
+        }
+        match move work {
+            .Command { request: _, reply } => { let _ = sdk.discard_command(move reply) }
+            .Notification { request: _, reply } => { let _ = sdk.discard_send(move reply) }
+            .Function { request, reply } => invoke(client, location, catalog, revision, request, move reply, mut active)
+        }
+    }
+}

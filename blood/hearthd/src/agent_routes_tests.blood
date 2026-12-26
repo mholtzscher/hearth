@@ -1,0 +1,52 @@
+namespace hearthd
+
+priv fn agent_dispatch(mut q: AgentTurns, mut c: StarterClients, mut s: api.Server, mut db: storage.Database,
+    cfg: config.Agent, fd: std.os.Fd, raw: str, accepting: bool) -> bool
+    needs { std.sys.Net, std.sys.Clock, std.sys.Random, storage.SQLite, api.Http }
+    fails { std.sys.IoError, api.HttpError } {
+    std.sys.Net.send(fd, raw)?
+    let req = request(mut s)?
+    let target = api.Target.parse(req.target) ?? fail .Invalid
+    assert s.check_route(mut req, target)?
+    route_agent(mut q, mut c, mut s, mut db, req, target, cfg, accepting)?
+}
+
+priv fn agent_exchange(mut q: AgentTurns, mut c: StarterClients, mut s: api.Server, mut db: storage.Database,
+    cfg: config.Agent, raw: str, accepting: bool) -> str
+    needs { std.sys.Net, std.sys.Clock, std.sys.Random, storage.SQLite, api.Http }
+    fails { std.sys.IoError, api.HttpError, std.Malformed } {
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(s.bound_port()), .None)?
+    defer std.sys.Net.close_quiet(move fd)
+    assert agent_dispatch(mut q, mut c, mut s, mut db, cfg, fd, raw, accepting)?
+    response(mut s, fd)?
+}
+
+test "agent collection and history preserve reflected schemas and conversation identity" {
+    provide { telemetry.Completion.Discard, std.sys.Host, std.sys.Threads.Live, api.Http, storage.SQLite, transport.Live, StarterModel(false, false) } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("route.db")?, .Create)?
+        defer db.close()?
+        let s = api.Server.open("127.0.0.1", 0)?
+        defer s.close()
+        let cfg = cycle_settings()?
+        cfg.starter_questions = true
+        let q = AgentTurns.new()
+        defer q.close(mut s)
+        let c = StarterClients.new(cfg)
+        defer c.close()
+        let path = "/v1/agent/conversations"
+        let created = agent_exchange(mut q, mut c, mut s, mut db, cfg, wire("POST", path, "{}", "application/json"), true)?
+        assert created.contains("Link: </schemas/ConversationBody.json>")
+        let id = std.json.Cursor.new(created.split("\r\n\r\n")[1]).field("id")?.as_str()?
+        let list = agent_exchange(mut q, mut c, mut s, mut db, cfg, wire("GET", "$path?limit=1", "", ""), true)?
+        assert list.contains("ListConversationsBody.json") && list.contains(id)
+        let history = agent_exchange(mut q, mut c, mut s, mut db, cfg, wire("GET", "$path/$id/messages", "", ""), true)?
+        assert history.contains("HistoryBody.json") && history.contains(r#""messages":[]"#)
+        let starters = agent_exchange(mut q, mut c, mut s, mut db, cfg, wire("GET", "/v1/agent/starter-questions", "", ""), true)?
+        assert starters.contains("StarterQuestionsBody.json")
+        let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(s.bound_port()), .None)?
+        defer std.sys.Net.close_quiet(move fd)
+        assert !agent_dispatch(mut q, mut c, mut s, mut db, cfg, fd, wire("GET", "/healthz", "", ""), true)?
+    }
+}

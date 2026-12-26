@@ -1,0 +1,145 @@
+namespace zigbee2mqtt
+
+priv struct Session {
+    online: bool
+    info: Option<BridgeInfo>
+    document: Option<Vec<u8>>
+    inventory: Option<Inventory>
+    active: Option<Routes>
+    presence: Map<str, Presence>
+    buffered: Vec<Buffered>
+    dirty: bool
+    synchronized: bool
+}
+
+priv fn session() -> Session {
+    Session { online: false, info: .None, document: .None, inventory: .None, active: .None, presence: Map.new(),
+        buffered: [], dirty: false, synchronized: false }
+}
+
+priv fn unavailable(mut s: Session, code: str)
+needs { sdk.CorePort, std.sys.Clock } fails { WorkerError } {
+    s.active = .None
+    s.presence = Map.new()
+    remove_availability(mut s.buffered)
+    let _ = health(.Unhealthy(reason(code)?)) catch {
+        WorkerError.Health(sdk.HealthError.Closed) => return,
+        e => fail e,
+    }
+}
+
+priv fn prepare_inventory(mut s: Session) needs { sdk.CorePort, std.sys.Clock } fails { WorkerError } {
+    let .Some(info) = s.info else { return }
+    let .Some(raw) = std.mem.replace(mut s.document, .None) else { return }
+    let .Ok(doc) = try discover_inventory(info, raw) else {
+        unavailable(mut s, "invalid_inventory")?
+        return
+    }
+    s.inventory = .Some(doc.clone())
+}
+
+priv fn known_source(doc: Inventory, friendly: str) -> bool {
+    for device in doc.devices {
+        if device.friendly_name == friendly { return true }
+    }
+    false
+}
+
+priv fn bridge_document(mut s: Session, name: str, move msg: mqtt.Message)
+needs { sdk.CorePort, std.sys.Clock } fails { WorkerError } {
+    s.active = .None
+    s.dirty = true
+    match name {
+        "state" => {
+            let presence = decode_presence(msg)
+            s.online = presence is .Some(p) && p.online
+            if !s.online {
+                unavailable(mut s, if presence.is_none() { "invalid_inventory" } else { "bridge_offline" })?
+            }
+        }
+        "info" => {
+            s.info = .None
+            match try bridge_info(msg.payload) {
+                .Ok(info) => s.info = .Some(info.clone()),
+                .Err(.Incompatible) => unavailable(mut s, "incompatible_configuration")?,
+                .Err(.Malformed) => unavailable(mut s, "invalid_inventory")?,
+            }
+        }
+        "devices" => {
+            s.inventory = .None
+            s.document = .Some(move msg.payload)
+        }
+        _ => {}
+    }
+    prepare_inventory(mut s)?
+}
+
+priv fn cache_presence(mut cache: Map<str, Presence>, items: Vec<Route>, input: Buffered)
+    -> Vec<sdk.AvailabilityEntry> fails { WorkerError } {
+    let evidence = decode_presence(input.message) ?? return []
+    let entries: Vec<sdk.AvailabilityEntry> = []
+    for item in items {
+        if input.friendly != item.friendly { continue }
+        if entries.is_empty() { cache.insert(item.ieee.clone(), evidence) }
+        entries.push(presence_entry(item.entity, evidence)?)
+    }
+    entries
+}
+
+priv fn activate(mut s: Session, h: mqtt.BridgeHandle, mut d: Dispatch)
+needs { mqtt.Bridge, sdk.CorePort, sdk.OwnedMappings, sdk.Turn, std.sys.Clock, std.sys.Random } fails { WorkerError } {
+    if !s.dirty || !s.online || sdk.Turn.cancelled() || mqtt.Bridge.sealed(h) { return }
+    if s.info.is_none() { return }
+    let .Some(doc) = s.inventory else { return }
+    s.dirty = false
+    let items = register_routes(doc) catch {
+        WorkerError.Registration(sdk.RegistrationError.Closed) => return,
+        e => fail e,
+    }
+    if sdk.Turn.cancelled() || mqtt.Bridge.sealed(h) { return }
+    let revision = health(.Healthy) catch {
+        WorkerError.Health(sdk.HealthError.Closed) => return,
+        e => fail e,
+    }
+    let routes = Routes { revision, items: move items }
+    for entry in s.buffered {
+        if entry.availability { let _ = cache_presence(mut s.presence, routes.items, entry)? }
+    }
+    if sdk.Turn.cancelled() || mqtt.Bridge.sealed(h) { return }
+    reconcile_presence(doc, routes, s.presence)?
+    for entry in s.buffered {
+        if sdk.Turn.cancelled() { return }
+        if !entry.availability { publish_state(routes.items, entry, mut d.attempts)? }
+    }
+    s.buffered.clear()
+    s.active = .Some(move routes)
+    s.synchronized = true
+}
+
+priv fn receive_delivery(mut s: Session, mut d: Dispatch, mut replies: Vec<Waiter>, base: str,
+    topic: str, move message: mqtt.Message, sealed: bool) -> bool
+needs { sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random } fails { WorkerError } {
+    let parts = topic.split("/")
+    if parts.len() == 3 && parts[0] == base && parts[1] == "bridge" {
+        if parts[2] != "state" && parts[2] != "info" && parts[2] != "devices" { return true }
+        expire(mut d, mut replies, true)?
+        if sealed { s.active = .None; return true }
+        bridge_document(mut s, parts[2], move message)?
+        return true
+    }
+    let input = device_topic(base, topic, move message) ?? return true
+    let .Some(routes) = s.active else {
+        if sealed { return true }
+        if s.inventory is .Some(doc) && !known_source(doc, input.friendly) { return true }
+        return enqueue(mut s.buffered, move input)
+    }
+    if input.availability {
+        if !sealed {
+            let entries = cache_presence(mut s.presence, routes.items, input)?
+            announce(routes.revision, move entries)?
+        }
+    } else {
+        publish_state(routes.items, input, mut d.attempts)?
+    }
+    true
+}

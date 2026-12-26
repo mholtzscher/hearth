@@ -1,0 +1,44 @@
+namespace hearthd.core.automations
+
+test "no-attempt proof requires absence and retained acceptance requires the original message" {
+    provide { hearthd.telemetry.Completion.Discard, std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("effects.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let destination = sdk.DestinationId.parse("ndst_01950000-0000-7000-8000-000000000002")?
+        let id = hearthd.core.notifications.reserve_attempt_id()?
+        let n = NotificationEffect { attempt: ReservedAttempt { id: id.clone() }, destination: destination.clone(),
+            title: "", message: "First" }
+        let effect: StepEffect = .Notification(n.clone())
+        let fields = "{\"inputs\":{\"message\":\"First\",\"title\":\"\"},\"attempt_id\":\"$id\""
+        assert effect.running_evidence() == "$fields}"
+        let missing: Option<EffectCompletion> = try effect.reconcile(mut db, .Notification, at)
+        assert missing.is_none()
+        let declined = effect.reconcile(mut db, .NoAttempt(.DestinationNotFound), at)?
+        assert !declined.advances() && declined.evidence() == "$fields,\"reason_code\":\"destination_not_found\"}"
+        db.batch("""
+            INSERT INTO notification_destinations VALUES ('ndst_01950000-0000-7000-8000-000000000002',
+                'discord-main','household','run_01950000-0000-7000-8000-000000000005','Household');
+            """)?
+        let _ = hearthd.core.notifications.start(mut db, id, destination, "", "First", at)?
+        let pending: Option<EffectCompletion> = try effect.reconcile(mut db, .Notification, at)
+        assert pending.is_none()
+        let _ = hearthd.core.notifications.complete(mut db, id, .Accepted(.None), at)?
+        let done = effect.reconcile(mut db, .Notification, at)?
+        assert done.advances() && done.evidence() == "$fields,\"outcome\":\"accepted\"}"
+        let collision: Option<EffectCompletion> = try effect.reconcile(mut db, .NoAttempt(.AdmissionClosed), at)
+        let unknown: Option<EffectCompletion> = try effect.reconcile(mut db, .Unverified, at)
+        n.message = "Second"
+        let other: StepEffect = .Notification(n.clone())
+        let mismatch: Option<EffectCompletion> = try other.reconcile(mut db, .Notification, at)
+        assert collision.is_none() && mismatch.is_none() && unknown.is_none()
+        n.attempt = ReservedAttempt { id: hearthd.core.notifications.reserve_attempt_id()? }
+        let uncertain: StepEffect = .Notification(n.clone())
+        let _ = hearthd.core.notifications.start(mut db, n.attempt.id, destination, "", "Second", at)?
+        let _ = hearthd.core.notifications.complete(mut db, n.attempt.id, .Unknown(.ProviderError), at)?
+        let lost = uncertain.reconcile(mut db, .Notification, at)?
+        assert !lost.advances() && lost.evidence().ends_with("\"outcome\":\"unknown\",\"reason_code\":\"provider_error\"}")
+    }
+}

@@ -1,0 +1,122 @@
+namespace hearthd.telemetry
+
+/// Validated trace identity copied with each span, log record, or caller.
+@derive(Copy, Eq)
+pub struct Context {
+    priv trace_hi: u64,
+    priv trace_lo: u64,
+    priv span_id: u64,
+    priv sampled_flag: bool,
+}
+
+pub fn Context.trace_id(context: Context) -> str {
+    trace_text(context.trace_hi, context.trace_lo)
+}
+
+pub fn Context.span_id(context: Context) -> str {
+    let text = ""
+    push_hex(mut text, context.span_id, 16)
+    text
+}
+
+pub fn Context.sampled(context: Context) -> bool { context.sampled_flag }
+
+/// Parses a strict lowercase W3C traceparent v00 value. Malformed headers are ignored.
+pub fn parse_traceparent(raw: str) -> Option<Context> {
+    if raw.len() != 55 { return .None }
+    if raw.byte(2) != '-' || raw.byte(35) != '-' || raw.byte(52) != '-' { return .None }
+    if raw.byte(0) != '0' || raw.byte(1) != '0' { return .None }
+    if !lower_hex_range(raw, 3, 35) || !lower_hex_range(raw, 36, 52) || !lower_hex_range(raw, 53, 55) {
+        return .None
+    }
+    let trace_hi = parse_hex(raw, 3, 19)
+    let trace_lo = parse_hex(raw, 19, 35)
+    let span_id = parse_hex(raw, 36, 52)
+    let flags = parse_hex(raw, 53, 55)
+    make_context(trace_hi, trace_lo, span_id, (flags & 1) != 0)
+}
+
+/// Creates a child of a valid parent or a new root when no parent exists.
+/// A parent-based sampler follows the parent's sampled flag; others decide by trace ID.
+/// Entropy failure yields None so callers can omit tracing without failing work.
+pub fn start_context(sampler: Sampler, parent: Option<Context>) -> Option<Context> needs { std.sys.Random } {
+    if parent is .Some(origin) {
+        let random = random_uuid()?
+        let span_id = fresh_span(random.lo, origin.span_id)
+        let sampled = if sampler.parent_based() {
+            origin.sampled_flag
+        } else {
+            sampler.sample(trace_text(origin.trace_hi, origin.trace_lo))
+        }
+        return make_context(origin.trace_hi, origin.trace_lo, span_id, sampled)
+    }
+    let trace = random_uuid()?
+    let span = random_uuid()?
+    let span_id = fresh_span(span.lo, 0)
+    let sampled = sampler.sample(trace_text(trace.hi, trace.lo))
+    make_context(trace.hi, trace.lo, span_id, sampled)
+}
+
+priv fn make_context(trace_hi: u64, trace_lo: u64, span_id: u64, sampled: bool) -> Option<Context> {
+    if (trace_hi == 0 && trace_lo == 0) || span_id == 0 { return .None }
+    .Some(Context { trace_hi: trace_hi, trace_lo: trace_lo, span_id: span_id, sampled_flag: sampled })
+}
+
+priv fn random_uuid() -> Option<std.Uuid> needs { std.sys.Random } {
+    match (try std.Uuid.v4()) {
+        .Ok(value) => .Some(value),
+        .Err(_) => .None,
+    }
+}
+
+priv fn fresh_span(candidate: u64, parent_span: u64) -> u64 {
+    let first = if candidate == 0 { 1 } else { candidate }
+    if first != parent_span { return first }
+    let alternative = first ^ 1
+    if alternative != 0 { alternative } else { 2 }
+}
+
+priv fn trace_text(trace_hi: u64, trace_lo: u64) -> str {
+    let text = ""
+    push_hex(mut text, trace_hi, 16)
+    push_hex(mut text, trace_lo, 16)
+    text
+}
+
+priv fn push_hex(mut text: str, value: u64, digits: u64) {
+    let alphabet = "0123456789abcdef"
+    for i in 0..digits {
+        let shift = (digits - 1 - i) * 4
+        let digit = (value >> shift) & 15
+        text.push(alphabet[digit..digit + 1])
+    }
+}
+
+priv fn lower_hex_byte(c: u8) -> bool {
+    (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')
+}
+
+priv fn lower_hex_range(raw: str, start: u64, end: u64) -> bool {
+    for i in start..end {
+        if !lower_hex_byte(raw.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn parse_hex(raw: str, start: u64, end: u64) -> u64 {
+    let value: u64 = 0
+    for i in start..end {
+        value = value * 16 + hex_value(raw.byte(i))
+    }
+    value
+}
+
+priv fn hex_value(c: u8) -> u64 {
+    if c >= '0' && c <= '9' {
+        let zero: u8 = '0'
+        c.to_u64() - zero.to_u64()
+    } else {
+        let a: u8 = 'a'
+        c.to_u64() - a.to_u64() + 10
+    }
+}

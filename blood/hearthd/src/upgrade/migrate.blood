@@ -1,0 +1,59 @@
+namespace hearthd.upgrade
+
+// Convert one private offline copy into the current marked schema. The source
+// is never opened by SQLite: only the Backup API copy is attached as legacy.
+priv fn convert(staging: str, backup: str, at: std.time.Timestamp) -> i64
+    needs { hearthd.storage.SQLite, hearthd.core.Digest } fails { hearthd.storage.StorageError } {
+    let db = hearthd.storage.Database.open(staging, .ReadWrite)?
+    defer db.close()?
+    db.initialize()?
+    db.execute("ATTACH DATABASE ? AS legacy", [.Text(backup.clone())])?
+    defer db.batch("DETACH DATABASE legacy")?
+
+    // Recognition validates the stopped legacy schema and fixes the receive
+    // boundary before any conversion writes reach the staging database.
+    let cutoff = recognize_legacy(mut db)?
+
+    db.begin()?
+    let copied = false
+    defer { if !copied && db.transaction_open() { db.rollback()? } }
+    db.batch("PRAGMA defer_foreign_keys=ON")?
+    db.create_unmarked()?
+    copy_adapters(mut db)?
+    copy_retained(mut db)?
+    hearthd.core.adapters.validate_retained_functions(mut db)?
+    hearthd.core.automations.validate_retained_definitions(mut db)?
+    db.commit()?
+    copied = true
+
+    // Reconcile owns its own recovery and cutover transactions.
+    reconcile(mut db, cutoff, at)?
+    check_integrity(mut db)?
+    check_target_schema(mut db)?
+
+    // Publish the marker last in its own transaction after all copies and
+    // reconciliation have committed.
+    db.begin()?
+    let marked = false
+    defer { if !marked && db.transaction_open() { db.rollback()? } }
+    db.publish_schema(cutoff)?
+    db.commit()?
+    marked = true
+
+    // Checkpoint and close the staging connection before exclusive publication.
+    db.batch("PRAGMA main.wal_checkpoint(TRUNCATE)")?
+    move cutoff
+}
+
+/// Migrate one stopped synthetic v0.46.0 source to a new target path at the
+/// supplied reconciliation timestamp. The original source is never mutated and
+/// an existing target is never replaced.
+pub fn migrate(source: str, target: str, at: std.time.Timestamp)
+    needs { hearthd.storage.SQLite, hearthd.core.Digest } fails { hearthd.storage.StorageError } {
+    let copy = hearthd.storage.OfflineCopy.prepare(source, target)?
+    defer hearthd.storage.OfflineCopy.close(move copy)?
+    let backup = copy.backup_path()
+    let staging = copy.staging_path()
+    let _ = convert(staging, backup, at)?
+    hearthd.storage.OfflineCopy.publish(mut copy)?
+}

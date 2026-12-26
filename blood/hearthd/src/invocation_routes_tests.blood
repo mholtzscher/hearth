@@ -1,0 +1,161 @@
+namespace hearthd
+
+test "invocation rejects stale and unavailable routes before recording and answers only after terminal write" {
+    provide { telemetry.Completion.Discard, std.sys.Host, std.sys.Threads.Live, api.Http, storage.SQLite, core.Digest } {
+        let guard = std.sys.ignore_sigpipe_scoped()?
+        defer guard.restore()
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let server = api.Server.open("127.0.0.1", 0)?
+        defer server.close()
+        for fault in [false, true] {
+            let db = storage.Database.boot(dir.join(if fault { "fault.db" } else { "commit.db" })?, .Create)?
+            defer db.close()?
+            let supervisor = Supervisor.new()
+            defer dispose(move supervisor)
+            let absent = Supervisor.new()
+            defer dispose(move absent)
+            let owner = Invocations.new()
+            defer finish_invocations(move owner)
+            let clients = InvocationClients.new()
+            let at = std.sys.Clock.wall()
+            let generation = supervisor.start(mut db, settings("one"), "controls", "1", at) { move ctx =>
+                provide { std.sys.Clock.Live } { parked_delivery_worker(move ctx) }
+            }?
+            let run = supervisor.active_run("one", generation) ?? ""
+            let schema = sdk.ObjectSchema.parse(r#"{"type":"object","properties":{"n":{"type":"number"}},"required":["n"]}"#)?
+            let spec = sdk.FunctionSpec.new(sdk.FunctionKey.parse("inspect")?, "Inspect", schema.clone(), schema.clone(), 60000)?
+            let revision = core.adapters.register_catalog(mut db, "one", run, sdk.Catalog.new([move spec])?, at)?
+            let path = "/v1/adapters/one/functions/inspect/invocations"
+            let body = "{\"catalog_revision\":\"${revision.as_str()}\",\"arguments\":{\"n\":1}}"
+            let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(server.bound_port()), .None)?
+            defer std.sys.Net.close_quiet(move fd)
+            std.sys.Net.send(fd, wire("POST", path, body, "text/plain"))?
+            let incoming = request(mut server)?
+            let stale = incoming.clone()
+            stale.body = std.bytes.of_str(body.replace(revision.as_str(), "afc_01912345-1234-7123-8123-123456789abc"))
+            let changed = submit_invocation(mut clients, mut owner, mut db, mut supervisor, stale, true) ?? fail NotFound {}
+            assert changed.status == 409 && changed.body.contains("catalog_changed")
+            let closed = submit_invocation(mut clients, mut owner, mut db, mut supervisor, incoming, false) ?? fail NotFound {}
+            assert closed.status == 503 && closed.body.contains("admission_closed")
+            let unavailable = submit_invocation(mut clients, mut owner, mut db, mut absent, incoming, true) ?? fail NotFound {}
+            assert unavailable.status == 503 && unavailable.body.contains("adapter_unavailable")
+            let invalid = incoming.clone()
+            invalid.body = std.bytes.of_str(body.replace(r#""n":1"#, ""))
+            assert submit_invocation(mut clients, mut owner, mut db, mut absent, invalid, true) is .Some(bad) && bad.status == 422
+            check_rows(mut db, "SELECT count(*) FROM adapter_function_invocations", 0)?
+            assert clients.waiters.len() == 0 && owner.empty()
+            assert submit_invocation(mut clients, mut owner, mut db, mut supervisor, incoming, true).is_none()
+            let id = clients.waiters.keys_view()[0].clone()
+            let item = core.adapters.get_invocation(mut db, sdk.InvocationId.parse(id)?)?
+            assert item.revision == revision && item.completion.is_none()
+            supervisor.stop(mut db, at)?
+            if fault {
+                db.batch("CREATE TRIGGER block BEFORE UPDATE ON adapter_function_invocations BEGIN SELECT RAISE(ABORT,'private'); END;")?
+            }
+            let results = owner.advance(mut db, supervisor)
+            assert results.len() == 1
+            respond_invocation(mut server, mut clients, results[0])?
+            respond_invocation(mut server, mut clients, results[0])?
+            assert clients.waiters.len() == 0
+            let reply = response(mut server, fd)?
+            let retained = core.adapters.get_invocation(mut db, item.id)?
+            assert retained.revision == revision
+            if fault {
+                assert retained.completion.is_none()
+                assert reply.starts_with("HTTP/1.1 500") && reply.contains("\"invocation_id\":\"$id\"")
+                assert !reply.contains("private") && !reply.contains("Location:")
+            } else {
+                assert reply.starts_with("HTTP/1.1 200") && reply.contains("Location: /v1/adapter-function-invocations/$id\r\n")
+                assert reply.contains("\"id\":\"$id\"") && reply.contains("\"status\":\"not_executed\"")
+                assert reply.contains("\"reason_code\":\"adapter_unavailable\"")
+                assert retained.completion is .Some(done) && done.outcome is .NotExecuted(reason) && reason.as_str() == "adapter_unavailable"
+            }
+            let limit = until_limit()
+            while !supervisor.reap() { assert std.sys.Clock.now() < limit.monotonic_ns }
+        }
+    }
+}
+
+test "invocation REST admission links only admitted attempts to request trace" {
+    let counts = telemetry.counters()
+    defer { Shared.release_mutex(move counts) }
+    telemetry.enable_trace(counts)
+    let .Some(parent) = telemetry.parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01") else {
+        assert false
+        return
+    }
+    provide { std.sys.Host, std.sys.Threads.Live, api.Http, storage.SQLite, core.Digest } {
+        let guard = std.sys.ignore_sigpipe_scoped()?
+        defer guard.restore()
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let server = api.Server.open("127.0.0.1", 0)?
+        defer server.close()
+        let db = storage.Database.boot(dir.join("invocation_trace.db")?, .Create)?
+        defer db.close()?
+        let supervisor = Supervisor.new()
+        defer dispose(move supervisor)
+        let absent = Supervisor.new()
+        defer dispose(move absent)
+        let owner = Invocations.new()
+        defer finish_invocations(move owner)
+        let clients = InvocationClients.new()
+        let at = std.sys.Clock.wall()
+        let generation = supervisor.start(mut db, settings("one"), "controls", "1", at) { move ctx =>
+            provide { std.sys.Clock.Live } { parked_delivery_worker(move ctx) }
+        }?
+        let run = supervisor.active_run("one", generation) ?? ""
+        let schema = sdk.ObjectSchema.parse(r#"{"type":"object","properties":{"n":{"type":"number"}},"required":["n"]}"#)?
+        let spec = sdk.FunctionSpec.new(sdk.FunctionKey.parse("inspect")?, "Inspect", schema.clone(), schema.clone(), 60000)?
+        let revision = core.adapters.register_catalog(mut db, "one", run, sdk.Catalog.new([move spec])?, at)?
+        let path = "/v1/adapters/one/functions/inspect/invocations"
+        let body = "{\"catalog_revision\":\"${revision.as_str()}\",\"arguments\":{\"n\":1}}"
+        let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(server.bound_port()), .None)?
+        defer std.sys.Net.close_quiet(move fd)
+        std.sys.Net.send(fd, wire("POST", path, body, "text/plain"))?
+        let incoming = request(mut server)?
+        provide { std.sys.Stdio.Capture } {
+            provide { telemetry.Completion.Live(counts) } {
+                let stale = incoming.clone()
+                stale.body = std.bytes.of_str(body.replace(revision.as_str(), "afc_01912345-1234-7123-8123-123456789abc"))
+                stale.trace(parent)
+                let changed = submit_invocation(mut clients, mut owner, mut db, mut supervisor, stale, true) ?? fail NotFound {}
+                assert changed.status == 409 && changed.body.contains("catalog_changed")
+                let closed = incoming.clone()
+                closed.trace(parent)
+                let closed_reply = submit_invocation(mut clients, mut owner, mut db, mut supervisor, closed, false) ?? fail NotFound {}
+                assert closed_reply.status == 503 && closed_reply.body.contains("admission_closed")
+                let unavailable = incoming.clone()
+                unavailable.trace(parent)
+                let unavailable_reply = submit_invocation(mut clients, mut owner, mut db, mut absent, unavailable, true) ?? fail NotFound {}
+                assert unavailable_reply.status == 503 && unavailable_reply.body.contains("adapter_unavailable")
+                let invalid = incoming.clone()
+                invalid.body = std.bytes.of_str(body.replace(r#""n":1"#, ""))
+                invalid.trace(parent)
+                assert submit_invocation(mut clients, mut owner, mut db, mut absent, invalid, true) is .Some(bad) && bad.status == 422
+                assert telemetry.trace_parent_count(counts) == 0
+                assert clients.waiters.len() == 0 && owner.empty()
+                let admitted = incoming.clone()
+                admitted.trace(parent)
+                assert submit_invocation(mut clients, mut owner, mut db, mut supervisor, admitted, true).is_none()
+                let id = clients.waiters.keys_view()[0].clone()
+                assert telemetry.trace_parent_count(counts) == 1
+                assert telemetry.trace_parent(counts, id) == .Some(parent)
+                supervisor.stop(mut db, at)?
+                let results = owner.advance(mut db, supervisor)
+                assert results.len() == 1
+                respond_invocation(mut server, mut clients, results[0])?
+                assert telemetry.trace_parent_count(counts) == 0
+                assert telemetry.total(counts, "hearth.function.invocations hearth.status=not_executed hearth.reason_code=adapter_unavailable") == 1
+                let output = std.text.from_utf8_slice(std.sys.Stdio.Capture.stderr_bytes())?
+                assert output.contains("invocation_id=$id")
+                assert output.contains("trace_id=${parent.trace_id()} span_id=")
+                let reply = response(mut server, fd)?
+                assert reply.starts_with("HTTP/1.1 200") && reply.contains("\"id\":\"$id\"")
+                let limit = until_limit()
+                while !supervisor.reap() { assert std.sys.Clock.now() < limit.monotonic_ns }
+            }
+        }
+    }
+}

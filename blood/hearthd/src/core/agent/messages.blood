@@ -1,0 +1,69 @@
+namespace hearthd.core.agent
+
+pub struct StoredMessage {
+    pub id: i64
+    pub message: Message
+    pub created_at: std.time.Timestamp
+}
+
+pub fn append_message(mut db: hearthd.storage.Database, id: str, message: Message, at: std.time.Timestamp) -> i64
+needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, DialogError } {
+    if message is .User { provider, .. } {
+        check_provider(mut db, id, provider)?
+    } else {
+        require_conversation(mut db, id)?
+    }
+    let raw = encode_message(message)?
+    let inserted: i64 = 0
+    db.begin()?
+    let result = try db.query("""
+        INSERT INTO agent_messages(conversation_id,role,message_json,created_at)
+        VALUES(?,?,?,?) RETURNING id
+        """, [.Text(id.clone()), .Text(message.role()), .Text(move raw), .Text(hearthd.core.storage_time(at))]) { row =>
+        let .Integer(key) = row[0] else { return .Err(.InvalidColumn) }
+        inserted = key
+        .Ok(())
+    }
+    if result is .Err(e) {
+        db.rollback()?
+        fail e
+    }
+    finish_dialog(mut db)?
+    inserted
+}
+
+pub fn list_messages(mut db: hearthd.storage.Database, id: str) -> Vec<StoredMessage>
+needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, DialogError } {
+    require_conversation(mut db, id)?
+    let messages: Vec<StoredMessage> = []
+    db.query("SELECT id,role,message_json,created_at FROM agent_messages WHERE conversation_id=? ORDER BY id",
+        [.Text(id.clone())]) { row =>
+        match try stored_message_from_row(row) {
+            .Ok(m) => messages.push(move m),
+            .Err(e) => return .Err(e),
+        }
+        .Ok(())
+    }?
+    move messages
+}
+
+pub fn latest_reply(mut db: hearthd.storage.Database, id: str) -> Vec<Message>
+needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, DialogError } {
+    require_conversation(mut db, id)?
+    let reply: Vec<Message> = []
+    db.query("""
+        SELECT role,message_json FROM agent_messages
+        WHERE conversation_id=?1 AND role IN ('assistant','tool')
+          AND id>coalesce((SELECT max(id) FROM agent_messages WHERE conversation_id=?1 AND role='user'),0)
+        ORDER BY id
+        """, [.Text(id.clone())]) { row =>
+        let .Text(role) = row[0] else { return .Err(.InvalidColumn) }
+        let .Text(raw) = row[1] else { return .Err(.InvalidColumn) }
+        match try decode_message(role, raw) {
+            .Ok(m) => reply.push(move m),
+            .Err(e) => return .Err(e),
+        }
+        .Ok(())
+    }?
+    move reply
+}

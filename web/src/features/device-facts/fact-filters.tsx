@@ -1,4 +1,4 @@
-import type { DeviceFactFamily } from "../../api/device-facts.ts";
+import type { DeviceFact } from "../../api/device-facts.ts";
 import { Button } from "../../components/button.tsx";
 import { Input } from "../../components/input.tsx";
 import { Label } from "../../components/label.tsx";
@@ -10,13 +10,13 @@ const ROW_CAP_OPTIONS = ["25", "50", "100", "250"].map((value) => ({
   label: value,
 }));
 
-export type FamilyFilter = "all" | DeviceFactFamily;
+export type FamilyFilter = "all" | DeviceFact["body"]["kind"];
 export type DispositionFilter = "all" | "applied" | "unchanged";
 
 const FAMILY_OPTIONS: { value: FamilyFilter; label: string }[] = [
   { value: "all", label: "All" },
-  { value: "observation", label: "Observations" },
-  { value: "entity-event", label: "Entity events" },
+  { value: "reading", label: "Readings" },
+  { value: "event", label: "Entity events" },
 ];
 
 const DISPOSITION_OPTIONS: { value: DispositionFilter; label: string }[] = [
@@ -52,11 +52,11 @@ export const FactFilters = ({
     familyFilter !== "all" ||
     dispositionFilter !== "all" ||
     textFilter.trim() !== "";
-  const dispositionDisabled = familyFilter === "entity-event";
+  const dispositionDisabled = familyFilter === "event";
 
   return (
     <div className="mt-4 flex flex-wrap items-end gap-x-5 gap-y-3">
-      <div>
+      <div className="max-w-full overflow-x-auto">
         <span
           id="device-facts-family-label"
           className="text-muted-foreground text-label block"
@@ -72,16 +72,16 @@ export const FactFilters = ({
           />
         </div>
       </div>
-      <div>
+      <div className="max-w-full overflow-x-auto">
         <span
           id="device-facts-disposition-label"
           className="text-muted-foreground text-label block"
         >
-          Disposition (observations only)
+          Disposition (readings only)
         </span>
         <div className="mt-0.5">
           <SegmentedControl
-            label="Disposition (observations only)"
+            label="Disposition (readings only)"
             value={dispositionFilter}
             onValueChange={onDispositionChange}
             options={DISPOSITION_OPTIONS}
@@ -89,7 +89,7 @@ export const FactFilters = ({
           />
         </div>
       </div>
-      <div className="min-w-[16rem] flex-1">
+      <div className="min-w-0 grow basis-64">
         <Label
           htmlFor="device-facts-text"
           className="text-muted-foreground text-label"
@@ -100,12 +100,12 @@ export const FactFilters = ({
           id="device-facts-text"
           type="search"
           className="mt-0.5"
-          placeholder="entity, device, fact/source id, event name…"
+          placeholder="entity, device, report id, event name…"
           value={textFilter}
           onChange={(event) => onTextChange(event.target.value)}
         />
       </div>
-      <div>
+      <div className="max-w-full overflow-x-auto">
         <Label
           htmlFor="device-facts-cap"
           className="text-muted-foreground text-label"

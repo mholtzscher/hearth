@@ -1,0 +1,31 @@
+namespace sdk
+
+pub struct SendContent {
+    priv destination: DestinationKey,
+    priv title: Title,
+    priv message: Message,
+}
+
+priv fn blank(text: str) -> bool {
+    for c in text.chars() {
+        if !std.text.is_whitespace(c) { return false }
+    }
+    true
+}
+
+pub fn SendContent.new(destination: str, title: str, message: str) -> SendContent fails { SendError } {
+    check_key(destination) catch {
+        IdentityError.InvalidKey | IdentityError.InvalidId => fail .InvalidDestination
+    }
+    if !title.is_empty() && !fits(title, 256) { fail .InvalidTitle }
+    if !fits(message, 2000) || blank(message) { fail .InvalidMessage }
+    SendContent {
+        destination: DestinationKey { text: destination.clone() },
+        title: Title { text: title.clone() },
+        message: Message { text: message.clone() },
+    }
+}
+
+pub fn SendContent.destination(item: SendContent) -> view str { item.destination.text }
+pub fn SendContent.title(item: SendContent) -> view str { item.title.text }
+pub fn SendContent.message(item: SendContent) -> view str { item.message.text }

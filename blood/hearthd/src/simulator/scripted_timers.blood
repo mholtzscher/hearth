@@ -1,0 +1,53 @@
+namespace hearthd.simulator
+
+priv fn arm(mut row: ScriptedEntity, now: u64) {
+    row.due = .None
+    if row.paused || !row.enabled || !row.available || row.plan.values().len() < 2 { return }
+    let interval = row.plan.interval_ns().to_u64()
+    if interval <= std.u64.MAX - now { row.due = .Some(now + interval) }
+}
+
+pub fn Devices.set_paused(mut d: Devices, id: sdk.EntityId, paused: bool)
+needs { std.sys.Clock } fails { DeviceError } {
+    let i = index_of(d, id)?
+    if d.rows[i].paused == paused { return }
+    d.rows[i].paused = paused
+    arm(mut d.rows[i], std.sys.Clock.now())
+}
+
+pub fn Devices.next_deadline(d: Devices) -> Option<sdk.Deadline> {
+    let next: Option<sdk.Deadline> = .None
+    for row in d.rows {
+        if row.due is .Some(ns) {
+            if next is .Some(prior) && prior.monotonic_ns <= ns { continue }
+            next = .Some(sdk.Deadline { monotonic_ns: ns })
+        }
+    }
+    next
+}
+
+/// One expired timer per turn. Rotate ties and coalesce missed periods.
+pub fn Devices.update(mut d: Devices) -> bool
+needs { sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random } fails { DeviceError } {
+    if sdk.Turn.cancelled() { fail .Cancelled }
+    let now = std.sys.Clock.now()
+    for n in 0..d.rows.len() {
+        let i = (d.cursor + n) % d.rows.len()
+        let .Some(due) = d.rows[i].due else { continue }
+        if due > now { continue }
+        d.cursor = (i + 1) % d.rows.len()
+        arm(mut d.rows[i], now)
+        let next = (d.rows[i].index + 1) % d.rows[i].plan.values().len()
+        let value = d.rows[i].plan.values()[next].clone()
+        // Core is authoritative for runtime enablement. A disabled Entity is
+        // already advancing independently; keep its siblings ticking.
+        match try send_value(mut d.rows[i], value, .None) {
+            .Ok(_) => {}
+            .Err(.Rejected(.Disabled)) | .Err(.EventRejected(.EntityDisabled)) => {}
+            .Err(e) => fail e
+        }
+        d.rows[i].index = next
+        return true
+    }
+    false
+}

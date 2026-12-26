@@ -1,0 +1,133 @@
+namespace homekit
+
+priv fn hap_flag(value: bool) -> hap.Value {
+    if value { .UInt(1) } else { .UInt(0) }
+}
+
+priv fn quality_level(n: f64, aqi: bool) -> u64 {
+    let limits: Vec<f64> = if aqi { [50.0, 100.0, 150.0, 200.0] } else { [12.0, 35.0, 55.0, 150.0] }
+    for i in 0..limits.len() {
+        if n <= limits[i] { return i + 1 }
+    }
+    5
+}
+
+priv fn numeric_value(c: Characteristic, role: str, n: f64) -> hap.Value fails { hap.Status } {
+    if !n.is_finite() { fail .Communication }
+    match c {
+        .CurrentAmbientLightLevel => .Float(std.num.clamp(n, 0.0001, 100000.0)),
+        .CarbonDioxideLevel => .Float(std.num.clamp(n, 0.0, 100000.0)),
+        .CarbonDioxideDetected => hap_flag(n >= 1000.0),
+        .AirQuality => .UInt(quality_level(n, role == "aqi")),
+        .BatteryLevel => .UInt(std.f64.round(std.num.clamp(n, 0.0, 100.0)).to_u64()),
+        .StatusLowBattery => hap_flag(std.f64.round(n) < 20.0),
+        .FilterChangeIndication => hap_flag(n <= 10.0),
+        .PM25Density | .PM10Density | .FilterLifeLevel | .CurrentRelativeHumidity => .Float(n),
+        _ => fail .Communication,
+    }
+}
+
+priv fn binary_value(c: Characteristic, v: bool) -> hap.Value fails { hap.Status } {
+    match c {
+        .MotionDetected | .On | .OutletInUse => .Bool(v),
+        .ContactSensorState | .OccupancyDetected | .LeakDetected | .Active | .LockPhysicalControls => hap_flag(v),
+        .CurrentAirPurifierState => if v { .UInt(2) } else { .UInt(0) },
+        _ => fail .Communication,
+    }
+}
+
+priv fn lock_value(c: Characteristic, state: sdk.LockState, previous: hap.Value) -> hap.Value fails { hap.Status } {
+    if c is .LockCurrentState {
+        return match state {
+            .Unlocked => .UInt(0),
+            .Locked => .UInt(1),
+            .Jammed => .UInt(2),
+            .Unknown => .UInt(3),
+            .Locking | .Unlocking => if previous is .UInt(n) { .UInt(n) } else { .UInt(3) },
+        }
+    }
+    if c is .LockTargetState {
+        return match state {
+            .Unlocked | .Unlocking => .UInt(0),
+            .Locked | .Locking => .UInt(1),
+            .Jammed | .Unknown => if previous is .UInt(n) { .UInt(n) } else { fail .Communication },
+        }
+    }
+    fail .Communication
+}
+
+priv fn speed_percent(index: u64, count: u64) -> f64 {
+    std.f64.round(100.0 * (index + 1).to_f64() / count.to_f64())
+}
+
+priv fn setting_value(c: Characteristic, state: sdk.SettingState, support: sdk.Support, previous: hap.Value) -> hap.Value fails { hap.Status } {
+    if state is .Lock(v) { return lock_value(c, v, previous)? }
+    let .Enumeration(label) = state else { fail .Communication }
+    if c is .TargetAirPurifierState { return hap_flag(label.value() == "auto") }
+    if c is .RotationSpeed && support is .Setting(.Enumeration(choices)) {
+        for i in 0..choices.values().len() {
+            if choices.values()[i] == label.value() { return .Float(speed_percent(i, choices.values().len())) }
+        }
+    }
+    fail .Communication
+}
+
+priv fn celsius(n: i64) -> f64 { n.to_f64() / 1000.0 }
+
+priv fn hap_mode(m: sdk.ClimateMode) -> Option<u64> {
+    match m {
+        .Off => .Some(0),
+        .Heat => .Some(1),
+        .Cool => .Some(2),
+        .HeatCool | .Auto => .Some(3),
+        .Dry | .FanOnly => .None,
+    }
+}
+
+priv fn climate_value(c: Characteristic, s: sdk.ClimateState) -> hap.Value fails { hap.Status } {
+    match c {
+        .CurrentHeatingCoolingState => match s.activity {
+            .Some(.Heating) | .Some(.Preheating) => .UInt(1),
+            .Some(.Cooling) => .UInt(2),
+            _ => .UInt(0),
+        },
+        .TargetHeatingCoolingState => .UInt(hap_mode(s.mode) ?? 2),
+        .CurrentTemperature => .Float(celsius(s.current_temperature ?? fail .Communication)),
+        .TargetTemperature => .Float(celsius(s.target_temperature ?? fail .Communication)),
+        .HeatingThresholdTemperature => .Float(celsius(s.target_temperature_low ?? fail .Communication)),
+        .CoolingThresholdTemperature => .Float(celsius(s.target_temperature_high ?? fail .Communication)),
+        .CurrentRelativeHumidity => .Float(s.current_humidity ?? fail .Communication),
+        .TargetRelativeHumidity => .Float(s.target_humidity ?? fail .Communication),
+        _ => fail .Communication,
+    }
+}
+
+priv fn hap_read(t: HapTarget, entity: sdk.BridgeEntity) -> hap.Value fails { hap.Status } {
+    if !entity.enabled || entity.availability is .Unavailable || entity.id.as_str() != t.assignment.entity_id { fail .Communication }
+    let c = t.characteristic
+    if c is .HoldPosition { fail .Invalid }
+    if c is .ProgrammableSwitchEvent && entity.support is .EnumEvent(_) { return .Null }
+    let .Some(s) = entity.state else { fail .Communication }
+    let role = t.assignment.role
+    if c is .TemperatureDisplayUnits { return hap_flag(t.display is .Fahrenheit) }
+    if c is .ChargingState { return .UInt(2) }
+    if c is .AirQuality && role == "pm10" { return .UInt(0) }
+    if c is .TargetAirPurifierState && role == "active" { return .UInt(0) }
+    match s.value {
+        .Numeric(v) => numeric_value(c, role, v)?,
+        .Sensor(.Number(v)) => numeric_value(c, role, v.value())?,
+        .Sensor(.Temperature(v)) if c is .CurrentTemperature => .Float(celsius(v)),
+        .Sensor(.Binary(v)) => binary_value(c, v != t.assignment.inverted)?,
+        .Power(v) => binary_value(c, v)?,
+        .Setting(v) => setting_value(c, v, entity.support, t.cached)?,
+        .Climate(v) => climate_value(c, v)?,
+        .Light(v) => light_value(c, v)?,
+        .Cover(v) if c is .PositionState => match v.motion {
+            .Closing => .UInt(0),
+            .Opening => .UInt(1),
+            .Idle => .UInt(2),
+        },
+        .Cover(v) if c is .TargetPosition || c is .CurrentPosition => .UInt(v.position.to_u64()),
+        _ => fail .Communication,
+    }
+}

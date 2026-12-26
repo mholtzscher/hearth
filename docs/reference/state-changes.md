@@ -21,21 +21,20 @@ Changes are detected in receive order, the order that sets canonical State
 `observed_at` on receipt, so the two orders agree except across clock
 adjustments, which are not corrected.
 
-Migration 31 creates the table and backfills it by replaying retained accepted
-(applied and unchanged) Observations per Entity in receive order. The first
-retained accepted report of an Entity records every field, because its earlier
-State is unknown; later reports record only changes, as live ingest does. Seeding
-from an unchanged report covers an Entity whose applied report retention already
-removed. The
-migration freezes its field list; a Devices test fails when the catalog gains a
-yes/no or text field that no backfill covers.
+Fresh stores create `state_changes` with the current schema. The legacy Goose
+36 schema already contains changes backfilled by migration 31: the first retained
+accepted report of an Entity records every field because its earlier State is
+unknown, and later reports record only changes, as live ingest does. Offline
+conversion with `hearthd migrate --from SOURCE --to TARGET` copies those retained
+rows unchanged; it does not replay Observations.
 
 ## Retention
 
-The history prune pass deletes changes observed before the Observation cutoff,
-except each field's newest change at or before the cutoff. That seed row keeps
-the value held at the start of any retained range known. It adds one row per
-Entity field. Nothing reconstructs changes older than retained Observations.
+The observation-retention prune pass removes raw Observations and Entity Events
+only; it does not delete `state_changes`. Changes therefore remain queryable
+after their source Observations are pruned, including before the start of the
+retained Observation window. Nothing synthesizes changes that were never
+recorded.
 
 ## Requests
 
@@ -48,9 +47,9 @@ Entity field. Nothing reconstructs changes older than retained Observations.
 ```
 
 `select_field` is required: `""` selects the root and a path such as `"/mode"`
-selects a field in the Entity type's generated field catalog. Only boolean and
-string fields are accepted. Ranges are half-open `[from, to)` UTC instants with
-`from < to` and `to` no later than query evaluation; offsets are normalized.
+selects an accepted field for the Entity type. Only boolean and string fields are
+accepted. Ranges are half-open `[from, to)` UTC instants with `from < to` and
+`to` no later than query evaluation; offsets are normalized.
 
 A summary sets `"result": {"kind": "summary", "bucket": {"duration": "1h",
 "alignment": "range_start"}}`. It requires a yes/no field and a bucket that is a
@@ -68,8 +67,9 @@ A `timeline` has contiguous `intervals` covering the range. Each is
 nothing is seeded, `{"kind": "unknown", "from", "to"}`. Equal neighbors are
 coalesced, and a change at an interval's start instant replaces it.
 
-A `summary` has `bucket` (normalized, for example `1h0m0s`) and one entry per
-bucket, the last clipped at `to`:
+A `summary` has `bucket` (normalized, for example `1h0m0s`) and `buckets`,
+with one entry per bucket. Each entry carries `range` and the fields below; the
+last range is clipped at `to`:
 
 | Field | Meaning |
 | --- | --- |
@@ -80,15 +80,16 @@ bucket, the last clipped at `to`:
 ## Limits and errors
 
 Queries bound the changes read, buckets, and output size. Requests follow the
-numeric history operation and require `Content-Type: application/json`.
-Current bounds and body-read deadline are owned by
-[State change query types](../../internal/modules/devices/state_change_query_types.go)
-and the [HTTP handler](../../internal/modules/devices/httpapi/query_entity_state_changes.go).
-Problems use Huma's format and a machine-readable `code`.
+numeric history operation and require `Content-Type: application/json`. Current
+bounds are in [change filters](../../blood/hearthd/src/core/devices/change_filters.blood)
+and the [HTTP handler](../../blood/hearthd/src/api/query_entity_state_changes.blood);
+[query types](../../blood/hearthd/src/core/devices/state_change_query.blood) define
+request and result shapes. Problem responses use standard `title`, `status`, and
+`detail` fields and a machine-readable `code`.
 
 | Status | Code | Condition |
 | --- | --- | --- |
-| 400 | `invalid_query` | Malformed JSON or shape, a summary without a bucket, a timeline with one, bad duration text or Entity ID |
+| 400 | `invalid_query` | Malformed JSON or shape, a summary without a bucket, a timeline with one, bad duration text, malformed field pointer, or bad Entity ID |
 | 404 | `entity_not_found` | Unknown Entity |
 | 415 | `invalid_query` | Unsupported media type |
 | 422 | `invalid_query` | Invalid range or bucket, or a field that records no changes |
@@ -97,3 +98,7 @@ Problems use Huma's format and a machine-readable `code`.
 | 422 | `query_limit` | Too many changes or buckets, or oversized output |
 | 503 | `query_canceled` | Caller-owned cancellation |
 | 500 | `internal_error` | Unexpected service, persistence, or encoding failure |
+
+A request body over 1 MiB receives HTTP 413 before dispatch; an oversized-body
+rejection by the HTTP layer may carry no problem code. Error details never echo
+State or request contents.

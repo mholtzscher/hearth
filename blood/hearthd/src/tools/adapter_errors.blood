@@ -1,0 +1,38 @@
+namespace hearthd.tools
+
+priv fn invalid_management_id() -> ToolResult {
+    failure("invalid_adapter_id", "adapter_id must be a subject-safe slug", "{}")
+}
+
+priv fn invalid_adapter_page() -> ToolResult {
+    failure("invalid_request", "invalid page", "{}")
+}
+
+priv fn adapter_missing() -> ToolResult {
+    failure("adapter_not_found", "adapter not found", "{}")
+}
+
+priv fn invalid_adapter_cursor() -> ToolResult {
+    failure("invalid_request", "invalid cursor", "{}")
+}
+
+priv fn management_page_error(e: ParameterError) -> ToolResult {
+    match e {
+        .TypeMismatch("limit") | .ConstraintViolation("limit") =>
+            failure("invalid_limit", "limit must be an integer between 1 and 200", "{}"),
+        _ => invalid_parameters(e),
+    }
+}
+
+priv fn management_id(p: Parameters) -> str fails { ParameterError } {
+    let id = p.text("adapter_id")?
+    let _ = sdk.FunctionKey.parse(id) ?? fail .ConstraintViolation("adapter_id")
+    move id
+}
+
+priv fn management_input_error(e: ParameterError) -> ToolResult {
+    match e {
+        .TypeMismatch("adapter_id") | .ConstraintViolation("adapter_id") => invalid_management_id(),
+        _ => invalid_parameters(e),
+    }
+}

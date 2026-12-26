@@ -1,0 +1,22 @@
+namespace hearthd.api
+
+priv fn dashboard_response(status: i32, item: hearthd.core.views.Dashboard) -> Response {
+    // Retained already guarantees valid JSON; preserve unknown fields and exact numbers.
+    let id = std.json.encode(item.id.as_str())
+    let created = std.json.encode(std.time.format_rfc3339(item.created_at))
+    let updated = std.json.encode(std.time.format_rfc3339(item.updated_at))
+    let body = "{\"id\":$id,\"revision\":${item.revision},\"definition\":${item.definition.raw()}"
+    body.push(",\"created_at\":$created,\"updated_at\":$updated}")
+    json(status, move body)
+}
+
+@derive(std.Json)
+priv struct DashboardSummaryBody {
+    id: str, title: str, revision: i64, created_at: str, updated_at: str,
+}
+
+@derive(std.Json)
+priv struct DashboardListBody {
+    items: Vec<DashboardSummaryBody>,
+    @std.Json(omit_empty: true) next_cursor: str = "",
+}

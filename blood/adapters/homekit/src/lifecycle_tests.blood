@@ -1,0 +1,138 @@
+namespace homekit
+
+priv fn sample_bridge(settings: Settings) -> Bridge
+    needs { PrivateFiles, std.sys.Random } fails { StoreError, sdk.IdentityError, hap.Status } {
+    let e = hap_fixture(.Power, .Power(false))?
+    let watch = new_watch(settings)
+    watch.recovering = false
+    Bridge { settings: settings.clone(), store: Store.open(settings)?, watch, inventory: write_inv(e),
+        plan: hap_example("switch", ["on"], e)?, writes: new_writes(), pending: Set.new(), active: true }
+}
+
+test "missing removal and identical exposure skip reload; duplicate and full batches refuse edits" {
+    provide { std.sys.Host, PrivateFiles } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let b = sample_bridge(fixture(dir.join("bridge")?)?)?
+        let e = b.store.expose("d", "switch", "", [RoleAssignment { entity_id: "e", role: "on" }])?
+        assert edit(mut b, "x", .None) is .Store(.MissingExposure)
+        assert edit(mut b, "d", .Some(e)) is .Saved(_)
+        assert b.reload.is_none()
+        assert edit(mut b, "d", .None) is .Removed
+        let first = b.reload
+        assert edit(mut b, "d", .None) is .Busy
+        for i in 1..64 { assert b.pending.insert("dev-$i") }
+        assert edit(mut b, "x", .None) is .Busy
+        schedule_reload(mut b, std.sys.Clock.now() + 1_000_000_000)
+        assert b.reload == first && b.pending.len() == 64
+    }
+}
+
+test "busy after restore and two presses retains only the third press until accepted" {
+    provide { std.sys.Host, PrivateFiles, hap.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let b = sample_bridge(fixture(dir.join("bridge")?)?)?
+        assert submit_write(mut b.writes, b.plan, b.inventory, write_request(108, .Bool(true)), 1) is .Written
+        b.events.results = abandon_writes(mut b.writes)
+        let press = ReadyPress { aid: 8, iid: 120, value: 2 }
+        queue_presses(mut b.events, [press, press, press], 1)
+        let step: Shared<Atomic<u64>> = Shared.new_atomic(0)
+        defer Shared.release_atomic(move step)
+        provide { OfflineHap(CallbackScript { count: step.share() }) } {
+            let server = hap.Server.new()
+            defer { assert (try hap.Hap.close(move server)).is_ok() }
+            assert (try flush_events(mut server, mut b)) is .Err(.Busy)
+            assert b.events.results.is_empty() && b.events.presses.len() == 1
+            assert callback_count(step) == 3
+            record_callback(step, 4)
+            flush_events(mut server, mut b)?
+            assert callback_count(step) == 5 && b.events.presses.is_empty()
+        }
+    }
+}
+
+test "stale snapshot disables targets and clears button backlog; HAP failure takes precedence" {
+    provide { std.sys.Host, PrivateFiles } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let b = sample_bridge(fixture(dir.join("bridge")?)?)?
+        b.lost = .Some(0)
+        assert health_reason(b, b.watch.interval) == "adapter.hearth-adapter-homekit.facts_unavailable"
+        queue_presses(mut b.events, [ReadyPress { aid: 8, iid: 120, value: 2 }], 1)
+        update_inventory(mut b, WatchBatch { wake: sdk.Deadline { monotonic_ns: 2 }, stale: true }, 2)
+        assert !write_reachable(b.inventory.entities[0]) && b.events.presses.is_empty()
+        assert health_reason(b, 2) == "adapter.hearth-adapter-homekit.core_unreachable"
+        b.active = false
+        assert health_reason(b, 2) == "adapter.hearth-adapter-homekit.hap_server_failed"
+    }
+}
+
+test "reset stops before rotation and serves the new epoch only after cleaning the old directory" {
+    provide { std.sys.Host, PrivateFiles, hap.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let settings = fixture(dir.join("bridge")?)?
+        let b = sample_bridge(settings)?
+        let old = b.store.pairing().directory
+        std.sys.Fs.make_dir_all(old)?
+        mode(old, 0o700)?
+        std.sys.write_text("$old/version", "1")?
+        let step: Shared<Atomic<u64>> = Shared.new_atomic(1)
+        defer Shared.release_atomic(move step)
+        provide { Listener(CallbackScript { count: step.share() }, false) } {
+            let server = hap.Server.new()
+            defer { assert (try hap.Hap.close(move server)).is_ok() }
+            assert rotate(mut server, mut b)? is .Reset(.Ready { count, setup }) && count == 0 && setup.epoch == 1
+            assert !std.sys.Fs.exists(old)?
+            assert Store.open(settings)?.pairing().epoch == 1
+            assert b.active && b.watch.published && callback_count(step) == 3
+        }
+    }
+}
+
+test "failed cleanup during reset keeps the server stopped and refuses the new epoch" {
+    provide { std.sys.Host, PrivateFiles, hap.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let b = sample_bridge(fixture(dir.join("bridge")?)?)?
+        let old = b.store.pairing().directory
+        std.sys.Fs.make_dir_all("$old/nested")?
+        mode(old, 0o700)?
+        let step: Shared<Atomic<u64>> = Shared.new_atomic(1)
+        defer Shared.release_atomic(move step)
+        provide { Listener(CallbackScript { count: step.share() }, false) } {
+            let server = hap.Server.new()
+            defer { assert (try hap.Hap.close(move server)).is_ok() }
+            stop_server(mut server, mut b)?
+            b.store.rotate_pairing()?
+            assert after_rotation(mut server, mut b, .Ok(()))? is .ReloadFailed
+            assert !b.active && !b.watch.published && callback_count(step) == 2
+            assert b.store.pairing().epoch == 1
+        }
+    }
+}
+
+test "uncertain reset leaves the server stopped and skips cleanup" {
+    provide { std.sys.Host, PrivateFiles, hap.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let b = sample_bridge(fixture(dir.join("bridge")?)?)?
+        let step: Shared<Atomic<u64>> = Shared.new_atomic(1)
+        defer Shared.release_atomic(move step)
+        provide { Listener(CallbackScript { count: step.share() }, false) } {
+            let server = hap.Server.new()
+            defer { assert (try hap.Hap.close(move server)).is_ok() }
+            let old = b.store.pairing().directory
+            std.sys.Fs.make_dir_all(old)?
+            mode(old, 0o700)?
+            std.sys.write_text("$old/version", "1")?
+            stop_server(mut server, mut b)?
+            // A rename succeeded; directory fsync did not confirm durability.
+            b.store.rotate_pairing()?
+            assert after_rotation(mut server, mut b, .Err(.DurabilityUncertain))? is .Store(.DurabilityUncertain)
+            assert std.sys.Fs.exists("$old/version")?
+            assert !b.active && !b.watch.published && callback_count(step) == 2
+        }
+    }
+}

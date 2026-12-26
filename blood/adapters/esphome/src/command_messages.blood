@@ -1,0 +1,182 @@
+namespace esphome
+
+pub enum Request {
+    Hello(str), Authenticate, Disconnect, Disconnected, Ping, Pong,
+    DeviceInfo, ListEntities, SubscribeStates,
+}
+
+pub fn encode_request(request: Request) -> Frame {
+    let w = proto.Writer.new()
+    let id: u16 = match request {
+        .Hello(client) => {
+            w.string(1, client)
+            w.uint32(2, 1)
+            w.uint32(3, 19)
+            1
+        },
+        .Authenticate => 3,
+        .Disconnect => 5,
+        .Disconnected => 6,
+        .Ping => 7,
+        .Pong => 8,
+        .DeviceInfo => 9,
+        .ListEntities => 11,
+        .SubscribeStates => 20,
+    }
+    Frame { id, data: proto.Writer.finish(move w) }
+}
+
+pub enum NativeCommand {
+    Switch(bool), Light(LightCommand), CoverPosition(f64), CoverStop, Lock(bool),
+    Climate(ClimateCommand), Number(f64), Select(str),
+}
+
+pub struct LightCommand {
+    pub on: Option<bool> = .None,
+    pub brightness: Option<f64> = .None,
+    pub rgb: Option<RGB> = .None,
+    pub color_brightness: Option<f64> = .None,
+    pub effect: Option<str> = .None,
+}
+
+pub enum ClimateCommand {
+    Mode(str), StandardFan(str), CustomFan(str), Temperature(f64),
+    Range { low: f64, high: f64 }, Humidity(f64),
+}
+
+@derive(Copy)
+pub enum InvalidCommand {
+    NonFinite, OutOfRange, UnknownMode, UnknownFan, AmbiguousFan,
+}
+
+priv fn wire_float(x: f64) -> f32 fails { InvalidCommand } {
+    let value = x.to_f32()
+    if !value.is_finite() { fail .NonFinite }
+    value
+}
+
+priv fn fraction(x: f64) -> f32 fails { InvalidCommand } {
+    if x < 0.0 || x > 1.0 { fail .OutOfRange }
+    wire_float(x)?
+}
+
+priv fn write_light(mut w: proto.Writer, light: LightCommand) fails { InvalidCommand } {
+    if light.on is .Some(on) {
+        w.bool(2, true)
+        w.bool(3, on)
+    }
+    if light.brightness is .Some(level) {
+        w.bool(4, true)
+        w.float(5, fraction(level)?)
+    }
+    if light.rgb is .Some(rgb) {
+        w.bool(6, true)
+        w.float(7, fraction(rgb.red)?)
+        w.float(8, fraction(rgb.green)?)
+        w.float(9, fraction(rgb.blue)?)
+    }
+    if light.effect is .Some(effect) {
+        w.bool(18, true)
+        w.string(19, effect)
+    }
+    if light.color_brightness is .Some(level) {
+        w.bool(20, true)
+        w.float(21, fraction(level)?)
+    }
+    if light.rgb.is_some() {
+        w.bool(22, true)
+        w.enum_i32(23, 35)
+    }
+}
+
+priv fn enum_index(names: Vec<str>, name: str) -> Option<i32> {
+    let normalized = std.text.ascii_lower_str(name)
+    for i in 0..names.len() {
+        if normalized == names[i] { return .Some(i.to_i32()) }
+    }
+    .None
+}
+
+priv fn write_climate(mut w: proto.Writer, command: ClimateCommand) fails { InvalidCommand } {
+    match command {
+        .Mode(mode) => {
+            let code = enum_index(mode_names(), mode) ?? fail .UnknownMode
+            w.bool(2, true)
+            w.enum_i32(3, code)
+        },
+        .Temperature(value) => {
+            w.bool(4, true)
+            w.float(5, wire_float(value)?)
+        },
+        .Range { low, high } => {
+            if low > high { fail .OutOfRange }
+            w.bool(6, true)
+            w.float(7, wire_float(low)?)
+            w.bool(8, true)
+            w.float(9, wire_float(high)?)
+        },
+        .StandardFan(name) => {
+            let code = enum_index(fan_names(), name) ?? fail .UnknownFan
+            w.bool(12, true)
+            w.enum_i32(13, code)
+        },
+        .CustomFan(name) => {
+            if is_standard_climate_fan_mode(name) { fail .AmbiguousFan }
+            w.bool(16, true)
+            w.string(17, name)
+        },
+        .Humidity(value) => {
+            w.bool(22, true)
+            w.float(23, wire_float(value)?)
+        },
+    }
+}
+
+pub fn encode_command(key: u32, device_id: u32, command: NativeCommand) -> Frame fails { InvalidCommand } {
+    let w = proto.Writer.new()
+    w.fixed32(1, key)
+    let id: u16 = match command {
+        .CoverPosition(position) => {
+            w.bool(4, true)
+            w.float(5, fraction(position)?)
+            w.uint32(9, device_id)
+            30
+        },
+        .CoverStop => {
+            w.bool(8, true)
+            w.uint32(9, device_id)
+            30
+        },
+        .Light(light) => {
+            write_light(mut w, light)?
+            w.uint32(28, device_id)
+            32
+        },
+        .Switch(on) => {
+            w.bool(2, on)
+            w.uint32(3, device_id)
+            33
+        },
+        .Climate(control) => {
+            write_climate(mut w, control)?
+            w.uint32(24, device_id)
+            48
+        },
+        .Number(value) => {
+            w.float(2, wire_float(value)?)
+            w.uint32(3, device_id)
+            51
+        },
+        .Select(value) => {
+            w.string(2, value)
+            w.uint32(3, device_id)
+            54
+        },
+        .Lock(locked) => {
+            w.enum_i32(2, if locked { 1 } else { 0 })
+            w.uint32(5, device_id)
+            60
+        },
+    }
+    Frame { id, data: proto.Writer.finish(move w) }
+}

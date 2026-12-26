@@ -1,0 +1,144 @@
+namespace hearthd
+
+priv enum WriteRoute { Active(str), Stale, Closed, Expired }
+
+priv fn write_route(supervisor: Supervisor, adapter_id: str, generation: u64, accepting: bool,
+    until: sdk.Deadline) -> WriteRoute needs { std.sys.Clock } {
+    let .Some(run) = supervisor.active_run(adapter_id, generation) else { return .Stale }
+    if !accepting || supervisor.stopping { return .Closed }
+    if std.sys.Clock.now() >= until.monotonic_ns { return .Expired }
+    .Active(move run)
+}
+
+priv fn write_destinations(mut db: hearthd.storage.Database, adapter_id: str, run: str, entries: sdk.Destinations)
+    -> sdk.DestinationMap needs { hearthd.storage.SQLite, std.sys.Clock, std.sys.Random } fails { sdk.DestinationError } {
+    hearthd.core.notifications.register(mut db, adapter_id, run, entries) catch {
+        hearthd.storage.StorageError.Create(_)
+        | hearthd.storage.StorageError.InvalidInput
+        | hearthd.storage.StorageError.SQLiteCode(_)
+        | hearthd.storage.StorageError.Parameters
+        | hearthd.storage.StorageError.InvalidColumn
+        | hearthd.storage.StorageError.Configuration
+        | std.os.Errno { .. } => fail .Storage,
+        _ => ?,
+    }
+}
+
+/// Consume the returned Fact before the next write. A lost reply does not
+/// revoke a known commit or permit the report to be submitted a second time.
+pub fn write(mut db: hearthd.storage.Database, supervisor: Supervisor, move work: hearthd.runtime.CoreWork,
+    accepting: bool) -> Option<hearthd.core.devices.DeviceFact>
+    needs { hearthd.telemetry.Completion, hearthd.storage.SQLite, hearthd.core.Digest, std.sys.Clock, std.sys.Random } {
+    match move work {
+        .BridgeSnapshot { adapter_id: _, generation: _, until: _, reply } => {
+            let _ = hearthd.runtime.SnapshotReply.answer(move reply, .Err(.Closed))
+        }
+        .BridgeCommand { adapter_id: _, generation: _, until: _, entity: _, operation: _, reply } => {
+            let _ = hearthd.runtime.BridgeReply.answer(move reply, .Refused(.Closed))
+        }
+        .Mappings { adapter_id, generation, until, after, reply } => {
+            let result: Result<sdk.MappingPage, sdk.MappingError> = match write_route(supervisor, adapter_id, generation, accepting, until) {
+                .Active(run) => try hearthd.core.devices.owned_mappings(mut db, adapter_id, run, after)
+                .Stale => .Err(.StaleGeneration)
+                .Closed => .Err(.Closed)
+                .Expired => .Err(.Deadline)
+            }
+            let _ = hearthd.runtime.CoreReply.answer(move reply, move result)
+        }
+        .Register { adapter_id, generation, until, site, reply } => {
+            let result: Result<sdk.Registration, sdk.RegistrationError> = match write_route(supervisor, adapter_id, generation, accepting, until) {
+                .Active(run) => try hearthd.core.devices.register(mut db, adapter_id, run, site, std.sys.Clock.wall())
+                .Stale | .Closed => .Err(.Closed)
+                .Expired => { hearthd.runtime.CoreReply.discard(move reply); return .None }
+            }
+            let _ = hearthd.runtime.CoreReply.answer(move reply, move result)
+        }
+        .Health { adapter_id, generation, until, status, reply } => {
+            let result: Result<sdk.HealthRevision, sdk.HealthError> = match write_route(supervisor, adapter_id, generation, accepting, until) {
+                .Active(run) => try hearthd.core.adapters.report_health(mut db, adapter_id, run, status, std.sys.Clock.wall())
+                .Stale => .Err(.StaleGeneration)
+                .Closed => .Err(.Closed)
+                .Expired => { hearthd.runtime.CoreReply.discard(move reply); return .None }
+            }
+            let _ = hearthd.runtime.CoreReply.answer(move reply, move result)
+        }
+        .Availability { adapter_id, generation, until, revision, update, reply } => {
+            let result: Result<sdk.AvailabilityReceipt, sdk.AvailabilityError> = match write_route(supervisor, adapter_id, generation, accepting, until) {
+                .Active(run) => try hearthd.core.devices.report_availability(mut db, adapter_id, run, revision, update, std.sys.Clock.wall())
+                .Stale => .Err(.StaleGeneration)
+                .Closed => .Err(.Closed)
+                .Expired => { hearthd.runtime.CoreReply.discard(move reply); return .None }
+            }
+            let _ = hearthd.runtime.CoreReply.answer(move reply, move result)
+        }
+        .Destinations { adapter_id, generation, until, entries, reply } => {
+            let result: Result<sdk.DestinationMap, sdk.DestinationError> = match write_route(supervisor, adapter_id, generation, accepting, until) {
+                .Active(run) => try write_destinations(mut db, adapter_id, run, entries)
+                .Stale => .Err(.StaleGeneration)
+                .Closed => .Err(.Closed)
+                .Expired => { hearthd.runtime.CoreReply.discard(move reply); return .None }
+            }
+            let _ = hearthd.runtime.CoreReply.answer(move reply, move result)
+        }
+        .Catalog { adapter_id, generation, until, catalog, reply } => {
+            let result: Result<sdk.Revision, sdk.CatalogError> = match write_route(supervisor, adapter_id, generation, accepting, until) {
+                .Active(run) => try hearthd.core.adapters.register_catalog(mut db, adapter_id, run, catalog, std.sys.Clock.wall())
+                .Stale | .Closed => .Err(.Closed)
+                .Expired => { hearthd.runtime.CoreReply.discard(move reply); return .None }
+            }
+            let _ = hearthd.runtime.CoreReply.answer(move reply, move result)
+        }
+        .Event { adapter_id, generation, until, event, reply } => {
+            let run = match write_route(supervisor, adapter_id, generation, accepting, until) {
+                .Active(id) => move id
+                .Stale | .Closed => {
+                    let _ = hearthd.runtime.CoreReply.answer(move reply, .Err(.Closed))
+                    return .None
+                }
+                .Expired => { hearthd.runtime.CoreReply.discard(move reply); return .None }
+            }
+            let result = try hearthd.core.devices.record_event(mut db, adapter_id, run, move event, std.sys.Clock.wall())
+            match move result {
+                .Err(error) => { let _ = hearthd.runtime.CoreReply.answer(move reply, .Err(move error)) }
+                .Ok(projection) => {
+                    let _ = hearthd.runtime.CoreReply.answer(move reply, .Ok(projection.receipt.clone()))
+                    return hearthd.core.devices.EventProjection.into_fact(move projection)
+                }
+            }
+        }
+        .Report { adapter_id, generation, until, reading, reply } => {
+            let route = write_route(supervisor, adapter_id, generation, accepting || reading.evidence().is_some(), until)
+            let run = match move route {
+                .Active(id) => move id
+                .Stale | .Closed => {
+                    let _ = hearthd.runtime.CoreReply.answer(move reply, .Err(.Closed))
+                    return .None
+                }
+                .Expired => { hearthd.runtime.CoreReply.discard(move reply); return .None }
+            }
+            let result = try hearthd.core.devices.project_for_generation(mut db, adapter_id, run, generation,
+                move reading, std.sys.Clock.wall(), accepting)
+            match move result {
+                .Err(error) => { let _ = hearthd.runtime.CoreReply.answer(move reply, .Err(move error)) }
+                .Ok(projection) => {
+                    let _ = hearthd.runtime.CoreReply.answer(move reply, .Ok(projection.receipt.clone()))
+                    return hearthd.core.devices.Projection.into_fact(move projection)
+                }
+            }
+        }
+    }
+    .None
+}
+
+namespace hearthd.core.devices
+
+/// Linear destructuring is confined to the namespace that owns Projection.
+pub fn Projection.into_fact(move projection: Projection) -> Option<DeviceFact> {
+    let Projection { receipt: _, fact } = move projection
+    move fact
+}
+
+pub fn EventProjection.into_fact(move projection: EventProjection) -> Option<DeviceFact> {
+    let EventProjection { receipt: _, fact } = move projection
+    move fact
+}

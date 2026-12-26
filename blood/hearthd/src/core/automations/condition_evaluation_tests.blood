@@ -1,0 +1,94 @@
+namespace hearthd.core.automations
+
+priv fn condition_snapshot(entity: sdk.EntityId, time: u64) -> ConditionSnapshot fails { sdk.IdentityError, SnapshotError } {
+    let snapshot = ConditionSnapshot.new()
+    let fields: Map<str, Scalar> = Map.new()
+    fields.insert("/null", .Null)
+    fields.insert("/bool", .Boolean(true))
+    let observation = ConditionObservation {
+        id: sdk.ObservationId.parse("obs_01950000-0000-7000-8000-000000000040")?, observed_at_ns: time,
+    }
+    snapshot.add(entity, .State(move observation, move fields))?
+    move snapshot
+}
+
+test "bounded evidence retains selected null at expiry and prioritizes future over missing pointer" {
+    let entity = sdk.EntityId.parse("ent_01950000-0000-7000-8000-000000000001")?
+    let snapshot = condition_snapshot(entity, 2)?
+    let tree = ConditionTree.new(.All("root", [
+        condition_leaf("first", entity, "/null", .Some(1))?,
+        condition_leaf("second", entity, "/missing", .Some(1))?,
+        condition_leaf("third", entity, "/bool", .None)?,
+        condition_leaf("fourth", entity, "/null", .None)?,
+    ]))?
+    let exact = evaluate_conditions(tree, snapshot, 1000000002)?
+    assert exact.nodes[0].result is .True
+    assert exact.nodes[1].reason is .Some(.PointerMissing)
+    assert exact.nodes[1].selected is .None
+    assert exact.nodes[2].reason is .Some(.TypeMismatch)
+    let late = evaluate_conditions(tree, snapshot, 1000000003)?
+    assert late.nodes[0].reason is .Some(.EvidenceExpired)
+    assert late.nodes[0].selected is .Some(.Null)
+    assert late.nodes[0].observation is .Some(_)
+    let early = evaluate_conditions(tree, snapshot, 1)?
+    assert early.nodes[1].reason is .Some(.EvidenceInFuture)
+    assert early.nodes[3].result is .True
+}
+
+test "complete coverage precedes evaluation and decisive groups retain ordered unknown siblings" {
+    let a = sdk.EntityId.parse("ent_01950000-0000-7000-8000-000000000001")?
+    let b = sdk.EntityId.parse("ent_01950000-0000-7000-8000-000000000002")?
+    let snapshot = condition_snapshot(a, 1)?
+    let missing = condition_leaf("missing", b, "", .None)?
+    let yes = condition_leaf("yes", a, "/null", .None)?
+    let tree = ConditionTree.new(.Any("root", [yes.clone(), .Not("inverse", missing.clone())]))?
+    let .Err(.Coverage(ids)) = try evaluate_conditions(tree, snapshot, 1) else {
+        assert false
+        return
+    }
+    assert ids.len() == 2 && ids[0].as_str() == a.as_str()
+    snapshot.add(b, .EntityMissing)?
+    assert (try snapshot.add(b, .StateMissing)) is .Err(.DuplicateEntity)
+    let result = evaluate_conditions(tree, snapshot, 1)?
+    assert result.result is .True && result.nodes.len() == 2
+    assert result.nodes[0].id == "yes" && result.nodes[1].id == "missing"
+    assert result.nodes[1].reason is .Some(.EntityMissing)
+    let other = condition_snapshot(a, 1)?
+    other.add(b, .StateMissing)?
+    let all = ConditionTree.new(.All("root", [.Not("no", yes.clone()), missing.clone()]))?
+    let denied = evaluate_conditions(all, other, 1)?
+    assert denied.result is .False && denied.nodes[1].reason is .Some(.StateMissing)
+    let uncertain = ConditionTree.new(.All("root", [.Not("not", move missing), move yes]))?
+    assert evaluate_conditions(uncertain, other, 1)?.result is .Unknown
+}
+
+test "all and any preserve three-valued truth across every ordered pair" {
+    let entity = sdk.EntityId.parse("ent_01950000-0000-7000-8000-000000000001")?
+    let snapshot = condition_snapshot(entity, 1)?
+    let pointers = ["/null", "/null", "/missing"]
+    let all_results: Vec<ConditionResult> = [
+        .True, .False, .Unknown,
+        .False, .False, .False,
+        .Unknown, .False, .Unknown,
+    ]
+    let any_results: Vec<ConditionResult> = [
+        .True, .True, .True,
+        .True, .False, .Unknown,
+        .True, .Unknown, .Unknown,
+    ]
+    for i in 0..9 {
+        let pair: Vec<Condition> = []
+        for side in 0..2 {
+            let index = if side == 0 { i / 3 } else { i % 3 }
+            let leaf = condition_leaf("leaf$side", entity, pointers[index], .None)?
+            if index == 1 { pair.push(.Not("inverse$side", move leaf)) }
+            else { pair.push(move leaf) }
+        }
+        let all = ConditionTree.new(.All("root", pair.clone()))?
+        let any = ConditionTree.new(.Any("root", move pair))?
+        let both = evaluate_conditions(all, snapshot, 1)?
+        let either = evaluate_conditions(any, snapshot, 1)?
+        assert both.result == all_results[i] && both.nodes.len() == 2
+        assert either.result == any_results[i] && either.nodes.len() == 2
+    }
+}

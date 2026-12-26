@@ -1,0 +1,92 @@
+namespace hearthd
+
+test "only admitted tools take slots and each committed effect resolves once" {
+    provide { telemetry.Completion.Discard, std.sys.Host, std.sys.Threads.Live, storage.SQLite, core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("effects.db")?, .Create)?
+        defer db.close()?
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let commands = Commands.new()
+        defer finish_commands(move commands)
+        let deliveries = Deliveries.new()
+        defer finish_deliveries(move deliveries)
+        let invocations = Invocations.new()
+        defer finish_invocations(move invocations)
+        let w = ToolWaiters.new()
+        let at = std.sys.Clock.wall()
+        let g = s.start(mut db, settings("one"), "controls", "1", at) { move ctx =>
+            provide { std.sys.Clock.Live } { parked_delivery_worker(move ctx) }
+        }?
+        let run = s.active_run("one", g) ?? ""
+        let entity = command_entity(mut db)?
+        db.batch("UPDATE entities SET enabled=0")?
+        let schema = sdk.ObjectSchema.parse(r#"{"type":"object","properties":{"n":{"type":"number"}},"required":["n"]}"#)?
+        let spec = sdk.FunctionSpec.new(sdk.FunctionKey.parse("inspect")?, "Inspect", schema.clone(), schema.clone(), 60000)?
+        let revision = core.adapters.register_catalog(mut db, "one", run, sdk.Catalog.new([move spec])?, at)?
+        let g2 = s.start(mut db, settings("two"), "discord", "1", at) { move ctx =>
+            provide { std.sys.Clock.Live } { delivery_worker(move ctx) }
+        }?
+        let dest = delivery_destination(mut db, "two", s.active_run("two", g2) ?? "")?
+        let cmd = tools.Call.parse(.ExecuteEntityCommand, "{\"entity_id\":\"${entity.as_str()}\",\"operation\":\"stop\",\"parameters\":{}}")?
+        let body = "{\"adapter_id\":\"one\",\"function_key\":\"inspect\",\"catalog_revision\":\"${revision.as_str()}\",\"arguments\":{\"n\":1}}"
+        let invoke = tools.Call.parse(.InvokeAdapterFunction, body)?
+        let bad = tools.Call.parse(.InvokeAdapterFunction, body.replace("\"n\":1", ""))?
+        let invalid = start_tool_effect(mut w, mut db, mut s, mut commands, mut deliveries, mut invocations, bad, 9, true) ?? fail NotFound {}
+        assert invalid.text() == r#"{"failure_code":"invalid_input","message":"invalid function input"}"#
+        let closed = start_tool_effect(mut w, mut db, mut s, mut commands, mut deliveries, mut invocations, cmd, 0, false) ?? fail NotFound {}
+        assert closed.text() == r#"{"failure_code":"command_unavailable","message":"command admission is unavailable"}"#
+        assert w.slots.len() == 0
+        assert start_tool_effect(mut w, mut db, mut s, mut commands, mut deliveries, mut invocations, cmd, 0, true).is_none()
+        assert start_tool_effect(mut w, mut db, mut s, mut commands, mut deliveries, mut invocations, invoke, 1, true).is_none()
+        let messages = ["accept", "reject", "drop"]
+        for i in 0..messages.len() {
+            let send = tools.Call.parse(.SendNotification, "{\"destination_id\":\"${dest.as_str()}\",\"title\":\"Title\",\"message\":\"${messages[i]}\"}")?
+            assert start_tool_effect(mut w, mut db, mut s, mut commands, mut deliveries, mut invocations, send, i + 2, true).is_none()
+        }
+        assert w.slots.len() == 5
+        let limit = until_limit()
+        while !deliveries.is_empty() {
+            assert std.sys.Clock.now() < limit.monotonic_ns
+            let results = deliveries.advance(mut db, s)
+            for result in results {
+                let reply = w.delivery(result) ?? fail NotFound {}
+                assert w.delivery(result).is_none()
+                assert !reply.result.is_error() && !reply.result.text().contains("Title")
+                if reply.slot == 2 { assert reply.result.text().contains("\"status\":\"accepted\"") }
+                else if reply.slot == 3 { assert reply.result.text().contains("\"reason_code\":\"provider_forbidden\"") }
+                else { assert reply.slot == 4 }
+            }
+        }
+        assert core.notifications.list_attempts(mut db, .None, .None, 10)?.len() == 3
+        let results = commands.advance(mut db, s)
+        assert results.len() == 1
+        let disabled = w.command(mut db, results[0]) ?? fail NotFound {}
+        assert disabled.slot == 0 && disabled.result.is_error()
+        assert disabled.result.text().contains("\"status\":\"entity_disabled\"") && disabled.result.text().contains("\"command_id\":")
+        assert w.command(mut db, results[0]).is_none()
+        s.stop(mut db, at)?
+        let finished = invocations.advance(mut db, s)
+        assert finished.len() == 1
+        let reply = w.invocation(finished[0]) ?? fail NotFound {}
+        assert reply.slot == 1 && reply.result.is_error()
+        assert reply.result.text().contains("\"failure_code\":\"not_executed\"")
+        assert reply.result.text().contains("\"reason_code\":\"adapter_unavailable\"")
+        assert !reply.result.text().contains("arguments") && !reply.result.text().contains("runtime")
+        assert w.invocation(finished[0]).is_none() && w.slots.len() == 0
+        while !s.reap() { assert std.sys.Clock.now() < limit.monotonic_ns }
+    }
+}
+
+test "invocation persistence failure selects only the matching waiter and exposes its durable ID" {
+    let w = ToolWaiters.new()
+    let id = sdk.InvocationId.parse("afi_01912345-1234-7123-8123-123456789abc")?
+    let failed = InvocationResult.PersistenceFailed { id: id.clone(), cause: .WriteTimeout }
+    assert w.invocation(failed).is_none()
+    w.slots.insert(id.as_str().to_owned(), 42)
+    let reply = w.invocation(failed) ?? fail NotFound {}
+    assert reply.slot == 42 && reply.result.is_error()
+    assert reply.result.text() == r#"{"failure_code":"internal_error","invocation_id":"afi_01912345-1234-7123-8123-123456789abc","message":"internal error"}"#
+    assert w.invocation(failed).is_none()
+}

@@ -1,0 +1,80 @@
+namespace hearthd.simulator
+
+pub linear struct ControlTest {
+    devices: Devices,
+    notices: Option<Notifications>,
+    calls: Option<Functions>,
+}
+
+pub fn ControlTest.close(move testbed: ControlTest) needs { std.sys.Clock } {
+    let ControlTest { devices: _, notices, calls } = move testbed
+    match move notices { .Some(n) => Notifications.cut(move n), .None => {} }
+    match move calls { .Some(f) => Functions.stop(move f), .None => {} }
+}
+
+pub fn ControlTest.ask(mut t: ControlTest, move input: Input) -> Output
+needs { sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random } fails { AdmissionError } {
+    let port = Port.new()
+    defer Port.drain(move port)
+    let rx = port.receiver()
+    defer Receiver.release(move rx)
+    let pending = port.submit(move input, limit())?
+    let request = take_control(rx)
+    assert dispatch_control(mut t.devices, mut t.notices, mut t.calls, move request)
+    let .Answer(output) = terminal(move pending) else { assert false; return .Unavailable }
+    move output
+}
+
+test "control lists held invocations and releases the matching reply once" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, CatalogPort, FunctionTurn(false) } {
+        let cell = std.sync.Channel.new<Option<sdk.CallOutcome>>(1)
+        defer std.sync.Channel.release(move cell)
+        let call = sample("hold", "{}", FIRST, REV)?
+        let devices = Devices { rows: [], revision: sdk.HealthRevision.new(1)?, cursor: 0 }
+        let f = register_functions(limit(), FunctionLimit(2))?
+        deliver(mut f, call, cell)
+        let t = ControlTest { devices: move devices, notices: .None, calls: .Some(move f) }
+        defer ControlTest.close(move t)
+        assert t.ask(.ReleaseInvocation(sdk.InvocationId.parse(SECOND)?))? is .NotFound
+        assert t.ask(.Invocations)? is .Invocations(ids) && ids.len() == 1 && ids[0] == call.id()
+        assert t.ask(.ReleaseInvocation(call.id().to_owned()))? is .Released
+        assert cell.try_recv() is .Ok(.Some(.Succeeded(_)))
+        assert t.ask(.Invocations)? is .Invocations(ids) && ids.is_empty()
+        assert t.ask(.ReleaseInvocation(call.id().to_owned()))? is .NotFound
+    }
+}
+
+test "capture pages preserve held outcomes across behavior changes" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, NoticeCore, Control } {
+        let devices = Devices { rows: [], revision: sdk.HealthRevision.new(1)?, cursor: 0 }
+        let cell = std.sync.Channel.new<Option<sdk.SendOutcome>>(2)
+        defer std.sync.Channel.release(move cell)
+        let first = sdk.AttemptId.parse("ntf_01912345-6789-7abc-8def-0123456789ab")?
+        let second = sdk.AttemptId.parse("ntf_01912345-6789-7abc-8def-0123456789ac")?
+        let t = ControlTest { devices: move devices, notices: .Some(Notifications.register("simulator", limit())?), calls: .None }
+        defer ControlTest.close(move t)
+        let slot = std.mem.replace(mut t.notices, .None)
+        match move slot {
+            .None => { assert false }
+            .Some(owner) => {
+                deliver_notice(mut owner, first, "held", 200, cell) ?? { assert false }
+                deliver_notice(mut owner, second, "held", 200, cell) ?? { assert false }
+                let old = std.mem.replace(mut t.notices, .Some(move owner))
+                match move old { .None => {}, .Some(item) => Notifications.cut(move item) }
+            }
+        }
+        let .Destinations(sites) = t.ask(.Destinations)? else { assert false; return }
+        let id = sites[1].destination_id.clone()
+        let behavior = NotificationBehavior { outcome: .Rejected(.ProviderRejected), hold: true }
+        assert t.ask(.SetBehavior { destination: move id, behavior })? is .Behavior(b) && b.hold
+        assert t.ask(.Destinations)? is .Destinations(updated) && updated[1].behavior.outcome is .Rejected(.ProviderRejected)
+        assert t.ask(.ReleaseAttempt(sdk.AttemptId.parse("ntf_01912345-6789-7abc-8def-0123456789ad")?))? is .NotFound
+        assert t.ask(.Requests { after_sequence: 0, limit: 1001 })? is .Invalid
+        assert t.ask(.Requests { after_sequence: 0, limit: 1 })? is .Requests(page) &&
+            page.has_more && page.items.len() == 1 && page.items[0].request.id() == first
+        assert t.ask(.ReleaseAttempt(second.clone()))? is .Released
+        assert cell.try_recv() is .Ok(.Some(.Accepted(.None)))
+        assert t.ask(.Requests { after_sequence: 1, limit: 1 })? is .Requests(page) &&
+            !page.has_more && page.items[0].request.id() == second && page.items[0].finished_at.is_some()
+    }
+}

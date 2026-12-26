@@ -1,0 +1,69 @@
+namespace zigbee2mqtt
+
+priv fn enum_control(idx: Index, name: str, title: str) -> Option<EntityPlan> {
+    let item = unique(idx.roots, "enum", name) ?? return .None
+    if !single_property(idx, item) || (item.access & 2) == 0 { return .None }
+    let at = resolve_scope(item.endpoint, idx.points) ?? return .None
+    let key = name.replace("_", "")
+    if name == "power_on_behavior" {
+        if (item.access & 7) != 7 { return .None }
+        let support = sdk.SettingSupport.enumeration(item.values.clone()) ?? return .None
+        return entity(idx, at, key, title, item.property, true, .Setting(move support), .EnumSetting)
+    }
+    let support = sdk.SettingSupport.action(item.values.clone()) ?? return .None
+    entity(idx, at, key, title, item.property, false, .Setting(move support), .Action)
+}
+
+priv fn number_setting(idx: Index, name: str, title: str, kind: sdk.QuantityKind, unit: str) -> Option<EntityPlan> {
+    let item = unique(idx.roots, "numeric", name) ?? return .None
+    if !single_property(idx, item) || (item.access & 7) != 7 || item.unit != unit { return .None }
+    let at = resolve_scope(item.endpoint, idx.points) ?? return .None
+    let low = std.num.parse_f64(item.minimum) ?? return .None
+    let high = std.num.parse_f64(item.maximum) ?? return .None
+    if low >= high { return .None }
+    let support = sdk.SettingSupport.numeric(low, high, .Some(kind), .Some(unit.clone()), []) ?? return .None
+    entity(idx, at, name.replace("_", ""), title, item.property, true, .Setting(move support), .NumberSetting)
+}
+
+priv fn relay_attributes(idx: Index, mut plans: Vec<EntityPlan>) {
+    for spec in electrical() {
+        let item = unique(idx.roots, "numeric", spec.name) ?? continue
+        append_entity(mut plans, measurement(idx, item, spec, true))
+    }
+    append_entity(mut plans, number_setting(idx, "led_brightness", "LED Brightness", .Brightness, "%"))
+    append_entity(mut plans, number_setting(idx, "countdown_to_turn_off", "Countdown To Turn Off", .Duration, "s"))
+    append_entity(mut plans, number_setting(idx, "countdown_to_turn_on", "Countdown To Turn On", .Duration, "s"))
+    append_entity(mut plans, enum_control(idx, "reset_total_energy", "Reset Total Energy"))
+}
+
+priv struct Candidate { index: u64, at: Scope, power: EntityPlan }
+
+priv fn primary(idx: Index, family: str) -> Vec<EntityPlan> {
+    let candidates: Vec<Candidate> = []
+    let counts: Map<str, u64> = Map.new()
+    for i in 0..idx.roots.len() {
+        if idx.roots[i].family != family { continue }
+        let at = resolve_scope(idx.roots[i].endpoint, idx.points) ?? continue
+        let state = unique(idx.roots[i].features, "binary", "state") ?? continue
+        if (state.access & 7) != 7 || !single_property(idx, state) { continue }
+        let pair = state.pair ?? continue
+        let power = entity(idx, at, "power", "Power", state.property, true, .Power, .Power(pair.clone())) ?? continue
+        increment(mut counts, at.location)
+        candidates.push(Candidate { index: i, at: move at, power: move power })
+    }
+    let plans: Vec<EntityPlan> = []
+    for candidate in candidates {
+        if counts.lookup(candidate.at.location) != .Some(1) { continue }
+        plans.push(candidate.power.clone())
+        if family == "light" { light_features(idx, idx.roots[candidate.index], candidate.at, mut plans) }
+    }
+    if plans.is_empty() { return plans }
+    append_entity(mut plans, enum_control(idx, "power_on_behavior", "Power-On Behavior"))
+    if family == "light" {
+        append_entity(mut plans, enum_control(idx, "effect", "Effect"))
+        append_entity(mut plans, enum_control(idx, "gradient_scene", "Gradient Scene"))
+    } else {
+        relay_attributes(idx, mut plans)
+    }
+    plans
+}

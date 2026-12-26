@@ -1,0 +1,21 @@
+namespace hearthd.api
+
+pub fn list_agent_starter_questions(snapshot: hearthd.core.agent.StarterQuestions) -> Response {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.key("starter_questions")
+    w.begin_array()
+    for question in snapshot.questions {
+        w.begin_object()
+        w.field_str("title", question.title)
+        w.field_str("prompt", question.prompt)
+        w.end_object()
+    }
+    w.end_array()
+    w.field("enabled", snapshot.enabled)
+    let generated: Option<str> = .None
+    if snapshot.generated_at is .Some(at) { generated = .Some(std.time.format_rfc3339(at)) }
+    w.field("generated_at", generated)
+    w.end_object()
+    json(200, w.finish())
+}

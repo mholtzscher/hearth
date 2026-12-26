@@ -1,0 +1,95 @@
+namespace hearthd.core.views
+
+@derive(Eq)
+pub enum BindingError {
+    Device, Entity, Type, Field, Range, Scale, Unit, Ranking, Series, Purifier, Toggle,
+    Modes, Levels, Filter, Dust, Rate, Depth, Direction, Outlook(str)
+}
+
+pub fn BindingError.reason(e: BindingError) -> str {
+    match e {
+        .Device => "a device_id names no Device"
+        .Entity => "an entity_id names no Entity"
+        .Type => "entity_type must match the Entity, with kind entity-state or entity-series"
+        .Field => "the field is not a State field of the Entity"
+        .Range => "the Entity declares no usable range"
+        .Scale => "the Entity declares no scale"
+        .Unit => "the Entity declares no usable unit"
+        .Ranking => "a Ranking compares readings that share one unit"
+        .Series => "a TimeSeries charts series that share one unit"
+        .Purifier => "AirPurifier Entities must belong to the power Entity's Device"
+        .Toggle => "ToggleTile metrics and details must belong to the power Entity's Device"
+        .Modes => "AirPurifier modes need an enum setting with 2 to 5 choices"
+        .Levels => "AirPurifier fan levels need an enum setting whose choices are 1 to N"
+        .Filter => "AirPurifier filter life needs a numeric sensor in %"
+        .Dust => "AirPurifier PM2.5 needs a numeric sensor in µg/m³"
+        .Rate => "weather rain rates need a numeric sensor in mm/h"
+        .Depth => "weather rain totals need a numeric sensor in mm"
+        .Direction => "weather wind directions need a numeric sensor in deg"
+        .Outlook(key) => "Outlook series \"$key\" is not in this Entity's forecast"
+    }
+}
+
+priv fn binding_unit(b: Binding, support: sdk.Support) -> str fails { BindingError } {
+    let id = hearthd.core.devices.type_id(support)
+    if id != b.entity_type { fail .Type }
+    if !b.window.is_empty() && b.reading != .Number { fail .Field }
+    if b.reading == .Forecast { return "" }
+    if b.reading == .Outlook {
+        let .DailyOutlook(outlook) = support else { fail .Type }
+        for key in b.series {
+            let found = false
+            for series in outlook.series() {
+                if series.key() == key { found = true }
+            }
+            if !found { fail .Outlook(key.as_str().to_owned()) }
+        }
+        return ""
+    }
+    check_choices(b.choices, support)?
+    let field = state_field(id, b.field) ?? fail .Field
+    if field.reading != b.reading { fail .Field }
+    if field.reading != .Number { return "" }
+    // Decoding support already checked the bounds for every bounded type.
+    if b.with_range && !field.bounded { fail .Range }
+    if b.with_scale {
+        let .Numeric(sensor) = support else { fail .Scale }
+        if sensor.scale().is_none() { fail .Scale }
+    }
+    let unit = numeric_unit(field, support)?
+    if !b.required_unit.is_empty() && b.required_unit != unit {
+        match b.required_unit {
+            "%" => fail .Filter
+            "µg/m³" => fail .Dust
+            "mm/h" => fail .Rate
+            "mm" => fail .Depth
+            "deg" => fail .Direction
+            _ => fail .Unit
+        }
+    }
+    move unit
+}
+
+priv fn numeric_unit(field: Field, support: sdk.Support) -> str fails { BindingError } {
+    if !field.unit.is_empty() { return field.unit.clone() }
+    if support is .Numeric(sensor) { return sensor.quantity().unit().to_owned() }
+    if support is .Setting(.Numeric(setting)) {
+        if setting.unit() is .Some(unit) { return unit.clone() }
+        return "1"
+    }
+    fail .Unit
+}
+
+priv fn check_choices(rule: Choices, support: sdk.Support) fails { BindingError } {
+    if rule == .Any { return }
+    let .Setting(.Enumeration(setting)) = support else { fail .Type }
+    let values = setting.values()
+    if rule == .Modes {
+        if values.len() < 2 || values.len() > 5 { fail .Modes }
+        return
+    }
+    if values.len() < 2 || values.len() > 10 { fail .Levels }
+    for i in 0..values.len() {
+        if values[i] != "${i + 1}" { fail .Levels }
+    }
+}

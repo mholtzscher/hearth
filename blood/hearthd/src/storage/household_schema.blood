@@ -1,0 +1,35 @@
+namespace hearthd.storage
+
+priv fn create_household_schema(mut db: Database) needs { SQLite } fails { StorageError } {
+    db.batch("""
+        CREATE TABLE dashboards (
+            id TEXT PRIMARY KEY NOT NULL,
+            revision INTEGER NOT NULL CHECK (revision > 0),
+            definition_json TEXT NOT NULL CHECK (json_valid(definition_json)),
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE agent_conversations(
+            id         TEXT NOT NULL PRIMARY KEY CHECK (substr(id, 1, 6) = 'aconv_'),
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE agent_messages(
+            id              INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+            conversation_id TEXT NOT NULL REFERENCES agent_conversations(id) ON DELETE CASCADE,
+            role            TEXT NOT NULL CHECK (length(role) BETWEEN 1 AND 32),
+            message_json    TEXT NOT NULL CHECK (json_valid(message_json)),
+            created_at      TEXT NOT NULL
+        );
+
+        CREATE INDEX agent_messages_conversation_idx
+            ON agent_messages(conversation_id, id);
+
+        CREATE INDEX agent_conversations_created_idx
+            ON agent_conversations(created_at);
+
+        CREATE INDEX agent_messages_conversation_created_idx
+            ON agent_messages(conversation_id, created_at);
+        """)?
+}

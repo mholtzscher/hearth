@@ -1,0 +1,56 @@
+namespace hearthd.simulator
+
+priv fn reject_command(move reply: sdk.CommandReply, reason: sdk.CommandReason) -> bool needs { std.sys.Clock } {
+    match try sdk.answer(move reply, .Rejected(reason)) {
+        .Ok(.Complete) => true,
+        .Ok(.Observe(_)) => false,
+        .Err(.Late) => true,
+        .Err(.Stopped) => false,
+    }
+}
+
+pub fn execute_command(mut d: Devices, request: sdk.Command, move reply: sdk.CommandReply) -> bool
+needs { sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random } {
+    if sdk.Turn.cancelled() || std.sys.Clock.now() >= request.until().monotonic_ns {
+        let _ = sdk.discard_command(move reply)
+        return true
+    }
+    let id = request.entity()
+    let i = index_of(d, id) ?? return reject_command(move reply, .EntityUnavailable)
+    let op = request.operation()
+    if !d.rows[i].enabled || !d.rows[i].support.supports(op) {
+        return reject_command(move reply, .EntityUnavailable)
+    }
+    let value: Option<sdk.StateValue> = .None
+    match d.rows[i].rule(hearthd.core.devices.operation_name(op)) {
+        .Unhealthy => return reject_command(move reply, .EntityUnavailable),
+        .Reject(_) => return reject_command(move reply, .UpstreamRejected),
+        .DefaultCoverSet => {
+            let .CoverSet(position) = op else { return reject_command(move reply, .EntityUnavailable) }
+            value = .Some(.Cover(sdk.CoverState { position, motion: .Idle }))
+        }
+        .Accept { publish, apply_parameters, mark_available } => {
+            if mark_available && (try d.mark_available(id)).is_err() {
+                let _ = sdk.discard_command(move reply)
+                return false
+            }
+            if publish {
+                if d.rows[i].current is .Some(.State(state)) { value = .Some(state.clone()) }
+                if apply_parameters { value = apply_command(d.rows[i].support, op, move value) }
+            }
+        }
+    }
+    if sdk.Turn.cancelled() {
+        let _ = sdk.discard_command(move reply)
+        return true
+    }
+    let proof: Option<sdk.Evidence> = match try sdk.answer(move reply, .Accepted) {
+        .Ok(.Complete) => .None,
+        .Ok(.Observe(p)) => .Some(move p),
+        .Err(.Late) => return true,
+        .Err(.Stopped) => return false,
+    }
+    let .Some(state) = move value else { return true }
+    if sdk.Turn.cancelled() { return true }
+    (try d.publish_value(id, .State(move state), proof)).is_ok()
+}

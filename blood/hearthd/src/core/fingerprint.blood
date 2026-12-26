@@ -1,0 +1,14 @@
+namespace hearthd.core
+
+pub extern service Digest {
+    fn sha256(bytes: [u8], mut out: [u8]) -> i32 = "hearth_sha256_hex";
+}
+
+@derive(Copy)
+pub struct DigestError {}
+
+pub fn sha256_hex(bytes: [u8]) -> str needs { Digest } fails { DigestError } {
+    let out = Vec.filled<u8>(64, 0)
+    if Digest.sha256(bytes, mut out.items.slice_mut(0, 64)) != 1 { fail DigestError {} }
+    std.text.from_utf8(out) catch { std.Malformed { .. } => fail DigestError {} }
+}

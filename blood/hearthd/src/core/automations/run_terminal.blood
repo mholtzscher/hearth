@@ -1,0 +1,19 @@
+namespace hearthd.core.automations
+
+priv fn seal_run(mut db: hearthd.storage.Database, mut reports: RunReports, pin: RunPin, status: RunStatus, reason: Option<str>, at: std.time.Timestamp)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, ExecutionError } {
+    let phase = match status {
+        .Running => fail .Conflict,
+        .Succeeded => "succeeded",
+        .Failed => "failed",
+        .Interrupted => "interrupted",
+    }
+    if (status == .Succeeded) != reason.is_none() { fail .Conflict }
+    let code: hearthd.storage.Value = match reason { .Some(s) => .Text(s.clone()), .None => .Null }
+    let changed = update_terminal_runs(mut reports, mut db, """
+        UPDATE automation_history SET run_status=?,run_completed_at=?,run_failure_code=?
+        WHERE id=? AND automation_id=? AND definition_revision=? AND kind='run' AND run_status='running'
+        """, [.Text(phase), .Text(hearthd.core.storage_time(at)), code, .Text(pin.run.text.clone()),
+            .Text(pin.automation_id.clone()), .Integer(pin.revision)])?
+    if !changed { fail .Conflict }
+}

@@ -1,0 +1,18 @@
+namespace hearthd.core.agent
+
+test "user text trims Unicode whitespace and counts code points" {
+    assert (try user_message("　 ", .None, .None, .OpenAI)) is .Err(.Required)
+    let text = ""
+    for i in 0..4000 { text.push("界") }
+    let m = user_message(" $text ", .None, .None, .OpenAI)?
+    assert m.role() == "user"
+    assert (try user_message("${text}a", .None, .None, .OpenAI)) is .Err(.TooLong)
+}
+
+test "answer choices are distinct and drafts validate before insertion" {
+    let answer = Answer { call_id: "c", selected: ["a", "a"] }
+    assert (try user_message("a", .None, .Some(move answer), .OpenAI)) is .Err(.InvalidAnswer)
+    let draft = std.json.Value.parse(r#"{"mode":"create","definition_json":"{}"}"#)?
+    assert (try user_message("a", .Some(.Automation(move draft)), .None, .OpenAI)) is .Err(.InvalidContext)
+}
+

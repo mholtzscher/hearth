@@ -1,0 +1,42 @@
+namespace hearthd.core.automations
+
+priv fn unconfigured_decision(blocked: bool) -> AdmissionDecision {
+    AdmissionDecision { outcome: .Unconfigured(blocked), document: encode_unevaluated_decision(.NotConfigured) }
+}
+
+priv fn configured_decision(payload: ConditionPayload, blocked: bool) -> AdmissionDecision {
+    if blocked {
+        return AdmissionDecision { outcome: .Blocked, document: encode_unevaluated_decision(.NotEvaluated(payload.clone())) }
+    }
+    AdmissionDecision { outcome: .Bypassed, document: "{\"mode\":\"bypassed\",\"bypass_requested\":true}" }
+}
+
+priv fn evaluated_decision(payload: ConditionPayload, result: ConditionResult, evaluation: str) -> AdmissionDecision {
+    let snapshot = if result == .True { "" } else { ",\"snapshot\":${payload.encode()}" }
+    AdmissionDecision { outcome: .Evaluated(result),
+        document: "{\"mode\":\"evaluated\",\"bypass_requested\":false$snapshot,\"evaluation\":$evaluation}" }
+}
+
+pub fn AdmissionDecision.mode(d: AdmissionDecision) -> str {
+    match d.outcome {
+        .Unconfigured(_) => "not_configured",
+        .Blocked => "not_evaluated",
+        .Bypassed => "bypassed",
+        .Evaluated(_) => "evaluated",
+    }
+}
+
+pub fn AdmissionDecision.bypassed(d: AdmissionDecision) -> i64 {
+    if d.outcome is .Bypassed { 1 } else { 0 }
+}
+
+pub fn AdmissionDecision.result(d: AdmissionDecision) -> hearthd.storage.Value {
+    if d.outcome is .Evaluated(value) { return .Text(result_name(value)) }
+    .Null
+}
+
+pub fn AdmissionDecision.json(d: AdmissionDecision) -> view str { d.document }
+
+pub fn AdmissionDecision.columns(d: AdmissionDecision) -> Vec<hearthd.storage.Value> {
+    [.Text(d.mode()), .Integer(d.bypassed()), d.result(), .Text(d.document.clone())]
+}

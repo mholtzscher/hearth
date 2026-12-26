@@ -1,0 +1,55 @@
+namespace zigbee2mqtt
+
+priv struct Buffered {
+    friendly: str
+    availability: bool
+    occurrence: bool
+    message: mqtt.Message
+}
+
+priv fn occurrence(message: mqtt.Message) -> bool {
+    if message.retained { return false }
+    let fields = std.json.Cursor.new(message.payload)
+    loop {
+        let .Some(pair) = fields.next_field() ?? return false else { return false }
+        let key = pair.key_str() ?? return false
+        if key == "action" || key.starts_with("action_") { return true }
+    }
+}
+
+priv fn device_topic(base: str, topic: str, move message: mqtt.Message) -> Option<Buffered> {
+    let parts = topic.split("/")
+    if parts.len() < 2 || parts.len() > 3 || parts[0] != base || !valid_friendly(parts[1]) { return .None }
+    let availability = parts.len() == 3
+    if availability && parts[2] != "availability" { return .None }
+    let event = !availability && occurrence(message)
+    .Some(Buffered { friendly: parts[1].clone(), availability, occurrence: event, message })
+}
+
+// Move a replacement to the tail. An occurrence is never coalesced with a
+// State update or another occurrence, even when the action name repeats.
+priv fn enqueue(mut pending: Vec<Buffered>, move next: Buffered) -> bool {
+    let bytes = next.message.payload.len()
+    let replace: Option<u64> = .None
+    for i in 0..pending.len() {
+        let old = pending[i]
+        if !old.occurrence && !next.occurrence && old.friendly == next.friendly && old.availability == next.availability {
+            replace = .Some(i)
+        } else { bytes += old.message.payload.len() }
+    }
+    if bytes > 33554432 || (pending.len() >= 1024 && replace.is_none()) { return false }
+    if replace is .Some(index) {
+        for i in index..pending.len() - 1 { pending.swap(i, i + 1) }
+        let _ = pending.pop() ?? return false
+    }
+    pending.push(move next)
+    true
+}
+
+priv fn remove_availability(mut pending: Vec<Buffered>) {
+    let kept: Vec<Buffered> = []
+    for item in pending {
+        if !item.availability { kept.push(item.clone()) }
+    }
+    pending = move kept
+}

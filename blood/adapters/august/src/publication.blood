@@ -1,0 +1,177 @@
+namespace august
+
+@derive(Copy)
+pub enum WorkerError { Mapping, Evidence, Closed, Busy, Registration, Health, Availability, Observation }
+
+priv fn until() -> sdk.Deadline needs { std.sys.Clock } {
+    sdk.Deadline { monotonic_ns: std.sys.Clock.now() + 10000000000 }
+}
+
+priv fn reason(name: str) -> sdk.HealthReason fails { WorkerError } {
+    sdk.HealthReason.parse("adapter.hearth-adapter-august.$name") ?? fail .Evidence
+}
+
+priv fn battery_support() -> sdk.NumericSupport fails { WorkerError } {
+    sdk.NumericSupport.sensor(.Some(.BatteryLevel), "%", 0.0, 100.0, .None) ?? fail .Evidence
+}
+
+priv fn binding(lock: Lock, name: str) -> sdk.Binding fails { WorkerError } {
+    let label = if lock.name.is_empty() { name.clone() } else { lock.name.clone() }
+    let device = sdk.DeviceSpec.new(label, .Some(lock.lock_id.clone()), .Lock) ?? fail .Mapping
+    let entities: Vec<sdk.EntitySpec> = []
+    let keys = ["lock", "door-open", "battery"]
+    let labels = ["Lock", "Door open", "Reported battery estimate"]
+    for i in 0..3 {
+        let key = sdk.EntityKey.parse(keys[i]) ?? fail .Mapping
+        let support: sdk.Support = match i {
+            0 => .Setting(.Lock(false)),
+            1 => .Sensor(.Binary(.None)),
+            _ => .Numeric(battery_support()?),
+        }
+        entities.push(sdk.EntitySpec.new(move key, "${lock.lock_id}/${keys[i]}", labels[i], move support, .None) ?? fail .Mapping)
+    }
+    sdk.binding(lock.binding_key.clone(), move device, move entities) ?? fail .Mapping
+}
+
+priv struct Field {
+    priv key: str,
+    priv entity: sdk.EntityId,
+    priv enabled: bool = true,
+    priv available: bool = false,
+    priv source: Option<std.time.Timestamp> = .None,
+    priv last: Option<Reading> = .None,
+}
+
+@derive(Copy, Eq)
+priv enum Reading { Bolt(sdk.LockState), Door(bool), Battery(f64) }
+
+priv fn register(mut fields: Vec<Field>, lock: Lock, name: str)
+needs { sdk.CorePort, std.sys.Clock } fails { WorkerError } {
+    let spec = binding(lock, name)?
+    let reply = sdk.CorePort.register(spec.clone(), until()) catch {
+        sdk.RegistrationError.InvalidMapping => fail .Registration,
+        sdk.RegistrationError.Closed => fail .Closed,
+        _ => fail .Busy,
+    }
+    if reply.entities.len() != 3 { fail .Mapping }
+    let next: Vec<Field> = []
+    for item in spec.entities() {
+        let .Some(entry) = reply.entities.get_view(item.key()) else { fail .Mapping }
+        for other in next {
+            if other.entity == entry.id { fail .Mapping }
+        }
+        let field = Field { key: item.key().as_str().to_owned(), entity: entry.id.clone(), enabled: entry.enabled }
+        for old in fields {
+            if old.entity == entry.id && old.key == field.key {
+                field.available = old.available
+                field.source = old.source
+                field.last = old.last
+            }
+        }
+        next.push(move field)
+    }
+    fields = move next
+}
+
+priv fn health(status: sdk.HealthStatus) -> sdk.HealthRevision
+needs { sdk.CorePort, std.sys.Clock } fails { WorkerError } {
+    let h = sdk.Health { status: status.clone(), source_observed_at: std.sys.Clock.wall() }
+    sdk.CorePort.health(move h, until()) catch {
+        sdk.HealthError.Closed | sdk.HealthError.StaleGeneration => fail .Closed,
+        _ => fail .Health,
+    }
+}
+
+priv fn availability(revision: sdk.HealthRevision, move entries: Vec<sdk.AvailabilityEntry>)
+needs { sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random } fails { WorkerError } {
+    if entries.is_empty() || sdk.Turn.cancelled() { return }
+    let uuid = std.Uuid.v7() ?? fail .Evidence
+    let id = sdk.AvailabilityId.parse("avl_$uuid") ?? fail .Evidence
+    let count = entries.len()
+    let update = sdk.Availability.new(id.clone(), move entries) ?? fail .Mapping
+    let ack = sdk.CorePort.availability(revision, move update, until()) catch {
+        sdk.AvailabilityError.Closed | sdk.AvailabilityError.StaleGeneration => fail .Closed,
+        _ => fail .Availability,
+    }
+    if ack.id() != id || ack.count() != count { fail .Evidence }
+}
+
+priv fn withdraw(mut fields: Vec<Field>, revision: sdk.HealthRevision, why: str)
+needs { sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random } fails { WorkerError } {
+    let entries: Vec<sdk.AvailabilityEntry> = []
+    let now = std.sys.Clock.wall()
+    for f in mut fields {
+        f.available = false
+        entries.push(sdk.AvailabilityEntry { entity: f.entity.clone(), status: .Unavailable(reason(why)?), source_observed_at: now })
+        if entries.len() == 200 {
+            availability(revision, std.mem.take(mut entries))?
+        }
+    }
+    availability(revision, move entries)?
+}
+
+priv fn accepts(f: Field, source: Option<std.time.Timestamp>, value: Reading) -> bool {
+    let .Some(previous) = f.source else { return true }
+    let .Some(next) = source else { return false }
+    next > previous || (next == previous && f.last == .Some(value))
+}
+
+priv fn observe(mut f: Field, reading: Reading, received: std.time.Timestamp, source: Option<std.time.Timestamp>)
+needs { sdk.CorePort, std.sys.Clock, std.sys.Random } fails { WorkerError } {
+    if !accepts(f, source, reading) { return }
+    if f.enabled {
+        let value: sdk.StateValue = match reading {
+            .Bolt(v) => .Setting(.Lock(v)),
+            .Door(v) => .Sensor(.Binary(v)),
+            .Battery(v) => .Numeric(battery_support()?.measure(v) ?? fail .Evidence),
+        }
+        let uuid = std.Uuid.v7() ?? fail .Evidence
+        let id = sdk.ObservationId.parse("obs_$uuid") ?? fail .Evidence
+        let observation = sdk.Observation.new(id.clone(), f.entity.clone(), move value, received, source)
+        let ack = sdk.CorePort.report(move observation, until()) catch {
+            sdk.ReportError.Closed => fail .Closed,
+            _ => fail .Observation,
+        }
+        if ack.id() != id { fail .Evidence }
+        match ack.decision() {
+            .Applied | .Unchanged => {}
+            .Rejected(.StaleRuntime) => fail .Closed
+            .Rejected(.Disabled) => { f.available = true; return }
+            _ => fail .Observation
+        }
+    }
+    f.available = true
+    if f.enabled {
+        f.source = source
+        f.last = .Some(reading)
+    }
+}
+
+@derive(Copy)
+priv enum Origin { Detail, Status, Push }
+
+priv fn publish(mut fields: Vec<Field>, revision: sdk.HealthRevision, report: Report, received: std.time.Timestamp, origin: Origin)
+needs { sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random } fails { WorkerError } {
+    let entries: Vec<sdk.AvailabilityEntry> = []
+    for f in mut fields {
+        if sdk.Turn.cancelled() { return }
+        let source = report.source
+        let value: Option<Reading> = match f.key {
+            "lock" => report.lock.map { move v => Reading.Bolt(v) },
+            "door-open" => report.open.map { move v => Reading.Door(v) },
+            "battery" => {
+                if !(origin is .Detail) && !report.battery_present { continue }
+                source = .None
+                report.battery.map { move v => Reading.Battery(v) }
+            }
+            _ => fail .Mapping,
+        }
+        if origin is .Push && (!f.available || value.is_none()) { continue }
+        if value is .Some(v) {
+            observe(mut f, v, received, source)?
+        } else { f.available = false }
+        let state: sdk.AvailabilityStatus = if f.available { .Available } else { .Unavailable(reason("field_invalid")?) }
+        entries.push(sdk.AvailabilityEntry { entity: f.entity.clone(), status: move state, source_observed_at: received })
+    }
+    availability(revision, move entries)?
+}

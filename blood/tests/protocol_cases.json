@@ -1,0 +1,335 @@
+[
+  {
+    "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}",
+    "case": "directList",
+    "headers": {
+      "Accept": "application/json, text/event-stream",
+      "Content-Type": "application/json"
+    },
+    "method": "POST",
+    "responseBody": {
+      "jsonrpc": "2.0",
+      "id": 1,
+      "result": {
+        "ttlMs": 0,
+        "cacheScope": "public"
+      }
+    },
+    "responseHeaders": {
+      "Cache-Control": "no-cache, no-transform",
+      "Connection": "keep-alive",
+      "Content-Type": "text/event-stream",
+      "X-Accel-Buffering": "no"
+    },
+    "status": 200
+  },
+  {
+    "body": "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"oracle\",\"version\":\"1\"}}}",
+    "case": "initialize 2025-06-18",
+    "headers": {
+      "Accept": "application/json, text/event-stream",
+      "Content-Type": "application/json"
+    },
+    "method": "POST",
+    "responseBody": {
+      "jsonrpc": "2.0",
+      "id": 2,
+      "result": {
+        "capabilities": {
+          "logging": {},
+          "tools": {
+            "listChanged": true
+          }
+        },
+        "protocolVersion": "2025-06-18",
+        "serverInfo": {
+          "name": "hearth",
+          "version": "1.0.0"
+        }
+      }
+    },
+    "responseHeaders": {
+      "Cache-Control": "no-cache, no-transform",
+      "Connection": "keep-alive",
+      "Content-Type": "text/event-stream",
+      "X-Accel-Buffering": "no"
+    },
+    "status": 200
+  },
+  {
+    "body": "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"oracle\",\"version\":\"1\"}}}",
+    "case": "initialize 2024-11-05",
+    "headers": {
+      "Accept": "application/json, text/event-stream",
+      "Content-Type": "application/json"
+    },
+    "method": "POST",
+    "responseBody": {
+      "jsonrpc": "2.0",
+      "id": 2,
+      "result": {
+        "capabilities": {
+          "logging": {},
+          "tools": {
+            "listChanged": true
+          }
+        },
+        "protocolVersion": "2024-11-05",
+        "serverInfo": {
+          "name": "hearth",
+          "version": "1.0.0"
+        }
+      }
+    },
+    "responseHeaders": {
+      "Cache-Control": "no-cache, no-transform",
+      "Connection": "keep-alive",
+      "Content-Type": "text/event-stream",
+      "X-Accel-Buffering": "no"
+    },
+    "status": 200
+  },
+  {
+    "body": "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2099-01-01\",\"capabilities\":{},\"clientInfo\":{\"name\":\"oracle\",\"version\":\"1\"}}}",
+    "case": "initialize 2099-01-01",
+    "headers": {
+      "Accept": "application/json, text/event-stream",
+      "Content-Type": "application/json"
+    },
+    "method": "POST",
+    "responseBody": {
+      "jsonrpc": "2.0",
+      "id": 2,
+      "result": {
+        "capabilities": {
+          "logging": {},
+          "tools": {
+            "listChanged": true
+          }
+        },
+        "protocolVersion": "2025-11-25",
+        "serverInfo": {
+          "name": "hearth",
+          "version": "1.0.0"
+        }
+      }
+    },
+    "responseHeaders": {
+      "Cache-Control": "no-cache, no-transform",
+      "Connection": "keep-alive",
+      "Content-Type": "text/event-stream",
+      "X-Accel-Buffering": "no"
+    },
+    "status": 200
+  },
+  {
+    "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}",
+    "case": "initialized",
+    "headers": {
+      "Accept": "application/json, text/event-stream",
+      "Content-Type": "application/json",
+      "Mcp-Protocol-Version": "2025-06-18"
+    },
+    "method": "POST",
+    "responseBody": "",
+    "responseHeaders": {},
+    "status": 202
+  },
+  {
+    "body": "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\"}",
+    "case": "ping",
+    "headers": {
+      "Accept": "application/json, text/event-stream",
+      "Content-Type": "application/json",
+      "Mcp-Protocol-Version": "2025-06-18"
+    },
+    "method": "POST",
+    "responseBody": {
+      "jsonrpc": "2.0",
+      "id": 3,
+      "result": {}
+    },
+    "responseHeaders": {
+      "Cache-Control": "no-cache, no-transform",
+      "Connection": "keep-alive",
+      "Content-Type": "text/event-stream",
+      "X-Accel-Buffering": "no"
+    },
+    "status": 200
+  },
+  {
+    "body": "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"oracle/unknown\"}",
+    "case": "unknownMethod",
+    "headers": {
+      "Accept": "application/json, text/event-stream",
+      "Content-Type": "application/json",
+      "Mcp-Protocol-Version": "2025-06-18"
+    },
+    "method": "POST",
+    "responseBody": "JSON RPC not handled: \"oracle/unknown\" unsupported\n",
+    "responseHeaders": {
+      "Content-Type": "text/plain; charset=utf-8",
+      "X-Content-Type-Options": "nosniff"
+    },
+    "status": 400
+  },
+  {
+    "body": "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"oracle_missing\",\"arguments\":{}}}",
+    "case": "unknownTool",
+    "headers": {
+      "Accept": "application/json, text/event-stream",
+      "Content-Type": "application/json",
+      "Mcp-Protocol-Version": "2025-06-18"
+    },
+    "method": "POST",
+    "responseBody": {
+      "jsonrpc": "2.0",
+      "id": 5,
+      "error": {
+        "code": -32602,
+        "message": "unknown tool \"oracle_missing\""
+      }
+    },
+    "responseHeaders": {
+      "Cache-Control": "no-cache, no-transform",
+      "Connection": "keep-alive",
+      "Content-Type": "text/event-stream",
+      "X-Accel-Buffering": "no"
+    },
+    "status": 200
+  },
+  {
+    "body": "{",
+    "case": "malformed",
+    "headers": {
+      "Accept": "application/json, text/event-stream",
+      "Content-Type": "application/json",
+      "Mcp-Protocol-Version": "2025-06-18"
+    },
+    "method": "POST",
+    "responseBody": "malformed payload: unmarshaling jsonrpc message: unexpected EOF\n",
+    "responseHeaders": {
+      "Content-Type": "text/plain; charset=utf-8",
+      "X-Content-Type-Options": "nosniff"
+    },
+    "status": 400
+  },
+  {
+    "body": "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\"}",
+    "case": "badVersion",
+    "headers": {
+      "Accept": "application/json, text/event-stream",
+      "Content-Type": "application/json",
+      "Mcp-Protocol-Version": "2099-01-01"
+    },
+    "method": "POST",
+    "responseBody": {
+      "jsonrpc": "2.0",
+      "id": 3,
+      "error": {
+        "code": -32602,
+        "message": "missing or invalid _meta field \"io.modelcontextprotocol/protocolVersion\""
+      }
+    },
+    "responseHeaders": {
+      "Content-Type": "application/json"
+    },
+    "status": 400
+  },
+  {
+    "body": "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\"}",
+    "case": "badAccept",
+    "headers": {
+      "Accept": "application/json",
+      "Content-Type": "application/json",
+      "Mcp-Protocol-Version": "2025-06-18"
+    },
+    "method": "POST",
+    "responseBody": "Accept must contain both 'application/json' and 'text/event-stream'\n",
+    "responseHeaders": {
+      "Content-Type": "text/plain; charset=utf-8",
+      "X-Content-Type-Options": "nosniff"
+    },
+    "status": 400
+  },
+  {
+    "body": "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\"}",
+    "case": "badContentType",
+    "headers": {
+      "Accept": "application/json, text/event-stream",
+      "Content-Type": "text/plain",
+      "Mcp-Protocol-Version": "2025-06-18"
+    },
+    "method": "POST",
+    "responseBody": "Content-Type must be 'application/json'\n",
+    "responseHeaders": {
+      "Content-Type": "text/plain; charset=utf-8",
+      "X-Content-Type-Options": "nosniff"
+    },
+    "status": 415
+  },
+  {
+    "body": "",
+    "case": "GET",
+    "headers": {
+      "Accept": "application/json, text/event-stream",
+      "Mcp-Protocol-Version": "2025-06-18"
+    },
+    "method": "GET",
+    "responseBody": "Method Not Allowed\n",
+    "responseHeaders": {
+      "Allow": "POST",
+      "Content-Type": "text/plain; charset=utf-8",
+      "X-Content-Type-Options": "nosniff"
+    },
+    "status": 405
+  },
+  {
+    "body": "",
+    "case": "DELETE",
+    "headers": {
+      "Accept": "application/json, text/event-stream",
+      "Mcp-Protocol-Version": "2025-06-18"
+    },
+    "method": "DELETE",
+    "responseBody": "Method Not Allowed\n",
+    "responseHeaders": {
+      "Allow": "POST",
+      "Content-Type": "text/plain; charset=utf-8",
+      "X-Content-Type-Options": "nosniff"
+    },
+    "status": 405
+  },
+  {
+    "body": "",
+    "case": "PUT",
+    "headers": {
+      "Accept": "application/json, text/event-stream",
+      "Mcp-Protocol-Version": "2025-06-18"
+    },
+    "method": "PUT",
+    "responseBody": "Method Not Allowed\n",
+    "responseHeaders": {
+      "Allow": "POST",
+      "Content-Type": "text/plain; charset=utf-8",
+      "X-Content-Type-Options": "nosniff"
+    },
+    "status": 405
+  },
+  {
+    "body": "",
+    "case": "OPTIONS",
+    "headers": {
+      "Accept": "application/json, text/event-stream",
+      "Mcp-Protocol-Version": "2025-06-18"
+    },
+    "method": "OPTIONS",
+    "responseBody": "Method Not Allowed\n",
+    "responseHeaders": {
+      "Allow": "POST",
+      "Content-Type": "text/plain; charset=utf-8",
+      "X-Content-Type-Options": "nosniff"
+    },
+    "status": 405
+  }
+]

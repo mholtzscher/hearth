@@ -1,0 +1,123 @@
+namespace hearthd.core.automations
+
+@derive(Copy, Eq)
+pub enum FunctionReferenceReason { AdapterNotFound, FunctionNotFound, FunctionContractChanged, InvalidFunctionArguments }
+
+pub fn FunctionReferenceReason.code(reason: FunctionReferenceReason) -> str {
+    match reason {
+        .AdapterNotFound => "adapter_not_found",
+        .FunctionNotFound => "function_not_found",
+        .FunctionContractChanged => "function_contract_changed",
+        .InvalidFunctionArguments => "invalid_function_arguments",
+    }
+}
+
+// Reported diagnostics carry a concrete schema or normalization location, even
+// at the root object (path ""). Unlocated failures are generic invalid_automation
+// responses with no diagnostics member.
+@derive(Copy, Eq)
+pub enum DefinitionDiagnosticDetail { Reported, Unlocated }
+
+pub struct DefinitionIssues {
+    pub first: DefinitionDiagnostic,
+    pub rest: Vec<DefinitionDiagnostic>,
+}
+
+pub fn DefinitionIssues.single(move issue: DefinitionDiagnostic) -> DefinitionIssues {
+    DefinitionIssues { first: move issue, rest: [] }
+}
+
+pub enum DefinitionFailure { Invalid(DefinitionIssues) }
+
+priv fn issue_failure(move issue: DefinitionDiagnostic) -> DefinitionFailure {
+    .Invalid(DefinitionIssues.single(move issue))
+}
+
+// Paths are relative to the definition object. The transport owns its prefix.
+pub struct DefinitionDiagnostic {
+    pub error: DefinitionError,
+    pub detail: DefinitionDiagnosticDetail,
+    pub code: str,
+    pub path: str,
+    pub step_id: Option<str>,
+    pub condition_id: Option<str>,
+    pub allowed: Vec<str>,
+    pub expression: Option<hearthd.core.expr.CompileError>,
+    pub reference: Option<ReferenceIssue>,
+    pub function_reference: Option<FunctionReferenceReason>,
+}
+
+priv fn definition_issue(path: str, step: Option<str>) -> DefinitionDiagnostic {
+    DefinitionDiagnostic {
+        error: .Invalid, detail: .Reported, code: "invalid_definition", path: path.clone(), step_id: step.clone(),
+        condition_id: .None, allowed: [], expression: .None, reference: .None, function_reference: .None,
+    }
+}
+
+priv fn unlocated_failure(error: DefinitionError) -> DefinitionFailure {
+    let issue = definition_issue("", .None)
+    issue.detail = .Unlocated
+    issue.code = ""
+    issue.error = error
+    .Invalid(DefinitionIssues.single(move issue))
+}
+
+pub fn parse_proposal(text: str) -> Definition fails { DefinitionFailure } {
+    let error = match try parse_create(text) {
+        .Ok(d) => return move d,
+        .Err(failure) => failure,
+    }
+    match diagnose_definition(text) {
+        .Some(group) => fail .Invalid(move group),
+        .None => fail unlocated_failure(error),
+    }
+}
+
+// Inspect rejected input only. Never infer an expression failure from a
+// binding error: the compiler must supply both the code and any byte span.
+priv fn diagnose_definition(text: str) -> Option<DefinitionIssues> {
+    if text.len() > 131072 || (try check_steps_document(text)).is_err() {
+        return .Some(DefinitionIssues.single(definition_issue("", .None)))
+    }
+    let value = match try std.json.Value.parse(text) {
+        .Ok(parsed) => move parsed,
+        .Err(_) => return .Some(DefinitionIssues.single(definition_issue("", .None))),
+    }
+    match value {
+        .Object { .. } => (),
+        _ => return .Some(DefinitionIssues.single(definition_issue("", .None))),
+    }
+    let cursor = std.json.Cursor.new(text)
+    let .Some(root) = read_object_view(cursor) else {
+        return .Some(DefinitionIssues.single(definition_issue("", .None)))
+    }
+    let scan = scan_new()
+    inspect_definition_schema(mut scan, root)
+    let scanned = scan_finish(move scan)
+    if scanned is .Some(group) { return .Some(move group) }
+    match diagnose_typed_definition(text) {
+        .Continue => .None,
+        .Generic => .None,
+        .Detail(issue) => .Some(DefinitionIssues.single(move issue)),
+    }
+}
+
+priv fn inspect_definition_schema(mut scan: DiagnosticScan, root: DiagnosticObject) {
+    object_begin(mut scan, root, "", ["name", "enabled", "triggers", "steps"])
+    inspect_variable_map_schema(mut scan, root, "variables", "/variables", false)
+    inspect_variable_map_schema(mut scan, root, "variables_expr", "/variables_expr", true)
+    check_string_range(mut scan, root, "name", "/name", 1, 200)
+    check_boolean_field(mut scan, root, "enabled", "/enabled")
+    inspect_triggers_schema(mut scan, root, "/triggers")
+    if scan.stopped { return }
+    if object_has(root, "conditions") {
+        let .Some(conditions_raw) = object_field(root, "conditions") else { return }
+        let conditions = std.json.Cursor.new(conditions_raw)
+        let tree_count: u64 = 0
+        inspect_condition_schema(mut scan, conditions, "/conditions", false, 1, mut tree_count)
+    }
+    inspect_steps_field_schema(mut scan, root, "steps", "/steps")
+    object_end(mut scan, root, "", [
+        "conditions", "enabled", "name", "steps", "triggers", "variables", "variables_expr",
+    ])
+}

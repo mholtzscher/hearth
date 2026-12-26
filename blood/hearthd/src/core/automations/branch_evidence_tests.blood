@@ -1,0 +1,44 @@
+namespace hearthd.core.automations
+
+test "Choose preserves false prefix on error and stops at unknown or true" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("branch.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-10-03T12:00:00Z")?
+        let empty = sdk.Object.parse("{}")?
+        let values = BindingSnapshot.new(empty.clone(), empty.clone(), sdk.Object.parse(r#"{"ok":true,"text":"true","present":null}"#)?, move empty)?
+        let delay = r#"{"id":"wait","kind":"delay","duration_ms":1}"#
+        let first = r#"{"id":"first","conditions":{"id":"t","kind":"trigger","trigger_ids":["b","a"]},"steps":[DELAY]}"#.replace("DELAY", delay)
+        let second = r#"{"id":"second","conditions":{"id":"e","kind":"expression","expr":"vars.missing"},"steps":[DELAY]}"#.replace("DELAY", delay.replace("wait", "other"))
+        let raw = "[{\"id\":\"pick\",\"kind\":\"choose\",\"branches\":[$first,$second]}]"
+        let steps = decode_steps(raw)?
+        db.batch("BEGIN")?
+        let yes = evaluate_branch(mut db, steps[0], ["a","b"], values, at)?
+        assert yes.json().contains("\"matched_trigger_ids\":[\"b\",\"a\"]")
+        assert !yes.json().contains("second")
+        for name in ["missing", "present", "text", "missing.x"] {
+            let choice = decode_steps(raw.replace("missing", name))?
+            let d = evaluate_branch(mut db, choice[0], [], values, at)?
+            assert d.transition() is .Failed
+            let code = if name == "missing.x" { "expression_evaluation" } else { "expression_type" }
+            assert d.failure_code() == .Some(code.clone())
+            assert d.json().contains("\"value_failure\":{\"condition_id\":\"e\",\"failure_code\":\"$code\"}")
+            assert d.json().contains("\"branch_id\":\"first\"") && !d.json().contains("second")
+            let _ = decode_branch_decision(choice[0], [], at, d.json())?
+        }
+        let fallback = decode_steps(raw.replace("vars.missing", "vars.missing ?? true"))?
+        let selected = evaluate_branch(mut db, fallback[0], [], values, at)?
+        assert selected.outcome() is .Selected(_)
+        assert selected.json().contains("\"branch_id\":\"second\"")
+        let _ = decode_branch_decision(fallback[0], [], at, selected.json())?
+        let absent = snapshot_leaf("absent", "ent_01950000-0000-7000-8000-000000000003", "", "4")
+        let unknown = decode_steps(raw.replace(r#"{"id":"t","kind":"trigger","trigger_ids":["b","a"]}"#, absent))?
+        let d = evaluate_branch(mut db, unknown[0], [], values, at)?
+        assert d.outcome() is .Unknown && d.transition() is .Failed
+        assert d.json().contains("entity_missing")
+        let _ = decode_branch_decision(unknown[0], [], at, d.json())?
+        db.batch("ROLLBACK")?
+    }
+}

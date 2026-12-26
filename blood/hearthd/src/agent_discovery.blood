@@ -1,0 +1,19 @@
+namespace hearthd
+
+priv fn discovery(agent: AgentTools, call: core.agent.ToolCall) -> AgentObservation {
+    let invalid = observe(call, "error: invalid tool arguments", true)
+    let params = tools.Parameters.parse(call.arguments) ?? return invalid
+    if call.name == "skill" {
+        let name = params.text("skill") ?? return invalid
+        let body = agent.inventory.skill(name) ?? return observe(call, "error: skill unavailable", true)
+        return observe(call, move body, false)
+    }
+    let query = params.text("query") ?? return invalid
+    let limit: i64 = if params.lookup("max_results").is_some() {
+        params.integer("max_results") ?? return invalid
+    } else { 0 }
+    // Search activates matches. Stage those changes until the result commits.
+    let staged = agent.inventory.clone()
+    let content = staged.search(query, limit) ?? return invalid
+    observe(call, move content, false)
+}

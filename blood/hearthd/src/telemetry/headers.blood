@@ -1,0 +1,114 @@
+namespace hearthd.telemetry
+
+priv const MAX_HEADERS: u64 = 32
+priv const MAX_HEADER_NAME: u64 = 128
+priv const MAX_HEADER_VALUE: u64 = 4096
+priv const MAX_HEADER_BYTES: u64 = 16_384
+
+pub struct Header {
+    priv name: str,
+    priv value: str,
+}
+
+pub fn Header.name(header: Header) -> view str { header.name }
+
+pub fn Header.value(header: Header) -> view str { header.value }
+
+pub struct Headers {
+    priv items: Vec<Header>,
+}
+
+pub fn Headers.entries(headers: Headers) -> [Header] { headers.items.view_of() }
+
+pub fn Headers.len(headers: Headers) -> u64 { headers.items.len() }
+
+priv fn lower_ascii(c: u8) -> u8 {
+    if c >= 'A' && c <= 'Z' { c + 32 } else { c }
+}
+
+priv fn prefix_ci(text: str, prefix: str) -> bool {
+    if text.len() < prefix.len() { return false }
+    for i in 0..prefix.len() {
+        if lower_ascii(text.byte(i)) != prefix.byte(i) { return false }
+    }
+    true
+}
+
+priv fn header_name_eq(name: str, lower: str) -> bool {
+    if name.len() != lower.len() { return false }
+    for i in 0..name.len() {
+        if lower_ascii(name.byte(i)) != lower.byte(i) { return false }
+    }
+    true
+}
+
+priv fn header_token(c: u8) -> bool {
+    if std.text.is_ascii_alnum(c) { return true }
+    c == '!' || c == '#' || c == '$' || c == '%' || c == '&' || c == '\'' || c == '*' ||
+    c == '+' || c == '-' || c == '.' || c == '^' || c == '_' || c == '`' || c == '|' || c == '~'
+}
+
+priv fn valid_header_name(name: str) -> bool {
+    if name.is_empty() || name.len() > MAX_HEADER_NAME { return false }
+    for i in 0..name.len() {
+        if !header_token(name.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn valid_header_value(value: str) -> bool {
+    if value.len() > MAX_HEADER_VALUE { return false }
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if c < 32 || c > 126 { return false }
+    }
+    true
+}
+
+priv fn forbidden_header(name: str) -> bool {
+    header_name_eq(name, "host") || header_name_eq(name, "connection") ||
+    header_name_eq(name, "keep-alive") || header_name_eq(name, "transfer-encoding") ||
+    header_name_eq(name, "te") || header_name_eq(name, "trailer") ||
+    header_name_eq(name, "upgrade") || header_name_eq(name, "expect") ||
+    header_name_eq(name, "proxy-authorization") || header_name_eq(name, "proxy-connection") ||
+    prefix_ci(name, "content-")
+}
+
+priv fn parse_header_list(raw: str) -> Headers fails { ConfigError } {
+    for i in 0..raw.len() {
+        let c = raw.byte(i)
+        if c == '\r' || c == '\n' { fail ConfigError {} }
+    }
+    let text = raw.trim()
+    let items: Vec<Header> = []
+    if text.is_empty() { return Headers { items: items } }
+    for entry in text.split(",") {
+        let split = entry.find("=") ?? fail ConfigError {}
+        let name = entry[0..split].trim()
+        let value = entry[split + 1..entry.len()].trim()
+        if !valid_header_name(name) || forbidden_header(name) { fail ConfigError {} }
+        let decoded = ""
+        std.enc.push_percent_decode(mut decoded, value) catch { std.Malformed { .. } => fail ConfigError {} }
+        if !valid_header_value(decoded) { fail ConfigError {} }
+        put_header(mut items, name, decoded)
+    }
+    if items.len() > MAX_HEADERS { fail ConfigError {} }
+    let total: u64 = 0
+    for i in 0..items.len() {
+        total += items[i].name.len() + items[i].value.len() + 2
+        if total > MAX_HEADER_BYTES { fail ConfigError {} }
+        if header_name_eq(items[i].name, "authorization") && items[i].value.is_empty() { fail ConfigError {} }
+    }
+    Headers { items: move items }
+}
+
+priv fn put_header(mut items: Vec<Header>, name: str, value: str) {
+    let folded = std.text.ascii_lower_str(name)
+    for i in 0..items.len() {
+        if std.text.ascii_lower_str(items[i].name) == folded {
+            items[i] = Header { name: name.clone(), value: value.clone() }
+            return
+        }
+    }
+    items.push(Header { name: name.clone(), value: value.clone() })
+}

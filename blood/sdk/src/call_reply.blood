@@ -1,0 +1,21 @@
+namespace sdk
+
+pub linear struct CallReply {
+    priv sink: std.sync.Sink<Option<CallOutcome>>
+    priv pinned: Call
+}
+
+pub fn call(move request: Call, move sink: std.sync.Sink<Option<CallOutcome>>) -> AdapterWork {
+    let reply = CallReply { sink: move sink, pinned: request.clone() }
+    .Function { request: move request, reply: move reply }
+}
+
+pub fn finish_call(move reply: CallReply, move result: CallOutcome) -> Delivery needs { std.sys.Clock } {
+    let CallReply { sink, pinned } = move reply
+    publish(move sink, pinned.until(), .Some(pinned.normalize(move result)))
+}
+
+pub fn discard_call(move reply: CallReply) -> Delivery needs { std.sys.Clock } {
+    let CallReply { sink, pinned } = move reply
+    publish(move sink, pinned.until(), .None)
+}

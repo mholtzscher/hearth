@@ -1,0 +1,73 @@
+namespace hearthd.tools
+
+priv fn history_rejection(code: sdk.RejectionCode) -> str {
+    match code {
+        .UnknownEntity => "unknown_entity",
+        .WrongAdapter => "wrong_adapter",
+        .Disabled => "entity_disabled",
+        .UnsupportedValue => "invalid_value",
+        .StaleRuntime => "stale_runtime",
+    }
+}
+
+priv fn history_body(page: hearthd.core.devices.HistoryPage, next: Option<str>) -> str fails { std.json.Bad } {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.key("items")
+    w.begin_array()
+    for item in page.items {
+        w.begin_object()
+        w.field_str("observation_id", item.id.as_str())
+        match item.evidence {
+            .Applied(value) => {
+                hearthd.presentation.retained_field(mut w, "value", value)?
+                w.field_str("disposition", "applied")
+            },
+            .Unchanged(value) => {
+                hearthd.presentation.retained_field(mut w, "value", value)?
+                w.field_str("disposition", "unchanged")
+            },
+            .Rejected(code) => {
+                w.field_str("disposition", "rejected")
+                w.field_str("rejection_code", history_rejection(code))
+            },
+        }
+        w.field_str("adapter_received_at", std.time.format_rfc3339(item.received))
+        if item.updated is .Some(at) { w.field_str("source_updated_at", std.time.format_rfc3339(at)) }
+        w.field_str("observed_at", std.time.format_rfc3339(item.observed))
+        w.end_object()
+    }
+    w.end_array()
+    if next is .Some(token) { w.field_str("next_cursor", token) }
+    w.end_object()
+    w.finish()
+}
+
+pub fn list_entity_state_history(mut db: hearthd.storage.Database, p: Parameters) -> ToolResult needs { hearthd.storage.SQLite } {
+    if (try p.only(["entity_id", "limit", "cursor", "disposition"])) is .Err(err) { return history_argument_error(err) }
+    let entity = match try history_entity(p) { .Ok(v) => v, .Err(err) => return history_argument_error(err) }
+    let paging = match try p.page() { .Ok(v) => v, .Err(err) => return history_argument_error(err) }
+    let disposition = match try p.optional_text("disposition") { .Ok(v) => v, .Err(err) => return history_argument_error(err) }
+    let raw = disposition ?? ""
+    let name = if raw.is_empty() { "state-updates" } else { raw.clone() }
+    let filter: hearthd.core.devices.HistoryFilter = match name {
+        "state-updates" => .Updates,
+        "all" => .All,
+        "applied" => .Applied,
+        "unchanged" => .Unchanged,
+        "rejected" => .Rejected,
+        _ => return history_invalid("invalid page"),
+    }
+    let resource = "entity_state_history"
+    let scope: Option<str> = .Some(name.clone())
+    let before = history_before(paging, entity, resource, scope) ?? return history_invalid("invalid cursor")
+    let page = hearthd.core.devices.state_history(mut db, entity, filter, before, paging.limit) catch {
+        hearthd.core.devices.HistoryError.InvalidPage => return history_invalid("invalid page"),
+        hearthd.core.devices.HistoryError.EntityNotFound => return history_missing(),
+        hearthd.storage.StorageError.Create(_) | hearthd.storage.StorageError.InvalidInput |
+        hearthd.storage.StorageError.SQLiteCode(_) | hearthd.storage.StorageError.Parameters |
+        hearthd.storage.StorageError.InvalidColumn | hearthd.storage.StorageError.Configuration => return internal_error(),
+    }
+    let next_cursor = history_next(page.next, entity, resource, scope) ?? return internal_error()
+    success_json(history_body(page, next_cursor) ?? return internal_error())
+}

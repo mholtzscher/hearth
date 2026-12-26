@@ -1,0 +1,180 @@
+namespace hearthd.core.adapters
+
+@derive(Copy)
+pub enum HealthError { Active, Stale, Missing }
+pub enum Status { Unknown(str), Healthy, Unhealthy(str) }
+pub struct Health {
+    pub generation: Option<str>,
+    pub online: bool,
+    pub status: Status,
+    pub since: std.time.Timestamp,
+    pub revision: i64,
+}
+
+pub fn read_health(mut db: hearthd.storage.Database, id: str) -> Health needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, HealthError } {
+    let result: Option<Health> = .None
+    db.query("""
+        SELECT health_runtime_id, active_runtime_id, health_status, health_reason_code,
+               health_since, health_revision
+        FROM adapter_instances WHERE adapter_id=?
+        """, [.Text(id.clone())]) { row =>
+        match try health_from_row(row) {
+            .Ok(value) => {
+                result = .Some(move value)
+                .Ok(())
+            },
+            .Err(e) => .Err(e),
+        }
+    }?
+    let .Some(value) = result else { fail .Missing }
+    move value
+}
+
+pub fn activate(mut db: hearthd.storage.Database, id: str, software: str, version: str, at: std.time.Timestamp) -> str needs { hearthd.storage.SQLite, std.sys.Random, std.sys.Clock } fails { hearthd.storage.StorageError, HealthError, std.os.Errno } {
+    let run = hearthd.core.new_runtime_id()?
+    let now = hearthd.core.storage_time(at)
+    db.begin()?
+    let committed = false
+    defer { if !committed { db.rollback()? } }
+    let fresh = false
+    db.query("""
+        INSERT INTO adapter_instances(adapter_id, health_status, health_reason_code,
+            health_source, health_since, health_evidence_at, health_revision)
+        VALUES (?1, 'unknown', 'hearth.awaiting_health', 'core', ?2, ?2, 1)
+        ON CONFLICT(adapter_id) DO NOTHING RETURNING adapter_id
+        """, [.Text(id.clone()), .Text(now.clone())]) { row =>
+        fresh = row.len() == 1
+        .Ok(())
+    }?
+    if read_health(mut db, id)?.online { fail .Active }
+    db.execute("""
+        INSERT INTO adapter_runtimes(runtime_id, adapter_id, software_name, software_version, claimed_at)
+        VALUES (?, ?, ?, ?, ?)
+        """, [.Text(run.clone()), .Text(id.clone()), .Text(software.clone()), .Text(version.clone()), .Text(now.clone())])?
+    db.execute("""
+        UPDATE adapter_instances SET active_runtime_id=?1, health_runtime_id=?1, retired_at=NULL,
+            health_revision=health_revision+?4,
+            health_status='unknown', health_reason_code='hearth.awaiting_health',
+            health_source='core', health_source_observed_at=NULL, health_since=?2, health_evidence_at=?2
+        WHERE adapter_id=?3
+        """, [.Text(run.clone()), .Text(now), .Text(id.clone()), .Integer(if fresh { 0 } else { 1 })])?
+    append_transition(mut db, id)?
+    db.commit()?
+    committed = true
+    move run
+}
+
+pub fn report_health(mut db: hearthd.storage.Database, id: str, run: str,
+    status: sdk.Health, received: std.time.Timestamp) -> sdk.HealthRevision
+    needs { hearthd.storage.SQLite } fails { sdk.HealthError } {
+    let reason: hearthd.storage.Value = match status.status {
+        .Healthy => .Null,
+        .Unhealthy(code) => .Text(code.as_str().to_owned()),
+    }
+    write_health(mut db, id, run, reason, status.source_observed_at, received) catch {
+        HealthError.Stale | HealthError.Missing => fail .StaleGeneration,
+        UncertainCommit.Lost(_) => fail .Indeterminate,
+        _ => fail .Storage,
+    }
+}
+
+@derive(Copy)
+priv enum UncertainCommit { Lost(hearthd.storage.StorageError) }
+
+priv fn write_health(mut db: hearthd.storage.Database, id: str, run: str,
+    reason: hearthd.storage.Value, observed: std.time.Timestamp, received: std.time.Timestamp)
+    -> sdk.HealthRevision needs { hearthd.storage.SQLite }
+    fails { hearthd.storage.StorageError, HealthError, UncertainCommit } {
+    db.begin()?
+    let writing = true
+    defer { if writing { db.rollback()? } }
+    let revision = apply_health(mut db, id, run, reason, .Text(hearthd.core.storage_time(observed)), received)?
+    let .Ok(current) = try sdk.HealthRevision.new(revision) else { fail .InvalidColumn }
+    // commit_write owns rollback from here. A lost outcome must stay uncertain.
+    writing = false
+    match db.commit_write() {
+        .Committed => current,
+        .RolledBack(error) => fail error,
+        .Indeterminate(error) => fail .Lost(error),
+    }
+}
+
+pub fn fence(mut db: hearthd.storage.Database, id: str, run: str, reason: hearthd.runtime.EndReason, at: std.time.Timestamp) needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, HealthError } {
+    db.begin()?
+    let committed = false
+    defer { if !committed { db.rollback()? } }
+    end_runtime(mut db, id, run, reason, at)?
+    db.commit()?
+    committed = true
+}
+
+/// Startup only, before admission.
+pub fn recover(mut db: hearthd.storage.Database, at: std.time.Timestamp) needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, HealthError } {
+    db.begin()?
+    let committed = false
+    defer { if !committed { db.rollback()? } }
+    let abandoned: Vec<Active> = []
+    db.query("""
+        SELECT i.adapter_id, r.runtime_id FROM adapter_instances i
+        JOIN adapter_runtimes r ON r.runtime_id=i.active_runtime_id AND r.adapter_id=i.adapter_id
+        WHERE r.ended_at IS NULL ORDER BY i.adapter_id
+        """, []) { row =>
+        let .Text(id) = row[0] else { return .Err(.InvalidColumn) }
+        let .Text(run) = row[1] else { return .Err(.InvalidColumn) }
+        abandoned.push(Active { id: id.clone(), run: run.clone() })
+        .Ok(())
+    }?
+    for item in abandoned {
+        end_runtime(mut db, item.id, item.run, .CoreRestarted, at)?
+    }
+    db.commit()?
+    committed = true
+}
+
+priv struct Active { priv id: str, priv run: str }
+
+priv fn end_runtime(mut db: hearthd.storage.Database, id: str, run: str, reason: hearthd.runtime.EndReason, at: std.time.Timestamp) needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, HealthError } {
+    let code = if reason is .Stopped { "hearth.stopped" } else { reason.code() }
+    let _ = apply_health(mut db, id, run, .Text(code), .Null, at)?
+    db.execute("""
+        UPDATE adapter_runtimes SET ended_at=?, end_reason=? WHERE runtime_id=? AND adapter_id=? AND ended_at IS NULL
+        """, [.Text(hearthd.core.storage_time(at)), .Text(reason.code()), .Text(run.clone()), .Text(id.clone())])?
+    db.execute("UPDATE adapter_instances SET active_runtime_id=NULL WHERE adapter_id=?", [.Text(id.clone())])?
+}
+
+priv fn apply_health(mut db: hearthd.storage.Database, id: str, run: str, reason: hearthd.storage.Value, observed: hearthd.storage.Value, at: std.time.Timestamp) -> i64 needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, HealthError } {
+    let old = read_health(mut db, id)?
+    if !old.online || old.generation != .Some(run.clone()) { fail .Stale }
+    let revision: Option<i64> = .None
+    db.query("""
+        UPDATE adapter_instances SET
+            health_status=CASE WHEN ?1 IS NULL THEN 'healthy' ELSE 'unhealthy' END,
+            health_reason_code=?1, health_source_observed_at=?2,
+            health_source=CASE WHEN ?2 IS NULL THEN 'core' ELSE 'adapter' END,
+            health_evidence_at=?3,
+            health_since=CASE WHEN health_status!='unknown' AND health_reason_code IS ?1 THEN health_since ELSE ?3 END,
+            health_revision=health_revision+(health_status='unknown' OR health_reason_code IS NOT ?1)
+        WHERE adapter_id=?4 AND active_runtime_id=?5
+          AND (?2 IS NULL OR (retired_at IS NULL AND EXISTS (
+              SELECT 1 FROM adapter_runtimes
+              WHERE runtime_id=?5 AND adapter_id=?4 AND ended_at IS NULL)))
+        RETURNING health_revision
+        """, [reason.clone(), observed.clone(), .Text(hearthd.core.storage_time(at)), .Text(id.clone()), .Text(run.clone())]) { row =>
+        let .Integer(value) = row[0] else { return .Err(.InvalidColumn) }
+        revision = .Some(value)
+        .Ok(())
+    }?
+    let .Some(current) = revision else { fail .Stale }
+    if current != old.revision { append_transition(mut db, id)? }
+    current
+}
+
+priv fn append_transition(mut db: hearthd.storage.Database, id: str) needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    db.execute("""
+        INSERT INTO health_transitions(resource_kind, adapter_id, runtime_id, status, reason_code,
+            source, source_observed_at, observed_at, source_health_revision)
+        SELECT 'adapter', adapter_id, health_runtime_id, health_status, health_reason_code,
+            health_source, health_source_observed_at, health_evidence_at, health_revision
+        FROM adapter_instances WHERE adapter_id=?
+        """, [.Text(id.clone())])?
+}

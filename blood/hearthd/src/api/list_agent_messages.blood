@@ -1,0 +1,44 @@
+namespace hearthd.api
+
+pub enum AgentTurnState {
+    Running(std.time.Timestamp),
+    Failed { started_at: std.time.Timestamp, error: str, prompt: str },
+}
+
+/// Capture the live turn before reading SQLite. After restart pass None.
+pub fn list_agent_messages(mut db: hearthd.storage.Database, id: str, turn: Option<AgentTurnState>) -> Response
+needs { hearthd.storage.SQLite } {
+    let rows = hearthd.core.agent.list_messages(mut db, id) catch {
+        hearthd.core.agent.DialogError.Missing => return agent_turn_error(.Dialog(.Missing)),
+        hearthd.core.agent.DialogError.ProviderChanged | hearthd.core.agent.DialogError.BudgetExceeded
+        | hearthd.core.agent.DialogError.Indeterminate(_) => return agent_turn_error(.Internal),
+        hearthd.storage.StorageError.Create(_) | hearthd.storage.StorageError.InvalidInput
+        | hearthd.storage.StorageError.SQLiteCode(_) | hearthd.storage.StorageError.Parameters
+        | hearthd.storage.StorageError.InvalidColumn | hearthd.storage.StorageError.Configuration => return agent_turn_error(.Internal),
+    }
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.key("messages")
+    w.begin_array()
+    for row in rows { write_agent_message(mut w, hearthd.core.agent.transcript_row(row)) }
+    w.end_array()
+    if turn is .Some(state) {
+        w.key("turn")
+        w.begin_object()
+        match state {
+            .Running(at) => {
+                w.field_str("state", "running")
+                w.field_str("started_at", std.time.format_rfc3339(at))
+            },
+            .Failed { started_at, error, prompt } => {
+                w.field_str("state", "failed")
+                w.field_str("started_at", std.time.format_rfc3339(started_at))
+                if !error.is_empty() { w.field_str("error", error) }
+                if !prompt.is_empty() { w.field_str("prompt", prompt) }
+            },
+        }
+        w.end_object()
+    }
+    w.end_object()
+    json(200, w.finish())
+}

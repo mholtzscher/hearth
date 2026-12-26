@@ -1,0 +1,108 @@
+namespace hearthd.core.views
+
+priv fn role(mut c: Compiler, entities: [ComposeEntity], o: sdk.Object, path: str, mut p: Map<str, sdk.Value>, key: str, slot: str, expected: str) fails { ComposeError } {
+    let id = author_text(o, key)?
+    if id.is_empty() && key != "entity_id" && key != "pm25" { return }
+    let at = "$path/$key"
+    let i = resolve_entity(mut c, entities, id, at)?
+    let actual = entities[i].entity_type.clone()
+    let hourly = actual == "hearth.hourlyforecast/v1"
+    let compatible = if expected == "forecast" {
+        hourly || actual == "hearth.dailyforecast/v1"
+    } else { actual == "hearth.$expected/v1" }
+    if !compatible { fail argument(at, "the selected Entity type is not compatible with this card or role") }
+    p.insert(slot.clone(), source_value(entities[i], "", "")?)
+    if (expected == "forecast" || expected == "dailyoutlook") && o.lookup("periods").is_some() {
+        if hourly {
+            integer(o, "periods", 6, 48) ?? fail argument("$path/periods", "hourly forecasts show 6 to 48 periods")
+        } else {
+            let reason = if expected == "forecast" { "daily forecasts show 3 to 8 periods" } else { "outlooks show 3 to 8 days" }
+            integer(o, "periods", 3, 8) ?? fail argument("$path/periods", move reason)
+        }
+        copy_value(o, mut p, "periods")
+    }
+}
+
+priv fn compile_control(mut c: Compiler, entities: [ComposeEntity], o: sdk.Object, kind: str, path: str, mut p: Map<str, sdk.Value>) fails { ComposeError } {
+    copy_text(o, mut p, ["label"])?
+    let primary = match kind {
+        "OutsideNow" => "temperature"
+        "Rain" => "rate"
+        "Wind" => "speed"
+        "AirPurifier" => "power"
+        _ => "source"
+    }
+    let expected = match kind {
+        "OutsideNow" => "temperature"
+        "Rain" => "numericsensor"
+        "Wind" => "speed"
+        "AirPurifier" | "ToggleTile" => "power"
+        "Pressure" => "pressure"
+        "Cover" => "cover"
+        "MediaPlayer" => "mediaplayer"
+        "Thermostat" => "thermostat"
+        "Forecast" => "forecast"
+        "Outlook" => "dailyoutlook"
+        _ => fail argument(path, "unknown layout or card type")
+    }
+    role(mut c, entities, o, path, mut p, "entity_id", primary, expected)?
+    if kind == "Rain" || kind == "Pressure" || kind == "Wind" { copy_text(o, mut p, ["trend"])? }
+    if kind == "Cover" || kind == "MediaPlayer" || kind == "AirPurifier" { copy_text(o, mut p, ["layout"])? }
+    let slots: Vec<str> = match kind {
+        "AirPurifier" => ["pm25", "fan_mode", "fan_level", "display", "child_lock", "filter_life"]
+        "OutsideNow" => ["humidity", "wind_speed", "wind_direction", "rain_rate", "rain_today"]
+        "Wind" => ["gust", "wind_direction", "max_gust"]
+        "Rain" => ["storm"]
+        _ => []
+    }
+    for key in slots {
+        let slot = match key {
+            "fan_mode" => "mode"
+            "wind_speed" => "wind"
+            "wind_direction" if kind == "Wind" => "direction"
+            _ => key.clone()
+        }
+        let name = match key {
+            "fan_mode" | "fan_level" => "enumsetting"
+            "display" | "child_lock" => "power"
+            "humidity" => "relativehumidity"
+            "gust" | "max_gust" | "wind_speed" => "speed"
+            _ => "numericsensor"
+        }
+        role(mut c, entities, o, path, mut p, key, slot, name)?
+    }
+    match kind {
+        "Cover" => copy_value(o, mut p, "confirm_open")
+        "Outlook" => {
+            if o.lookup("series") is .Some(v) {
+                let .Items(series) = v else { fail .Definition(.Schema) }
+                if !series.is_empty() { copy_value(o, mut p, "series") }
+            }
+        }
+        "Rain" if o.lookup("totals").is_some() => {
+            let totals = obj(o, "totals") ?? fail .Definition(.Schema)
+            let periods: Map<str, sdk.Value> = Map.new()
+            for key in ["day", "week", "month", "year"] {
+                role(mut c, entities, totals, "$path/totals", mut periods, key, key, "numericsensor")?
+            }
+            p.insert("totals", packed(periods)?)
+        }
+        "ToggleTile" if o.lookup("metric").is_some() => {
+            let metric = obj(o, "metric") ?? fail .Definition(.Schema)
+            let meter: Map<str, sdk.Value> = Map.new()
+            let s = scalar_source(mut c, entities, metric, "$path/metric", "")?
+            meter.insert("source", source_value(entities[s.index], s.field, "")?)
+            copy_text(metric, mut meter, ["window"])?
+            if metric.lookup("detail").is_some() {
+                let detail = obj(metric, "detail") ?? fail .Definition(.Schema)
+                let d = scalar_source(mut c, entities, detail, "$path/metric/detail", "")?
+                let props: Map<str, sdk.Value> = Map.new()
+                props.insert("source", source_value(entities[d.index], d.field, "")?)
+                copy_text(detail, mut props, ["label"])?
+                meter.insert("detail", packed(props)?)
+            }
+            p.insert("metric", packed(meter)?)
+        }
+        _ => ()
+    }
+}

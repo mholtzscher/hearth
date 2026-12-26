@@ -1,0 +1,12 @@
+namespace pirateweather
+
+test "measurement support uses provider quantity kinds and canonical units" {
+    let site = binding("Home")?
+    let units = ["deg", "mm/h", "%", "%", "index"]
+    let kinds: Vec<sdk.QuantityKind> = [.WindDirection, .PrecipitationRate, .PrecipitationProbability, .CloudCover, .UVIndex]
+    for i in 0..units.len() {
+        let .Numeric(s) = site.entities()[6 + i].support() else { assert false; return }
+        assert s.quantity().unit() == units[i]
+        assert s.quantity().kind() == .Some(kinds[i])
+    }
+}

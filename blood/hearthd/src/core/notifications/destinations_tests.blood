@@ -1,0 +1,93 @@
+namespace hearthd.core.notifications
+
+test "stable destination registered on active generation" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.telemetry.Completion.Discard } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let path = dir.join("notification.db")?
+        let db = hearthd.storage.Database.boot(path, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T23:59:57.123456789Z")?
+        let run = hearthd.core.adapters.activate(mut db, "discord", "discord", "1", at)?
+        let batch = sdk.Destinations.new([sdk.DestinationSpec.new(sdk.DestinationKey.parse("home")?, "Home")?])?
+        let map = register(mut db, "discord", run, batch)?
+        let id = map.entries()[0].id.clone()
+        let items = list_destinations(mut db, .None, 50)?
+        assert items[0].id == id && items[0].available
+        assert get_destination(mut db, id)?.available
+        assert list_destinations(mut db, .Some(id.clone()), 1)?.is_empty()
+        let key = reserve_attempt_id()?
+        let _ = start(mut db, key, id, "", "First", at)?
+        let _ = hearthd.core.adapters.record_health(mut db, "discord", run, .Unhealthy("discord.down"), at, at)?
+        assert !list_destinations(mut db, .None, 1)?[0].available
+        hearthd.core.adapters.fence(mut db, "discord", run, .Stopped, at)?
+        let next = hearthd.core.adapters.activate(mut db, "discord", "discord", "2", at)?
+        assert !list_destinations(mut db, .None, 1)?[0].available
+        assert !get_destination(mut db, id)?.available
+        let unavailable = start(mut db, reserve_attempt_id()?, id, "", "Second", at)?
+        assert !unavailable.available && unavailable.attempt.runtime_id == run
+        let _ = complete(mut db, unavailable.attempt.id, .NotSent(.DestinationUnavailable), at)?
+        let renamed = sdk.Destinations.new([sdk.DestinationSpec.new(sdk.DestinationKey.parse("home")?, "Renamed")?])?
+        let replacement = register(mut db, "discord", next, renamed)?
+        assert replacement.entries()[0].id == id
+        let stale = try {
+            let _ = register(mut db, "discord", run, batch)?
+            false
+        } catch {
+            sdk.DestinationError.StaleGeneration => true,
+            _ => ?,
+        }
+        assert stale
+        let current = list_destinations(mut db, .None, 50)?
+        assert current.len() == 1 && current[0].name == "Renamed" && current[0].available
+        let detail = get_destination(mut db, id)?
+        assert detail.id == id && detail.name == "Renamed" && detail.available
+        let pinned = get_attempt(mut db, key)?
+        assert pinned.destination_name == "Home" && pinned.runtime_id == run
+        assert pinned.adapter_id == "discord" && pinned.local_key == "home"
+        let fresh = start(mut db, reserve_attempt_id()?, id, "", "Third", at)?
+        assert fresh.attempt.runtime_id == next && fresh.attempt.destination_name == "Renamed"
+        db.batch("""
+            CREATE TRIGGER refuse_destination BEFORE INSERT ON notification_destinations
+            WHEN NEW.local_key='other' BEGIN SELECT RAISE(ABORT,'refused'); END;
+            """)?
+        let both = sdk.Destinations.new([
+            sdk.DestinationSpec.new(sdk.DestinationKey.parse("home")?, "Rollback")?,
+            sdk.DestinationSpec.new(sdk.DestinationKey.parse("other")?, "Other")?,
+        ])?
+        let refused = try {
+            let _ = register(mut db, "discord", next, both)?
+            false
+        } catch {
+            hearthd.storage.StorageError.SQLiteCode(19) => true,
+            _ => ?,
+        }
+        assert refused
+        assert list_destinations(mut db, .None, 50)?[0].name == "Renamed"
+    }
+}
+
+test "a deferred destination constraint rolls the entire batch back at commit" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("destinations.db")?, .Create)?
+        defer db.close()?
+        let run = hearthd.core.adapters.activate(mut db, "discord", "discord", "1", std.sys.Clock.wall())?
+        db.batch("""
+            CREATE TABLE deferred_owner(id TEXT REFERENCES adapter_instances(adapter_id) DEFERRABLE INITIALLY DEFERRED);
+            CREATE TRIGGER refuse_commit AFTER INSERT ON notification_destinations
+            BEGIN INSERT INTO deferred_owner VALUES('missing'); END;
+            """)?
+        let batch = sdk.Destinations.new([sdk.DestinationSpec.new(sdk.DestinationKey.parse("home")?, "Home")?])?
+        let rolled_back = try {
+            let _ = register(mut db, "discord", run, batch)?
+            false
+        } catch {
+            hearthd.storage.StorageError.SQLiteCode(19) => true,
+            _ => ?,
+        }
+        assert rolled_back && !db.transaction_open()
+        assert list_destinations(mut db, .None, 10)?.is_empty()
+    }
+}

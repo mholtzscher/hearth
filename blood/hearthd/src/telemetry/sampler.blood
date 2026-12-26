@@ -1,0 +1,82 @@
+namespace hearthd.telemetry
+
+@derive(Copy, Eq)
+priv enum SampleMode { Always, Never, Ratio }
+
+@derive(Copy)
+pub struct Sampler {
+    priv mode: SampleMode,
+    priv parent_based: bool,
+    priv ratio: f64,
+}
+
+pub fn Sampler.parent_based(sampler: Sampler) -> bool { sampler.parent_based }
+
+/// Decides root sampling by a 32-hex or canonical UUID trace ID. Invalid trace
+/// IDs are dropped. A parent-based caller checks a valid parent's sampled flag
+/// first and only asks this root decision when no parent exists.
+pub fn Sampler.sample(sampler: Sampler, trace_id: str) -> bool {
+    match sampler.mode {
+        .Always => true,
+        .Never => false,
+        .Ratio => {
+            let .Some(uuid) = trace_uuid(trace_id) else { return false }
+            let ratio = sampler.ratio
+            if ratio >= 1.0 { return true }
+            if ratio <= 0.0 { return false }
+            let bound = (ratio * 9223372036854775808.0).to_u64()
+            (uuid.lo >> 1) < bound
+        },
+    }
+}
+
+priv fn configured_sampler() -> Sampler needs { std.sys.Env } fails { ConfigError } {
+    let name_raw = sampler_setting("OTEL_TRACES_SAMPLER")?
+    let name = std.text.ascii_lower_str(name_raw.trim())
+    let arg_raw = sampler_setting("OTEL_TRACES_SAMPLER_ARG")?
+    let arg = arg_raw.trim()
+    match name {
+        "" | "parentbased_always_on" => Sampler { mode: .Always, parent_based: true, ratio: 1.0 },
+        "always_on" => Sampler { mode: .Always, parent_based: false, ratio: 1.0 },
+        "always_off" => Sampler { mode: .Never, parent_based: false, ratio: 0.0 },
+        "traceidratio" => {
+            let ratio = if arg.is_empty() { 1.0 } else { parse_ratio(arg)? }
+            Sampler { mode: .Ratio, parent_based: false, ratio: ratio }
+        },
+        "parentbased_always_off" => Sampler { mode: .Never, parent_based: true, ratio: 0.0 },
+        "parentbased_traceidratio" => {
+            let ratio = if arg.is_empty() { 1.0 } else { parse_ratio(arg)? }
+            Sampler { mode: .Ratio, parent_based: true, ratio: ratio }
+        },
+        _ => fail ConfigError {},
+    }
+}
+
+priv fn sampler_env(name: str) -> Option<str> needs { std.sys.Env } fails { ConfigError } {
+    std.sys.Env.var_strict(name) catch { _ => fail ConfigError {} }
+}
+
+priv fn sampler_setting(name: str) -> str needs { std.sys.Env } fails { ConfigError } {
+    let value = sampler_env(name)?
+    value ?? ""
+}
+
+priv fn parse_ratio(text: str) -> f64 fails { ConfigError } {
+    let value = std.num.parse_f64(text) catch { _ => fail ConfigError {} }
+    if !std.f64.is_finite(value) || !(value >= 0.0 && value <= 1.0) { fail ConfigError {} }
+    value
+}
+
+priv fn trace_uuid(trace_id: str) -> Option<std.Uuid> {
+    if trace_id.len() == 36 {
+        let parsed = std.Uuid.parse(trace_id) catch { std.Malformed { .. } => return .None }
+        return .Some(parsed)
+    }
+    if trace_id.len() != 32 { return .None }
+    for i in 0..32 {
+        if !std.text.is_ascii_hexdigit(trace_id.byte(i)) { return .None }
+    }
+    let canonical = "${trace_id[0..8]}-${trace_id[8..12]}-${trace_id[12..16]}-${trace_id[16..20]}-${trace_id[20..32]}"
+    let parsed = std.Uuid.parse(canonical) catch { std.Malformed { .. } => return .None }
+    .Some(parsed)
+}

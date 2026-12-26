@@ -1,0 +1,111 @@
+namespace hearthd.core.devices
+
+@derive(Eq)
+priv enum ChangeValue { Null, Boolean(bool), Text(str) }
+
+@derive(Eq)
+priv struct ChangeField { priv path: str, priv value: ChangeValue }
+
+priv fn change(move path: str, move value: ChangeValue) -> ChangeField {
+    ChangeField { path: move path, value: move value }
+}
+
+priv fn optional_text(text: Option<str>) -> ChangeValue {
+    if text is .Some(s) { return .Text(s.clone()) }
+    .Null
+}
+
+priv fn media_changes(m: sdk.MediaState) -> Vec<ChangeField> {
+    let grouping = match m.grouping() {
+        .Standalone => "standalone",
+        .Grouped => "grouped",
+        .Unknown => "unknown",
+    }
+    let playback = match m.playback() {
+        .Known(target) => media_target_name(target),
+        .Unknown => "unknown",
+    }
+    let anchor: ChangeValue = if m.position() is .Some(p) { .Text(p.anchor().to_owned()) } else { .Null }
+    let muted: ChangeValue = if m.muted() is .Some(b) { .Boolean(b) } else { .Null }
+    [
+        change("/album", optional_text(m.album())),
+        change("/artist", optional_text(m.artist())),
+        change("/artwork_url", optional_text(m.artwork())),
+        change("/grouping", .Text(move grouping)),
+        change("/muted", move muted),
+        change("/playback", .Text(move playback)),
+        change("/position_anchored_at", move anchor),
+        change("/title", optional_text(m.title())),
+    ]
+}
+
+priv fn light_changes(light: sdk.LightState) -> Vec<ChangeField> {
+    match light {
+        .Brightness(_) => [],
+        .Mode(mode) => {
+            let name = match mode {
+                .Hs => "hs",
+                .Xy => "xy",
+                .Temperature => "color_temp",
+            }
+            [change("", .Text(move name))]
+        },
+        .Hs { active, .. } => [change("/active", .Boolean(active))],
+        .Rgb { active, .. } => [change("/active", .Boolean(active))],
+        .Temperature { active, .. } => [change("/active", .Boolean(active))],
+        .Xy { active, .. } => [change("/active", .Boolean(active))],
+    }
+}
+
+priv fn setting_changes(setting: sdk.SettingState) -> Vec<ChangeField> {
+    match setting {
+        .Value(_) => [change("/choice", .Null), change("/mode", .Text("value"))],
+        .Choice(c) => [change("/choice", .Text(c.value().to_owned())), change("/mode", .Text("choice"))],
+        .Enumeration(c) => [change("", .Text(c.value().to_owned()))],
+        .Lock(state) => [change("", .Text(setting_lock_name(state)))],
+        .Stateless => [],
+    }
+}
+
+priv fn change_fields(value: sdk.StateValue) -> Vec<ChangeField> {
+    match value {
+        .Power(on) => [change("", .Boolean(on))],
+        .Cover(c) => {
+            let motion = match c.motion {
+                .Idle => "idle",
+                .Opening => "opening",
+                .Closing => "closing",
+            }
+            [change("/motion", .Text(move motion))]
+        },
+        .Light(l) => light_changes(l),
+        .Climate(c) => {
+            let activity: ChangeValue = if c.activity is .Some(a) { .Text(a.as_str()) } else { .Null }
+            let fan: ChangeValue = if c.fan_mode is .Some(f) { .Text(f.as_str().to_owned()) } else { .Null }
+            [change("/activity", move activity), change("/fan_mode", move fan), change("/mode", .Text(c.mode.as_str()))]
+        },
+        .Media(m) => media_changes(m),
+        .Setting(s) => setting_changes(s),
+        .Sensor(s) => match s {
+            .Binary(b) => [change("", .Boolean(b))],
+            .Text(t) => [change("", .Text(t.value().to_owned()))],
+            .Temperature(_) => [],
+            .Number(_) => [],
+        },
+        .Null => [],
+        .Numeric(_) => [],
+        .DailyOutlook(_) => [],
+        .EnumEvent => [],
+        .Forecast(_) => [],
+    }
+}
+
+// Match encoding/json's HTML-safe string representation in retained evidence.
+priv fn change_json(value: ChangeValue) -> str {
+    match value {
+        .Null => "null",
+        .Boolean(b) => std.json.encode(b),
+        .Text(s) => std.json.encode(s).replace("<", r"\u003c").replace(">", r"\u003e").replace("&", r"\u0026")
+            .replace(" ", r"\u2028").replace(" ", r"\u2029"),
+    }
+}

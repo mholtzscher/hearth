@@ -1,0 +1,98 @@
+namespace sdk
+
+@derive(Copy)
+pub enum SendError { InvalidDestination, InvalidTitle, InvalidMessage, InvalidReceipt }
+
+pub struct DestinationKey { priv text: str }
+pub struct Title { priv text: str }
+pub struct Message { priv text: str }
+pub struct ProviderReceipt { priv text: str }
+pub struct Send {
+    priv id: AttemptId,
+    priv content: SendContent,
+    priv until: Deadline,
+    priv recorded_deadline: std.time.Timestamp,
+}
+
+pub fn Send.new(id: AttemptId, destination: str, title: str, message: str, until: Deadline,
+    recorded_deadline: std.time.Timestamp) -> Send fails { SendError } {
+    Send { id: id.clone(), content: SendContent.new(destination, title, message)?, until, recorded_deadline }
+}
+
+pub fn Send.id(item: Send) -> view AttemptId { item.id }
+pub fn Send.content(item: Send) -> view SendContent { item.content }
+pub fn Send.destination(item: Send) -> view str { item.content.destination() }
+pub fn Send.title(item: Send) -> view str { item.content.title() }
+pub fn Send.message(item: Send) -> view str { item.content.message() }
+pub fn Send.until(item: Send) -> Deadline { item.until }
+/// Recorded wall timestamp for evidence; until is the monotonic eligibility deadline.
+pub fn Send.recorded_deadline(item: Send) -> std.time.Timestamp { item.recorded_deadline }
+
+pub fn ProviderReceipt.parse(text: str) -> ProviderReceipt fails { SendError } {
+    if !fits(text, 256) { fail .InvalidReceipt }
+    ProviderReceipt { text: text.clone() }
+}
+
+pub fn ProviderReceipt.as_str(item: ProviderReceipt) -> view str { item.text }
+
+@derive(Copy)
+pub enum SendReason { DestinationUnknown, InvalidMessage, ProviderForbidden, ProviderRateLimited, ProviderRejected }
+@derive(Copy)
+pub enum NoSend { DestinationUnavailable, AdapterBusy, DeadlineExpired }
+@derive(Copy)
+pub enum SendUncertainty { OutcomeTimeout, InvalidResponse, TransportError, CoreRestarted, ProviderError }
+pub enum SendOutcome {
+    Accepted(Option<ProviderReceipt>),
+    Rejected(SendReason),
+    NotSent(NoSend),
+    Unknown(SendUncertainty),
+}
+
+@derive(Copy)
+pub enum Delivery { Submitted, Late, Stopped }
+@derive(Copy)
+pub enum ReceiveError { Timeout, Closed }
+
+pub service Inbox {
+    fn receive(until: Deadline) -> AdapterWork fails { ReceiveError };
+}
+
+pub enum AdapterWork {
+    Notification { request: Send, reply: SendReply },
+    Function { request: Call, reply: CallReply },
+    Command { request: Command, reply: CommandReply },
+}
+
+pub linear struct SendReply {
+    priv sink: std.sync.Sink<Option<SendOutcome>>,
+    priv until: Deadline,
+}
+
+pub fn notification(move request: Send, move sink: std.sync.Sink<Option<SendOutcome>>) -> AdapterWork {
+    let reply = SendReply { sink: move sink, until: request.until() }
+    .Notification { request: move request, reply: move reply }
+}
+
+priv fn publish<T: std.Portable>(move sink: std.sync.Sink<Option<T>>, until: Deadline,
+    move result: Option<T>) -> Delivery needs { std.sys.Clock } {
+    let delivery: Delivery = if std.sys.Clock.now() >= until.monotonic_ns {
+        .Late
+    } else if sink.try_send(move result).is_ok() {
+        .Submitted
+    } else {
+        .Stopped
+    }
+    std.sync.Sink.release(move sink)
+    delivery
+}
+
+pub fn finish_send(move reply: SendReply, move result: SendOutcome) -> Delivery needs { std.sys.Clock } {
+    let SendReply { sink, until } = move reply
+    publish(move sink, until, .Some(move result))
+}
+
+/// Abandonment makes no claim about whether dispatch occurred.
+pub fn discard_send(move reply: SendReply) -> Delivery needs { std.sys.Clock } {
+    let SendReply { sink, until } = move reply
+    publish(move sink, until, .None)
+}

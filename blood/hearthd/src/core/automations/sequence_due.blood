@@ -1,0 +1,51 @@
+namespace hearthd.core.automations
+
+priv fn current_stage(mut db: hearthd.storage.Database, stage: SequenceStage) -> Option<sequence.Current>
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let current: Option<sequence.Current> = .None
+    db.query("""
+        SELECT s.receive_order,s.value_json,e.type_id,e.support_json FROM entity_states s
+        JOIN entities e ON e.id=s.entity_id WHERE s.entity_id=?
+        """, [.Text(stage.entity_id.as_str().to_owned())]) { row =>
+        let .Integer(order) = row[0] else { return .Err(.InvalidColumn) }
+        let .Text(raw) = row[1] else { return .Err(.InvalidColumn) }
+        let .Text(kind) = row[2] else { return .Err(.InvalidColumn) }
+        let .Text(json) = row[3] else { return .Err(.InvalidColumn) }
+        let .Ok(support) = try hearthd.core.devices.decode_support(kind, json) else { return .Err(.InvalidColumn) }
+        let .Ok(value) = try hearthd.core.devices.decode_state(support, raw) else { return .Err(.InvalidColumn) }
+        current = .Some(sequence.Current { receive_order: order, matches: matches_stage(stage, value) })
+        .Ok(())
+    }?
+    current
+}
+
+/// The caller commits the returned cause's Run or Skip together with rearming.
+pub fn evaluate_due_sequence_in_transaction(mut db: hearthd.storage.Database, record: Automation,
+    key: SequenceKey, cutoff: std.time.Timestamp, evaluated: std.time.Timestamp) -> Option<SequenceCause>
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    if record.id != key.automation_id || record.revision != key.revision || !record.definition.enabled() {
+        fail .InvalidColumn
+    }
+    for trigger in record.definition.triggers() {
+        if trigger.id != key.trigger_id { continue }
+        let .Sequence(rule) = trigger.body else { fail .InvalidColumn }
+        let state = load_sequence(mut db, key)?
+        let .Some(next) = state.next_due() else { return .None }
+        if next.ns > cutoff.ns || next.ns > evaluated.ns { return .None }
+        let current: Option<sequence.Current> = .None
+        let expired = if state.progress().deadline is .Some(end) { evaluated.ns >= end.ns } else { false }
+        if !expired {
+            let index = state.progress().completed.len()
+            if index >= rule.stages().len() { fail .InvalidColumn }
+            current = current_stage(mut db, rule.stages()[index])?
+        }
+        let effect = state.advance(cutoff, evaluated, current) ?? fail .InvalidColumn
+        if effect is .Unchanged { return .None }
+        save_sequence_in_transaction(mut db, key, state)?
+        if effect is .Admit { stages, deadline } {
+            return .Some(SequenceCause { trigger_id: trigger.id.clone(), stages: move stages, deadline: deadline })
+        }
+        return .None
+    }
+    fail .InvalidColumn
+}

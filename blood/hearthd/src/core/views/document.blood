@@ -1,0 +1,93 @@
+namespace hearthd.core.views
+
+/// Recovery reads deliberately leave the graph, future keys and versions opaque.
+pub struct Retained {
+    priv title: str
+    priv json: str
+}
+
+pub fn Retained.title(d: Retained) -> view str { d.title }
+pub fn Retained.raw(d: Retained) -> view str { d.json }
+
+pub fn read_definition(raw: str) -> Retained fails { DefinitionError } {
+    if raw.len() > 16384 { fail .Size }
+    let tree = std.json.Value.parse(raw) ?? fail .Schema
+    let .Object { keys, values } = tree else { fail .Schema }
+    let title: Option<str> = .None
+    let version = false
+    let catalog = false
+    let spec = false
+    for i in 0..keys.len() {
+        match keys[i] {
+            "schema_version" => {
+                let .Number(n) = values[i] else { fail .Schema }
+                let _ = std.num.parse_i64(n.text) ?? fail .Schema
+                version = true
+            }
+            "catalog_version" => { catalog = values[i] is .Str(_) }
+            "title" => {
+                let .Str(s) = values[i] else { fail .Schema }
+                title = .Some(s.clone())
+            }
+            "spec" => { spec = !(values[i] is .Null) }
+            _ => ()
+        }
+    }
+    if !version || !catalog || !spec { fail .Schema }
+    let .Some(name) = move title else { fail .Schema }
+    Retained { title: move name, json: raw.clone() }
+}
+
+// Normalize integral decimals exactly, without rounding threshold values.
+priv fn decimal(n: sdk.NumberLiteral) -> str fails { DefinitionError } {
+    let token = n.as_str().to_owned()
+    if !n.is_integer() { return token }
+    let parts = token.replace("E", "e").split("e")
+    let exponent: i64 = if parts.len() == 2 {
+        std.num.parse_i64(parts[1].replace("+", "")) ?? fail .Schema
+    } else { 0 }
+    let base = parts[0].replace("-", "").split(".")
+    let digits = std.text.join(base, "")
+    let start: u64 = 0
+    while start < digits.len() && digits.byte(start) == '0' { start += 1 }
+    if start == digits.len() { return "0" }
+    let end = base[0].len().to_i64() + exponent
+    if end <= start.to_i64() { fail .Schema }
+    let out = if token.starts_with("-") { "-" } else { "" }
+    out.push(digits[start..std.num.min(end.to_u64(), digits.len())])
+    for i in digits.len()..end.to_u64() { out.push("0") }
+    out
+}
+
+priv fn normalized_value(v: sdk.Value) -> str fails { DefinitionError } {
+    match v {
+        .Object(o) => normalized_object(o)?
+        .Items(xs) => {
+            let values: Vec<str> = []
+            for item in xs { values.push(normalized_value(item)?) }
+            let body = std.text.join(values, ",")
+            "[$body]"
+        }
+        .Text(s) => std.json.encode(s)
+        .Number(n) => decimal(n)?
+        .Boolean(b) => if b { "true" } else { "false" }
+        .Null => "null"
+    }
+}
+
+priv fn normalized_object(o: sdk.Object) -> str fails { DefinitionError } {
+    let pairs: Vec<str> = []
+    for m in o.members() {
+        pairs.push("${std.json.encode(m.key())}:${normalized_value(m.value())?}")
+    }
+    let body = std.text.join(pairs, ",")
+    "{$body}"
+}
+
+priv fn normalize(name: str, spec: sdk.Object) -> str fails { DefinitionError } {
+    let title = std.json.encode(name)
+    let body = normalized_object(spec)?
+    let json = "{\"schema_version\":1,\"catalog_version\":\"hearth.dashboard/v1\",\"title\":$title,\"spec\":$body}"
+    json.replace("<", r"\u003c").replace(">", r"\u003e").replace("&", r"\u0026")
+        .replace(" ", r"\u2028").replace(" ", r"\u2029")
+}

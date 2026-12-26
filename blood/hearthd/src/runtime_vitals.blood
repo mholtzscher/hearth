@@ -1,0 +1,70 @@
+namespace hearthd
+
+priv const GAUGE_INTERVAL_NS: u64 = 250_000_000
+
+@derive(Copy)
+priv struct GaugeClock {
+    priv published: bool,
+    priv ready: bool,
+    priv published_at: u64,
+}
+
+priv fn new_gauge_clock() -> GaugeClock {
+    GaugeClock { published: false, ready: false, published_at: 0 }
+}
+
+priv fn gauge_due(gauge: GaugeClock, ready: bool, now: u64) -> bool {
+    if !gauge.published { return true }
+    if gauge.ready != ready { return true }
+    if now <= gauge.published_at { return false }
+    now - gauge.published_at >= GAUGE_INTERVAL_NS
+}
+
+/// Refresh readiness and Adapter health gauges on the writer thread. A first
+/// snapshot or readiness change publishes immediately; otherwise publication is
+/// limited to one snapshot per 250ms of monotonic time. A stuck writer
+/// transaction suppresses the list read and reports not-ready. A list failure
+/// omits Adapter gauges for that snapshot without failing the writer.
+priv fn GaugeClock.refresh_with(mut gauge: GaugeClock, mut db: hearthd.storage.Database, ready: bool, force: bool)
+    needs { hearthd.telemetry.Vitals, hearthd.storage.SQLite, std.sys.Clock } {
+    if !hearthd.telemetry.Vitals.enabled() { return }
+    let transaction_open = db.transaction_open()
+    let effective_ready = ready && !transaction_open
+    let now = std.sys.Clock.now()
+    if !force && !gauge_due(gauge, effective_ready, now) { return }
+    gauge.published = true
+    gauge.ready = effective_ready
+    gauge.published_at = now
+    let samples: Vec<hearthd.telemetry.HealthSample> = []
+    if transaction_open {
+        hearthd.telemetry.Vitals.update(false, samples)
+        return
+    }
+    // A failed health read omits all Adapter gauges, but readiness still
+    // publishes the effective state without logging read details.
+    let page: Option<hearthd.core.adapters.AdapterPage> =
+        try hearthd.core.adapters.list_adapters(mut db, false, .None, 200)
+    if page is .Some(found) {
+        for item in found.items {
+            let status: hearthd.telemetry.HealthStatus = match item.health.status {
+                .Healthy => .Healthy,
+                .Unhealthy(_) => .Unhealthy,
+                .Unknown(_) => .Unknown,
+            }
+            samples.push(hearthd.telemetry.HealthSample { adapter_id: item.id.clone(), status: status })
+        }
+    }
+    hearthd.telemetry.Vitals.update(effective_ready, samples)
+}
+
+priv fn refresh_gauge_clock(mut gauge: GaugeClock, mut db: hearthd.storage.Database, ready: bool)
+    needs { hearthd.telemetry.Vitals, hearthd.storage.SQLite, std.sys.Clock } {
+    gauge.refresh_with(mut db, ready, false)
+}
+
+/// Publish one final not-ready snapshot after shutdown, bypassing the periodic
+/// throttle so terminal Adapter health is visible before the process exits.
+priv fn finish_gauge_clock(mut gauge: GaugeClock, mut db: hearthd.storage.Database)
+    needs { hearthd.telemetry.Vitals, hearthd.storage.SQLite, std.sys.Clock } {
+    gauge.refresh_with(mut db, false, true)
+}

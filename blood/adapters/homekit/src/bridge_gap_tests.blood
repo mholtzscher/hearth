@@ -1,0 +1,116 @@
+namespace homekit
+
+priv fn gap_settings() -> Settings fails { hap.Status } {
+    Settings.new("Bridge", "/test", [], 15_000_000_000, .Fahrenheit, 12345) ?? fail .Invalid
+}
+
+priv fn gap_limit() -> sdk.Deadline needs { std.sys.Clock } {
+    sdk.Deadline { monotonic_ns: std.sys.Clock.now() + 10_000_000_000 }
+}
+
+priv fn gap_health() needs { sdk.CorePort, std.sys.Clock } fails { sdk.HealthError } {
+    let status = sdk.Health { status: .Healthy, source_observed_at: std.sys.Clock.wall() }
+    let _ = sdk.CorePort.health(move status, gap_limit())?
+}
+
+priv fn gap_event(events: sdk.EventSupport, entity: sdk.EntityId, name: str, serial: u64)
+    -> sdk.EntityEvent needs { std.sys.Clock } fails { sdk.IdentityError, sdk.EventSupportError } {
+    events.event(
+        sdk.EventId.parse("evt_01950000-0000-7000-8000-00000000${1000 + serial}")?,
+        entity.clone(),
+        sdk.EventName.parse(name)?,
+        std.sys.Clock.wall(),
+        sdk.CorrelationId.parse("cor_01912345-6789-7abc-8def-0123456789ac")?)?
+}
+
+/// Test-only driver: runs production Watch against the real bound Core/Bridge ports.
+pub fn verify_gap_recovery() needs { sdk.CorePort, sdk.BridgePort, std.sys.Clock }
+fails { sdk.BridgeClosed,
+    sdk.IdentityError, sdk.EventSupportError, sdk.BindingError, sdk.RegistrationError,
+    sdk.EventError, sdk.ReportError, sdk.MeasurementError, sdk.HealthError, hap.Status, NotFound } {
+    let names: Vec<sdk.EventName> = []
+    names.push(sdk.EventName.parse("single")?)
+    names.push(sdk.EventName.parse("double")?)
+    let events = sdk.EventSupport.new(move names)?
+    let button_key = sdk.EntityKey.parse("button")?
+    let state_key = sdk.EntityKey.parse("level")?
+    let button = sdk.EntitySpec.new(button_key.clone(), "button", "Button", .EnumEvent(events.clone()), .None)?
+    let level_support = sdk.Category.new(1, 5)?.numeric(.None)?
+    let state = sdk.EntitySpec.new(state_key.clone(), "level", "Level", .Numeric(level_support.clone()), .None)?
+    let site = sdk.binding(sdk.BindingKey.parse("fixture")?,
+        sdk.DeviceSpec.new("Fixture", .None)?, [move button, move state])?
+    let registered = sdk.CorePort.register(move site, gap_limit())?
+    let button_id = registered.entities.get(button_key)?.id
+    let state_id = registered.entities.get(state_key)?.id
+    let state_text = state_id.as_str().to_owned()
+    let initial = sdk.Observation.new(
+        sdk.ObservationId.parse("obs_01950000-0000-7000-8000-000000000001")?,
+        state_id.clone(), .Numeric(level_support.measure(2.0)?), std.sys.Clock.wall(), .None)
+    assert sdk.CorePort.report(move initial, gap_limit())?.decision() is .Applied
+
+    let w = new_watch(gap_settings()?)
+    let t0 = std.sys.Clock.now() + 10_000_000_000
+    let opening = watch_advance(mut w, t0, std.sys.Clock.wall())?
+    assert opening.inventory.is_none() && opening.presses.is_empty()
+    gap_health()?
+    let t1 = std.num.max(t0 + 1_000_000, std.sys.Clock.now())
+    let first = watch_advance(mut w, t1, std.sys.Clock.wall())?
+    let .Some(initial_inv) = first.inventory else { fail NotFound {} }
+    assert initial_inv.devices.len() == 1 && initial_inv.entities.len() == 2
+
+    let slots: Map<str, u64> = Map.new()
+    slots.insert("button/${button_id.as_str()}", 1)
+    let exposure = Exposure { device_id: initial_inv.devices[0].id.as_str().to_owned(), name: "",
+        kind: "sensor", aid: 8, slots: move slots, exposed_at: "2025-01-01T00:00:00Z",
+        entities: [RoleAssignment { entity_id: button_id.as_str().to_owned(), role: "button", inverted: false }] }
+    let plan = hap_build([exposure], initial_inv.clone(), gap_settings()?)?
+    watch_publish(mut w, plan)
+
+    // Periodic read starts from the initial canonical state and remains in flight.
+    let t_old = t1 + 15_000_000_000
+    let pending_old = watch_advance(mut w, t_old, std.sys.Clock.wall())?
+    assert pending_old.inventory.is_none() && pending_old.presses.is_empty()
+    for i in 0..64 {
+        let event = gap_event(events, button_id, "double", i)?
+        assert sdk.CorePort.event(move event, gap_limit())?.decision() is .Recorded
+    }
+    // The state update is the overflow trigger: the 64 occurrences are replaced by Gap.
+    let updated = sdk.Observation.new(
+        sdk.ObservationId.parse("obs_01950000-0000-7000-8000-000000000002")?,
+        state_id, .Numeric(level_support.measure(5.0)?), std.sys.Clock.wall(), .None)
+    assert sdk.CorePort.report(move updated, gap_limit())?.decision() is .Applied
+    let live_one = gap_event(events, button_id, "single", 64)?
+    assert sdk.CorePort.event(move live_one, gap_limit())?.decision() is .Recorded
+    let live_two = gap_event(events, button_id, "double", 65)?
+    assert sdk.CorePort.event(move live_two, gap_limit())?.decision() is .Recorded
+    // Core replies to live_two before publish_bridge_fact runs; gate on the next turn.
+    gap_health()?
+
+    let t_discard = std.num.max(t_old + 1_000_000, std.sys.Clock.now())
+    let stale = watch_advance(mut w, t_discard, std.sys.Clock.wall())?
+    assert stale.inventory.is_none() && stale.presses.is_empty()
+    assert w.reading
+    assert w.recovering
+    assert !w.dirty
+    assert !w.interrupted
+    let .Some(last_before) = w.last else { fail NotFound {} }
+    assert last_before == initial_inv.read_at
+    assert w.pending.len() == 2
+    gap_health()?
+    let t_recover = std.num.max(t_discard + 1_000_000, std.sys.Clock.now())
+    let recovered = watch_advance(mut w, t_recover, std.sys.Clock.wall())?
+    let WatchBatch { inventory, presses, wake: _, stale: _ } = move recovered
+    let .Some(final_inv) = inventory else { fail NotFound {} }
+    assert !w.reading && !w.recovering && w.pending.is_empty()
+    assert presses.len() == 2 && presses[0].aid == 8 && presses[1].aid == 8
+    assert presses[0].value == 0 && presses[1].value == 1
+    let seen = false
+    for entity in final_inv.entities {
+        if entity.id.as_str() == state_text {
+            let .Some(state) = entity.state else { fail NotFound {} }
+            assert state.value is .Numeric(n) && n == 5.0
+            seen = true
+        }
+    }
+    assert seen
+}

@@ -1,0 +1,33 @@
+namespace hearthd.core.automations
+
+pub fn admit_schedule(mut db: hearthd.storage.Database, at: std.time.Timestamp, zone: ScheduleZone)
+    -> Vec<Launch> needs { hearthd.telemetry.Completion, hearthd.storage.SQLite, hearthd.storage.AdmissionCommit, std.sys.Random, std.sys.Clock }
+    fails { hearthd.storage.StorageError, std.os.Errno, AdmissionError } {
+    db.begin()?
+    let finishing = false
+    defer { if !finishing && db.transaction_open() { db.rollback()? } }
+    let launches: Vec<Launch> = []
+    if advance_schedule_in_transaction(mut db, at)? is .Some(minute) {
+        let local = zone.local(minute)
+        let records: Vec<Automation> = []
+        db.query("""
+            SELECT a.id,a.revision,r.definition_json,a.updated_at FROM automations a
+            LEFT JOIN automation_definition_revisions r ON r.automation_id=a.id AND r.revision=a.revision
+            ORDER BY a.id
+            """, []) { row =>
+            let .Ok(updated) = try timer_time(row[3]) else { return .Err(.InvalidColumn) }
+            let .Ok(record) = try definition_from_row(row) else { return .Err(.InvalidColumn) }
+            if minute.eligible(record.definition.enabled(), updated) { records.push(move record) }
+            .Ok(())
+        }?
+        for record in records {
+            let ids: Vec<str> = []
+            for trigger in record.definition.triggers() {
+                if trigger.body is .Cron(schedule) && schedule.matches(local) { ids.push(trigger.id.clone()) }
+            }
+            if !ids.is_empty() { automatic(mut db, record, .Schedule(move ids), at, mut launches)? }
+        }
+    }
+    finishing = true
+    finish_admission(mut db, move launches, at)?
+}

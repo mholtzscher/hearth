@@ -1,0 +1,38 @@
+namespace discord
+
+priv fn functions(routes: Map<str, str>) -> sdk.Catalog
+fails { sdk.IdentityError, sdk.SchemaError, sdk.FunctionSpecError, sdk.CatalogError } {
+    let keys: Vec<str> = []
+    for key in routes.keys_view() { keys.push(key.clone()) }
+    keys.sort()
+    let input = r#"{"type":"object","additionalProperties":false,"required":["destination","text"],"properties":{"destination":{"type":"string","minLength":1,"maxLength":63,"enum":"#
+    input.push(std.json.encode(keys))
+    input.push(r#","description":"Local destination key from the adapter configuration; notification destination display names are not accepted."},"text":{"type":"string","minLength":1,"maxLength":2000},"title":{"type":"string","maxLength":256}}}"#)
+    let output = r#"{"type":"object","additionalProperties":false,"required":["destination","receipt","status"],"properties":{"destination":{"type":"string","minLength":1,"maxLength":63},"receipt":{"type":"string","minLength":1,"maxLength":256},"status":{"const":"sent"}}}"#
+    let spec = sdk.FunctionSpec.new(sdk.FunctionKey.parse("send_message")?,
+        "Send a one-off message to a configured Discord destination. Reuses the notification webhook path with one POST and no retry.",
+        sdk.ObjectSchema.parse(input)?, sdk.ObjectSchema.parse(output)?, 10000)?
+    sdk.Catalog.new([move spec])?
+}
+
+priv fn argument(args: sdk.Object, key: str) -> str {
+    if args.lookup(key) is .Some(.Text(value)) { return value.clone() }
+    ""
+}
+
+priv fn invoke(routes: Map<str, str>, catalog: sdk.Catalog, revision: sdk.Revision,
+    request: sdk.Call, move reply: sdk.CallReply, mut active: Vec<Transfer>)
+needs { sdk.Turn, std.sys.Clock, transport.Https } {
+    if !request.compatible(revision, catalog) {
+        let code = if catalog.lookup(request.key()).is_none() { "function_unavailable" } else { "catalog_changed" }
+        refuse(move reply, code)
+        return
+    }
+    let args = request.arguments().object()
+    let key = argument(args, "destination")
+    let .Ok(message) = try sdk.SendContent.new(key, argument(args, "title"), argument(args, "text")) else {
+        refuse(move reply, "invalid_message")
+        return
+    }
+    start(routes, message, request.until(), .Function { reply: move reply, key: move key, output: request.output().to_owned() }, mut active)
+}

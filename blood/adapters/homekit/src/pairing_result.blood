@@ -1,0 +1,35 @@
+namespace homekit
+
+priv enum PairingStatus {
+    Busy,
+    Ready { count: u64, setup: Pairing },
+}
+
+priv fn pairing_object(count: u64, setup: Pairing) -> sdk.Object fails { sdk.ObjectError } {
+    let fields: Map<str, sdk.Value> = Map.new()
+    fields.insert("paired", .Boolean(count > 0))
+    if count > 0 {
+        fields.insert("controller_count", number_value(count)?)
+    } else {
+        let pin = setup.pin
+        if !valid_setup(Setup { code: pin.clone(), id: setup.setup_id.clone() }) { fail .InvalidValue }
+        let code = "${pin[0..3]}-${pin[3..5]}-${pin[5..8]}"
+        let digits = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        // Bridge category 2 in bits 31..38, IP transport in bit 28.
+        let payload: u64 = (2 << 31) | (1 << 28) | (std.num.parse_u64(pin) ?? fail .InvalidValue)
+        let uri = setup.setup_id.clone()
+        for _ in 0..9 {
+            let i = payload % 36
+            uri = "${digits[i..i+1]}$uri"
+            payload /= 36
+        }
+        fields.insert("setup_code", .Text(move code))
+        fields.insert("setup_uri", .Text("X-HM://$uri"))
+    }
+    sdk.Object.from_map(fields)?
+}
+
+priv fn pairing_info(call: sdk.Call, status: PairingStatus) -> sdk.CallOutcome fails { sdk.CallError } {
+    let .Ready { count, setup } = status else { return refused_call("bridge_busy")? }
+    checked_result(call, try pairing_object(count, setup))?
+}

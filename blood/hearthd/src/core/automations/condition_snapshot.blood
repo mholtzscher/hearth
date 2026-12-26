@@ -1,0 +1,102 @@
+namespace hearthd.core.automations
+
+priv fn select_token(raw: str, token: str) -> Option<str> fails { ConditionPayloadError } {
+    let cursor = std.json.Cursor.new(raw)
+    if raw.starts_with("{") {
+        loop {
+            let .Some(field) = cursor.next_field() ?? fail .Invalid else { return .None }
+            let key = field.key_str() ?? fail .Invalid
+            if key == token { return .Some(raw_value(field.value)?) }
+        }
+    }
+    if !raw.starts_with("[") || token.is_empty() || (token.len() > 1 && token.starts_with("0")) { return .None }
+    for i in 0..token.len() {
+        if token.byte(i) < '0' || token.byte(i) > '9' { return .None }
+    }
+    let index = std.num.parse_u64(token) ?? return .None
+    let i: u64 = 0
+    loop {
+        let .Some(item) = cursor.next_elem() ?? fail .Invalid else { return .None }
+        if i == index { return .Some(raw_value(item)?) }
+        i += 1
+    }
+}
+
+priv fn select_pointer(json: str, pointer: str) -> Option<str> fails { ConditionPayloadError } {
+    let raw = json.trim()
+    if !pointer.is_empty() {
+        for part in pointer[1..pointer.len()].clone().split("/") {
+            let token = part.replace("~1", "/").replace("~0", "~")
+            let .Some(next) = select_token(raw, token)? else { return .None }
+            raw = move next
+        }
+    }
+    .Some(move raw)
+}
+
+priv fn project_leaf(node: Condition, entity: str, json: str, mut fields: Map<str, Scalar>) fails { ConditionPayloadError } {
+    match node {
+        .EntityState(_, target, c, _) => {
+            if target.as_str() != entity { return }
+            let pointer = c.value_pointer()
+            let .Some(raw) = select_pointer(json, pointer)? else { return }
+            fields.insert(pointer.to_owned(), decode_comparison_value(raw, true)?)
+        },
+        .Not(_, child) => project_leaf(child, entity, json, mut fields)?,
+        .All(_, children) => {
+            for child in children { project_leaf(child, entity, json, mut fields)? }
+        },
+        .Any(_, children) => {
+            for child in children { project_leaf(child, entity, json, mut fields)? }
+        },
+    }
+}
+
+priv fn condition_reading(row: Vec<hearthd.storage.Value>, tree: ConditionTree, entity: str) -> ConditionReading fails { hearthd.storage.StorageError } {
+    if row[1] is .Null { return .EntityMissing }
+    if row[2] is .Null { return .StateMissing }
+    let .Text(observation) = row[3] else { fail .InvalidColumn }
+    let .Text(time) = row[4] else { fail .InvalidColumn }
+    let .Text(json) = row[5] else { fail .InvalidColumn }
+    let id = sdk.ObservationId.parse(observation) ?? fail .InvalidColumn
+    let at = std.time.parse_rfc3339(time) ?? fail .InvalidColumn
+    if at.ns < 0 || hearthd.core.storage_time(at) != time { fail .InvalidColumn }
+    check_document(json) ?? fail .InvalidColumn
+    let fields: Map<str, Scalar> = Map.new()
+    project_leaf(tree.root(), entity, json, mut fields) ?? fail .InvalidColumn
+    .State(ConditionObservation { id: move id, observed_at_ns: at.ns.to_u64() }, move fields)
+}
+
+pub fn evaluate_persisted_conditions(mut db: hearthd.storage.Database, tree: ConditionTree, at: std.time.Timestamp) -> ConditionEvaluation
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    if at.ns < 0 { fail .InvalidInput }
+    let ids: Vec<str> = []
+    for entity in tree.required_entities() { ids.push(entity.as_str().to_owned()) }
+    let snapshot = ConditionSnapshot.new()
+    db.query("""
+        SELECT wanted.value,e.id,s.entity_id,s.observation_id,s.observed_at,s.value_json
+        FROM json_each(?) AS wanted
+        LEFT JOIN entities e ON e.id=wanted.value
+        LEFT JOIN entity_states s ON s.entity_id=e.id
+        """, [.Text(std.json.encode(ids))]) { row =>
+        let .Text(key) = row[0] else { return .Err(.InvalidColumn) }
+        let entity = sdk.EntityId.parse(key) ?? return .Err(.InvalidColumn)
+        let reading = condition_reading(row, tree, key) ?? return .Err(.InvalidColumn)
+        snapshot.add(entity, move reading) ?? return .Err(.InvalidColumn)
+        .Ok(())
+    }?
+    evaluate_conditions(tree, snapshot, at.ns.to_u64()) ?? fail .InvalidColumn
+}
+
+pub struct EvaluatedDecision {
+    pub evaluation: ConditionEvaluation,
+    pub json: str,
+}
+
+pub fn evaluate_condition_payload(mut db: hearthd.storage.Database, payload: ConditionPayload, at: std.time.Timestamp) -> EvaluatedDecision
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let evaluation = evaluate_persisted_conditions(mut db, payload.tree(), at)?
+    let evidence = encode_condition_evaluation(evaluation)
+    let json = "{\"mode\":\"evaluated\",\"bypass_requested\":false,\"snapshot\":${payload.encode()},\"evaluation\":$evidence}"
+    EvaluatedDecision { evaluation: move evaluation, json: move json }
+}

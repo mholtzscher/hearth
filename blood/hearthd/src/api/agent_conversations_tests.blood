@@ -1,0 +1,24 @@
+namespace hearthd.api
+
+test "new agent conversation retains its public identity and has an empty transcript" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("dialogs.db")?, .Create)?
+        defer db.close()?
+        assert list_agent_conversations(mut db).body == r#"{"conversations":[]}"#
+        let created = create_agent_conversation(mut db)
+        assert created.status == 200
+        let doc = std.json.Cursor.new(created.body)
+        let id = doc.field("id")?.as_str()?
+        let at = doc.field("created_at")?.as_str()?
+        assert id.starts_with("aconv_") && id.len() == 38
+        let rows = list_agent_conversations(mut db)
+        assert rows.status == 200
+        assert rows.body == "{\"conversations\":[{\"id\":\"$id\",\"created_at\":\"$at\",\"message_count\":0,\"preview\":\"\"}]}"
+        assert list_agent_messages(mut db, id, .None).body == r#"{"messages":[]}"#
+        let missing = list_agent_messages(mut db, "unknown", .None)
+        assert missing.status == 404 && missing.content_type == "application/problem+json"
+        assert missing.body == r#"{"title":"Not Found","status":404,"detail":"agent conversation not found"}"#
+    }
+}

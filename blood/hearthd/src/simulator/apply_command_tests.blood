@@ -1,0 +1,41 @@
+namespace hearthd.simulator
+
+test "scripted power replaces a scalar only when a report exists" {
+    assert apply_command(.Power, .PowerSet(false), .Some(.Power(true))) is .Some(.Power(false))
+    assert apply_command(.Power, .PowerSet(true), .None).is_none()
+    assert apply_command(.Power, .PowerSet(true), .Some(.Null)) is .Some(.Null)
+}
+
+test "scripted cover position and dispatched stop preserve position and motion" {
+    let support: sdk.Support = .Cover(sdk.CoverSupport { set: true, stop: true })
+    let report = sdk.CoverState { position: sdk.CoverPosition(16), motion: .Closing }
+    let set = apply_command(support, .CoverSet(sdk.CoverPosition(80)), .Some(.Cover(report)))
+    assert set is .Some(.Cover(a)) && a == report
+    let stop = apply_command(support, .CoverStop, move set)
+    assert stop is .Some(.Cover(b)) && b == report
+}
+
+test "numeric settings only replace an existing numeric value" {
+    let s: sdk.Support = .Setting(sdk.SettingSupport.numeric(0.0, 10.0, .None, .None, ["auto"])?)
+    let op: sdk.Operation = .Setting(.Value(sdk.SettingNumber.new(7.5)?))
+    let choice = sdk.SettingLabel.new("auto")?
+    let old = sdk.SettingNumber.new(1.5)?
+    let next = apply_command(s, op, .Some(.Setting(.Value(old))))
+    assert next is .Some(v) && op.satisfies(v)
+    let retained = apply_command(s, op, .Some(.Setting(.Choice(choice.clone()))))
+    assert retained is .Some(.Setting(.Choice(c))) && c.value() == "auto"
+    let unchanged = apply_command(s, .Setting(.Choice(move choice)), move next)
+    assert unchanged is .Some(actual) && op.satisfies(actual)
+}
+
+test "locks and enum settings replace scalar reports while triggers retain stateless reports" {
+    let lock = apply_command(.Setting(.Lock(true)), .Setting(.Lock(.Unlocked)), .Some(.Setting(.Lock(.Jammed))))
+    assert lock is .Some(.Setting(.Lock(.Unlocked)))
+    let choices = sdk.SettingSupport.enumeration(["a", "b"])?
+    let op: sdk.Operation = .Setting(.Enumeration(sdk.SettingLabel.new("b")?))
+    let result = apply_command(.Setting(move choices), op, .Some(.Setting(.Enumeration(sdk.SettingLabel.new("a")?))))
+    assert result is .Some(v) && op.satisfies(v)
+    let action = sdk.SettingSupport.action(["press"])?
+    let trigger: sdk.Operation = .Setting(.Trigger(sdk.SettingLabel.new("press")?))
+    assert apply_command(.Setting(move action), trigger, .Some(.Setting(.Stateless))) is .Some(.Setting(.Stateless))
+}

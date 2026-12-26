@@ -1,0 +1,33 @@
+namespace hearthd.core.views
+
+@derive(Copy, Eq)
+pub enum DashboardError {
+    InvalidId, InvalidRevision, InvalidLimit, InvalidCursor, NotFound, RevisionConflict,
+    Indeterminate(hearthd.storage.StorageError)
+}
+
+@derive(Eq)
+pub struct DashboardId { priv value: str }
+
+pub fn DashboardId.parse(id: str) -> DashboardId fails { DashboardError } {
+    if id.len() != 41 || !id.starts_with("dash_") || id.byte(19) != '7' { fail .InvalidId }
+    let v = id.byte(24)
+    if v != '8' && v != '9' && v != 'a' && v != 'b' { fail .InvalidId }
+    let uuid = std.Uuid.parse(id[5..]) ?? fail .InvalidId
+    if id != "dash_$uuid" { fail .InvalidId }
+    DashboardId { value: id.clone() }
+}
+
+pub fn DashboardId.as_str(id: DashboardId) -> view str { id.value }
+
+pub struct Dashboard {
+    pub id: DashboardId, pub revision: i64, pub definition: Retained,
+    pub created_at: std.time.Timestamp, pub updated_at: std.time.Timestamp,
+}
+
+pub struct DashboardSummary {
+    pub id: DashboardId, pub revision: i64, pub title: str,
+    pub created_at: std.time.Timestamp, pub updated_at: std.time.Timestamp,
+}
+
+pub struct DashboardPage { pub items: Vec<DashboardSummary>, pub next_cursor: Option<str> }

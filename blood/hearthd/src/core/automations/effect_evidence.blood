@@ -1,0 +1,50 @@
+namespace hearthd.core.automations
+
+// Only the Goose36 evidence boundary encodes resolved inputs and outcomes.
+priv fn effect_fields(effect: StepEffect, result: str) -> str {
+    match effect {
+        .Command(cmd) => "{\"inputs\":{\"parameters\":${cmd.parameters.normalized()}},\"command_id\":\"${cmd.identity.id.as_str()}\",\"correlation_id\":\"${cmd.identity.correlation.as_str()}\"",
+        .Notification(n) => "{\"inputs\":{\"message\":${std.json.encode(n.message)},\"title\":${std.json.encode(n.title)}},\"attempt_id\":\"${n.attempt.id}\"",
+        .Function(f) => "{\"inputs\":{\"arguments\":${f.arguments.normalized()}}$result,\"invocation_id\":\"${f.id.as_str()}\"",
+    }
+}
+
+pub fn StepEffect.running_evidence(effect: StepEffect) -> str { "${effect_fields(effect, "")}}" }
+
+pub fn EffectCompletion.evidence(c: EffectCompletion) -> str {
+    let result = match c.proof {
+        .Function(_, .Succeeded(value)) => ",\"output\":${value.object().normalized()}",
+        .OutputFailed(_, _) => ",\"value_failure\":{\"failure_code\":${std.json.encode(c.reason())}}",
+        _ => "",
+    }
+    let json = effect_fields(c.effect, result)
+    match c.proof {
+        .Command(state) => {
+            if c.effect is .Command(cmd) && c.advances() {
+                let outcome = if state is .Dispatched { "dispatched" } else { "satisfied" }
+                json.push(",\"verified_command_id\":\"${cmd.identity.id.as_str()}\",\"command_outcome\":\"$outcome\"")
+            }
+        },
+        .Notification(e) => {
+            let outcome = match e {
+                .Accepted(_) => "accepted", .Rejected(_) => "rejected",
+                .NotSent(_) => "not_sent", .Unknown(_) => "unknown",
+            }
+            json.push(",\"outcome\":\"$outcome\"")
+        },
+        .Function(revision, outcome) => {
+            let status = match outcome {
+                .Succeeded(_) => "succeeded", .Failed(_) => "failed",
+                .NotExecuted(_) => "not_executed", .Unknown(_) => "unknown",
+            }
+            json.push(",\"catalog_revision\":\"${revision.as_str()}\",\"invocation_outcome\":\"$status\"")
+        },
+        .OutputFailed(revision, _) => {
+            return "$json,\"catalog_revision\":\"${revision.as_str()}\",\"invocation_outcome\":\"succeeded\"}"
+        },
+        _ => (),
+    }
+    if c.reason() is .Some(code) { json.push(",\"reason_code\":${std.json.encode(code)}") }
+    "$json}"
+}
+

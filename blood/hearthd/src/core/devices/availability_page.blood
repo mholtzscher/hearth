@@ -1,0 +1,30 @@
+namespace hearthd.core.devices
+
+pub struct AvailabilityPage {
+    pub items: Vec<AvailabilityChange>,
+    pub next_before: Option<i64>,
+}
+
+/// None means the Entity is missing. An exhausted cursor returns an empty page.
+pub fn availability_page(mut db: hearthd.storage.Database, entity: sdk.EntityId, before: Option<i64>, limit: u64)
+    -> Option<AvailabilityPage> needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    if limit < 1 || limit > 200 { fail .InvalidInput }
+    if before is .Some(order) {
+        if order < 1 { fail .InvalidInput }
+    }
+    db.begin()?
+    defer db.rollback()?
+    let exists = false
+    db.query("SELECT 1 FROM entities WHERE id=?", [.Text(entity.as_str().to_owned())]) { row =>
+        exists = row[0] == .Integer(1)
+        .Ok(())
+    }?
+    if !exists { return .None }
+    let items = availability_history(mut db, entity, before, limit.to_i64() + 1)?
+    let next_before: Option<i64> = .None
+    if items.len() > limit {
+        let _ = items.pop() catch { NotFound { .. } => fail .InvalidColumn }
+        next_before = .Some(items[limit - 1].receive_order)
+    }
+    .Some(AvailabilityPage { items, next_before })
+}

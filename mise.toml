@@ -3,16 +3,9 @@
 [tools]
 pitchfork = { version = "2.32.4", workflow = "release.yml@refs/heads/main" }
 python = "3.15"
-go = "1.27.3"
 node = "26.13.0"
 pnpm = "latest"
-golangci-lint = "latest"
-"aqua:pressly/goose" = "3.29.0"
-"github:nats-io/nats-server" = "2.15"
-ko = "latest"
-sqlc = "latest"
-"npm:mqtt" = "5.16.1"
-"aqua:bufbuild/buf" = "1.75.0"
+"github:anomalyco/blood" = "0.0.23"
 
 [settings]
 experimental = true
@@ -20,46 +13,20 @@ experimental = true
 # `mise daemons start` defaults to the simulator stack.
 [daemon_groups]
 default = ["simulator-stack"]
-simulator-stack = ["sim-nats", "sim-core", "simulator", "sim-web"]
-
-[daemons.sim-nats]
-run = "SIM_NATS_LISTEN=127.0.0.1:$SIM_NATS_PORT SIM_NATS_STORE=$PWD/.data/simulator-stack/storage/nats SIM_NATS_WS_LISTEN=127.0.0.1:$(($SIM_NATS_PORT + 1)) SIM_NATS_MONITOR_LISTEN=127.0.0.1:$(($SIM_NATS_PORT + 4000)) exec nats-server -c configs/nats.simulator.conf"
-port = { auto = true, base = 4222, stride = 10 }
-proxy = false
-ready_cmd = "curl -fsS http://127.0.0.1:$(($PORT + 4000))/healthz?js-enabled-only=true"
+simulator-stack = ["sim-core", "sim-web"]
 
 [daemons.sim-core]
-run = """
-exec scripts/simulator-go ./cmd/hearthd \
-  --config configs/hearthd.simulator.yaml \
-  --http-addr 127.0.0.1:$SIM_CORE_PORT \
-  --nats-url nats://127.0.0.1:$SIM_NATS_PORT \
-  --sqlite-path .data/simulator-stack/storage/hearthd.db
-"""
+run = "exec scripts/simulator-start"
 port = { auto = true, base = 8080, stride = 10 }
 proxy = false
-depends = ["sim-nats"]
-ready_cmd = "curl -fsS http://127.0.0.1:$PORT/readyz"
-
-[daemons.simulator]
-run = """
-exec scripts/simulator-go ./simulator/cmd/hearth-simulator \
-  -config configs/scripted.simulator.yaml \
-  -nats-url nats://127.0.0.1:$SIM_NATS_PORT \
-  -control-addr 127.0.0.1:$SIMULATOR_PORT
-"""
-port = { auto = true, base = 8181, stride = 10 }
-proxy = false
-depends = ["sim-core"]
-# Multi-Adapter control starts only after every Session has registered and initialized.
-ready_cmd = "curl -fsS http://127.0.0.1:$PORT/v1/sim/entities >/dev/null"
+ready_cmd = { run = '''curl -fsS --max-time 2 --noproxy '*' http://127.0.0.1:$PORT/readyz >/dev/null && curl -fsS --max-time 2 --noproxy '*' http://127.0.0.1:$PORT/v1/sim/entities | jq -e 'any(.[]; .adapter_id == "sim-healthy")' >/dev/null''', timeout = "90s" }
 
 [daemons.sim-web]
-run = "HEARTHD_URL=http://127.0.0.1:$SIM_CORE_PORT NATS_MONITOR_URL=http://127.0.0.1:$(($SIM_NATS_PORT + 4000)) VITE_NATS_WS_URL=ws://127.0.0.1:$(($SIM_NATS_PORT + 1)) HEARTH_WEB_PORT=$SIM_WEB_PORT exec pnpm --dir web run dev --host 127.0.0.1 --strictPort"
+run = "HEARTHD_URL=http://127.0.0.1:$SIM_CORE_PORT HEARTH_WEB_PORT=$SIM_WEB_PORT exec pnpm --dir web run dev --host 127.0.0.1 --strictPort"
 port = { auto = true, base = 5173, stride = 10 }
 proxy = false
-depends = ["simulator"]
-ready_cmd = "curl -fsS http://127.0.0.1:$PORT/ >/dev/null && curl -fsS http://127.0.0.1:$PORT/readyz >/dev/null && curl -fsS http://127.0.0.1:$PORT/nats-monitor/varz >/dev/null"
+depends = ["sim-core"]
+ready_cmd = { run = '''curl -fsS --max-time 2 --noproxy '*' http://127.0.0.1:$PORT/ >/dev/null && curl -fsS --max-time 2 --noproxy '*' http://127.0.0.1:$PORT/readyz >/dev/null''', timeout = "90s" }
 
 # Worktree-local ClickStack in Docker: UI, API, and MCP on $PORT, OTLP/HTTP on $PORT+1.
 # The Collector takes trace retention from deployments/clickstack/otel/custom.config.yaml.
@@ -77,39 +44,15 @@ proxy = false
 retry = 0
 ready_cmd = { run = "node web/scripts/storybook-server.ts ready", timeout = "45s" }
 
-[daemons.zwave-adapter]
-run = "exec scripts/simulator-adapter zwavejs"
-depends = ["sim-core"]
-ready_cmd = "bash adapters/zwavejs/cmd/hearth-adapter-zwavejs/ready.sh"
-
 [tasks."simulator-start"]
-description = "Start worktree-local NATS, Core, the multi-Adapter simulator, and dashboard"
+description = "Start worktree-local scripted Devices, Core, and dashboard"
 run = '''
 # Core validates the selected provider's credential after resolving CLI/env/YAML.
 mkdir -p .data/simulator-stack/storage
 if [ ! -d web/node_modules ]; then mise run web-install; fi
+mise run blood-build
 mise daemons start simulator-stack
 '''
-
-[daemons.esphome-adapter]
-run = "exec scripts/simulator-adapter esphome"
-depends = ["sim-core"]
-ready_cmd = "bash adapters/esphome/cmd/hearth-adapter-esphome/ready.sh"
-
-[tasks."esphome-start"]
-description = "Start the optional ESPHome adapter alongside the simulator stack"
-run = '''
-if [ ! -f configs/esphome.yaml ] || ! grep -q '^nats_url:' configs/esphome.yaml; then
-  printf '%s\n' 'esphome-start: copy configs/esphome.example.yaml to configs/esphome.yaml and configure devices and key files' >&2
-  exit 1
-fi
-mise run simulator-start
-mise daemons start esphome-adapter
-'''
-
-[tasks."esphome-stop"]
-description = "Stop the optional ESPHome adapter without stopping the simulator stack"
-run = '''mise daemons stop esphome-adapter'''
 
 [tasks."clickstack-start"]
 description = "Start this worktree's ClickStack and register its MCP endpoint as hearth-clickstack"
@@ -132,69 +75,20 @@ node web/scripts/clickstack-dev.ts teardown
 
 [tasks."simulator-stop"]
 description = "Stop this worktree's simulator daemons without deleting evidence"
-run = '''mise daemons stop sim-web simulator sim-core sim-nats'''
-
-[tasks."zwave-start"]
-description = "Start the optional Z-Wave JS adapter alongside the simulator stack"
-run = '''
-if [ ! -f configs/zwavejs.yaml ] || ! grep -q '^nats_url:' configs/zwavejs.yaml; then
-  printf '%s\n' 'zwave-start: copy configs/zwavejs.example.yaml to configs/zwavejs.yaml and set zwave_js.url' >&2
-  exit 1
-fi
-mise run simulator-start
-mise daemons start zwave-adapter
-'''
-
-[tasks."zwave-stop"]
-description = "Stop the optional Z-Wave JS adapter without stopping the simulator stack"
-run = '''mise daemons stop zwave-adapter'''
+run = '''mise daemons stop sim-web sim-core'''
 
 [tasks."generate"]
-description = "Regenerate checked-in code"
+description = "Regenerate the TypeScript dashboard view schema"
 depends = ["web-install"]
-run = '''
-go run ./internal/cmd/entitytypegen -root .
-buf generate --template adapters/esphome/provider/nativeapi/proto/buf.gen.yaml adapters/esphome/provider/nativeapi/proto
-sqlc generate
-pnpm --dir web exec tsx scripts/generate-view-schema.ts
-'''
-
-[tasks."format"]
-description = "Format Go files"
-wait_for = ["generate"]
-run = '''
-set -ef
-packages=$(scripts/go-workspace packages)
-golangci-lint fmt $packages
-'''
-
-[tasks."tidy"]
-description = "Tidy module metadata"
-wait_for = ["format"]
-run = '''
-set -ef
-modules=$(scripts/go-workspace modules)
-for module in $modules; do (cd "$module" && go mod tidy); done
-'''
+run = '''pnpm --dir web exec tsx scripts/generate-view-schema.ts'''
 
 [tasks."web-docker-build"]
 description = "Build the dashboard container image locally"
 run = '''docker build -f web/Dockerfile . --tag hearth-web:dev'''
 
-[tasks."lint"]
-description = "Lint Go packages (GO_PACKAGES defaults to all workspace modules)"
-wait_for = ["tidy"]
-run = '''
-set -ef
-go run ./internal/cmd/testboundarylint
-packages=${GO_PACKAGES:-$(scripts/go-workspace packages)}
-golangci-lint run --build-tags=integration $packages
-'''
-
 [tasks."semguard"]
-description = "Test Semguard rules and check Go and TypeScript"
+description = "Test Semguard rules and check TypeScript"
 tools = { "github:leostera/semguard" = "0.8" }
-wait_for = ["tidy"]
 run = '''
 set -e
 bash scripts/test-semguard
@@ -205,47 +99,6 @@ else
 fi
 '''
 
-[tasks."test-compile"]
-description = "Compile untagged Go tests without running them"
-wait_for = ["tidy"]
-run = '''
-set -ef
-packages=${GO_PACKAGES:-$(scripts/go-workspace packages)}
-go test -race=false -tags= -c -o /dev/null $packages
-'''
-
-[tasks."test"]
-description = "Test Go packages (CI adds all levels and race)"
-wait_for = ["tidy"]
-run = '''
-#!/usr/bin/env bash
-set -ef
-packages=${GO_PACKAGES:-$(scripts/go-workspace packages)}
-flags=(-race=false -tags=)
-if [[ ${CI:-} == true ]]; then flags=(-race -tags=integration); fi
-# Remove the race detector's one-second exit sleep from each test binary.
-export GORACE="${GORACE:-} atexit_sleep_ms=0"
-set -x
-go test "${flags[@]}" $packages "$@"
-'''
-
-[tasks."test:integration"]
-description = "Run all Go test levels for GO_PACKAGES or the default workspace"
-run = "mise run test -- -tags=integration"
-
-[tasks."workspace-check"]
-description = "Check tracked Go modules against go.work"
-run = "scripts/go-workspace check"
-
-[tasks."vet"]
-description = "Vet Go packages (GO_PACKAGES defaults to all workspace modules)"
-wait_for = ["tidy"]
-run = '''
-set -ef
-packages=${GO_PACKAGES:-$(scripts/go-workspace packages)}
-go vet -tags=integration $packages
-'''
-
 [tasks."web-install"]
 description = "Install dashboard dependencies"
 run = '''pnpm --dir web install'''
@@ -253,7 +106,6 @@ run = '''pnpm --dir web install'''
 [tasks."web-typecheck"]
 description = "Typecheck the dashboard and stories"
 depends = ["web-install"]
-wait_for = ["generate"]
 run = '''pnpm --dir web run typecheck'''
 
 [tasks."web-build"]
@@ -262,30 +114,13 @@ depends = ["web-typecheck"]
 run = '''pnpm --dir web run bundle'''
 
 [tasks."browser-e2e"]
-description = "Run the production dashboard in Chromium against isolated Core"
-depends = ["web-build"]
-wait_for = ["tidy"]
-run = '''
-#!/usr/bin/env bash
-set -eo pipefail
-HEARTH_BROWSER_E2E=1 GO_PACKAGES=./internal/app/hearthd \
-  mise run --skip-deps test -- -tags=integration -run '^TestBrowserDashboardJourney$' -count=1 -v |
-  awk '
-    { print; fflush() }
-    /^--- PASS: TestBrowserDashboardJourney / { passed = 1 }
-    END {
-      if (!passed) {
-        print "Expected TestBrowserDashboardJourney to run and pass" > "/dev/stderr"
-        exit 1
-      }
-    }
-  '
-'''
+description = "Run the packaged dashboard browser smoke"
+depends = ["web-install"]
+run = "scripts/blood-package-check --browser-only"
 
 [tasks."web-check"]
 description = "Check web lint and formatting with Ultracite"
 depends = ["web-install"]
-wait_for = ["generate"]
 run = '''pnpm --dir web run check'''
 
 [tasks."web-fix"]
@@ -296,7 +131,6 @@ run = '''pnpm --dir web run fix'''
 [tasks."web-test"]
 description = "Run the dashboard frontend tests (Vitest + jsdom)"
 depends = ["web-install"]
-wait_for = ["generate"]
 run = '''pnpm --dir web run test'''
 
 [tasks."web-dev"]
@@ -323,7 +157,6 @@ run = '''pnpm --dir web run bundle-storybook'''
 [tasks."storybook-test"]
 description = "Run dashboard stories in Chromium with interaction and accessibility checks"
 depends = ["web-install"]
-wait_for = ["generate"]
 run = '''pnpm --dir web run test-storybook'''
 
 [tasks."storybook-browser-install"]
@@ -331,11 +164,146 @@ description = "Install Chromium for Storybook tests (CI also passes --with-deps)
 depends = ["web-install"]
 run = '''pnpm --dir web exec playwright install chromium'''
 
+[tasks."blood-fetch"]
+description = "Fetch locked Blood workspace dependencies"
+run = "cd blood && blood pkg fetch"
+
+[tasks."blood-lock"]
+description = "Refresh blood/package.lock"
+run = "cd blood && blood pkg lock"
+
+[tasks."blood-native"]
+description = "Provision pinned native libraries unless BLOOD_CC is an absolute override"
+run = '''
+case "${BLOOD_CC:-}" in
+  /*)
+    exit 0
+    ;;
+  "")
+    ;;
+  *)
+    printf '%s\n' 'blood-native: BLOOD_CC must be an absolute path when set' >&2
+    exit 2
+    ;;
+esac
+exec scripts/blood-native >&2
+'''
+
+[tasks."blood-build"]
+description = "Build the Blood hearthd release binary"
+depends = ["blood-native"]
+run = '''
+export BLOOD_CC="${BLOOD_CC:-$PWD/scripts/blood-cc}"
+exec scripts/blood-build --output .data/blood-hearthd/bin/hearthd
+'''
+
+[tasks."blood-lifecycle"]
+description = "Verify startup, shutdown and restart of the Blood hearthd release binary"
+depends = ["blood-build"]
+run = "python3 blood/tests/lifecycle.py .data/blood-hearthd/bin/hearthd"
+
+[tasks."blood-journey-public"]
+description = "Run the public HTTPS journey against packaged hearthd in an isolated Docker network"
+run = "scripts/blood-journey"
+
+[tasks."blood-instrumented"]
+description = "Verify the Devices commit cut and restart without Automation replay"
+depends = ["blood-native"]
+run = '''
+export BLOOD_CC="${BLOOD_CC:-$PWD/scripts/blood-cc}"
+exec scripts/blood-instrumented
+'''
+
+[tasks."blood-journey"]
+description = "Run the public household journey, then the instrumented commit cut"
+run = [{ task = "blood-journey-public" }, { task = "blood-instrumented" }]
+
+[tasks."blood-test"]
+description = "Verify the standalone SDK, Blood workspace and hearthd lifecycle, or run focused native tests"
+depends = ["blood-native"]
+run = '''
+export BLOOD_CC="${BLOOD_CC:-$PWD/scripts/blood-cc}"
+exec scripts/test-blood
+'''
+
+[tasks."blood-catalog"]
+description = "Check derived SDK contracts or regenerate with --write"
+run = "python3 scripts/blood-catalog"
+
+[tasks."blood-catalog-test"]
+description = "Check contract drift and test catalog generation in isolation"
+run = ["python3 scripts/blood-catalog --check", "python3 blood/tests/catalog.py"]
+
+[tasks."blood-routes"]
+description = "Check generated route decisions or regenerate with --write"
+run = "python3 scripts/blood-routes"
+
+[tasks."blood-examples"]
+description = "Verify SDK examples against native device mappings"
+depends = ["blood-native"]
+run = '''
+export BLOOD_CC="${BLOOD_CC:-$PWD/scripts/blood-cc}"
+exec python3 scripts/blood-examples
+'''
+
+[tasks."blood-expr-examples"]
+description = "Verify native expression results against captured golden cases"
+depends = ["blood-native"]
+run = '''
+export BLOOD_CC="${BLOOD_CC:-$PWD/scripts/blood-cc}"
+exec python3 scripts/blood-expr-examples
+'''
+
+[tasks."blood-view-examples"]
+description = "Exercise the shared view contracts against native Core operations"
+depends = ["blood-native"]
+run = '''
+export BLOOD_CC="${BLOOD_CC:-$PWD/scripts/blood-cc}"
+exec python3 scripts/blood-view-examples
+'''
+
+[tasks."blood-parity"]
+description = "Verify derived contracts, generated routes, and native SDK, expression and view examples"
+run = [
+  { task = "blood-catalog-test" },
+  { task = "blood-routes" },
+  { task = "blood-examples" },
+  { task = "blood-expr-examples" },
+  { task = "blood-view-examples" },
+]
+
+[tasks."blood-release-check"]
+description = "Run host loopback acceptance checks against the production hearthd release"
+depends = ["blood-native"]
+run = '''
+export BLOOD_CC="${BLOOD_CC:-$PWD/scripts/blood-cc}"
+exec scripts/blood-release-check
+'''
+
+[tasks."blood-package-check"]
+description = "Build and verify the packaged hearthd runtime, fixture and web images"
+run = "scripts/blood-package-check"
+
+[tasks."blood-check"]
+description = "Run the ordered host Blood validation gate"
+run = [
+  { task = "blood-test" },
+  { task = "blood-parity" },
+  { task = "blood-release-check" },
+  { task = "blood-instrumented" },
+]
+
 [tasks."validate"]
 description = "Run all validation"
-depends = [
-  "generate", "format", "tidy",
-  "lint", "vet", "test-compile", { task = "test", args = ["-tags=integration"] },
-  "workspace-check", "semguard",
-  "web-check", "web-test", "browser-e2e", "storybook-test", "storybook-build",
+run = [
+  { task = "blood-check" },
+  { task = "semguard" },
+  { task = "web-check" },
+  { task = "web-test" },
+  { task = "web-build" },
+  { task = "storybook-test" },
+  { task = "storybook-build" },
+  { task = "blood-package-check", args = ["--platform", "linux/amd64", "--backend-only"] },
+  { task = "blood-package-check", args = ["--platform", "linux/arm64", "--backend-only"] },
+  { task = "browser-e2e" },
 ]

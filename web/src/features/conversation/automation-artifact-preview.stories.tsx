@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { http, HttpResponse } from "msw";
-import { expect, fn } from "storybook/test";
+import { expect, fn, waitFor } from "storybook/test";
 
 import {
   automationArtifacts,
@@ -95,7 +95,7 @@ export const SuggestedChanges: Story = {
       await canvas.findByText("Changes to revision 3 · not saved")
     ).toBeVisible();
     await expect(await canvas.findByText("Unsaved draft")).toBeVisible();
-    await expect(await canvas.findByText(/· Changed/u)).toBeVisible();
+    await waitFor(() => expect(canvas.getByText(/· Changed/u)).toBeVisible());
     await userEvent.click(
       canvas.getByRole("button", { name: "Review and save" })
     );

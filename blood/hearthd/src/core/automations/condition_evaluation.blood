@@ -1,0 +1,115 @@
+namespace hearthd.core.automations
+
+pub struct ConditionObservation {
+    pub id: sdk.ObservationId,
+    pub observed_at_ns: u64,
+}
+
+// Fields are the complete scalar projection keyed by RFC 6901 pointer.
+// An omitted field is unresolved; a selected null is Scalar.Null.
+pub enum ConditionReading {
+    EntityMissing,
+    StateMissing,
+    State(ConditionObservation, Map<str, Scalar>),
+}
+
+pub struct ConditionSnapshot {
+    priv entries: Map<str, ConditionReading>,
+}
+
+pub enum SnapshotError {
+    DuplicateEntity,
+    Coverage(Vec<sdk.EntityId>),
+}
+
+pub fn ConditionSnapshot.new() -> ConditionSnapshot { ConditionSnapshot { entries: Map.new() } }
+
+pub fn ConditionSnapshot.add(mut snapshot: ConditionSnapshot, entity: sdk.EntityId, move reading: ConditionReading) fails { SnapshotError } {
+    if snapshot.entries.contains(entity.as_str()) { fail .DuplicateEntity }
+    snapshot.entries.insert(entity.as_str().to_owned(), move reading)
+}
+
+@derive(Copy, Eq)
+pub enum ConditionResult { True, False, Unknown }
+
+@derive(Copy, Eq)
+pub enum UnknownReason { EntityMissing, StateMissing, EvidenceInFuture, EvidenceExpired, PointerMissing, TypeMismatch }
+
+pub struct ConditionEvidence {
+    pub id: str,
+    pub result: ConditionResult,
+    pub reason: Option<UnknownReason>,
+    pub observation: Option<ConditionObservation>,
+    pub selected: Option<Scalar>,
+}
+
+pub struct ConditionEvaluation {
+    pub evaluated_at_ns: u64,
+    pub result: ConditionResult,
+    pub nodes: Vec<ConditionEvidence>,
+}
+
+pub fn evaluate_conditions(tree: ConditionTree, snapshot: ConditionSnapshot, evaluated_at_ns: u64) -> ConditionEvaluation fails { SnapshotError } {
+    for entity in tree.required {
+        if !snapshot.entries.contains(entity.as_str()) { fail .Coverage(tree.required.clone()) }
+    }
+    let nodes: Vec<ConditionEvidence> = []
+    let result = evaluate_node(tree.root, snapshot, evaluated_at_ns, mut nodes)?
+    ConditionEvaluation { evaluated_at_ns, result, nodes: move nodes }
+}
+
+priv fn evaluate_node(node: Condition, snapshot: ConditionSnapshot, now: u64, mut nodes: Vec<ConditionEvidence>) -> ConditionResult fails { SnapshotError } {
+    match node {
+        .EntityState(id, entity, comparison, age) => {
+            let .Some(reading) = snapshot.entries.get_view(entity.as_str()) else { fail .Coverage([entity.clone()]) }
+            let evidence = evaluate_state(id, reading, comparison, age, now)
+            let result = evidence.result
+            nodes.push(move evidence)
+            result
+        },
+        .Not(_, child) => match evaluate_node(child, snapshot, now, mut nodes)? {
+            .True => .False, .False => .True, .Unknown => .Unknown,
+        },
+        .All(_, children) => evaluate_group(children, .False, snapshot, now, mut nodes)?,
+        .Any(_, children) => evaluate_group(children, .True, snapshot, now, mut nodes)?,
+    }
+}
+
+priv fn evaluate_group(children: Vec<Condition>, decisive: ConditionResult, snapshot: ConditionSnapshot, now: u64, mut nodes: Vec<ConditionEvidence>) -> ConditionResult fails { SnapshotError } {
+    let result: ConditionResult = if decisive == .True { .False } else { .True }
+    for child in children {
+        let value = evaluate_node(child, snapshot, now, mut nodes)?
+        if value == decisive || (value == .Unknown && result != decisive) { result = value }
+    }
+    result
+}
+
+priv fn evaluate_state(id: str, reading: ConditionReading, comparison: ScalarComparison, age: Option<u64>, now: u64) -> ConditionEvidence {
+    let evidence = ConditionEvidence {
+        id: id.clone(), result: .Unknown, reason: .None, observation: .None, selected: .None,
+    }
+    match reading {
+        .EntityMissing => { evidence.reason = .Some(.EntityMissing) },
+        .StateMissing => { evidence.reason = .Some(.StateMissing) },
+        .State(observation, fields) => {
+            evidence.observation = .Some(observation.clone())
+            evidence.selected = fields.lookup(comparison.value_pointer())
+            if age is .Some(seconds) {
+                if observation.observed_at_ns > now {
+                    evidence.reason = .Some(.EvidenceInFuture)
+                    return move evidence
+                }
+                if now - observation.observed_at_ns > seconds * 1000000000 {
+                    evidence.reason = .Some(.EvidenceExpired)
+                    return move evidence
+                }
+            }
+            if evidence.selected is .Some(value) {
+                if comparison.compare(value) is .Some(matched) {
+                    evidence.result = if matched { .True } else { .False }
+                } else { evidence.reason = .Some(.TypeMismatch) }
+            } else { evidence.reason = .Some(.PointerMissing) }
+        },
+    }
+    move evidence
+}

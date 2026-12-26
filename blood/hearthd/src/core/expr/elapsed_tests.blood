@@ -1,0 +1,20 @@
+namespace hearthd.core.expr
+
+test "Hearth rejects duration results recursively but accepts integer nanoseconds" {
+    for source in ["duration('1h30m')", "{items:[duration('1s') * 2]}"] {
+        let p = Program.compile(source, false)?
+        assert (try p.evaluate(Environment.new(Map.new())?)) is .Err(.InvalidValue)
+    }
+    assert run_expr("5400000000000")? is .Integer(5400000000000)
+    assert (try run_expr("duration('bad')")) is .Err(.Runtime)
+}
+
+test "Expr v1.18.2 retains duration identity until conversion" {
+    assert run_expr("duration('1h30m') > duration('1h')")? is .Boolean(true)
+    assert run_expr("2 * duration('1m') - duration('30s') == duration('90s')")? is .Boolean(true)
+    assert run_expr("duration('1ns') in [1]")? is .Boolean(false)
+    assert run_expr("duration('3ns') * 1.5")? is .Real(x) && x == 4.5
+    assert run_expr("type(duration('1s'))")? is .Text("time.Duration")
+    assert run_expr("string(duration('1h') + duration('30m'))")? is .Text("1h30m0s")
+    assert run_expr("toJSON(duration('1s'))")? is .Text("1000000000")
+}

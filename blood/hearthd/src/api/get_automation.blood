@@ -1,0 +1,16 @@
+namespace hearthd.api
+
+pub fn get_automation(mut db: hearthd.storage.Database, target: Target, at: std.time.Timestamp) -> Response needs { hearthd.storage.SQLite } {
+    if !automation_path(target) { return problem(404, "Not Found") }
+    let id = target.segments[2]
+    if !hearthd.core.automations.automation_id_valid(id) { return invalid_automation_id() }
+    let record = hearthd.core.automations.get(mut db, id, at) catch {
+        hearthd.core.automations.ManagementError.NotFound => return management_problem(.NotFound),
+        hearthd.core.automations.ManagementError.RevisionConflict => return management_problem(.RevisionConflict),
+        hearthd.core.automations.ManagementError.InvalidPosition => return management_problem(.InvalidPosition),
+        hearthd.storage.StorageError.Create(_) | hearthd.storage.StorageError.InvalidInput |
+            hearthd.storage.StorageError.SQLiteCode(_) | hearthd.storage.StorageError.Parameters |
+            hearthd.storage.StorageError.InvalidColumn | hearthd.storage.StorageError.Configuration => return automation_failure(),
+    }
+    json(200, automation_body(record))
+}

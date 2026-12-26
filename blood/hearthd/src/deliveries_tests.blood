@@ -1,0 +1,361 @@
+namespace hearthd
+
+priv fn delivery_destination(mut db: hearthd.storage.Database, adapter: str, run: str) -> sdk.DestinationId
+    needs { hearthd.storage.SQLite, std.sys.Clock, std.sys.Random }
+    fails { sdk.IdentityError, sdk.DestinationValueError, sdk.DestinationError, std.os.Errno, hearthd.storage.StorageError } {
+    let batch = sdk.Destinations.new([sdk.DestinationSpec.new(sdk.DestinationKey.parse("room")?, "Room")?])?
+    let map = hearthd.core.notifications.register(mut db, adapter, run, batch)?
+    map.entries()[0].id.clone()
+}
+
+priv fn finish_deliveries(move owner: Deliveries) {
+    loop (current: Deliveries = move owner) {
+        assert current.is_empty()
+        let result = Deliveries.finish(move current)
+        match move result {
+            .None => break
+            .Some(left) => continue(move left)
+        }
+    }
+}
+
+test "missing route completes locally and a reserved ID cannot dispatch twice" {
+    provide { telemetry.Completion.Discard, std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+        defer db.close()?
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let owner = Deliveries.new()
+        defer finish_deliveries(move owner)
+        let run = hearthd.core.adapters.activate(mut db, "one", "discord", "1", std.sys.Clock.wall())?
+        let target = delivery_destination(mut db, "one", run)?
+        let id = hearthd.core.notifications.reserve_attempt_id()?
+        owner.send_reserved(mut db, mut s, id, target, "Title", "send")?
+        assert hearthd.core.notifications.get_attempt(mut db, id)?.state is .Running
+        let collision = try {
+            owner.send_reserved(mut db, mut s, id, target, "Title", "send")?
+            false
+        } catch {
+            hearthd.core.notifications.Error.AttemptIdConflict => true,
+            _ => ?,
+        }
+        assert collision
+        let results = owner.advance(mut db, s)
+        assert results.len() == 1
+        if results[0] is .Committed(item) {
+            assert item.id == id
+            assert item.state is .Terminal { completed_at: _, evidence: .NotSent(.DestinationUnavailable) }
+        } else { assert false }
+        assert owner.advance(mut db, s).is_empty()
+    }
+}
+
+test "conflicting terminal evidence fails only the matching reservation" {
+    provide { telemetry.Completion.Discard, std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("conflict.db")?, .Create)?
+        defer db.close()?
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let owner = Deliveries.new()
+        defer finish_deliveries(move owner)
+        let run = hearthd.core.adapters.activate(mut db, "one", "discord", "1", std.sys.Clock.wall())?
+        let target = delivery_destination(mut db, "one", run)?
+        let id = owner.send(mut db, mut s, target, "", "message")?
+        let _ = hearthd.core.notifications.complete(mut db, id, .Rejected(.ProviderForbidden), std.sys.Clock.wall())?
+        let results = owner.advance(mut db, s)
+        assert results.len() == 1
+        if results[0] is .PersistenceFailed { id: failed, cause: .Notification(.CompletionConflict) } {
+            assert failed == id
+        } else { assert false }
+        assert hearthd.core.notifications.get_attempt(mut db, id)?.state is .Terminal { completed_at: _, evidence: .Rejected(.ProviderForbidden) }
+        assert owner.is_empty()
+    }
+}
+
+priv fn delivery_worker(move ctx: hearthd.runtime.WorkerContext<hearthd.config.Adapter>) needs { std.sys.Clock } {
+    let limit = until_limit()
+    for _ in 0..3 {
+        let result = try hearthd.runtime.receive(ctx.inbox, limit)
+        match move result {
+            .Err(_) => { assert false }
+            .Ok(job) => match move job {
+                .Command { request: _, reply } => {
+                    let _ = sdk.discard_command(move reply)
+                    assert false
+                }
+                .Function { request: _, reply } => { let _ = sdk.discard_call(move reply); assert false }
+                .Notification { request, reply } => {
+                    assert request.destination() == "room"
+                    assert request.title() == "Title"
+                    let sent = match request.message() {
+                        "accept" => sdk.finish_send(move reply, .Accepted(.None))
+                        "reject" => sdk.finish_send(move reply, .Rejected(.ProviderForbidden))
+                        "drop" => sdk.discard_send(move reply)
+                        _ => { assert false; sdk.discard_send(move reply) }
+                    }
+                    assert sent is .Submitted
+                    ctx.control.serviced()
+                }
+            }
+        }
+    }
+    while !ctx.control.cancelled() { assert std.sys.Clock.now() < limit.monotonic_ns }
+    hearthd.runtime.WorkerContext.release(move ctx)
+}
+
+priv fn parked_delivery_worker(move ctx: hearthd.runtime.WorkerContext<hearthd.config.Adapter>) needs { std.sys.Clock } {
+    let limit = until_limit()
+    while !ctx.control.cancelled() { assert std.sys.Clock.now() < limit.monotonic_ns }
+    hearthd.runtime.WorkerContext.release(move ctx)
+}
+
+test "a saturated worker cannot block its peer or turn a discarded send into success" {
+    provide { telemetry.Completion.Discard, std.sys.Host, std.sys.Threads.Live, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let path = dir.join("workers.db")?
+        let db = hearthd.storage.Database.boot(path, .Create)?
+        defer db.close()?
+        let observer = hearthd.storage.Database.open(path, .ReadOnly)?
+        defer observer.close()?
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let owner = Deliveries.new()
+        defer finish_deliveries(move owner)
+        let at = std.sys.Clock.wall()
+        let a = s.start(mut db, settings("one"), "discord", "1", at) { move ctx =>
+            provide { std.sys.Clock.Live } { parked_delivery_worker(move ctx) }
+        }?
+        let b = s.start(mut db, settings("two"), "discord", "1", at) { move ctx =>
+            provide { std.sys.Clock.Live } { delivery_worker(move ctx) }
+        }?
+        let slow = delivery_destination(mut db, "one", s.active_run("one", a) ?? "")?
+        let fast = delivery_destination(mut db, "two", s.active_run("two", b) ?? "")?
+        for _ in 0..16 {
+            let _ = owner.send(mut db, mut s, slow, "", "held")?
+        }
+        let busy = owner.send(mut db, mut s, slow, "", "overflow")?
+        let accepted = owner.send(mut db, mut s, fast, "Title", "accept")?
+        let rejected = owner.send(mut db, mut s, fast, "Title", "reject")?
+        let dropped = owner.send(mut db, mut s, fast, "Title", "drop")?
+        assert hearthd.core.notifications.get_attempt(mut observer, accepted)?.state is .Running
+        let seen: Set<str> = Set.new()
+        let limit = until_limit()
+        while seen.len() < 4 {
+            assert std.sys.Clock.now() < limit.monotonic_ns
+            let results = owner.advance(mut db, s)
+            for result in results {
+                if result is .Committed(item) {
+                    assert seen.insert(item.id.clone())
+                    let saved = hearthd.core.notifications.get_attempt(mut observer, item.id)?
+                    if item.id == busy {
+                        assert saved.state is .Terminal { completed_at: _, evidence: .NotSent(.AdapterBusy) }
+                    } else if item.id == accepted {
+                        assert saved.state is .Terminal { completed_at: _, evidence: .Accepted(.None) }
+                    } else if item.id == rejected {
+                        assert saved.state is .Terminal { completed_at: _, evidence: .Rejected(.ProviderForbidden) }
+                    } else {
+                        assert item.id == dropped
+                        assert saved.state is .Terminal { completed_at: _, evidence: .Unknown(.TransportError) }
+                    }
+                } else { assert false }
+            }
+        }
+        assert !owner.is_empty()
+        // The parked worker has never received these tickets.
+        s.stop(mut db, at)?
+        let rest = owner.advance(mut db, s)
+        assert rest.len() == 16
+        for result in rest {
+            assert result is .Committed(item) && item.state is .Terminal { completed_at: _, evidence: .NotSent(.DestinationUnavailable) }
+        }
+        while !s.reap() { assert std.sys.Clock.now() < limit.monotonic_ns }
+    }
+}
+
+test "terminal constraint failure is isolated and only restart resolves its running row" {
+    provide { telemetry.Completion.Discard, std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let path = dir.join("restart.db")?
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let owner = Deliveries.new()
+        defer finish_deliveries(move owner)
+        let failed = hearthd.core.notifications.reserve_attempt_id()?
+        {
+            let db = hearthd.storage.Database.boot(path, .Create)?
+            defer db.close()?
+            let run = hearthd.core.adapters.activate(mut db, "one", "discord", "1", std.sys.Clock.wall())?
+            let target = delivery_destination(mut db, "one", run)?
+            owner.send_reserved(mut db, mut s, failed, target, "", "fail")?
+            let other = owner.send(mut db, mut s, target, "", "ok")?
+            db.batch("""
+                CREATE TEMP TRIGGER deny_one BEFORE UPDATE ON notification_attempts
+                WHEN OLD.message='fail' BEGIN SELECT RAISE(ABORT,'refused'); END;
+                """)?
+            let results = owner.advance(mut db, s)
+            assert results.len() == 2
+            for result in results {
+                match result {
+                    .Committed(item) => { assert item.id == other }
+                    .PersistenceFailed { id, cause } => {
+                        assert id == failed && cause is .Storage(.SQLiteCode(19))
+                    }
+                }
+            }
+            assert owner.is_empty()
+            assert hearthd.core.notifications.get_attempt(mut db, failed)?.state is .Running
+            assert hearthd.core.notifications.get_attempt(mut db, other)?.state is .Terminal { completed_at: _, evidence: .NotSent(.DestinationUnavailable) }
+        }
+        let db = hearthd.storage.Database.boot(path, .Existing)?
+        defer db.close()?
+        hearthd.core.notifications.recover(mut db, std.sys.Clock.wall())?
+        assert hearthd.core.notifications.get_attempt(mut db, failed)?.state is .Terminal { completed_at: _, evidence: .Unknown(.CoreRestarted) }
+        assert owner.advance(mut db, s).is_empty()
+    }
+}
+
+test "busy write retries only its original proposal within a separate five second budget" {
+    provide { telemetry.Completion.Discard, std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let path = dir.join("busy.db")?
+        let db = hearthd.storage.Database.boot(path, .Create)?
+        defer db.close()?
+        let other = hearthd.storage.Database.open(path, .ReadWrite)?
+        defer other.close()?
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let owner = Deliveries.new()
+        defer finish_deliveries(move owner)
+        let run = hearthd.core.adapters.activate(mut db, "one", "discord", "1", std.sys.Clock.wall())?
+        let target = delivery_destination(mut db, "one", run)?
+        provide { std.sys.Clock.Test } {
+            let id = owner.send(mut db, mut s, target, "", "retry")?
+            other.batch("BEGIN IMMEDIATE")?
+            assert owner.advance(mut db, s).is_empty()
+            other.rollback()?
+            // SQLite and COMMIT use real monotonic time even with Clock.Test. Leave one second.
+            std.sys.Clock.Test.advance(std.time.nanos(4000000000))
+            let done = owner.advance(mut db, s)
+            assert done.len() == 1
+            if done[0] is .Committed(item) { assert item.id == id } else { assert false }
+            let late = owner.send(mut db, mut s, target, "", "expired")?
+            other.batch("BEGIN IMMEDIATE")?
+            assert owner.advance(mut db, s).is_empty()
+            other.rollback()?
+            std.sys.Clock.Test.advance(std.time.nanos(5000000000))
+            let failure = owner.advance(mut db, s)
+            assert failure.len() == 1
+            if failure[0] is .PersistenceFailed { id: key, cause: .WriteTimeout } {
+                assert key == late
+            } else { assert false }
+            assert hearthd.core.notifications.get_attempt(mut db, late)?.state is .Running
+        }
+    }
+}
+
+priv fn delayed_delivery_worker(move ctx: hearthd.runtime.WorkerContext<hearthd.config.Adapter>) needs { std.sys.Clock } {
+    let result = try hearthd.runtime.receive(ctx.inbox, until_limit())
+    match move result {
+        .Err(_) => { assert false }
+        .Ok(job) => match move job {
+            .Command { request: _, reply } => {
+                let _ = sdk.discard_command(move reply)
+                assert false
+            }
+            .Function { request: _, reply } => { let _ = sdk.discard_call(move reply); assert false }
+            .Notification { request, reply } => {
+                assert request.message() == "held"
+                ctx.control.serviced()
+                // A report serves as a barrier after dequeue. Only the test
+                // writer advances its clock; the worker still owns the reply.
+                provide { hearthd.runtime.CoreSender.Bound(ctx.sender) } {
+                    let reading: Option<sdk.Observation> = try observation()
+                    if reading is .Some(item) {
+                        let gate = try sdk.CorePort.report(item.clone(), until_limit())
+                        assert gate is .Err(.Indeterminate(_))
+                    } else { assert false }
+                }
+                assert sdk.finish_send(move reply, .Accepted(.None)) is .Stopped
+            }
+        }
+    }
+    hearthd.runtime.WorkerContext.release(move ctx)
+}
+
+test "a dispatched timeout survives a late answer and gets its own persistence budget" {
+    provide { telemetry.Completion.Discard, std.sys.Host, std.sys.Threads.Live, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let path = dir.join("deadline.db")?
+        let db = hearthd.storage.Database.boot(path, .Create)?
+        defer db.close()?
+        let lock = hearthd.storage.Database.open(path, .ReadWrite)?
+        defer lock.close()?
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let at = std.sys.Clock.wall()
+        let generation = s.start(mut db, settings("one"), "discord", "1", at) { move ctx =>
+            provide { std.sys.Clock.Live } { delayed_delivery_worker(move ctx) }
+        }?
+        let target = delivery_destination(mut db, "one", s.active_run("one", generation) ?? "")?
+        let id = hearthd.core.notifications.reserve_attempt_id()?
+        let owner = Deliveries.new()
+        defer finish_deliveries(move owner)
+        let queued_id = hearthd.core.notifications.reserve_attempt_id()?
+        let start = std.sys.Clock.now()
+        provide { std.sys.Clock.Test } {
+            std.sys.Clock.Test.advance(std.time.nanos(start - std.sys.Clock.now()))
+            owner.send_reserved(mut db, mut s, id, target, "", "held")?
+            owner.send_reserved(mut db, mut s, queued_id, target, "", "queued")?
+        }
+        {
+            let gate = barrier(s, generation)
+            defer hearthd.runtime.CoreReply.discard(move gate)
+            let remaining = Deliveries.finish(std.mem.replace(mut owner, Deliveries.new()))
+            match move remaining {
+                .None => { assert false }
+                .Some(active) => {
+                    defer finish_deliveries(move active)
+                    provide { std.sys.Clock.Test } {
+                        std.sys.Clock.Test.advance(std.time.nanos(start + 9999999999 - std.sys.Clock.now()))
+                        assert active.advance(mut db, s).is_empty()
+                        lock.batch("BEGIN IMMEDIATE")?
+                        std.sys.Clock.Test.advance(std.time.nanos(1))
+                        let cutoff = std.sys.Clock.wall()
+                        assert active.advance(mut db, s).is_empty()
+                        assert !active.is_empty()
+                        lock.rollback()?
+                        // SQLite and COMMIT use real monotonic time even with Clock.Test. Leave one second.
+                        std.sys.Clock.Test.advance(std.time.nanos(4000000000))
+                        let results = active.advance(mut db, s)
+                        assert results.len() == 2
+                        for result in results {
+                            if result is .Committed(item) {
+                                if item.id == queued_id {
+                                    assert item.state is .Terminal { completed_at: _, evidence: .NotSent(.DeadlineExpired) }
+                                    continue
+                                }
+                                assert item.id == id
+                                if item.state is .Terminal { completed_at, evidence: .Unknown(.OutcomeTimeout) } {
+                                    assert completed_at == cutoff
+                                } else { assert false }
+                            } else { assert false }
+                        }
+                    }
+                }
+            }
+        }
+        let limit = until_limit()
+        while s.active_run("one", generation).is_some() { assert std.sys.Clock.now() < limit.monotonic_ns }
+        s.stop(mut db, at)?
+        while !s.reap() { assert std.sys.Clock.now() < limit.monotonic_ns }
+        assert hearthd.core.notifications.get_attempt(mut db, id)?.state is .Terminal { completed_at: _, evidence: .Unknown(.OutcomeTimeout) }
+    }
+}

@@ -1,0 +1,195 @@
+namespace hearthd.core.automations
+
+priv fn light_scalar(v: sdk.LightState, pointer: str) -> Option<Scalar> {
+    if pointer.is_empty() {
+        match v {
+            .Brightness(_) => return light_leaf(v, pointer),
+            .Mode(_) => return light_leaf(v, pointer),
+            _ => return state_object(["active", "hue", "saturation", "red", "green", "blue", "x", "y", "value"], { p => light_leaf(v, p) }),
+        }
+    }
+    light_leaf(v, pointer)
+}
+
+priv fn light_leaf(v: sdk.LightState, pointer: str) -> Option<Scalar> {
+    match v {
+        .Brightness(n) => if pointer.is_empty() { integer_scalar(n) } else { .None },
+        .Mode(mode) => {
+            if !pointer.is_empty() { return .None }
+            .Some(.Text(match mode {
+                .Hs => "hs", .Xy => "xy", .Temperature => "color_temp",
+            }))
+        },
+        .Hs { active, color } => match pointer {
+            "/active" => .Some(.Boolean(active)),
+            "/hue" => integer_scalar(color.hue()),
+            "/saturation" => integer_scalar(color.saturation()),
+            _ => .None,
+        },
+        .Rgb { active, color } => match pointer {
+            "/active" => .Some(.Boolean(active)),
+            "/red" => integer_scalar(color.red()),
+            "/green" => integer_scalar(color.green()),
+            "/blue" => integer_scalar(color.blue()),
+            _ => .None,
+        },
+        .Xy { active, color } => match pointer {
+            "/active" => .Some(.Boolean(active)),
+            "/x" => integer_scalar(color.x()),
+            "/y" => integer_scalar(color.y()),
+            _ => .None,
+        },
+        .Temperature { active, value } => match pointer {
+            "/active" => .Some(.Boolean(active)),
+            "/value" => integer_scalar(value),
+            _ => .None,
+        },
+    }
+}
+
+priv fn climate_scalar(v: sdk.ClimateState, pointer: str) -> Option<Scalar> {
+    if pointer.is_empty() {
+        return state_object(["mode", "activity", "fan_mode", "current_temperature", "target_temperature", "target_temperature_low", "target_temperature_high", "current_humidity", "target_humidity"], { p => climate_leaf(v, p) })
+    }
+    climate_leaf(v, pointer)
+}
+
+priv fn climate_leaf(v: sdk.ClimateState, pointer: str) -> Option<Scalar> {
+    match pointer {
+        "/mode" => .Some(.Text(v.mode.as_str())),
+        "/activity" => {
+            let .Some(item) = v.activity else { return .None }
+            .Some(.Text(item.as_str()))
+        },
+        "/fan_mode" => {
+            let .Some(item) = v.fan_mode else { return .None }
+            .Some(.Text(item.as_str().to_owned()))
+        },
+        "/current_temperature" => {
+            let .Some(item) = v.current_temperature else { return .None }
+            integer_scalar(item)
+        },
+        "/target_temperature" => {
+            let .Some(item) = v.target_temperature else { return .None }
+            integer_scalar(item)
+        },
+        "/target_temperature_low" => {
+            let .Some(item) = v.target_temperature_low else { return .None }
+            integer_scalar(item)
+        },
+        "/target_temperature_high" => {
+            let .Some(item) = v.target_temperature_high else { return .None }
+            integer_scalar(item)
+        },
+        "/current_humidity" => {
+            let .Some(item) = v.current_humidity else { return .None }
+            numeric_scalar(item)
+        },
+        "/target_humidity" => {
+            let .Some(item) = v.target_humidity else { return .None }
+            numeric_scalar(item)
+        },
+        _ => .None,
+    }
+}
+
+priv fn media_scalar(v: sdk.MediaState, pointer: str) -> Option<Scalar> {
+    if pointer.is_empty() {
+        return state_object(["album", "artist", "artwork_url", "duration_seconds", "grouping", "muted", "playback", "position_anchored_at", "position_seconds", "title", "volume_percent"], { p => media_leaf(v, p) })
+    }
+    media_leaf(v, pointer)
+}
+
+priv fn media_leaf(v: sdk.MediaState, pointer: str) -> Option<Scalar> {
+    match pointer {
+        "/grouping" => .Some(.Text(match v.grouping() {
+            .Standalone => "standalone", .Grouped => "grouped", .Unknown => "unknown",
+        })),
+        "/playback" => .Some(.Text(match v.playback() {
+            .Known(.Idle) => "idle", .Known(.Playing) => "playing",
+            .Known(.Paused) => "paused", .Unknown => "unknown",
+        })),
+        "/volume_percent" => {
+            let .Some(item) = v.volume() else { return .None }
+            integer_scalar(item)
+        },
+        "/muted" => {
+            let .Some(item) = v.muted() else { return .None }
+            .Some(.Boolean(item))
+        },
+        "/duration_seconds" => {
+            let .Some(item) = v.duration() else { return .None }
+            integer_scalar(item)
+        },
+        "/position_seconds" => {
+            let .Some(item) = v.position() else { return .None }
+            integer_scalar(item.seconds())
+        },
+        "/position_anchored_at" => {
+            let .Some(item) = v.position() else { return .None }
+            .Some(.Text(item.anchor().to_owned()))
+        },
+        "/title" => {
+            let .Some(item) = v.title() else { return .None }
+            .Some(.Text(item.clone()))
+        },
+        "/album" => {
+            let .Some(item) = v.album() else { return .None }
+            .Some(.Text(item.clone()))
+        },
+        "/artist" => {
+            let .Some(item) = v.artist() else { return .None }
+            .Some(.Text(item.clone()))
+        },
+        "/artwork_url" => {
+            let .Some(item) = v.artwork() else { return .None }
+            .Some(.Text(item.clone()))
+        },
+        _ => .None,
+    }
+}
+
+priv fn setting_scalar(v: sdk.SettingState, pointer: str) -> Option<Scalar> {
+    if pointer.is_empty() {
+        match v {
+            .Lock(_) => return setting_leaf(v, pointer),
+            .Enumeration(_) => return setting_leaf(v, pointer),
+            _ => return state_object(["mode", "choice", "value"], { p => setting_leaf(v, p) }),
+        }
+    }
+    setting_leaf(v, pointer)
+}
+
+priv fn setting_leaf(v: sdk.SettingState, pointer: str) -> Option<Scalar> {
+    match v {
+        .Stateless => .None,
+        .Lock(state) => {
+            if !pointer.is_empty() { return .None }
+            .Some(.Text(match state {
+                .Locked => "locked", .Unlocked => "unlocked", .Locking => "locking",
+                .Unlocking => "unlocking", .Jammed => "jammed", .Unknown => "unknown",
+            }))
+        },
+        .Enumeration(c) => if pointer.is_empty() { .Some(.Text(c.value().to_owned())) } else { .None },
+        .Value(n) => match pointer {
+            "/mode" => .Some(.Text("value")),
+            "/value" => numeric_scalar(n.value()),
+            _ => .None,
+        },
+        .Choice(c) => match pointer {
+            "/mode" => .Some(.Text("choice")),
+            "/choice" => .Some(.Text(c.value().to_owned())),
+            _ => .None,
+        },
+    }
+}
+
+priv fn sensor_scalar(v: sdk.SensorState, pointer: str) -> Option<Scalar> {
+    if !pointer.is_empty() { return .None }
+    match v {
+        .Binary(b) => .Some(.Boolean(b)),
+        .Temperature(t) => integer_scalar(t),
+        .Number(n) => numeric_scalar(n.value()),
+        .Text(t) => .Some(.Text(t.value().to_owned())),
+    }
+}

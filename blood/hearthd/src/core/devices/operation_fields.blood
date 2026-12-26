@@ -1,0 +1,67 @@
+namespace hearthd.core.devices
+
+priv enum OperationFields {
+    Wire(std.json.Cursor),
+    Bound(sdk.Object),
+}
+
+priv fn parameter_require(doc: OperationFields, keys: Vec<str>) fails { MappingError } {
+    match doc {
+        .Wire(cursor) => {
+            let found = members(cursor, keys) ?? fail .InvalidParameters
+            if found.len() != keys.len() { fail .InvalidParameters }
+        },
+        .Bound(args) => {
+            if args.members().len() != keys.len() { fail .InvalidParameters }
+            for key in keys {
+                if args.lookup(key).is_none() { fail .InvalidParameters }
+            }
+        },
+    }
+}
+
+priv fn parameter_string(doc: OperationFields, key: str) -> str fails { MappingError } {
+    match doc {
+        .Wire(cursor) => text(cursor, key) ?? fail .InvalidParameters,
+        .Bound(args) => {
+            let .Some(.Text(v)) = args.lookup(key) else { fail .InvalidParameters }
+            v.clone()
+        },
+    }
+}
+
+priv fn parameter_flag(doc: OperationFields, key: str) -> bool fails { MappingError } {
+    match doc {
+        .Wire(cursor) => {
+            let field = cursor.field(key) ?? fail .InvalidParameters
+            field.as_bool() ?? fail .InvalidParameters
+        },
+        .Bound(args) => {
+            let .Some(.Boolean(v)) = args.lookup(key) else { fail .InvalidParameters }
+            v
+        },
+    }
+}
+
+priv fn parameter_integer(doc: OperationFields, key: str) -> i64 fails { MappingError } {
+    match doc {
+        .Wire(cursor) => media_integer(cursor, key)?,
+        .Bound(args) => {
+            let .Some(.Number(v)) = args.lookup(key) else { fail .InvalidParameters }
+            // Integer parameters exclude whole-valued decimal and exponent tokens.
+            let raw = v.as_str()
+            if raw.contains(".") || raw.contains("e") || raw.contains("E") { fail .InvalidParameters }
+            std.num.parse_i64(raw) ?? fail .InvalidParameters
+        },
+    }
+}
+
+priv fn parameter_real(doc: OperationFields, key: str) -> f64 fails { MappingError } {
+    match doc {
+        .Wire(cursor) => number(cursor, key) ?? fail .InvalidParameters,
+        .Bound(args) => {
+            let .Some(.Number(v)) = args.lookup(key) else { fail .InvalidParameters }
+            std.num.parse_f64(v.as_str()) ?? fail .InvalidParameters
+        },
+    }
+}

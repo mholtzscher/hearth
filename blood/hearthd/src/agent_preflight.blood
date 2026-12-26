@@ -1,0 +1,36 @@
+namespace hearthd
+
+priv fn stream_problem(status: i32, detail: str) -> api.Response {
+    api.json(status, "{\"error\":${std.json.encode(detail)}}\n")
+}
+
+priv fn stream_input(media: Option<str>, body: [u8], chunked: bool) -> Result<core.agent.TurnInput, api.Response> {
+    if body.len() == 0 {
+        return .Err(stream_problem(400, if chunked { "invalid JSON body" } else { "agent message text is required" }))
+    }
+    if std.text.ascii_lower_str(std.text.splitn(media ?? "", ";", 2)[0].trim()) != "application/json" {
+        return .Err(stream_problem(400, "invalid JSON body"))
+    }
+    let input = core.agent.parse_turn_input(body) catch {
+        core.agent.SubmissionError.TooLarge => return .Err(stream_problem(413, "request body is too large")),
+        reason => return .Err(stream_problem(400, reason.detail())),
+    }
+    .Ok(move input)
+}
+
+priv fn agent_preflight(mut db: storage.Database, key: str, open: bool, stream: bool)
+    -> Result<core.agent.ConversationId, api.Response> needs { storage.SQLite } {
+    if !open {
+        return .Err(if stream { stream_problem(503, "agent admission is unavailable") }
+            else { api.agent_turn_error(.Unavailable) })
+    }
+    let id = core.agent.ConversationId.parse(key) ?? return .Err(if stream {
+        stream_problem(404, "agent conversation not found")
+    } else { api.agent_turn_error(.Dialog(.Missing)) })
+    core.agent.require_conversation(mut db, key) catch {
+        core.agent.DialogError.Missing => return .Err(if stream { stream_problem(404, "agent conversation not found") }
+            else { api.agent_turn_error(.Dialog(.Missing)) }),
+        _ => return .Err(if stream { stream_problem(500, "internal error") } else { api.agent_turn_error(.Internal) }),
+    }
+    .Ok(move id)
+}

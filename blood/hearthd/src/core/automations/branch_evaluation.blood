@@ -1,0 +1,77 @@
+namespace hearthd.core.automations
+
+priv fn branch_binding_code(error: BindingError) -> str {
+    match error {
+        .Missing => "expression_missing",
+        .WrongType => "expression_type",
+        .Limit => "expression_limit",
+        .Invalid => "expression_value_invalid",
+        .Unsupported => "expression_evaluation",
+    }
+}
+
+// Capture every immediate State in the caller's transaction before evaluating
+// any alternative. Nested Steps acquire their own snapshot when reached.
+pub fn evaluate_branch(mut db: hearthd.storage.Database, step: Step, matched: [str], values: BindingSnapshot, at: std.time.Timestamp)
+    -> BranchDecision needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    if at.ns < 0 { fail .InvalidInput }
+    let conditions = branch_conditions(step) ?? fail .InvalidInput
+    let decision = BranchDecision { step_id: step.id().to_owned(), at, outcome: .Unknown, roots: [] }
+    let groups: Vec<Vec<BranchCondition>> = []
+    let states: Map<u64, ConditionEvidence> = Map.new()
+    for condition in conditions {
+        let leaves: Vec<BranchCondition> = []
+        branch_leaves(condition, mut leaves)
+        for leaf in leaves {
+            if leaf is .State(payload) {
+                match try evaluate_persisted_conditions(mut db, payload.tree(), at) {
+                    .Ok(evaluation) => {
+                        let item = evaluation.nodes.pop() ?? fail .InvalidInput
+                        let index = states.len()
+                        states.insert(index, move item)
+                    },
+                    .Err(error) => {
+                        let code = if error is .InvalidColumn { "branch_state_corrupt" } else { "branch_state_read_failed" }
+                        decision.outcome = .Error(move code, .None)
+                        return move decision
+                    },
+                }
+            }
+        }
+        groups.push(move leaves)
+    }
+    let state_index: u64 = 0
+    for i in 0..groups.len() {
+        let nodes: Vec<BranchLeaf> = []
+        for leaf in groups[i] {
+            match leaf {
+                .State(_) => {
+                    let .Some(item) = states.remove(state_index) else { fail .InvalidInput }
+                    nodes.push(.State(move item))
+                    state_index += 1
+                },
+                .Trigger(id, names) => nodes.push(.Trigger(id.clone(), branch_matches(names, matched))),
+                .Expression(id, binding) => {
+                    match try values.resolve(binding) {
+                        .Ok(.Boolean(value)) => nodes.push(.Expression(id.clone(), value)),
+                        .Ok(_) => {
+                            decision.outcome = .Error("expression_type", .Some(id.clone()))
+                            return move decision
+                        },
+                        .Err(error) => {
+                            decision.outcome = .Error(branch_binding_code(error), .Some(id.clone()))
+                            return move decision
+                        },
+                    }
+                },
+                _ => fail .InvalidInput,
+            }
+        }
+        let root = branch_root(step, i, conditions[i], move nodes) ?? fail .InvalidInput
+        let stop = root.result != .False
+        decision.roots.push(move root)
+        if stop { break }
+    }
+    decision.outcome = branch_choice(step, decision.roots) ?? fail .InvalidInput
+    move decision
+}

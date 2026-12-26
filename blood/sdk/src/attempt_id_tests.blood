@@ -1,0 +1,10 @@
+namespace sdk
+
+test "attempt identity requires a canonical notification UUIDv7" {
+    let text = "ntf_01912345-1234-7123-8123-123456789abc"
+    assert AttemptId.parse(text)?.as_str() == text
+    for wrong in ["afi_01912345-1234-7123-8123-123456789abc", "ntf_01912345-1234-4123-8123-123456789abc",
+        "ntf_01912345-1234-7123-0123-123456789abc", "ntf_01912345-1234-7123-8123-123456789abC", "ntf_"] {
+        assert (try AttemptId.parse(wrong)) is .Err(.InvalidId)
+    }
+}

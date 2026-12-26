@@ -1,0 +1,42 @@
+namespace hearthd.core.automations
+
+priv fn trigger_number(text: str) -> sdk.NumberLiteral fails { BindingError } {
+    if !text.contains(".") && !text.contains("e") && !text.contains("E") {
+        let integer = std.num.parse_i64(text) ?? fail .Invalid
+        return sdk.NumberLiteral.parse("$integer") ?? fail .Invalid
+    }
+    let number = std.num.parse_f64(text) ?? fail .Invalid
+    if !number.is_finite() { fail .Invalid }
+    if number == 0.0 {
+        for c in text.chars() {
+            if c == 'e' || c == 'E' { break }
+            if c >= '1' && c <= '9' { fail .Invalid }
+        }
+    }
+    let token = "$number"
+    if !token.contains(".") && !token.contains("e") && !token.contains("E") { token.push(".0") }
+    sdk.NumberLiteral.parse(token) ?? fail .Invalid
+}
+
+priv fn trigger_value(value: std.json.Value, depth: u64) -> sdk.Value fails { BindingError } {
+    if depth > 16 { fail .Limit }
+    match value {
+        .Null => .Null,
+        .Bool(b) => .Boolean(b),
+        .Str(s) => .Text(s.clone()),
+        .Number(n) => .Number(trigger_number(n.text)?),
+        .List(xs) => {
+            let items: Vec<sdk.Value> = []
+            for i in 0..xs.len() { items.push(trigger_value(xs[i], depth + 1)?) }
+            .Items(move items)
+        },
+        .Object { keys, values } => {
+            let fields: Map<str, sdk.Value> = Map.new()
+            for i in 0..keys.len() {
+                if fields.contains(keys[i]) { fail .Invalid }
+                fields.insert(keys[i].clone(), trigger_value(values[i], depth + 1)?)
+            }
+            .Object(sdk.Object.from_map(fields) ?? fail .Limit)
+        },
+    }
+}

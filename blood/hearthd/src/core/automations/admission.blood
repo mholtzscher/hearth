@@ -1,0 +1,48 @@
+namespace hearthd.core.automations
+
+pub struct Launch {
+    pub run: RunId,
+    pub pinned: Definition,
+}
+
+@derive(Copy)
+pub enum AdmissionError {
+    RolledBack(hearthd.storage.StorageError),
+    IndeterminateCleaned(hearthd.storage.StorageError),
+    Unresolved(hearthd.storage.StorageError),
+}
+
+priv fn admit(mut db: hearthd.storage.Database, move fact: hearthd.core.devices.DeviceFact, at: std.time.Timestamp)
+    -> Vec<Launch> needs { hearthd.telemetry.Completion, hearthd.storage.SQLite, hearthd.storage.AdmissionCommit, std.sys.Random, std.sys.Clock }
+    fails { hearthd.storage.StorageError, std.os.Errno, AdmissionError } {
+    admit_since(mut db, move fact, at, std.time.Timestamp { ns: std.i64.MIN })?
+}
+
+/// Consume once after Devices commit, even if the admission outcome is lost.
+pub fn admit_since(mut db: hearthd.storage.Database, move fact: hearthd.core.devices.DeviceFact, at: std.time.Timestamp, startup: std.time.Timestamp)
+    -> Vec<Launch> needs { hearthd.telemetry.Completion, hearthd.storage.SQLite, hearthd.storage.AdmissionCommit, std.sys.Random, std.sys.Clock }
+    fails { hearthd.storage.StorageError, std.os.Errno, AdmissionError } {
+    let source = fact_source(hearthd.core.devices.DeviceFact.consume(move fact))
+    db.begin()?
+    let finishing = false
+    defer { if !finishing && db.transaction_open() { db.rollback()? } }
+    let launches: Vec<Launch> = []
+    for record in enabled(mut db)? {
+        let ids: Vec<str> = []
+        match source {
+            .Reading(reading) => {
+                observe_sequences_in_transaction(mut db, record, reading, at, startup)?
+                ids = matched_triggers(record.definition, reading)
+            },
+            .Occurrence(event) => {
+                for t in record.definition.triggers() {
+                    if matches_event(t, event.entity(), event.name()) { ids.push(t.id.clone()) }
+                }
+            },
+        }
+        if ids.is_empty() { continue }
+        automatic(mut db, record, .DeviceFact(source.clone(), move ids), at, mut launches)?
+    }
+    finishing = true
+    finish_admission(mut db, move launches, at)?
+}

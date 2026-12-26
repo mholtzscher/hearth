@@ -1,0 +1,101 @@
+namespace hearthd.telemetry
+
+pub struct Attribute {
+    priv key: str,
+    priv value: str,
+}
+
+pub struct Resource {
+    priv items: Vec<Attribute>,
+}
+
+priv fn build_resource(version: str) -> Resource needs { std.sys.Env, std.sys.Random } fails { ConfigError } {
+    if version.is_empty() || !resource_value(version) { fail ConfigError {} }
+    let uuid = std.Uuid.v4() catch { _ => fail ConfigError {} }
+    let instance_id = std.Uuid.text(uuid)
+    let host = std.sys.Env.hostname() catch { _ => fail ConfigError {} }
+    let items: Vec<Attribute> = []
+    set_attribute(mut items, "service.name", "hearthd")
+    set_attribute(mut items, "service.version", version)
+    set_attribute(mut items, "service.instance.id", instance_id)
+    if !host.is_empty() {
+        if !resource_value(host) { fail ConfigError {} }
+        set_attribute(mut items, "host.name", host)
+    }
+
+    let attributes_raw = resource_setting("OTEL_RESOURCE_ATTRIBUTES")?
+    for attribute in parse_resource_attributes(attributes_raw)? {
+        let key = attribute.key.clone()
+        let value = attribute.value.clone()
+        set_attribute(mut items, key, value)
+    }
+
+    let service_raw = resource_setting("OTEL_SERVICE_NAME")?
+    for i in 0..service_raw.len() {
+        let c = service_raw.byte(i)
+        if c == '\r' || c == '\n' || c == 0 { fail ConfigError {} }
+    }
+    let service_name = service_raw.trim()
+    if !service_name.is_empty() {
+        if !resource_value(service_name) { fail ConfigError {} }
+        set_attribute(mut items, "service.name", service_name)
+    }
+    Resource { items: move items }
+}
+
+priv fn resource_env(name: str) -> Option<str> needs { std.sys.Env } fails { ConfigError } {
+    std.sys.Env.var_strict(name) catch { _ => fail ConfigError {} }
+}
+
+priv fn resource_setting(name: str) -> str needs { std.sys.Env } fails { ConfigError } {
+    let value = resource_env(name)?
+    value ?? ""
+}
+
+priv fn parse_resource_attributes(raw: str) -> Vec<Attribute> fails { ConfigError } {
+    for i in 0..raw.len() {
+        let c = raw.byte(i)
+        if c == '\r' || c == '\n' { fail ConfigError {} }
+    }
+    let text = raw.trim()
+    let items: Vec<Attribute> = []
+    if text.is_empty() { return items }
+    for entry in text.split(",") {
+        let split = entry.find("=") ?? fail ConfigError {}
+        let key = entry[0..split].trim()
+        let raw_value = entry[split + 1..entry.len()].trim()
+        if !resource_key(key) { fail ConfigError {} }
+        let value = ""
+        std.enc.push_percent_decode(mut value, raw_value) catch { std.Malformed { .. } => fail ConfigError {} }
+        if !resource_value(value) { fail ConfigError {} }
+        set_attribute(mut items, key, value)
+    }
+    items
+}
+
+priv fn resource_key(key: str) -> bool {
+    if key.is_empty() { return false }
+    for i in 0..key.len() {
+        let c = key.byte(i)
+        if c <= ' ' || c == 127 { return false }
+    }
+    true
+}
+
+priv fn resource_value(value: str) -> bool {
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if c == '\r' || c == '\n' || c == 0 || c == 127 || (c < 32 && c != '\t') { return false }
+    }
+    true
+}
+
+priv fn set_attribute(mut items: Vec<Attribute>, key: str, value: str) {
+    for i in 0..items.len() {
+        if items[i].key == key {
+            items[i] = Attribute { key: items[i].key.clone(), value: value.clone() }
+            return
+        }
+    }
+    items.push(Attribute { key: key.clone(), value: value.clone() })
+}

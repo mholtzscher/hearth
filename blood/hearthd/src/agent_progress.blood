@@ -1,0 +1,74 @@
+namespace hearthd
+
+priv fn apply_step(mut q: AgentTurns, mut server: api.Server, move item: ActiveTurn,
+    move step: AgentStep, events: Vec<core.agent.TurnEvent>, mut bridges: Vec<AgentBridge>)
+    needs { api.Http, std.sys.Clock, transport.ModelIO, telemetry.Completion } {
+    let handle = item.owner.handle
+    for event in events { q.listeners.emit(mut server, handle, event) }
+    match move step {
+        .Progress | .Pending => q.active.push_linear(move item),
+        .Bridge { call_id, call } => {
+            bridges.push(AgentBridge { turn: handle, call_id: move call_id, call: move call })
+            q.active.push_linear(move item)
+        },
+        .Finished { reply, tool_calls, artifacts } => {
+            let ActiveTurn { owner, actor } = move item
+            publish_agent_completed(owner.key, .Some(owner.started), actor.input_tokens, actor.output_tokens)
+            q.listeners.success(mut server, handle, reply, tool_calls, artifacts)
+            release_turn(mut q, owner, .None)
+            actor.close()
+        },
+        .Failed(reason) => {
+            let ActiveTurn { owner, actor } = move item
+            if reason is .Cancelled {
+                publish_agent_cancelled(owner.key, .Some(owner.started), actor.input_tokens, actor.output_tokens)
+            } else {
+                let failure = actor.failure ?? agent_reason_failure(reason)
+                publish_agent_failed(owner.key, failure, .Some(owner.started), actor.input_tokens, actor.output_tokens)
+            }
+            q.listeners.failure(mut server, handle, turn_http(reason))
+            release_turn(mut q, owner, .Some(reason))
+            actor.close()
+        },
+        .Closed => {
+            let ActiveTurn { owner, actor } = move item
+            release_turn(mut q, owner, .None)
+            actor.close()
+        },
+    }
+}
+
+pub fn AgentTurns.advance(mut q: AgentTurns, mut server: api.Server, mut db: storage.Database,
+    settings: config.Agent, assets: api.AgentAssets, catalog: str, units: str) -> Vec<AgentBridge>
+    needs { api.Http, storage.SQLite, core.Digest, std.sys.Clock, std.sys.Random, transport.ModelIO,
+        telemetry.Completion } {
+    q.listeners.advance(mut server)
+    admit_ready(mut q, mut server, mut db, settings, assets, catalog, units)
+    let bridges: Vec<AgentBridge> = []
+    let old = std.mem.replace(mut q.active, Vec.new_linear<ActiveTurn>())
+    Vec.drain_with(move old) { move item =>
+        let events: Vec<core.agent.TurnEvent> = []
+        let step = item.actor.step(mut db, mut events)
+        apply_step(mut q, mut server, move item, move step, events, mut bridges)
+    }
+    move bridges
+}
+
+pub fn AgentTurns.complete(mut q: AgentTurns, mut server: api.Server, mut db: storage.Database,
+    move outcome: ToolOutcome) -> Vec<AgentBridge> needs { api.Http, storage.SQLite, std.sys.Clock, transport.ModelIO,
+        telemetry.Completion } {
+    let .Agent { turn, call_id } = outcome.target else { return [] }
+    let bridges: Vec<AgentBridge> = []
+    let result = Option.Some(move outcome.result)
+    let old = std.mem.replace(mut q.active, Vec.new_linear<ActiveTurn>())
+    Vec.drain_with(move old) { move item =>
+        let events: Vec<core.agent.TurnEvent> = []
+        if item.owner.handle == turn && item.actor.complete(mut db, call_id, std.mem.replace(mut result, .None),
+            mut events) is .Some(step) {
+            apply_step(mut q, mut server, move item, move step, events, mut bridges)
+        } else {
+            q.active.push_linear(move item)
+        }
+    }
+    move bridges
+}

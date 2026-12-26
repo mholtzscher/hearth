@@ -1,0 +1,152 @@
+namespace hearthd.runtime
+
+// Installed as main only in the disposable instrumented build.
+priv fn submit_sample(until: sdk.Deadline) -> bool needs { sdk.CorePort, std.sys.Clock }
+    fails { sdk.IdentityError, sdk.BindingError, sdk.MeasurementError, sdk.RegistrationError,
+            sdk.DestinationValueError, sdk.DestinationError, sdk.ReportError, NotFound } {
+    let support = sdk.Category.new(1, 5)?.numeric(.None)?
+    let key = sdk.EntityKey.parse("tree-pollen-level")?
+    let spec = sdk.EntitySpec.new(key.clone(), "location/tree", "Tree Pollen Level", .Numeric(support.clone()), .None)?
+    let site = sdk.binding(sdk.BindingKey.parse("location")?, sdk.DeviceSpec.new("Weather", .None)?, [move spec])?
+    let registered = sdk.CorePort.register(move site, until)?
+    let entity = registered.entities.get(key)?
+    if !entity.enabled { return false }
+    let room = sdk.DestinationSpec.new(sdk.DestinationKey.parse("household")?, "Household alerts")?
+    let map = sdk.CorePort.destinations(sdk.Destinations.new([move room])?, until)?
+    if map.entries().len() != 1 { return false }
+    let sample = sdk.Observation.new(
+        sdk.ObservationId.parse("obs_01950000-0000-7000-8000-000000000001")?,
+        move entity.id, .Numeric(support.measure(4.0)?), std.sys.Clock.wall(), .None,
+    )
+    let receipt = sdk.CorePort.report(move sample, until)?
+    receipt.decision() is .Applied
+}
+
+priv fn cut_worker(move ctx: WorkerContext<hearthd.config.Adapter>) needs { std.sys.Clock } {
+    let WorkerContext { settings: _, sender, inbox, control } = move ctx
+    defer CoreSender.release(move sender)
+    defer WorkerControl.release(move control)
+    provide {
+        CoreSender.Bound(sender),
+        WorkerInbox.Bound(move inbox, control),
+        WorkerControl.Bound(control),
+    } {
+        let until = sdk.Deadline { monotonic_ns: std.sys.Clock.now() + 8000000000 }
+        if sdk.Turn.cancelled() || !(submit_sample(until) ?? false) { return }
+        // Stay routable at the cut. Shutdown closes the inbox and wakes this wait.
+        while !sdk.Turn.cancelled() {
+            let limit = sdk.Deadline { monotonic_ns: std.sys.Clock.now() + 60000000000 }
+            let next = try sdk.Inbox.receive(limit)
+            match move next {
+                .Err(.Closed) => return
+                .Err(.Timeout) => continue
+                .Ok(work) => match move work {
+                    .Function { request: _, reply } => { let _ = sdk.discard_call(move reply) }
+                    .Command { request: _, reply } => { let _ = sdk.discard_command(move reply) }
+                    .Notification { request: _, reply } => { let _ = sdk.discard_send(move reply) }
+                }
+            }
+        }
+    }
+}
+
+namespace hearthd
+
+priv fn enable_rule(mut db: storage.Database) -> str
+    needs { storage.SQLite, core.Digest, std.sys.Clock, std.sys.Random }
+    fails { storage.StorageError, core.notifications.Error, core.automations.DefinitionError,
+        core.automations.DefinitionFailure, std.os.Errno } {
+    let page = core.devices.list_entities(mut db, core.devices.EntityFilter {}, .None, 2)?
+    let rooms = core.notifications.list_destinations(mut db, .None, 2)?
+    if page.items.len() != 1 || !page.items[0].enabled || page.items[0].state.is_some() { fail .Entity }
+    if rooms.len() != 1 || !rooms[0].available { fail .Destination }
+    let definition = core.automations.parse_create("""
+        {"name":"High tree pollen","enabled":true,"triggers":[{
+          "id":"pollen","kind":"observation","entity_id":"${page.items[0].id.as_str()}",
+          "dispositions":["applied"],"comparisons":[{"value_pointer":"","operator":"gte","operand":4}]
+        }],"steps":[{"id":"notify","kind":"notification","destination_id":"${rooms[0].id.as_str()}",
+          "title":"High tree pollen","message":"Tree pollen is high today"}]}
+        """)?
+    let rule = core.automations.create(mut db, move definition, std.sys.Clock.wall())?
+    if !rule.definition.enabled() { fail core.automations.DefinitionError.Invalid }
+    move rule.id
+}
+
+priv fn barrier(fact: core.devices.DeviceFact, automation_id: str) -> bool
+    needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let .Reading(reading) = fact.body() else { return false }
+    let line = "COMMITTED ${reading.id().as_str()} ${reading.entity().as_str()} $automation_id ${reading.receive_order()}\n"
+    std.sys.Stdio.write_out(std.bytes.of_str(line))?
+    let input = std.bytes.Bytes.new()
+    // The parent keeps stdin open and silent. EOF is a failed test.
+    std.sys.Stdio.read_in(mut input)? > 0
+}
+
+priv fn drive_cut(mut db: storage.Database, s: Supervisor, generation: u64) -> bool
+    needs { telemetry.Completion, storage.SQLite, storage.AdmissionCommit, core.Digest, std.sys.Stdio, std.sys.Random, std.sys.Clock } {
+    let startup = std.sys.Clock.wall()
+    let limit = std.sys.Clock.now() + 8000000000
+    let completed: u64 = 0
+    let rule: Option<str> = .None
+    while std.sys.Clock.now() < limit && s.active_run("cut", generation).is_some() {
+        let next = s.try_recv()
+        let work = match move next {
+            .None => continue
+            .Some(item) => move item
+        }
+        let handoff = write(mut db, s, move work, true)
+        match move handoff {
+            .None => {
+                // The synchronous worker registers the binding and destination first.
+                completed += 1
+                if completed == 2 {
+                    let created = enable_rule(mut db) ?? { return false }
+                    rule = .Some(move created)
+                } else if completed > 2 { return false }
+            }
+            .Some(fact) => {
+                let released = if rule is .Some(id) { barrier(fact, id) ?? false } else { false }
+                if !released {
+                    let _ = core.devices.DeviceFact.consume(move fact)
+                    return false
+                }
+                let launches = core.automations.admit_since(mut db, move fact, std.sys.Clock.wall(), startup) ?? { return false }
+                return launches.len() == 1
+            }
+        }
+    }
+    false
+}
+
+priv fn cut(mut db: storage.Database, entry: (move runtime.WorkerContext<config.Adapter>) -> ()) -> bool
+    needs { telemetry.Completion, storage.SQLite, storage.AdmissionCommit, core.Digest, std.sys.Stdio, std.sys.Random, std.sys.Clock, std.sys.Threads } {
+    let s = Supervisor.new()
+    let adapter = config.Adapter { adapter_id: "cut", settings: .Discord { destinations: [] } }
+    let generation: Option<u64> = try s.start(mut db, move adapter, "synthetic", "1", std.sys.Clock.wall(), entry)
+    let passed = if generation is .Some(id) { drive_cut(mut db, s, id) } else { false }
+    let stopped: Option<()> = try s.stop(mut db, std.sys.Clock.wall())
+    while !s.reap() {}
+    loop (owner: Supervisor = move s) {
+        let result = Supervisor.finish(move owner)
+        match move result {
+            .None => break
+            .Some(left) => continue(move left)
+        }
+    }
+    passed && stopped.is_some()
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.sys.Threads.Live, storage.SQLite, core.Digest, storage.AdmissionCommit.Live, telemetry.Completion.Discard } {
+        let args = std.os.args()
+        if args.len() != 1 { return 1 }
+        let guard = std.sys.ignore_sigpipe_scoped() ?? { return 1 }
+        defer guard.restore()
+        let db = storage.Database.boot(args[0], .Create) ?? { return 1 }
+        let passed = cut(mut db) { move ctx =>
+            provide { std.sys.Clock.Live } { runtime.cut_worker(move ctx) }
+        }
+        db.close() ?? { return 1 }
+        if passed { 0 } else { 1 }
+    }
+}

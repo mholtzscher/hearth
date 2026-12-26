@@ -1,0 +1,191 @@
+namespace hearthd.upgrade
+
+// The v0.46.0 schema oracle hashes every actual sqlite_schema row except
+// SQLite's own ANALYZE statistics tables. The encoding is self-delimiting:
+// rows are ordered by type, name, tbl_name and sql using SQLite BINARY
+// collation (NULL sorts first), and each of the four fields is written as
+// either `n` for NULL or `s<decimal UTF-8 byte length>:<raw bytes>`.
+// Concatenating those four fields per row without separators is unambiguous.
+// The digest below pins the 126-row v0.46.0 Goose 36 schema (39 tables,
+// 81 indexes including 44 autoindexes, 3 views and 3 triggers).
+priv const LEGACY_SCHEMA_SHA256: str = "505c5898798c538a75eea9711829a7691aad12389bb314f7d4f32c2cfbc053dc"
+priv const LEDGER_ROWS: u64 = 37
+priv const GOOSE_VERSION: i64 = 36
+
+priv fn append_text(mut out: std.bytes.Bytes, value: hearthd.storage.Value) -> bool {
+    match value {
+        .Text(text) => {
+            out.push_byte('s')
+            out.push_str(std.text.show(text.len()))
+            out.push_byte(':')
+            out.push_str(text)
+            true
+        },
+        _ => false,
+    }
+}
+
+priv fn append_nullable_text(mut out: std.bytes.Bytes, value: hearthd.storage.Value) -> bool {
+    match value {
+        .Null => {
+            out.push_byte('n')
+            true
+        },
+        .Text(text) => {
+            out.push_byte('s')
+            out.push_str(std.text.show(text.len()))
+            out.push_byte(':')
+            out.push_str(text)
+            true
+        },
+        _ => false,
+    }
+}
+
+// Only SQLite's exact ANALYZE table definitions are exempt from the oracle.
+// Any other extra table, index, view or trigger remains in the hashed rows.
+priv fn verify_schema(mut db: hearthd.storage.Database)
+    needs { hearthd.storage.SQLite, hearthd.core.Digest } fails { hearthd.storage.StorageError } {
+    let encoded = std.bytes.Bytes.new()
+    db.query("""
+        SELECT type, name, tbl_name, sql FROM legacy.sqlite_schema
+        ORDER BY type COLLATE BINARY, name COLLATE BINARY,
+                 tbl_name COLLATE BINARY, sql COLLATE BINARY
+        """, []) { row =>
+        if row.len() != 4 { return .Err(.Configuration) }
+        let table = row[0] is .Text("table")
+        let statistic = table && (
+            (row[1] is .Text("sqlite_stat1") && row[2] is .Text("sqlite_stat1")
+                && row[3] is .Text("CREATE TABLE sqlite_stat1(tbl,idx,stat)"))
+            || (row[1] is .Text("sqlite_stat2") && row[2] is .Text("sqlite_stat2")
+                && row[3] is .Text("CREATE TABLE sqlite_stat2(tbl,idx,sampleno,sample)"))
+            || (row[1] is .Text("sqlite_stat3") && row[2] is .Text("sqlite_stat3")
+                && row[3] is .Text("CREATE TABLE sqlite_stat3(tbl,idx,neq,nlt,ndlt,sample)"))
+            || (row[1] is .Text("sqlite_stat4") && row[2] is .Text("sqlite_stat4")
+                && row[3] is .Text("CREATE TABLE sqlite_stat4(tbl,idx,neq,nlt,ndlt,sample)")))
+        if !statistic {
+            if !append_text(mut encoded, row[0]) { return .Err(.Configuration) }
+            if !append_text(mut encoded, row[1]) { return .Err(.Configuration) }
+            if !append_text(mut encoded, row[2]) { return .Err(.Configuration) }
+            if !append_nullable_text(mut encoded, row[3]) { return .Err(.Configuration) }
+        }
+        .Ok(())
+    }?
+    let input = std.bytes.Bytes.into_vec(move encoded)
+    let actual = match try hearthd.core.sha256_hex(input) {
+        .Ok(value) => value,
+        .Err(_) => fail .Configuration,
+    }
+    if actual != LEGACY_SCHEMA_SHA256 { fail .Configuration }
+}
+
+// Goose's SQLite store records version 0 when it creates goose_db_version and
+// inserts versions 1..36 as Up runs. Down deletes the highest applied rows and
+// leaves their AUTOINCREMENT ids/sequence high-water behind, so later reapply
+// can create gaps in id while versions remain ordered 0..36. All applied rows
+// are is_applied=1 with text timestamps, and sqlite_sequence must still equal
+// the last inserted (highest) current id.
+priv fn verify_ledger(mut db: hearthd.storage.Database)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let expected: i64 = 0
+    let previous_id: i64 = 0
+    let max_id: i64 = 0
+    let count: u64 = 0
+    db.query("""
+        SELECT id, version_id, is_applied, tstamp,
+               typeof(id), typeof(version_id), typeof(is_applied), typeof(tstamp)
+        FROM legacy.goose_db_version ORDER BY id
+        """, []) { row =>
+        if row.len() != 8 { return .Err(.Configuration) }
+        let .Integer(id) = row[0] else { return .Err(.Configuration) }
+        let .Integer(version) = row[1] else { return .Err(.Configuration) }
+        let .Integer(applied) = row[2] else { return .Err(.Configuration) }
+        let .Text(tstamp) = row[3] else { return .Err(.Configuration) }
+        let .Text(id_type) = row[4] else { return .Err(.Configuration) }
+        let .Text(version_type) = row[5] else { return .Err(.Configuration) }
+        let .Text(applied_type) = row[6] else { return .Err(.Configuration) }
+        let .Text(tstamp_type) = row[7] else { return .Err(.Configuration) }
+        if id < 1 || id <= previous_id || version != expected || applied != 1
+            || id_type != "integer" || version_type != "integer"
+            || applied_type != "integer" || tstamp_type != "text"
+            || tstamp.is_empty() {
+            return .Err(.Configuration)
+        }
+        previous_id = id
+        max_id = id
+        expected += 1
+        count += 1
+        .Ok(())
+    }?
+    if count != LEDGER_ROWS || expected != GOOSE_VERSION + 1 { fail .Configuration }
+
+    let found = false
+    let sequence: i64 = 0
+    db.query("""
+        SELECT typeof(name), name, typeof(seq), seq FROM legacy.sqlite_sequence
+        WHERE name = 'goose_db_version'
+        """, []) { row =>
+        if found || row.len() != 4 { return .Err(.Configuration) }
+        let .Text(name_type) = row[0] else { return .Err(.Configuration) }
+        let .Text(name) = row[1] else { return .Err(.Configuration) }
+        let .Text(seq_type) = row[2] else { return .Err(.Configuration) }
+        let .Integer(seq) = row[3] else { return .Err(.Configuration) }
+        if name_type != "text" || name != "goose_db_version" || seq_type != "integer" {
+            return .Err(.Configuration)
+        }
+        found = true
+        sequence = seq
+        .Ok(())
+    }?
+    if !found || sequence != max_id { fail .Configuration }
+}
+
+priv fn require_legacy_integrity(mut db: hearthd.storage.Database)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let rows: u64 = 0
+    db.query("PRAGMA legacy.integrity_check", []) { row =>
+        rows += 1
+        if row.len() != 1 { return .Err(.Configuration) }
+        if row[0] != .Text("ok") { return .Err(.Configuration) }
+        .Ok(())
+    }?
+    if rows != 1 { fail .Configuration }
+    db.query("PRAGMA legacy.foreign_key_check", []) { _ => .Err(.Configuration) }?
+}
+
+/// Validate one private Backup API copy attached as `legacy`, then report the
+/// fixed last legacy health transition boundary (0 when history is empty).
+pub fn recognize_legacy(mut db: hearthd.storage.Database) -> i64
+    needs { hearthd.storage.SQLite, hearthd.core.Digest } fails { hearthd.storage.StorageError } {
+    verify_schema(mut db)?
+    verify_ledger(mut db)?
+    require_legacy_integrity(mut db)?
+    let boundary: i64 = 0
+    db.query("SELECT max(receive_order) FROM legacy.health_transitions", []) { row =>
+        if row.len() != 1 { return .Err(.Configuration) }
+        match row[0] {
+            .Null => { boundary = 0 }
+            .Integer(value) => {
+                if value < 0 { return .Err(.Configuration) }
+                boundary = value
+            }
+            _ => return .Err(.Configuration),
+        }
+        .Ok(())
+    }?
+    boundary
+}
+
+/// Verify SQLite integrity and foreign-key consistency on the target main schema.
+pub fn check_integrity(mut db: hearthd.storage.Database)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let rows: u64 = 0
+    db.query("PRAGMA main.integrity_check", []) { row =>
+        rows += 1
+        if row.len() != 1 { return .Err(.Configuration) }
+        if row[0] != .Text("ok") { return .Err(.Configuration) }
+        .Ok(())
+    }?
+    if rows != 1 { fail .Configuration }
+    db.query("PRAGMA main.foreign_key_check", []) { _ => .Err(.Configuration) }?
+}

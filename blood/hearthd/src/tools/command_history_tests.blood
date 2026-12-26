@@ -1,0 +1,82 @@
+namespace hearthd.tools
+
+test "command summaries paginate tied requests without disclosing detail or changing scope" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.telemetry.Completion.Discard } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("commands.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-02-01T00:00:00.123Z")?
+        let _ = hearthd.core.adapters.activate(mut db, "one", "controls", "1", at)?
+        let entity = seed_command_entity(mut db, at)?
+        for value in [true, false] {
+            let _ = hearthd.core.devices.start_command(mut db, hearthd.core.devices.reserve_command_identity()?,
+                entity, .PowerSet(value), .None, at)?
+        }
+        let filter = "\"entity_id\":\"${entity.as_str()}\""
+        let base = "$filter,\"status\":\"entity_disabled\""
+        let first = list_commands(mut db, Parameters.parse("{$base,\"limit\":1}")?)
+        assert !first.is_error()
+        let token = std.json.Cursor.new(first.text()).field("next_cursor")?.as_str()?
+        let id = std.json.Cursor.new(decode_cursor(token)?).field("id")?.as_str()?
+        let summary = "\"command_id\":\"$id\",$filter,\"operation\":\"set\",\"status\":\"entity_disabled\",\"requested_at\":\"2026-02-01T00:00:00.123Z\",\"completed_at\":\"2026-02-01T00:00:00.123Z\",\"failure_code\":\"entity_disabled\""
+        assert first.text() == "{\"items\":[{$summary}],\"next_cursor\":\"$token\"}"
+        let detail = get_command(mut db, Parameters.parse("{\"command_id\":\"$id\"}")?)
+        assert !detail.is_error()
+        let value = std.json.Cursor.new(detail.text()).field("parameters")?.field("value")?.as_bool()?
+        assert detail.text() == "{$summary,\"parameters\":{\"value\":$value},\"deadline_at\":\"2026-02-01T00:00:10.123Z\"}"
+        let last = list_commands(mut db, Parameters.parse("{$base,\"cursor\":\"$token\"}")?)
+        assert !last.is_error() && last.text().contains(entity.as_str()) && !last.text().contains(id)
+        assert !last.text().contains("next_cursor")
+        assert list_commands(mut db, Parameters.parse("{$filter,\"cursor\":\"$token\"}")?).is_error()
+        assert list_entity_commands(mut db, Parameters.parse("{$filter,\"cursor\":\"$token\"}")?).is_error()
+        let local = list_entity_commands(mut db, Parameters.parse("{$filter,\"limit\":1}")?)
+        let next = std.json.Cursor.new(local.text()).field("next_cursor")?.as_str()?
+        assert list_entity_commands(mut db, Parameters.parse("{$filter,\"cursor\":\"$next\"}")?).text() == last.text()
+        assert list_commands(mut db, Parameters.parse("{$filter,\"status\":\"accepted\"}")?).text() == r#"{"items":[]}"#
+    }
+}
+
+test "command tools distinguish malformed arguments, unknown records and empty household filters" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("missing.db")?, .Create)?
+        defer db.close()?
+        let absent = Parameters.parse(r#"{"entity_id":"ent_01950000-0000-7000-8000-000000000003"}"#)?
+        assert list_commands(mut db, absent).text() == r#"{"items":[]}"#
+        assert list_entity_commands(mut db, absent).text().contains("entity_not_found")
+        let missing = Parameters.parse(r#"{"command_id":"cmd_01950000-0000-7000-8000-000000000003"}"#)?
+        assert get_command(mut db, missing).text().contains("command_not_found")
+        assert get_command(mut db, Parameters.parse(r#"{"command_id":"bad"}"#)?).text().contains("invalid_command_id")
+        assert list_entity_commands(mut db, Parameters.parse("{}")?).text().contains("missing_property")
+        assert list_commands(mut db, Parameters.parse(r#"{"limit":0}"#)?).text().contains("invalid_limit")
+        assert list_commands(mut db, Parameters.parse(r#"{"entity_id":null}"#)?).text() ==
+            r#"{"failure_code":"invalid_entity_id","message":"entity_id must not be null"}"#
+        assert list_commands(mut db, Parameters.parse(r#"{"entity_id":"bad"}"#)?).text().contains("invalid_entity_id")
+        assert list_commands(mut db, Parameters.parse(r#"{"fields":[]}"#)?).text().contains("invalid_arguments")
+        assert list_commands(mut db, Parameters.parse(r#"{"status":"bad"}"#)?).text().contains("invalid status")
+        assert list_commands(mut db, Parameters.parse(r#"{"cursor":"bad"}"#)?).text().contains("invalid cursor")
+    }
+}
+
+priv fn seed_command_entity(mut db: hearthd.storage.Database, at: std.time.Timestamp) -> sdk.EntityId
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, sdk.IdentityError } {
+    let entity = sdk.EntityId.parse("ent_01950000-0000-7000-8000-000000000001")?
+    db.begin()?
+    db.batch("""
+        INSERT INTO devices(id,kind,name,created_at,updated_at)
+        VALUES('dev_01950000-0000-7000-8000-000000000001','weather','Station','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z');
+        INSERT INTO entities(id,device_id,name,type_id,support_json,created_at,updated_at,enabled)
+        SELECT 'ent_01950000-0000-7000-8000-000000000001',id,'Temp','hearth.power/v1',
+          '{"state":{},"operations":{"set":{}}}',
+          created_at,updated_at,0 FROM devices;
+        INSERT INTO adapter_bindings(adapter_id,binding_key,device_id,external_device_id,created_at,updated_at)
+        SELECT 'one','station',id,'station',created_at,updated_at FROM devices;
+        INSERT INTO adapter_entity_mappings(adapter_id,binding_key,entity_key,entity_id,external_entity_id,created_at,updated_at)
+        SELECT 'one','station','temp',id,'temp',created_at,updated_at FROM entities;
+        """)?
+    hearthd.core.devices.establish_availability(mut db, entity, at)?
+    db.commit()?
+    move entity
+}

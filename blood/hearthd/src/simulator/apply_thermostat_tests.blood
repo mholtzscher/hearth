@@ -1,0 +1,22 @@
+namespace hearthd.simulator
+
+test "scripted thermostat merges both endpoints and retains readings across setters" {
+    let bounds = sdk.ClimateRange.new(sdk.MilliCelsius(10000), sdk.MilliCelsius(30000))?
+    let fan = sdk.ClimateFanMode.new("Auto")?
+    let s: sdk.Support = .Climate(sdk.ClimateSupport.new([.Off, .Heat], [fan.clone()], bounds,
+        sdk.ClimateHumidity(10.0), sdk.ClimateHumidity(80.0), sdk.climate_controls())?)
+    let report = sdk.ClimateState { mode: .Off, activity: .Some(.Idle),
+        current_temperature: .Some(sdk.MilliCelsius(15000)), current_humidity: .Some(sdk.ClimateHumidity(42.0)) }
+    let mode = apply_command(s, .Climate(.Mode(.Heat)), .Some(.Climate(move report)))
+    let target = apply_command(s, .Climate(.Target(sdk.MilliCelsius(20000))), move mode)
+    let range = apply_command(s, .Climate(.Range(bounds)), move target)
+    let humidity = apply_command(s, .Climate(.Humidity(sdk.ClimateHumidity(55.5))), move range)
+    let result = apply_command(s, .Climate(.FanMode(fan.clone())), move humidity)
+    let expected = sdk.ClimateState { mode: .Heat, activity: .Some(.Idle), fan_mode: .Some(move fan),
+        current_temperature: .Some(sdk.MilliCelsius(15000)), current_humidity: .Some(sdk.ClimateHumidity(42.0)),
+        target_temperature: .Some(sdk.MilliCelsius(20000)), target_humidity: .Some(sdk.ClimateHumidity(55.5)),
+        target_temperature_low: .Some(bounds.low()), target_temperature_high: .Some(bounds.high()) }
+    assert result is .Some(.Climate(actual)) && actual.same_state(expected)
+    let unsupported = apply_command(s, .Climate(.Mode(.Dry)), move result)
+    assert unsupported is .Some(.Climate(retained)) && retained.same_state(expected)
+}

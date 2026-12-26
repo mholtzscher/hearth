@@ -1,0 +1,241 @@
+namespace homekit
+
+priv fn fixture(path: str) -> Settings fails { StoreError } {
+    Settings.new("Home", path.clone(), [], 60000000000, .Celsius, 21063) ?? fail .Invalid
+}
+
+test "manual assignments survive restart, retirement and reset" {
+    provide { std.sys.Host, PrivateFiles } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let settings = fixture(dir.join("private")?)?
+        let s = Store.open(settings)?
+        let pin = s.pairing().pin
+        let a = RoleAssignment { entity_id: "power", role: "on" }
+        let first = s.expose("device", "switch", "Desk", [a.clone()])?
+        assert first.aid == 2
+        let again = Store.open(settings)?
+        assert again.pairing().pin == pin
+        assert again.exposures().len() == 1
+        again.unexpose("device")?
+        let b = RoleAssignment { entity_id: "press", role: "button" }
+        let e = again.expose("device", "switch", "", [b, a])?
+        assert e.aid == 2 && e.slots.get("button/press")? == 2 && e.slots.get("on/power")? == 1
+        again.rotate_pairing()?
+        assert Store.open(settings)?.pairing().directory.ends_with("/hap-1")
+    }
+}
+
+test "restart retains purifier slots and restores writable auto mode from typed inventory" {
+    provide { std.sys.Host, PrivateFiles } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let settings = fixture(dir.join("private")?)?
+        let power = hap_fixture(.Power, .Power(true))?
+        let mode = hap_fixture(.Setting(sdk.SettingSupport.enumeration(["quiet", "auto"])?),
+            .Setting(.Enumeration(sdk.SettingLabel.new("auto")?)))?
+        mode.id = sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789a1")?
+        let device = power.device_id.as_str().to_owned()
+        let active = power.id.as_str().to_owned()
+        let mode_id = mode.id.as_str().to_owned()
+        let s = Store.open(settings)?
+        let first = s.expose(device, "air_purifier", "", [
+            RoleAssignment { entity_id: active.clone(), role: "active" },
+            RoleAssignment { entity_id: mode_id.clone(), role: "mode" },
+        ])?
+        let again = Store.open(settings)?
+        let retained = again.exposures().get(device)?
+        let active_slot = retained.slots.get("active/$active")?
+        let mode_slot = retained.slots.get("mode/$mode_id")?
+        assert retained.kind == "air_purifier" && retained.aid == first.aid
+        assert retained.entities.len() == 2 && retained.entities[0].role == "active"
+        assert retained.entities[0].entity_id == active && retained.entities[1].role == "mode"
+        assert retained.entities[1].entity_id == mode_id
+        assert active_slot != mode_slot && active_slot == first.slots.get("active/$active")?
+        assert mode_slot == first.slots.get("mode/$mode_id")?
+        let inv = sdk.BridgeInventory { devices: [
+            sdk.BridgeDevice { id: power.device_id.clone(), name: "Purifier", kind: .AirPurifier }],
+            entities: [power.clone(), mode.clone()], read_at: std.time.Timestamp { ns: 123 } }
+        let plan = hap_with_inventory(retained, inv)?
+        assert plan.accessories[1].aid == first.aid
+        assert plan.accessories[1].services[1].iid == active_slot * 100
+        let p = plan.accessories[1].services[1].properties
+        assert p.len() == 3 && p[2].permissions.write && p[2].initial is .UInt(1)
+        assert p[2].valid.len() == 2 && plan.targets[2].writable
+        assert plan.targets[2].assignment.entity_id == mode_id
+        assert hap_read(plan.targets[2], mode)? is .UInt(1)
+        provide { hap.Live } { prepare_plan(plan)? }
+    }
+}
+
+priv fn mode(path: str, bits: u32) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.set_file_mode(fd, bits)?
+}
+
+priv fn legacy() -> str {
+    """
+    {"version":1,"setup":{"code":"03214567","id":"AX09"},"next_aid":12,
+     "exposures":{"d":{"device_id":"d","kind":"sensor","entities":[
+       {"role":"binary_sensor","entity_id":"a/b","inverted":true},{"role":"temperature","entity_id":"t"}],
+       "aid":7,"slots":{"binary_sensor/a/b":4,"temperature/t":9},"exposed_at":"2025-05-08T12:23:45.123456789Z"}},
+     "retired":{"r":{"aid":11,"slots":{"on/power":8}}}}
+    """
+}
+
+test "Go v1 omitted defaults, retired IDs and prior HAP directory survive reset" {
+    provide { std.sys.Host, PrivateFiles } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let root = dir.join("bridge")?
+        let path = "$root/bridge.json"
+        std.sys.Fs.make_dir_all("$root/hap")?
+        mode(root, 0o700)?
+        std.sys.write_text("$root/hap/marker", "keep")?
+        std.sys.write_text(path, legacy())?
+        mode(path, 0o600)?
+        let settings = fixture(root)?
+        let s = Store.open(settings)?
+        assert s.pairing().directory == "$root/hap" && s.pairing().pin == "03214567"
+        assert s.pairing().setup_id == "AX09" && s.pairing().name == "Home"
+        assert std.sys.Fs.read_text(path)? == legacy()
+        s.rotate_pairing()?
+        let again = Store.open(settings)?
+        assert again.pairing().directory == "$root/hap-1"
+        assert std.sys.Fs.read_text("$root/hap/marker")? == "keep"
+        std.sys.Fs.make_dir_all("$root/hap-2")?
+        assert (try again.rotate_pairing()).is_err()
+        assert again.pairing().epoch == 1
+        let e = again.exposures().get("d")?
+        assert e.aid == 7 && e.entities[0].inverted && !e.entities[1].inverted
+        let r = again.expose("r", "outlet", "", [RoleAssignment { role: "on", entity_id: "power" }])?
+        assert r.aid == 11 && r.slots.get("on/power")? == 8
+        assert (try s.rotate_pairing()).is_err()
+        assert s.pairing().epoch == 1 && Store.open(settings)?.exposures().len() == 2
+    }
+}
+
+test "orphaned, unsafe or invalid stores never trigger replacement" {
+    provide { std.sys.Host, PrivateFiles } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let root = dir.join("bridge")?
+        let settings = fixture(root)?
+        std.sys.Fs.make_dir_all("$root/hap-3")?
+        mode(root, 0o700)?
+        assert (try Store.open(settings)).is_err()
+        let path = "$root/bridge.json"
+        std.sys.write_text(path, legacy())?
+        mode(path, 0o640)?
+        assert (try Store.open(settings)).is_err()
+        mode(path, 0o600)?
+        mode(root, 0o750)?
+        assert (try Store.open(settings)).is_err()
+        mode(root, 0o700)?
+        let other = dir.join("other")?
+        std.sys.Fs.make_dir_all(other)?
+        mode(other, 0o700)?
+        std.sys.Fs.symlink(path, "$other/bridge.json")?
+        assert (try Store.open(fixture(other)?)).is_err()
+        let raw = legacy()
+        for bad in ["", "{", "$raw {}", raw.replace("03214567", "12345678"), raw.replace("AX09", "abcd"),
+            raw.replace("version", "unknown"), raw.replace("version", "extra\":1,\"version"), raw.replace("11", "7"), raw.replace(":9}", ":4}"),
+            raw.replace("next_aid", "next_aid_missing"), raw.replace("temperature/t", "temperature/u")] {
+            std.sys.write_text(path, bad)?
+            assert (try Store.open(settings)).is_err()
+            assert std.sys.Fs.read_text(path)? == bad
+        }
+    }
+}
+
+test "startup ignores only leftover first-creation staging files" {
+    provide { std.sys.Host, PrivateFiles } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let root = dir.join("bridge")?
+        let settings = fixture(root)?
+        std.sys.Fs.make_dir_all(root)?
+        mode(root, 0o700)?
+        std.sys.write_text("$root/.bridge-4242-0.tmp", "partial")?
+        mode("$root/.bridge-4242-0.tmp", 0o600)?
+        let s = Store.open(settings)?
+        assert s.pairing().epoch == 0 && std.sys.Fs.exists("$root/bridge.json")?
+        assert std.sys.Fs.read_text("$root/.bridge-4242-0.tmp")? == "partial"
+        let rejected = [".bridge-1-x.tmp", ".bridge--1-0.tmp", ".bridge-1-0.tmp.bak", "other", ".bridge-1.tmp"]
+        for i in 0..rejected.len() {
+            let bad = dir.join("bad-$i")?
+            std.sys.Fs.make_dir_all(bad)?
+            mode(bad, 0o700)?
+            let name = rejected[i]
+            std.sys.write_text("$bad/$name", "keep")?
+            mode("$bad/$name", 0o600)?
+            assert (try Store.open(fixture(bad)?)).is_err()
+        }
+    }
+}
+
+test "explicit cleanup removes only canonical older HAP generations" {
+    provide { std.sys.Host, PrivateFiles } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let root = dir.join("bridge")?
+        let settings = fixture(root)?
+        let s = Store.open(settings)?
+        for epoch in 0..3 {
+            let folder = s.pairing().directory
+            assert s.pairing().epoch == epoch
+            std.sys.Fs.make_dir_all(folder)?
+            mode(folder, 0o700)?
+            std.sys.write_text("$folder/version", "1")?
+            s.rotate_pairing()?
+        }
+        let keep = ["hap-3", "hap-4", "hap-0", "hap-01", "hap-1a", "hap-+1", "hap-18446744073709551617", "other"]
+        for name in keep {
+            std.sys.Fs.make_dir_all("$root/$name")?
+            mode("$root/$name", 0o700)?
+            std.sys.write_text("$root/$name/version", "keep")?
+        }
+        std.sys.Fs.symlink("$root/other/version", "$root/hap/keypair")?
+        std.sys.Fs.symlink("$root/other", "$root/hap-2/link")?
+        let again = Store.open(settings)?
+        assert std.sys.Fs.exists("$root/hap/version")?
+        let prior = std.sys.Fs.read_text("$root/bridge.json")?
+        again.clean_retired()?
+        again.clean_retired()?
+        for name in ["hap", "hap-1", "hap-2"] {
+            assert !std.sys.Fs.exists("$root/$name")?
+        }
+        for name in keep {
+            assert std.sys.Fs.read_text("$root/$name/version")? == "keep"
+        }
+        assert std.sys.Fs.read_text("$root/bridge.json")? == prior
+    }
+}
+
+test "cleanup rejects stale snapshots and nested folders without following generation links" {
+    provide { std.sys.Host, PrivateFiles } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let root = dir.join("bridge")?
+        let s = Store.open(fixture(root)?)?
+        s.rotate_pairing()?
+        std.sys.Fs.make_dir_all("$root/hap-1")?
+        mode("$root/hap-1", 0o700)?
+        std.sys.write_text("$root/hap-1/version", "keep")?
+        std.sys.Fs.symlink("$root/hap-1", "$root/hap")?
+        let stale = Store.open(fixture(root)?)?
+        let exposure = s.expose("device", "switch", "Desk", [RoleAssignment { entity_id: "power", role: "on" }])?
+        assert exposure.aid == 2
+        assert (try stale.clean_retired()).is_err()
+        assert std.sys.Fs.exists("$root/hap")?
+        s.clean_retired()?
+        assert !std.sys.Fs.exists("$root/hap")?
+        assert std.sys.Fs.read_text("$root/hap-1/version")? == "keep"
+        s.rotate_pairing()?
+        std.sys.Fs.make_dir_all("$root/hap-1/nested")?
+        std.sys.write_text("$root/hap-1/nested/version", "keep")?
+        assert (try s.clean_retired()).is_err()
+        assert std.sys.Fs.read_text("$root/hap-1/nested/version")? == "keep"
+    }
+}

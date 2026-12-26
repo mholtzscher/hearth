@@ -1,0 +1,63 @@
+namespace hearthd.api
+
+priv layer HiddenManualCommit: hearthd.storage.AdmissionCommit needs { hearthd.storage.SQLite } {
+    fn finish(mut db: hearthd.storage.Database) -> hearthd.storage.Commit {
+        assert db.commit_write() is .Committed
+        .Indeterminate(.SQLiteCode(10))
+    }
+}
+
+test "a hidden manual commit never releases a launch" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest, HiddenManualCommit, hearthd.telemetry.Completion.Discard } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("hidden.db")?, .Create)?
+        defer db.close()?
+        let at = std.sys.Clock.wall()
+        let _ = hearthd.core.devices.garden(mut db, at)?
+        let saved = hearthd.core.automations.create(mut db, hearthd.core.automations.parse_create(manual_definition(""))?, at)?
+        let result = run_automation(mut db, manual_request(saved.id, ""), true, at)
+        assert result.response.status == 500 && result.launch.is_none() && result.response.location.is_none()
+        let page = hearthd.core.automations.list_history(mut db, saved.id, .None, .None, 10)?
+        assert page.items.len() == 1 && page.items[0].kind is .Run(.Interrupted)
+    }
+}
+
+test "manual false links its committed skip while escaped bypass is accepted and duplicate rejected" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest, hearthd.storage.AdmissionCommit.Live, hearthd.telemetry.Completion.Discard } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("false.db")?, .Create)?
+        defer db.close()?
+        let site = hearthd.core.devices.garden(mut db, std.sys.Clock.wall())?
+        let fact = hearthd.core.devices.report_tree(mut db, site, "1", 4.0)?
+        let at = fact.body().emitted_at()
+        let _ = hearthd.core.devices.DeviceFact.consume(move fact)
+        let raw = manual_definition(site.entity.as_str())
+        let saved = hearthd.core.automations.create(mut db, hearthd.core.automations.parse_create(raw)?, at)?
+        let request = manual_request(saved.id, "{\"bypass_conditions\":false}")
+        let blocked = run_automation(mut db, request, true, at)
+        assert blocked.response.status == 409 && blocked.launch.is_none()
+        let doc = std.json.Cursor.new(blocked.response.body)
+        assert doc.field("code")?.as_str()? == "conditions_false"
+        let skip = doc.field("history_id")?.as_str()?
+        assert doc.field("history_url")?.as_str()? == "/v1/automations/${saved.id}/history/$skip"
+        let entry = hearthd.core.automations.get_history(mut db, saved.id, skip)?
+        assert entry.summary.kind is .Skip(.ConditionsFalse)
+        let duplicate = manual_request(saved.id, r#"{"bypass_conditions":false,"bypass_conditio\u006es":true}"#)
+        let rejected = run_automation(mut db, duplicate, true, at)
+        assert rejected.response.status == 400 && rejected.launch.is_none()
+        let duplicate_doc = std.json.Cursor.new(rejected.response.body)
+        assert duplicate_doc.field("detail")?.as_str()? == "validation failed"
+        let duplicate_errors = duplicate_doc.field("errors")?
+        let duplicate_error = duplicate_errors.next_elem()? ?? fail NotFound {}
+        assert duplicate_error.field("message")?.as_str()? == "duplicate object key"
+        assert duplicate_error.field("location")?.as_str()? == "body"
+        assert !rejected.response.body.contains("\"value\"") && !rejected.response.body.contains("bypass_conditions\":false")
+        let bypass = manual_request(saved.id, r#"{"bypass_conditio\u006es":true}"#)
+        let result = run_automation(mut db, bypass, true, at)
+        assert result.response.status == 202 && result.launch.is_some()
+        assert result.response.body.contains("\"mode\":\"bypassed\"")
+        assert run_automation(mut db, request, true, at).response.body.contains("automation_busy")
+    }
+}

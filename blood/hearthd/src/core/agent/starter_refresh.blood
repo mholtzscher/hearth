@@ -1,0 +1,72 @@
+namespace hearthd.core.agent
+
+pub struct StarterCompletion {
+    pub callers: Vec<u64>
+    pub error: Option<StarterError>
+}
+
+priv struct StarterRun {
+    leader: Option<u64>
+    callers: Vec<u64>
+    deadline: sdk.Deadline
+    at: std.time.Timestamp
+}
+
+pub linear struct StarterRefresh {
+    priv settings: StarterSettings
+    priv config: hearthd.config.Agent
+    priv cache: StarterCache
+    priv due: u64
+    priv running: Option<StarterRun>
+    priv active: Vec<Generation>
+}
+
+priv fn starter_after(delay: u64) -> u64 needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    now + std.num.min(delay, std.u64.MAX - now)
+}
+
+pub fn StarterRefresh.new(config: hearthd.config.Agent) -> StarterRefresh needs { std.sys.Clock } {
+    let settings = starter_settings(config)
+    StarterRefresh { cache: StarterCache.new(settings.enabled), config: config.clone(),
+        due: starter_after(settings.startup_delay_ns), settings: move settings,
+        running: .None, active: Vec.new_linear<Generation>() }
+}
+
+pub fn StarterRefresh.read(r: StarterRefresh) -> view StarterQuestions { r.cache.read() }
+
+priv fn starter_run(r: StarterRefresh, leader: Option<u64>) -> StarterRun needs { std.sys.Clock } {
+    StarterRun { leader, callers: [], deadline: sdk.Deadline { monotonic_ns: starter_after(r.settings.pass_timeout_ns) },
+        at: std.sys.Clock.wall() }
+}
+
+/// Register an admitted connection. The first caller owns cancellation until completion.
+pub fn StarterRefresh.manual(mut r: StarterRefresh, caller: u64) needs { std.sys.Clock } fails { StarterError } {
+    if !r.settings.enabled { fail .Disabled }
+    let run = std.mem.take(mut r.running) ?? starter_run(r, .Some(caller))
+    if !run.callers.contains(caller) { run.callers.push(caller) }
+    r.running = .Some(move run)
+}
+
+priv fn finish_starter(mut r: StarterRefresh, move run: StarterRun, error: Option<StarterError>) -> StarterCompletion
+    needs { transport.ModelIO, std.sys.Clock } {
+    let active = std.mem.replace(mut r.active, Vec.new_linear<Generation>())
+    Vec.drain_with(move active) { move g => g.close() }
+    r.due = starter_after(r.settings.interval_ns)
+    StarterCompletion { callers: move run.callers, error }
+}
+
+/// Remove the disconnected caller. Deliver any returned completion to the other waiters.
+pub fn StarterRefresh.cancel(mut r: StarterRefresh, caller: u64) -> Option<StarterCompletion>
+    needs { transport.ModelIO, std.sys.Clock } {
+    let .Some(run) = std.mem.take(mut r.running) else { return .None }
+    run.callers = run.callers.filter { id => id != caller }
+    if run.leader == .Some(caller) { return .Some(finish_starter(mut r, move run, .Some(.Cancelled))) }
+    r.running = .Some(move run)
+    .None
+}
+
+pub fn StarterRefresh.close(move r: StarterRefresh) needs { transport.ModelIO } {
+    let StarterRefresh { active, .. } = move r
+    Vec.drain_with(move active) { move g => g.close() }
+}

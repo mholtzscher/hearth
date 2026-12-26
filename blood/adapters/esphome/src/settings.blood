@@ -1,0 +1,106 @@
+namespace esphome
+
+@derive(Copy, Eq)
+pub enum Discovery { Disabled, RequireKeyByDefault, AllowPlaintext }
+
+priv enum Policy { Encrypted(Vec<u8>), Plaintext, Inherit }
+
+pub struct Device {
+    priv mac: str,
+    priv address: str,
+    priv port: Option<u16>,
+    priv policy: Policy,
+    priv include: Vec<str>,
+    priv exclude: Vec<str>,
+}
+
+priv fn canonical_mac(value: str) -> Option<str> {
+    if value.len() != 17 { return .None }
+    for i in 0..17 {
+        if i % 3 == 2 {
+            if value.byte(i) != ':' { return .None }
+        } else if !std.text.is_ascii_hexdigit(value.byte(i)) { return .None }
+    }
+    .Some(std.text.ascii_lower_str(value))
+}
+
+priv fn valid_ref(value: str) -> bool {
+    let pair = std.text.splitn(value, "/", 2)
+    if pair.len() != 2 || pair[1].is_empty() { return false }
+    let platforms: Vec<str> = ["sensor", "text_sensor", "binary_sensor", "switch", "light", "cover", "lock", "climate", "number", "select"]
+    let count: u64 = 0
+    for _ in pair[1].chars() { count += 1 }
+    count <= 128 && platforms.contains(pair[0])
+}
+
+/// Empty address denotes a discovery override. The shell validates static addresses and decodes keys.
+pub fn Device.new(mac: str, move address: str, port: Option<u16>, move key: Option<Vec<u8>>,
+    insecure_plaintext: bool, move include: Vec<str>, move exclude: Vec<str>) -> Option<Device> {
+    let normalized = canonical_mac(mac) ?? return .None
+    if port is .Some(0) { return .None }
+    let policy: Policy = match move key {
+        .Some(bytes) => {
+            if insecure_plaintext || bytes.len() != 32 { return .None }
+            .Encrypted(move bytes)
+        }
+        .None if insecure_plaintext => .Plaintext
+        .None if address.is_empty() => .Inherit
+        .None => return .None
+    }
+    let selected = Set.new<str>()
+    for item in include {
+        if !valid_ref(item) { return .None }
+        let _ = selected.insert(item.clone())
+    }
+    for item in exclude {
+        if !valid_ref(item) || selected.contains(item) { return .None }
+    }
+    let effective: Option<u16> = if address.is_empty() { port } else { .Some(port ?? 6053) }
+    .Some(Device { mac: normalized, address, port: effective, policy, include, exclude })
+}
+
+pub struct Settings {
+    priv discovery: Discovery,
+    priv devices: Vec<Device>,
+    priv blocklist: Set<str>,
+}
+
+priv fn validated_blocklist(blocklist: Vec<str>) -> Option<Set<str>> {
+    let blocked = Set.new<str>()
+    for mac in blocklist {
+        if !blocked.insert(canonical_mac(mac) ?? return .None) { return .None }
+    }
+    .Some(move blocked)
+}
+
+/// The shell validated the static declarations without resolving their blocked keys.
+pub fn Settings.all_blocked(declared: Set<str>, blocklist: Vec<str>) -> Option<Settings> {
+    if declared.len() == 0 || declared.len() > 64 { return .None }
+    let blocked = validated_blocklist(blocklist) ?? return .None
+    for mac in declared.items_view() {
+        if !blocked.contains(mac) { return .None }
+    }
+    .Some(Settings { discovery: .Disabled, devices: [], blocklist: move blocked })
+}
+
+pub fn Settings.new(discovery: Discovery, move devices: Vec<Device>, blocklist: Vec<str>) -> Option<Settings> {
+    if devices.len() > 64 || (devices.is_empty() && discovery == .Disabled) { return .None }
+    let blocked = validated_blocklist(blocklist) ?? return .None
+    let seen = Set.new<str>()
+    for device in devices {
+        if device.address.is_empty() && discovery == .Disabled { return .None }
+        if !seen.insert(device.mac.clone()) { return .None }
+    }
+    let allowed = devices.filter { device => !blocked.contains(device.mac) }
+    .Some(Settings { discovery, devices: allowed, blocklist: blocked })
+}
+
+/// Authorization for a discovered peer only; a configured key always selects Noise.
+priv fn permits_plaintext(discovery: Discovery, policy: Policy, advertised_encrypted: bool) -> bool {
+    if discovery == .Disabled || advertised_encrypted { return false }
+    match policy {
+        .Encrypted(_) => false
+        .Plaintext => true
+        .Inherit => discovery == .AllowPlaintext
+    }
+}

@@ -1,0 +1,37 @@
+namespace hearthd.api
+
+/// Ordinary missing-route reply shared by route checks, spec routes and fallback.
+pub fn Server.missing(mut s: Server, token: Token, method: Method) needs { Http } fails { HttpError } {
+    if method == .Head {
+        s.reply(token, 404, "", "")?
+    } else {
+        s.reply(token, 404, "application/json", "{\"message\":\"Not Found\"}\n")?
+    }
+}
+
+/// Return true when dispatch should continue with the checked request.
+pub fn Server.check_route(mut s: Server, mut request: Request, target: Target) -> bool
+    needs { Http } fails { HttpError } {
+    let path = target.segments
+    if path.is_empty() || path[0] != "v1" { return true }
+    if path == ["v1", "debug", "device-facts", "stream"] { return true }
+    if path.len() == 6 && path[1] == "agent" && path[2] == "conversations" && !path[3].is_empty()
+        && path[4] == "messages" && path[5] == "stream" { return true }
+    let token = request.token
+    match resolve(path, request.method) {
+        .Matched(operation) => {
+            request.token.operation = .Some(operation)
+            return true
+        }
+        .Missing => s.missing(token, request.method)?,
+        .Options(allow) => {
+            s.header(token, "Allow", allow)?
+            s.reply(token, 204, "", "")?
+        }
+        .Disallowed(allow) => {
+            s.header(token, "Allow", allow)?
+            s.reply(token, 405, "application/json", "{\"message\":\"Method Not Allowed\"}\n")?
+        }
+    }
+    false
+}

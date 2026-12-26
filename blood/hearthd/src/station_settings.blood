@@ -1,0 +1,59 @@
+namespace hearthd.config
+
+priv fn broker(value: str) -> (str, u16) fails { Error } {
+    if !value.starts_with("mqtt://") && !value.starts_with("tcp://") { fail .InvalidAdapter }
+    let start: u64 = if value.starts_with("mqtt://") { 7 } else { 6 }
+    for i in start..value.len() {
+        let c = value.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != '-' && c != '_' && c != '.' && c != ':' && c != '[' && c != ']' {
+            fail .InvalidAdapter
+        }
+    }
+    let url = std.url.parse(value) ?? fail .InvalidAdapter
+    let port = url.port ?? fail .InvalidAdapter
+    if port == 0 || url.host.is_empty() { fail .InvalidAdapter }
+    if url.host.starts_with("[") {
+        if !url.host.ends_with("]") || !url.host.contains(":") { fail .InvalidAdapter }
+        return (url.host[1..url.host.len() - 1].clone(), port)
+    }
+    for part in url.host.split(".") {
+        if part.is_empty() || part.len() > 63 || part.starts_with("-") || part.ends_with("-") { fail .InvalidAdapter }
+        for i in 0..part.len() {
+            let c = part.byte(i)
+            if !std.text.is_ascii_alnum(c) && c != '-' && c != '_' { fail .InvalidAdapter }
+        }
+    }
+    (url.host.clone(), port)
+}
+
+priv fn station_passkey(doc: yaml.Doc, fields: Map<str, yaml.NodeId>) -> Secret needs { std.sys.Env, std.sys.Fs } fails { Error } {
+    let secret = reference(doc, fields, "passkey")?
+    let value = secret.value
+    if value.len() != 32 || value == "00000000000000000000000000000000" { fail .SecretUnavailable }
+    for i in 0..value.len() {
+        if !std.text.is_ascii_hexdigit(value.byte(i)) { fail .SecretUnavailable }
+    }
+    Secret { value: std.text.ascii_lower_str(value) }
+}
+
+priv fn ecowitt(doc: yaml.Doc, node: yaml.NodeId) -> Settings needs { std.sys.Env, std.sys.Fs } fails { Error } {
+    let fields = mapping(doc, node, ["mqtt", "station"])?
+    let mqtt = mapping(doc, fields.lookup("mqtt") ?? fail .InvalidAdapter, ["url", "topic"])?
+    let (host, port) = broker(scalar(doc, mqtt.lookup("url") ?? fail .InvalidAdapter)?)?
+    let topic = scalar(doc, mqtt.lookup("topic") ?? fail .InvalidAdapter)?
+    let parts = topic.split("/")
+    if parts.len() != 2 || !slug(parts[0]) || !slug(parts[1]) { fail .InvalidAdapter }
+    let station = mapping(doc, fields.lookup("station") ?? fail .InvalidAdapter, [
+        "gateway_name", "outdoor_array_name", "upload_interval_seconds", "passkey_file", "passkey_env"
+    ])?
+    let cadence = station.lookup("upload_interval_seconds") ?? fail .InvalidAdapter
+    let text = scalar(doc, cadence)?
+    if doc.scalar_style(cadence) != .Plain || !digits(text) { fail .InvalidAdapter }
+    let interval = std.num.parse_u64(text) ?? fail .InvalidAdapter
+    if interval < 8 || interval > 600 { fail .InvalidAdapter }
+    .Ecowitt {
+        host, port, topic, gateway_name: label(doc, station, 128, "gateway_name")?,
+        outdoor_array_name: label(doc, station, 128, "outdoor_array_name")?,
+        upload_interval_seconds: interval, passkey: station_passkey(doc, station)?,
+    }
+}

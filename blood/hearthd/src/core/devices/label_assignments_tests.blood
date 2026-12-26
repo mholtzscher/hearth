@@ -1,0 +1,137 @@
+namespace hearthd.core.devices
+
+test "entity area overrides then inherits, shared tags union and foreign keys remove both sources" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let _ = hearthd.core.adapters.activate(mut db, "one", "sensor", "1", at)?
+        let id = seed_entity(mut db, at)?
+        let dev = sdk.DeviceId.parse("dev_01950000-0000-7000-8000-000000000001")?
+        let room = create_label(mut db, .Area, "Hall", at)?
+        let loft = create_label(mut db, .Area, "Loft", at)?
+        let sunny = create_label(mut db, .Tag, "Sunny", at)?
+        let air = create_label(mut db, .Tag, "air", at)?
+        let device = patch_device(mut db, dev, DevicePatch {
+            area_id: .Set(room.id.clone()), tag_ids: .Some([sunny.id.clone(), sunny.id.clone()]),
+        }, at)?
+        assert device.tags.len() == 1 && device.area is .Some(a) && a.id == room.id && a.source == "device"
+        let item = patch_entity(mut db, id, EntityPatch { metadata: DevicePatch {
+            area_id: .Set(loft.id.clone()), tag_ids: .Some([sunny.id.clone(), air.id.clone()]),
+        } }, at)?
+        assert item.area is .Some(b) && b.source == "entity" && b.id == loft.id
+        assert item.tags.len() == 2 && item.tags[0].id == air.id && item.tags[1].id == sunny.id
+        let inherited = patch_entity(mut db, id, EntityPatch { metadata: DevicePatch { area_id: .Clear } }, at)?
+        assert inherited.area is .Some(c) && c.source == "device" && c.id == room.id
+        delete_label(mut db, room.id)?
+        delete_label(mut db, sunny.id)?
+        let page = list_entities(mut db, EntityFilter {}, .None, 5)?
+        assert page.items[0].area.is_none() && page.items[0].tags.len() == 1
+        let cleared = patch_entity(mut db, id, EntityPatch { metadata: DevicePatch { tag_ids: .Some([]) } }, at)?
+        assert cleared.tags.is_empty()
+    }
+}
+
+test "invalid assignments and a failed tag replacement never commit partial edits" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let _ = hearthd.core.adapters.activate(mut db, "one", "sensor", "1", at)?
+        let id = seed_entity(mut db, at)?
+        let room = create_label(mut db, .Area, "Room", at)?
+        let tag = create_label(mut db, .Tag, "Old", at)?
+        let other = create_label(mut db, .Tag, "New", at)?
+        let _ = patch_entity(mut db, id, EntityPatch { metadata: DevicePatch { tag_ids: .Some([tag.id.clone()]) } }, at)?
+        for edit in [
+            DevicePatch { area_id: .Set(tag.id.clone()) },
+            DevicePatch { tag_ids: .Some([room.id.clone()]) },
+        ] {
+            let patch = edit.clone()
+            patch.name_override = .Set("Rejected")
+            assert (try patch_entity(mut db, id, EntityPatch { enabled: .Some(true), metadata: move patch }, at)) is .Err(.InvalidPatch)
+        }
+        let missing = EntityPatch { enabled: .Some(true), metadata: DevicePatch {
+            name_override: .Set("Rejected"),
+            tag_ids: .Some(["lbl_01912345-6789-7abc-adef-0123456789ab"]),
+        } }
+        assert (try patch_entity(mut db, id, missing, at)) is .Err(.LabelNotFound)
+        db.batch("CREATE TRIGGER deny BEFORE INSERT ON entity_tags BEGIN SELECT RAISE(ABORT,'deny'); END")?
+        let replacement = EntityPatch { enabled: .Some(true), metadata: DevicePatch { tag_ids: .Some([other.id.clone()]) } }
+        assert (try patch_entity(mut db, id, replacement, at)) is .Err(.Storage)
+        assert !db.transaction_open()
+        let item = list_entities(mut db, EntityFilter {}, .None, 1)?.items[0]
+        assert !item.enabled && item.name_override.is_none() && item.tags.len() == 1 && item.tags[0].id == tag.id
+    }
+}
+
+test "label validation reports missing Labels in sorted order and rejects one ID used twice" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let _ = hearthd.core.adapters.activate(mut db, "one", "sensor", "1", at)?
+        let id = seed_entity(mut db, at)?
+        let area_id = "lbl_01950000-0000-7000-8000-000000000001"
+        let tag_id = "lbl_01950000-0000-7000-8000-000000000002"
+        let missing_low = "lbl_01950000-0000-7000-8000-000000000000"
+        let missing_high = "lbl_01950000-0000-7000-8000-000000000009"
+        db.batch("""
+            INSERT INTO labels(id,name,name_key,kind,created_at,updated_at)
+            VALUES('$area_id','Area','area','area','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z');
+            INSERT INTO labels(id,name,name_key,kind,created_at,updated_at)
+            VALUES('$tag_id','Tag','tag','tag','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z');
+            """)?
+        let overlap = EntityPatch { enabled: .Some(true), metadata: DevicePatch {
+            name_override: .Set("Rejected"),
+            area_id: .Set(missing_high.clone()), tag_ids: .Some([missing_high.clone()]),
+        } }
+        assert (try patch_entity(mut db, id, overlap, at)) is .Err(.InvalidPatch)
+        let wrong_kind_first = EntityPatch { metadata: DevicePatch {
+            area_id: .Set(missing_high.clone()), tag_ids: .Some([area_id.clone()]),
+        } }
+        assert (try patch_entity(mut db, id, wrong_kind_first, at)) is .Err(.InvalidPatch)
+        let missing_first = EntityPatch { metadata: DevicePatch {
+            area_id: .Set(missing_low.clone()), tag_ids: .Some([area_id.clone()]),
+        } }
+        assert (try patch_entity(mut db, id, missing_first, at)) is .Err(.LabelNotFound)
+        let wrong_area_first = EntityPatch { metadata: DevicePatch {
+            area_id: .Set(tag_id.clone()), tag_ids: .Some([missing_high.clone()]),
+        } }
+        assert (try patch_entity(mut db, id, wrong_area_first, at)) is .Err(.InvalidPatch)
+        let missing_tag_first = EntityPatch { metadata: DevicePatch {
+            area_id: .Set(tag_id.clone()), tag_ids: .Some([missing_low.clone()]),
+        } }
+        assert (try patch_entity(mut db, id, missing_tag_first, at)) is .Err(.LabelNotFound)
+        assert !db.transaction_open()
+        let .Some(item) = get_entity(mut db, id)? else { assert false; return }
+        assert !item.enabled && item.name_override.is_none() && item.area.is_none() && item.tags.is_empty()
+    }
+}
+
+test "the direct tag limit counts distinct labels before assignment" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let _ = hearthd.core.adapters.activate(mut db, "one", "sensor", "1", at)?
+        let _ = seed_entity(mut db, at)?
+        let id = sdk.DeviceId.parse("dev_01950000-0000-7000-8000-000000000001")?
+        let tags: Vec<str> = []
+        for i in 0..32 { tags.push(create_label(mut db, .Tag, "Tag $i", at)?.id.clone()) }
+        let first = tags[0].clone()
+        tags.push(move first)
+        let updated = patch_device(mut db, id, DevicePatch { tag_ids: .Some(tags.clone()) }, at)?
+        assert updated.tags.len() == 32
+        tags.push(create_label(mut db, .Tag, "Extra", at)?.id.clone())
+        assert (try patch_device(mut db, id, DevicePatch { tag_ids: .Some(move tags) }, at)) is .Err(.InvalidPatch)
+    }
+}

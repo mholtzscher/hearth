@@ -1,0 +1,37 @@
+namespace hearthd.core.automations
+
+test "restart clears pending hold; new evidence confirms once at due time" {
+    provide { hearthd.telemetry.Completion.Discard, std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("timer.db")?, .Create)?
+        defer db.close()?
+        let site = hearthd.core.devices.garden(mut db, timer_at(0))?
+        provide { hearthd.storage.AdmissionCommit.Live } {
+            let raw = household().replace(HOME_TREE, site.entity.as_str())
+                .replace("\"observation\",", "\"sequence\",\"stages\":[{")
+                .replace("\"dispositions\":[\"applied\"]", "\"for_seconds\":2")
+                .replace("\"operand\":4}]}", "\"operand\":4}]}]}")
+            let _ = create(mut db, parse_create(raw)?, timer_at(0))?
+            provide { SequenceClock(timer_at(1)) } {
+                let first = hearthd.core.devices.report_tree(mut db, site, "1", 4.0)?
+                assert admit_since(mut db, move first, timer_at(1), timer_at(0))?.is_empty()
+            }
+            assert due_sequences(mut db, timer_at(3), 1)?.len() == 1
+            recover_timers(mut db, timer_at(2))?
+            assert admit_due_sequences(mut db, timer_at(3), timer_at(3), 1)?.is_empty()
+            provide { SequenceClock(timer_at(4)) } {
+                let second = hearthd.core.devices.report_tree(mut db, site, "2", 5.0)?
+                assert admit_since(mut db, move second, timer_at(4), timer_at(2))?.is_empty()
+            }
+            assert admit_due_sequences(mut db, timer_at(5), timer_at(6), 1)?.is_empty()
+            assert admit_due_sequences(mut db, timer_at(6), timer_at(7), 1)?.len() == 1
+            assert admit_due_sequences(mut db, timer_at(7), timer_at(8), 1)?.is_empty()
+            expect_count(mut db, """
+                SELECT count(*) FROM automation_history WHERE run_source='sequence' AND fact_id IS NULL
+                AND run_matched_trigger_ids_json='["tree-high"]'
+                AND json_extract(sequence_evidence_json,'$.stages[0].due_at')='1970-01-01T00:00:06Z'
+                """, 1)?
+        }
+    }
+}

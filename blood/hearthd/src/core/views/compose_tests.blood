@@ -1,0 +1,49 @@
+namespace hearthd.core.views
+
+priv fn authored(layout: str, entities: [ComposeEntity]) -> Definition fails { ComposeError } {
+    let input = std.json.Value.parse(layout) ?? fail .Definition(.Schema)
+    compose_view("Forms", input, entities)?
+}
+
+test "composition reserves preorder ids and defaults stack spacing" {
+    let d = authored(r#"{"type":"Stack","children":[{"type":"Grid","columns":2,"children":[{"type":"Note","text":"a"}]},{"type":"Heading","text":"b"}]}"#, [])?
+    assert d.normalized() == r#"{"schema_version":1,"catalog_version":"hearth.dashboard/v1","title":"Forms","spec":{"elements":{"node-1":{"children":["node-2","node-4"],"props":{"gap":"medium"},"type":"Stack"},"node-2":{"children":["node-3"],"props":{"columns":2},"type":"Grid"},"node-3":{"props":{"text":"a"},"type":"Note"},"node-4":{"props":{"text":"b"},"type":"Heading"}},"root":"node-1"}}"#
+}
+
+priv fn rejects_layout(layout: str, expected: str, message: str) {
+    let .Err(.Argument { path, reason }) = try authored(layout, []) else {
+        assert false
+        return
+    }
+    assert path == expected && reason == message
+}
+
+test "layout children and depth limits include the root" {
+    let leaf = r#"{"type":"Note","text":"a"}"#
+    let tree = leaf.clone()
+    for i in 0..7 { tree = "{\"type\":\"Stack\",\"children\":[$tree]}" }
+    assert (try authored(tree, [])).is_ok()
+    rejects_layout("{\"type\":\"Stack\",\"children\":[$tree]}", "/layout/children/0/children/0/children/0/children/0/children/0/children/0/children/0/children/0", "a view has at most 32 elements and 8 levels")
+    rejects_layout(r#"{"type":"Stack","children":[]}"#, "/layout/children", "a layout has 1 to 16 children")
+    let list = Vec.filled<str>(16, leaf.clone())
+    let body = std.text.join(list, ",")
+    assert (try authored("{\"type\":\"Stack\",\"children\":[$body]}", [])).is_ok()
+    rejects_layout("{\"type\":\"Stack\",\"children\":[$body,$leaf]}", "/layout/children", "a layout has 1 to 16 children")
+}
+
+test "node budget spans sibling subtrees" {
+    let leaf = r#"{"type":"Note","text":"a"}"#
+    let a = std.text.join(Vec.filled<str>(16, leaf.clone()), ",")
+    let b = std.text.join(Vec.filled<str>(13, leaf.clone()), ",")
+    let first = "{\"type\":\"Stack\",\"children\":[$a]}"
+    let prefix = "{\"type\":\"Stack\",\"children\":[$first,{\"type\":\"Stack\",\"children\":[$b"
+    assert (try authored("$prefix]}]}", [])).is_ok()
+    rejects_layout("$prefix,$leaf]}]}", "/layout/children/1/children/13", "a view has at most 32 elements and 8 levels")
+}
+
+test "required bindings and missing entities return safe authoring paths" {
+    rejects_layout(r#"{"type":"Metric"}"#, "/layout/entity_id", "entity_id must be a canonical Entity ID")
+    rejects_layout(r#"{"type":"Device","device_id":"private"}"#, "/layout/device_id", "device_id must be a canonical Device ID")
+    rejects_layout(r#"{"type":"State","entity_id":"ent_01900000-0000-7000-8000-000000000a03"}"#, "/layout/entity_id", "an entity_id names no Entity")
+    assert (try authored(r#"{"type":"Grid","columns":5,"children":[{"type":"Note","text":"n"}]}"#, [])) is .Err(.Definition(.Schema))
+}

@@ -1,0 +1,78 @@
+namespace hearthd.telemetry
+
+test "log records keep event keys and typed scalar attributes" {
+    let .Some(context) = parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01") else {
+        assert false
+        return
+    }
+    let attributes: Vec<Label> = []
+    attributes.push(label("status", .Text("dispatched")))
+    attributes.push(label("duration_ms", .Int(12)))
+    attributes.push(label("retry", .Bool(false)))
+    let record = log_record(500, .Info, "command.completed", attributes, .Some(context))
+    assert record.time_ns == 500
+    assert record.level == .Info
+    assert record.event == "command.completed"
+    assert record.context.is_some()
+    assert record.attributes.len() == 3
+    assert record.attributes[0].key == "status"
+    assert record.attributes[0].value is .Text("dispatched")
+    assert record.attributes[1].key == "duration_ms"
+    assert record.attributes[1].value is .Int(12)
+    assert record.attributes[2].key == "retry"
+    assert record.attributes[2].value is .Bool(false)
+
+    let none: Vec<Label> = []
+    let debug = log_record(1, .Debug, "process.starting", none, .None)
+    let debug_attributes: Vec<Label> = []
+    let warn = log_record(2, .Warn, "telemetry.export_failed", debug_attributes, .None)
+    let error_attributes: Vec<Label> = []
+    let error = log_record(3, .Error, "agent.turn_failed", error_attributes, .None)
+    assert debug.level == .Debug && warn.level == .Warn && error.level == .Error
+    assert debug.context.is_none()
+}
+
+test "spans and points retain bounded typed fields" {
+    let .Some(parent) = parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01") else {
+        assert false
+        return
+    }
+    let .Some(child) = parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-11f067aa0ba902b8-00") else {
+        assert false
+        return
+    }
+    let attributes: Vec<Label> = []
+    attributes.push(label("hearth.command.id", .Text("cmd_abc")))
+    attributes.push(label("hearth.command.operation", .Int(2)))
+    let item = span(child, .Some(parent), "devices.execute_command", .Server, 100, 250, attributes, true)
+    assert item.context.trace_id() == parent.trace_id()
+    assert item.context.span_id() == child.span_id()
+    assert item.parent.is_some()
+    assert item.name == "devices.execute_command"
+    assert item.kind == .Server
+    assert item.start_ns == 100 && item.end_ns == 250
+    assert item.attributes.len() == 2
+    assert item.failed
+
+    let internal_attributes: Vec<Label> = []
+    let client_attributes: Vec<Label> = []
+    let internal = span(child, .None, "automations.run", .Internal, 10, 20, internal_attributes, false)
+    let client = span(child, .None, "HTTP GET", .Client, 10, 20, client_attributes, false)
+    assert internal.kind == .Internal && !internal.failed
+    assert client.kind == .Client && client.parent.is_none()
+
+    let command_attributes: Vec<Label> = []
+    command_attributes.push(label("hearth.status", .Text("satisfied")))
+    let command = point("hearth.commands", "{command}", .Counter, 4, command_attributes)
+    assert command.name == "hearth.commands"
+    assert command.unit == "{command}"
+    assert command.kind == .Counter
+    assert command.value == 4
+    assert command.attributes[0].key == "hearth.status"
+    assert command.attributes[0].value is .Text("satisfied")
+
+    let ready_attributes: Vec<Label> = []
+    ready_attributes.push(label("hearth.readiness.reason", .Bool(true)))
+    let ready = point("hearth.core.ready", "1", .Gauge, 1, ready_attributes)
+    assert ready.kind == .Gauge && ready.value == 1
+}

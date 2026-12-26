@@ -1,0 +1,35 @@
+namespace hearthd.core.automations
+
+pub enum RunInitialization { Legacy, Pending, Initialized(InitializationEvidence), Failed(FailedInitialization) }
+
+pub enum StepEvidence {
+    Branch(BranchDecision), Assignment(sdk.Object), Read(ReadEvidence), ReadFailed(ReadFailureEvidence),
+    ValueFailed(DataFailure), Command(CommandHistory), Notification(NotificationHistory),
+    Function(FunctionHistory), Child(ChildHistory), Delay,
+}
+
+pub struct StepDetail {
+    pub control: StepControl,
+    pub phase: RunStatus,
+    pub started_at: std.time.Timestamp,
+    pub completed_at: Option<std.time.Timestamp>,
+    pub failure_code: Option<str>,
+    pub evidence: StepEvidence,
+    priv raw: str,
+}
+
+/// Preserve the original SQLite document, including historical number spellings.
+pub fn StepDetail.evidence_json(detail: StepDetail) -> view str { detail.raw }
+
+pub fn decode_run_initialization(pinned: Definition, mode: str, raw: Option<str>) -> RunInitialization
+    fails { hearthd.storage.StorageError } {
+    if mode == "legacy_unavailable" && raw.is_none() { return .Legacy }
+    if mode != "recorded" { fail .InvalidColumn }
+    let .Some(text) = raw else { return .Pending }
+    let batch = match pinned.variables() {
+        .None => VariableBindings { entries: [] },
+        .Some(values) => values.clone(),
+    }
+    if (try decode_initialization(text, batch)) is .Ok(init) { return .Initialized(move init) }
+    .Failed(decode_initialization_failure(text, batch) ?? fail .InvalidColumn)
+}

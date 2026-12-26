@@ -1,0 +1,39 @@
+namespace hearthd
+
+pub fn ToolWaiters.command(mut owner: ToolWaiters, mut db: storage.Database, result: CommandResult)
+    -> Option<ToolReply> needs { storage.SQLite } {
+    let slot = match result {
+        .Committed(item) => owner.slots.remove(item.identity.id.as_str()),
+        .PersistenceFailed { id, .. } => owner.slots.remove(id.as_str()),
+    } ?? return .None
+    let reply = match result {
+        .Committed(item) => tools.command_receipt(mut db, item),
+        .PersistenceFailed { .. } => tools.internal_error(),
+    }
+    .Some(ToolReply { slot, result: move reply })
+}
+
+pub fn ToolWaiters.delivery(mut owner: ToolWaiters, result: DeliveryResult) -> Option<ToolReply> {
+    let slot = match result {
+        .Committed(item) => owner.slots.remove(item.id),
+        .PersistenceFailed { id, .. } => owner.slots.remove(id),
+    } ?? return .None
+    let reply = match result {
+        .Committed(item) => tools.notification_receipt(item),
+        .PersistenceFailed { .. } => tools.internal_error(),
+    }
+    .Some(ToolReply { slot, result: move reply })
+}
+
+pub fn ToolWaiters.invocation(mut owner: ToolWaiters, result: InvocationResult) -> Option<ToolReply> {
+    let slot = match result {
+        .Committed(change) => owner.slots.remove(change.invocation.id.as_str()),
+        .PersistenceFailed { id, .. } => owner.slots.remove(id.as_str()),
+    } ?? return .None
+    let reply = match result {
+        .Committed(change) => tools.invocation_receipt(change.invocation),
+        .PersistenceFailed { id, .. } => tools.invocation_fault(id),
+    }
+    .Some(ToolReply { slot, result: move reply })
+}
+

@@ -51,30 +51,33 @@ executing requires an active Adapter runtime. See
 
 ### Save-time failures
 
-Both binding forms translate only missing Adapter/Function, changed declared
-contract, or invalid concrete input into `FunctionReferenceError`. HTTP retains
-422/`invalid_function_reference` and MCP retains `invalid_automation`, with the
-existing safe Step diagnostics. Expression arguments are not evaluated at save
-time and require no dummy object to validate a reference.
+Save-time validation in
+[function_references.blood](../../blood/hearthd/src/core/automations/function_references.blood)
+reads retained Adapter discovery without requiring an active runtime. A missing
+Adapter or Function, a changed declared contract fingerprint, or literal
+`arguments` that are not an object accepted by the retained Function
+descriptor's input schema fails the save. HTTP returns 422 problem
+`invalid_function_reference` with `diagnostics` and an `errors` entry carrying
+a safe message and `location`. Real MCP `create_automation` and
+`replace_automation` return `invalid_automation` with a `diagnostics` entry,
+flat `step_id` and `reason_code`, and no flat `path`; `present_automation` and
+the Agent-native `propose_automation_changes` draft check use the same
+definition failure. The fixed reason codes are `adapter_not_found`,
+`function_not_found`, `function_contract_changed`, and
+`invalid_function_arguments`. Submitted argument values and fingerprints are
+never echoed. See
+[Automation definition diagnostics](../reference/automation-definition-diagnostics.md).
 
-`ValidateContractReference` and `ValidateContractInput` read retained discovery.
-Their concrete producers can reject malformed identity/fingerprint, missing
-Adapter/Function, changed fingerprint, corrupt discovery, storage or context
-failure; input validation additionally rejects invalid argument objects. Runtime
-availability and public/internal admission are not save-time validity checks.
-An inactive runtime is returned as `Callable: false`, not an unavailable error.
-The existing producer tests verify that offline discovery and closed admission
-still permit valid saves.
+Expression `arguments_expr` are not evaluated at save time and require no dummy
+object: saving compiles the expression and validates the static reference and
+fingerprint. A retained catalog can validate a save even while its Adapter
+runtime is offline; executing requires an active runtime.
 
-At the Automation collaborator seam, unexpected runtime availability, catalog
-revision or admission errors remain operational, not invalid-definition reasons.
-These classes are not currently produced by retained-discovery validation; their
-tests are synthetic boundary controls, not evidence of a production outage.
-Persistence and context causes outrank joined input classes. Operational failures
-retain private Step context and original identities, with safe HTTP
-500/`internal_error` or modeled MCP `internal_error`; causes and argument values
-never become response diagnostics. Expected request cancellation keeps its
-existing diagnostic policy. Runtime invocation classifications are unchanged.
+Corrupt retained discovery, storage failures, and other operational failures map
+to safe HTTP 500 `internal_error` or MCP `internal_error`; causes, fingerprints,
+and argument values are not echoed as response diagnostics. Expected request
+cancellation keeps the existing cancellation policy. Runtime invocation
+classifications are unchanged.
 
 Function Steps share the effect/data leaf bound with Commands, Notifications, and
 data Steps. See the [authoring bounds](automation-branching.md#authoring-bounds)
@@ -86,7 +89,7 @@ Use **Edit as JSON** to change the reference and its fingerprint.
 ## Adapter restarts and contract changes
 
 The fingerprint binds the Function key, normalized input/output schemas, and
-deadline. It does not bind the Session catalog revision. An ordinary Adapter
+deadline. It does not bind the Function catalog revision. An ordinary Adapter
 restart with the same contract therefore needs no Automation update. Changed
 schema/deadline contracts fail without dispatch until you inspect the new
 descriptor and explicitly replace the fingerprint with the normal Automation
@@ -135,17 +138,21 @@ evidence on repeated recovery. Execution deadlines remain enforced.
 
 ## Upgrade and rollback
 
-Current definition/history schemas are v1. Migration 23 preserves post-22
-revisions and executions, keeps stored literal arguments unchanged and marks
-old values `legacy_unavailable`; it never invents historical outputs. See
+Current definition/history schemas are v1. Fresh Blood storage is created only by
+explicit `--create`; stopped synthetic Goose36 originals convert offline with
+`hearthd migrate --from SOURCE --to TARGET` into a new path. Migration validates
+retained functions and definitions and copies retained definitions, history, and
+execution evidence without inventing historical outputs. Existing stored literal
+arguments and `legacy_unavailable` labels remain as stored. There is no numbered
+in-place migration, Down conversion, or automatic rediscovery.
+
+Keep the stopped original or a matching pre-upgrade backup with its older binary
+for rollback; an older binary must not open the migrated target. See
 [upgrade and rollback](../reference/automation-expressions.md#unified-history-and-upgrade).
 
-Migration `00019_function_diagnostic_timestamps.sql` removes the Function Step
-timestamp-order constraint without changing retained rows, indexes, or foreign
-keys. Its Down restores that constraint and fails atomically if retained evidence
-has completion before start; it never rewrites or drops that evidence. Rolling
-back to a binary that requires chronological evidence needs a compatible backup.
-
-See [Adapter Functions](../reference/adapter-functions.md) for invocation guarantees and
-the [module ownership guide](../../internal/modules/automations/README.md)
-for implementation boundaries.
+See [Adapter Functions](../reference/adapter-functions.md) for invocation guarantees.
+Storage and completion are in the
+[automations storage schema](../../blood/hearthd/src/storage/automations_schema.blood),
+[function references](../../blood/hearthd/src/core/automations/function_references.blood),
+[Function effect start](../../blood/hearthd/src/effect_start.blood), and
+[Function effect history](../../blood/hearthd/src/core/automations/effect_history.blood).

@@ -12,11 +12,11 @@ guide's admission, Skip, and bypass rules refer to Admission Conditions.
 
 Conditions are optional. Without `conditions`, admission requires no Condition
 evaluation. When an admission decision reaches Condition evaluation, Hearth
-evaluates the root once against a coherent batch of current State evidence read
-through the devices module. This applies to a Device Fact, completed Sequence
-Trigger, scheduled occurrence, manual invocation, or child invocation from a
-SubAutomation Step. Earlier admission gates, such as a busy check, may prevent
-Condition evaluation.
+evaluates the root once against a coherent batch of retained current State
+evidence inside the admission transaction. This applies to a Device Fact,
+completed Sequence Trigger, scheduled occurrence, manual invocation, or child
+invocation from a SubAutomation Step. Earlier admission gates, such as the
+30-second Fact age and busy checks, may prevent Condition evaluation.
 Later State changes never reopen a committed admission decision.
 
 This guide documents the evaluation and admission contract decided in
@@ -79,16 +79,20 @@ still read current State at admission time. Automatic Run and Skip history
 includes `cause.fact.previous_value` when that predecessor exists; a real JSON
 null appears as `null`, and absent evidence omits the field.
 
-`previous_value` is an additive optional field in the v1 Observation Fact.
-Older queued Facts without it remain valid but cannot match a nonempty
+`previous_value` is an optional Observation Fact field retained in history. A
+Fact without predecessor evidence cannot match a nonempty
 `previous_comparisons` group. Devices captures the predecessor inside the
-projection transaction before applying the Observation. Relay retry,
-redelivery, and Core restart reuse that evidence rather than rereading history.
+projection transaction before applying the Observation and hands the first-seen
+accepted Fact directly to Automations after commit. There is no broker relay,
+redelivery, trigger replay, or queued Fact; Core restart does not re-deliver the
+Fact. Each matching Run or Skip records the Fact ID, and the unique retained
+`(fact_id, automation_id)` index permits at most one outcome for that Fact and
+Automation while the row is retained. An unmatched evaluation writes no outcome
+and no receipt. History pruning never causes an old Fact to be re-evaluated; a
+genuinely new accepted Observation is a new Fact with a new ID.
 
 Previous pointers receive structural validation at save time: current State is
-not necessarily a future Observation's predecessor. A matched outcome writes a
-receipt that suppresses redelivery. An unmatched evaluation writes none, so
-redelivery can evaluate the same Fact against a replacement definition.
+not necessarily a future Observation's predecessor.
 
 ### Sequence Triggers
 
@@ -128,9 +132,10 @@ Each Trigger tracks one active stage independently. A matching `applied` or
 `unchanged` Observation starts the timer at Core's `emitted_at` if the Fact
 is at most 30 seconds old. Emission must be strictly after the definition
 update, Core startup, and stage activation. Repeated matches leave the due
-time unchanged. Hearth ignores duplicate and older reports by receive order
-and reports whose Observation history has been pruned. A newer accepted
-nonmatch cancels only the active timer, even if the Fact is stale.
+time unchanged. Hearth ignores repeated and older reports by receive order;
+missing or pruned Observation history cannot reconstruct a report or claim a
+stage. A newer accepted nonmatch cancels only the active timer, even if the
+Fact is stale.
 
 When the timer is due, Hearth checks current State. Missing or nonmatching
 State clears only the timer. A brief nonmatch hidden by delivery delays can
@@ -157,17 +162,18 @@ stage 1 when fresh and matching. For the dryer, repeated idle reports have
 no effect. The next fresh running report rearms the Trigger and starts the
 15-second timer.
 
-Core restart discards timers, including overdue timers, but preserves
-rearming, receive order, unexpired confirmations, and the original deadline.
-An interrupted stage needs a fresh report and its full duration again.
+Core restart discards in-flight timers without admission. It preserves
+rearming, receive order, unexpired confirmations, and their deadline. A
+sequence whose deadline has passed at startup resets to stage 1 without
+history. An interrupted stage needs a fresh report and its full duration again.
 Replacing the definition (even a Step-only edit), disabling the Automation,
 or deleting it clears progress.
 
 `GET /v1/automations/{automation_id}` and `get_automation` return read-only
 `sequence_statuses` beside the definition, one per enabled sequence in
 definition order. Hearth omits the field when there are none. Each entry
-shows `trigger_id`, the one-based `stage`, `due_at` while timing, and
-`deadline` while a window is active.
+shows `trigger_id`, the one-based `stage`, `rearming: true` while waiting for
+release, `due_at` while timing, and `deadline` while a window is active.
 
 For a completed sequence, HTTP Run and Skip history detail sets `cause.kind`
 to `"sequence"`. The `cause.evidence` object records the Trigger ID, optional
@@ -202,10 +208,9 @@ Explicit JSON `null` is invalid, as are unknown fields, contradictory family
 fields, empty groups, duplicate IDs within a root, more than 64 nodes per root,
 more than 8 levels of depth, and more than 256 Condition nodes across admission and
 all branch roots. Create and replace limit both raw and normalized definitions to
-131,072 bytes. Stored definitions can reach 131,424 bytes after migration to
-single-stage sequences. Trigger leaves are
-invalid anywhere inside admission Conditions. Each `entity_state` node is
-compared independently; there is no shared intermediate value.
+131,072 bytes; stored definitions are accepted up to 131,424 bytes. Trigger
+leaves are invalid anywhere inside admission Conditions. Each `entity_state`
+node is compared independently; there is no shared intermediate value.
 
 ## A complete create request
 
@@ -372,25 +377,25 @@ real selected value, not missing evidence. `ne` on incompatible types is
 their children explain them.
 
 Corrupt stored State, corrupt definitions, impossible evidence identities, and
-storage failures are *errors*, never `unknown`. A corrupt State read rolls back
-admission, writes no outcome, leaves the Fact pending for negative
-acknowledgement, and logs `automation.condition_state_corrupt`. The pending Fact
-blocks until repair or until it is stale; after 30 seconds the ordinary stale
-classification records its usual Skip without reading State. Manual corruption
-returns a safe HTTP 500.
+storage failures are *errors*, never `unknown`. An evaluation error rolls back
+admission and writes no Run or Skip. For an automatic Device Fact, Devices keeps
+its committed report and State, and Automations neither records an outcome nor
+re-delivers or replays that Fact; Core logs an admission gap for the writer
+turn. Manual invocation returns a safe HTTP 500 `internal_error`.
 
 ## Freshness, availability, and disabled State
 
 `max_age_seconds` bounds how old the *evidence* may be. Age is
-`decision time - State.ObservedAt`, where `ObservedAt` is Core's broker-assigned
-Observation time, not the Adapter acquisition time or an upstream change time. An
-age equal to the bound is allowed; one nanosecond past it is expired. Omitting
-the bound compares retained State regardless of age, and future evidence is
-unknown only when a bound is applied.
+`decision time - observed_at`, where `observed_at` is the time Core's writer
+accepted the Observation into retained State, not the Adapter's
+`adapter_received_at`, an upstream change time, or the Fact's `emitted_at`.
+An age equal to the bound is allowed; one nanosecond past it is expired.
+Omitting the bound compares retained State regardless of age, and future
+evidence is unknown only when a bound is applied.
 
 A new accepted Observation refreshes both the Observation identity and the
 evidence clock even when the value is unchanged: the State takes the new
-Observation identity and `ObservedAt` while keeping an equivalent retained
+Observation identity and `observed_at` while keeping an equivalent retained
 value. The bound does not promise recent sampling, and it does not mean
 "the value held for N seconds" — a new report may describe an older physical
 measurement.
@@ -411,16 +416,19 @@ Availability, enablement, and freshness are separate concepts:
 
 ## Automatic outcomes and history
 
-For immediate Device Fact matches, Hearth checks receipts, age, and busy status
-before evaluating admission Conditions. A duplicate `(fact_id, automation_id)` receipt is
-ignored; a Fact older than 30 seconds records a `stale_fact` Skip; an
-already-running Run records an `automation_busy` Skip. Only then are Conditions considered. A true root admits a
-Run; a false root records a `conditions_false` Skip; an unknown root records a
+Devices hands each first-seen accepted Device Fact directly to Automations once
+after its projection transaction commits. For an immediate Device Fact match,
+Hearth checks the 30-second Fact age, then busy status, before evaluating
+admission Conditions. At most one retained Run or Skip carries that
+`(fact_id, automation_id)` pair. A Fact older than 30 seconds records a
+`stale_fact` Skip; an already-running Run records an `automation_busy` Skip.
+Only then are Conditions considered. A true root admits a Run; a false root
+records a `conditions_false` Skip; an unknown root records a
 `conditions_unknown` Skip. Skips create no Steps and reserve no Command
-identities. The Service may already have pre-read State for matching configured
-admission Conditions before the transaction applies this precedence. Each
-Condition Skip for an immediate Fact match commits a matched-Fact receipt in
-the same transaction, so redelivery never re-evaluates it against later State.
+identities. Each Run or Skip for a Device Fact records its `fact_id` in the
+same transaction as its outcome. There is no matched-Fact receipt, broker
+redelivery, or replay; terminal pruning never re-runs the old Fact against
+later State.
 
 History summaries expose the decision mode, the root result when evaluated, and
 the bypass flag. History detail exposes the full tree and every predicate:
@@ -474,15 +482,18 @@ explainable after the definition is replaced or deleted; all of this evidence is
 pruned with the Row under the existing automation retention policy.
 
 Evidence values are visible here because State values are already visible through
-the trusted API. Hearth never writes selected values, operands, whole trees, or
-raw JSON into logs or HTTP error detail.
+the trusted API. For condition evidence, Hearth never writes selected values,
+operands, whole trees, or raw JSON into logs or HTTP error detail. Manual-run
+HTTP validation errors may include `errors[].value` for submitted strings,
+numbers, booleans, and arrays of these, but never objects or `null`.
 
 ## Manual invocation
 
 `POST /v1/automations/{automation_id}/runs` keeps its existing endpoint and
 no-body behavior. Manual invocation has no Trigger and no Fact, continues to
 ignore definition enablement, and still applies the existing gates and busy
-checks before Conditions. A present body must be one strict JSON object:
+checks before Conditions. The body is optional; when present, it must be a JSON
+object whose only allowed property is `bypass_conditions`:
 
 ```sh
 # Omitted body, an empty object, or an explicit false all apply Conditions.
@@ -527,9 +538,10 @@ curl -i -X POST http://127.0.0.1:8080/v1/automations/aut_01950000-0000-7000-8000
   -H 'content-type: application/json' -d '{"bypass_conditions":true}'
 ```
 
-A successful admission returns the usual `202` with a Run-history `Location`. The
-Run's `condition_decision` records `"mode": "bypassed"`, `"bypass_requested":
-true`, and the admission Condition snapshot, with no admission evaluation.
+A successful admission returns the usual `202` with a Run-history `Location`.
+Run history detail records `"mode": "bypassed"`, `"bypass_requested": true`,
+and the admission Condition snapshot, with no admission evaluation; the
+admission response itself reports the bypassed mode.
 Bypass affects only Admission Conditions. Branch Conditions still evaluate
 normally, may read State, and may fail the Run. Admission gates, the busy check,
 save-time definition integrity, and execution-time Command validation all still
@@ -539,30 +551,31 @@ There is nothing to bypass, and `bypass_requested` is derived from the mode.
 
 Bodies with unknown members, a JSON `null`, a non-boolean `bypass_conditions`, a
 non-object value, or trailing JSON are rejected before admission with no writes.
-The body is limited to 1 KiB.
+A duplicate object member produces HTTP `400` with `errors[].message`
+`duplicate object key`. The body is limited to 1 KiB (1024 bytes); query
+parameters are ignored.
 
 ## Timing and limits
 
-The batch State read is coherent across every requested Entity, but it precedes
-the admission transaction. Conditions were checked once for the committed
-admission; State may change between that read, admission, and any Command, and no
-lock or physical-state guarantee extends into execution. History records what was
-evaluated, not State at the Fact's time and not a promise that Conditions still
-hold while Steps run.
+Admission reads the batch State inside the same write transaction that commits
+its Run or Skip. The read is coherent across every requested Entity, and no
+other committed State change can interleave between that read and admission.
+Conditions are checked once for the committed admission. State may change after
+admission and before a Command, and no lock or physical-state guarantee extends
+into execution. History records what was evaluated, not State at the Fact's
+time and not a promise that Conditions still hold while Steps run.
 
-To keep module ownership and avoid nested reads, Hearth reads the batch outside
-the automation transaction once, before it opens that transaction, and requires
-complete coverage before writing. If a definition edit makes a newly eligible
-requirement unavailable from that pre-read, admission writes nothing and returns a
-safe HTTP `503` with code `condition_snapshot_unavailable`; NATS redelivers the
-Fact. Ordinary snapshot acquisition and storage failures keep the existing safe
-`500` mapping.
+Storage or corruption failures roll admission back without writing an outcome.
+There is no separate pre-read or snapshot-coverage retry, no
+`condition_snapshot_unavailable` response, and no broker redelivery of the Fact.
 
 ## Related documentation
 
 - [Automation branching guide](../guides/automation-branching.md)
 - [Scheduled Triggers](automation-schedules.md)
 - [ADR 0022: Evaluate Conditions from coherent State snapshots](../adr/0022-evaluate-conditions-from-state-snapshots.md)
-- [Automation module ownership](../../internal/modules/automations/README.md)
+- [Automation storage schema](../../blood/hearthd/src/storage/automations_schema.blood)
+- [Condition evaluation](../../blood/hearthd/src/core/automations/condition_evaluation.blood)
+- [Automation admission](../../blood/hearthd/src/core/automations/admission.blood)
 - [Canonical project language](../../GLOSSARY.md)
 - [README](../../README.md)

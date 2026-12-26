@@ -1,0 +1,138 @@
+namespace sdk
+
+@derive(Copy)
+pub enum BindingError { InvalidName, InvalidExternalId, EntityCount, DuplicateKey, DuplicateExternalId }
+
+priv fn fits(text: str, limit: u64) -> bool {
+    let n: u64 = 0
+    for _ in text.chars() {
+        n += 1
+        if n > limit { return false }
+    }
+    n > 0
+}
+
+@derive(Copy, Eq)
+pub enum DeviceKind { Light, Relay, Sensor, AirPurifier, Lock, Cover, Thermostat, Speaker }
+
+pub fn DeviceKind.as_str(kind: DeviceKind) -> str {
+    match kind {
+        .Light => "light",
+        .Relay => "relay",
+        .Sensor => "sensor",
+        .AirPurifier => "air-purifier",
+        .Lock => "lock",
+        .Cover => "cover",
+        .Thermostat => "thermostat",
+        .Speaker => "speaker",
+    }
+}
+
+pub struct DeviceSpec { priv name: str, priv external_id: Option<str>, priv kind: DeviceKind }
+
+pub fn DeviceSpec.kind(item: DeviceSpec) -> DeviceKind { item.kind }
+
+pub fn DeviceSpec.name(item: DeviceSpec) -> view str { item.name }
+pub fn DeviceSpec.external_id(item: DeviceSpec) -> view Option<str> { item.external_id }
+
+pub fn DeviceSpec.new(name: str, move external_id: Option<str>, kind: DeviceKind = .Sensor) -> DeviceSpec fails { BindingError } {
+    if !fits(name, 128) { fail .InvalidName }
+    if external_id is .Some(id) {
+        if !fits(id, 256) { fail .InvalidExternalId }
+    }
+    DeviceSpec { name: name.clone(), external_id: move external_id, kind }
+}
+
+@derive(Copy)
+pub enum MeasurementError { InvalidBounds, InvalidUnit, InvalidScale, OutOfRange }
+
+/// Integer category_level support (unit "1") for hearth.numericsensor/v1.
+@derive(Copy, Eq)
+pub struct Category { priv minimum: i64, priv maximum: i64 }
+
+pub fn Category.minimum(item: Category) -> i64 { item.minimum }
+pub fn Category.maximum(item: Category) -> i64 { item.maximum }
+
+pub fn Category.new(minimum: i64, maximum: i64) -> Category fails { MeasurementError } {
+    if minimum >= maximum { fail .InvalidBounds }
+    Category { minimum, maximum }
+}
+
+@derive(Copy)
+pub struct CategoryReading { priv support: Category, priv level: i64 }
+
+pub fn CategoryReading.support(item: CategoryReading) -> Category { item.support }
+pub fn CategoryReading.level(item: CategoryReading) -> i64 { item.level }
+
+pub fn Category.measure(c: Category, level: i64) -> CategoryReading fails { MeasurementError } {
+    if level < c.minimum || level > c.maximum { fail .OutOfRange }
+    CategoryReading { support: c, level }
+}
+
+pub enum Support {
+    Numeric(NumericSupport), DailyOutlook(OutlookSupport), Power, Cover(CoverSupport),
+    Light(LightSupport),
+    Climate(ClimateSupport),
+    Media(MediaSupport),
+    Setting(SettingSupport),
+    Sensor(SensorSupport),
+    Forecast(ForecastSupport),
+    EnumEvent(EventSupport),
+}
+pub enum StateValue {
+    Null, Numeric(Measurement), DailyOutlook(DailyOutlook), Power(bool), Cover(CoverState),
+    Light(LightState),
+    Climate(ClimateState),
+    Media(MediaState),
+    Setting(SettingState),
+    Sensor(SensorState),
+    Forecast(ForecastState),
+    EnumEvent,
+}
+
+pub struct EntitySpec {
+    priv key: EntityKey
+    priv external_id: str
+    priv name: str
+    priv support: Support
+    priv initially_enabled: bool
+}
+
+pub fn EntitySpec.key(item: EntitySpec) -> view EntityKey { item.key }
+pub fn EntitySpec.external_id(item: EntitySpec) -> view str { item.external_id }
+pub fn EntitySpec.name(item: EntitySpec) -> view str { item.name }
+pub fn EntitySpec.support(item: EntitySpec) -> view Support { item.support }
+pub fn EntitySpec.initially_enabled(item: EntitySpec) -> bool { item.initially_enabled }
+
+pub fn EntitySpec.new(move key: EntityKey, external_id: str, name: str, move support: Support,
+    initially_enabled: Option<bool>) -> EntitySpec fails { BindingError } {
+    if !fits(external_id, 256) { fail .InvalidExternalId }
+    if !fits(name, 128) { fail .InvalidName }
+    EntitySpec {
+        key: move key, external_id: external_id.clone(), name: name.clone(),
+        support: move support, initially_enabled: initially_enabled ?? true,
+    }
+}
+
+pub struct Binding {
+    priv key: BindingKey
+    priv device: DeviceSpec
+    priv entities: Vec<EntitySpec>
+}
+
+pub fn Binding.key(item: Binding) -> view BindingKey { item.key }
+pub fn Binding.device(item: Binding) -> view DeviceSpec { item.device }
+
+pub fn binding(move key: BindingKey, move device: DeviceSpec, move entities: Vec<EntitySpec>)
+    -> Binding fails { BindingError } {
+    if entities.is_empty() || entities.len() > 64 { fail .EntityCount }
+    for i in 0..entities.len() {
+        for j in 0..i {
+            if entities[i].key == entities[j].key { fail .DuplicateKey }
+            if entities[i].external_id == entities[j].external_id { fail .DuplicateExternalId }
+        }
+    }
+    Binding { key: move key, device: move device, entities: move entities }
+}
+
+pub fn Binding.entities(b: Binding) -> [EntitySpec] { b.entities.view_of() }

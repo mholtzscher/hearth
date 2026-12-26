@@ -1,0 +1,59 @@
+namespace hearthd
+
+test "selected child delay wakes at its monotonic boundary or cut and only then releases its parent" {
+    provide { telemetry.Completion.Discard, std.sys.Host, storage.SQLite, core.Digest, storage.AdmissionCommit.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("linked.db")?, .Create)?
+        defer db.close()?
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let commands = Commands.new()
+        defer finish_commands(move commands)
+        let calls = Invocations.new()
+        defer finish_invocations(move calls)
+        let deliveries = Deliveries.new()
+        defer finish_deliveries(move deliveries)
+        let runs = Runs.new()
+        let at = std.sys.Clock.wall()
+        let child = core.automations.create(mut db, core.automations.parse_create("""
+            {"name":"Pause","enabled":false,"triggers":[],"steps":[
+              {"id":"gate","kind":"if","conditions":{"id":"yes","kind":"expression","expr":"1 == 1"},
+               "then":[{"id":"wait","kind":"delay","duration_ms":1000}]}]}
+            """)?, at)?
+        let parent = core.automations.create(mut db, core.automations.parse_create("""
+            {"name":"Caller","enabled":false,"triggers":[],"steps":[
+              {"id":"call","kind":"sub_automation","automation_id":"${child.id}"}]}
+            """)?, at)?
+        for accepting in [true, false] {
+            let .Launch(root) = core.automations.admit_manual(mut db, parent.id, false, at)? else { fail NotFound {} }
+            let id = root.run.clone()
+            assert runs.start(move root)
+            provide { std.sys.Clock.Test } {
+                for _ in 0..5 {
+                    assert runs.advance(mut db, mut s, mut commands, mut deliveries, mut calls, true).is_empty()
+                }
+                check_rows(mut db, "SELECT count(*) FROM automation_step_executions WHERE phase='running' AND step_id='wait'", 1)?
+                std.sys.Clock.Test.advance(std.time.nanos(999999999))
+                assert runs.advance(mut db, mut s, mut commands, mut deliveries, mut calls, true).is_empty()
+                if accepting { std.sys.Clock.Test.advance(std.time.nanos(1)) }
+                let first = runs.advance(mut db, mut s, mut commands, mut deliveries, mut calls, accepting)
+                assert first.len() == 1 && first[0].run != id && !runs.is_empty()
+                let second = runs.advance(mut db, mut s, mut commands, mut deliveries, mut calls, accepting)
+                assert second.len() == 1 && second[0].run == id && runs.is_empty()
+                if accepting {
+                    assert first[0].outcome is .Succeeded && second[0].outcome is .Succeeded
+                } else {
+                    assert first[0].outcome is .Interrupted(.Stopping) && second[0].outcome is .Interrupted(.Stopping)
+                    let entry = core.automations.get_history(mut db, parent.id, id.as_str().to_owned())?
+                    let .Run(detail) = entry.detail else { fail NotFound {} }
+                    assert detail.executions.len() == 1
+                    let row = detail.executions[0]
+                    assert row.phase == .Interrupted && row.failure_code == .Some("core_stopping")
+                    assert row.evidence is .Child(.Reached(link)) && link == first[0].run
+                }
+            }
+        }
+        check_rows(mut db, "SELECT count(*) FROM automation_step_executions WHERE step_id='gate' AND json_extract(evidence_json,'$.outcome')='then'", 2)?
+    }
+}

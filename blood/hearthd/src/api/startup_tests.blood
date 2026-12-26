@@ -1,0 +1,28 @@
+namespace hearthd.api
+
+priv fn probe(port: u16, path: str) -> str needs { std.sys.Net } fails { std.sys.IoError, std.Malformed } {
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.send(fd, "GET $path HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")?
+    let buf = std.bytes.Bytes.new()
+    while std.sys.Net.recv_upto(fd, mut buf, 8192)? > 0 {}
+    buf.to_str()?
+}
+
+test "startup serves probes and refuses business before recovery returns" {
+    provide { std.sys.Host, std.sys.Threads.Live, Http } {
+        let guard = std.sys.ignore_sigpipe_scoped()?
+        defer guard.restore()
+        let server = Server.open("127.0.0.1", 0)?
+        defer server.close()
+        let port = server.port
+        let (completed, healthy) = server.during_startup() {
+            assert (probe(port, "/healthz") ?? "").contains("200 OK")
+            assert (probe(port, "/readyz") ?? "").contains("503 Service Unavailable")
+            assert (probe(port, "/v1/entities") ?? "").contains("503 Service Unavailable")
+            true
+        }?
+        assert completed && healthy
+        server.step()?
+    }
+}

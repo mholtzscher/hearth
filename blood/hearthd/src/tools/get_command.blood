@@ -1,0 +1,24 @@
+namespace hearthd.tools
+
+priv fn command_argument(p: Parameters) -> sdk.CommandId fails { ParameterError } {
+    p.only(["command_id"])?
+    let raw = p.text("command_id")?
+    sdk.CommandId.parse(raw) ?? fail .ConstraintViolation("command_id")
+}
+
+pub fn get_command(mut db: hearthd.storage.Database, p: Parameters) -> ToolResult needs { hearthd.storage.SQLite } {
+    let id = match try command_argument(p) {
+        .Ok(value) => value,
+        .Err(reason) => return command_read_error(reason, p, false),
+    }
+    let item = hearthd.core.devices.get_command(mut db, id) catch {
+        hearthd.core.devices.CommandError.CommandNotFound => return failure("command_not_found", "command not found", "{}"),
+        hearthd.core.devices.CommandError.EntityNotFound | hearthd.core.devices.CommandError.UnsupportedOperation |
+        hearthd.core.devices.CommandError.CommandIdConflict | hearthd.core.devices.CommandError.InvalidTransition =>
+            return internal_error(),
+        hearthd.storage.StorageError.Create(_) | hearthd.storage.StorageError.InvalidInput |
+        hearthd.storage.StorageError.SQLiteCode(_) | hearthd.storage.StorageError.Parameters |
+        hearthd.storage.StorageError.InvalidColumn | hearthd.storage.StorageError.Configuration => return internal_error(),
+    }
+    command_detail(item)
+}

@@ -1,0 +1,41 @@
+namespace hearthd.core.automations
+
+test "cron trigger prepares the household clock and normalizes whitespace" {
+    let t = decode_trigger("{\"id\":\"wake\",\"kind\":\"cron\",\"expression\":\" 20  9 * * Fri \"}")?
+    assert encode_trigger(t) == "{\"id\":\"wake\",\"kind\":\"cron\",\"expression\":\"20 9 * * Fri\"}"
+    let .Cron(s) = t.body else { fail DefinitionError.Invalid }
+    let zone = ScheduleZone.utc()
+    assert s.matches(zone.local(ScheduleMinute.parse(std.time.parse_rfc3339("2026-10-02T09:20:00Z")?)?))
+    assert !s.matches(zone.local(ScheduleMinute.parse(std.time.parse_rfc3339("2026-10-02T09:21:00Z")?)?))
+}
+
+test "stage and window durations use bounded whole seconds" {
+    let id = sdk.EntityId.parse("ent_01950000-0000-7000-8000-000000000001")?
+    let c = ScalarComparison.new("", .Eq, .Boolean(true))?
+    let stage = SequenceStage.new(id.clone(), [c.clone()], 1)?
+    assert (try SequenceStage.new(id.clone(), [], 1)).is_err()
+    assert (try SequenceRule.new([], .None)).is_err()
+    assert (try SequenceRule.new([stage.clone()], .Some(1))).is_err()
+    let invalid: Vec<i64> = [-1, 0, 2592001]
+    for n in invalid {
+        assert (try SequenceStage.new(id.clone(), [c.clone()], n)).is_err()
+        assert (try SequenceRule.new([stage.clone(), stage.clone()], .Some(n))).is_err()
+    }
+    let stages: Vec<SequenceStage> = []
+    for _ in 0..8 { stages.push(stage.clone()) }
+    assert SequenceRule.new(stages.clone(), .Some(2592000))?.stages().len() == 8
+    stages.push(move stage)
+    assert (try SequenceRule.new(move stages, .None)).is_err()
+}
+
+test "comparison counts are independent on each side of a transition" {
+    let id = sdk.EntityId.parse("ent_01950000-0000-7000-8000-000000000001")?
+    let cs: Vec<ScalarComparison> = []
+    for _ in 0..8 { cs.push(ScalarComparison.new("", .Eq, .Null)?) }
+    let rule = ObservationRule.new(id.clone(), [.Unchanged, .Applied], cs.clone(), cs.clone())?
+    assert rule.previous_comparisons().len() == 8 && rule.comparisons().len() == 8
+    cs.push(ScalarComparison.new("", .Eq, .Null)?)
+    assert (try ObservationRule.new(id.clone(), [.Applied], [], cs.clone())).is_err()
+    assert (try ObservationRule.new(id.clone(), [.Applied], cs.clone(), [])).is_err()
+    assert (try SequenceStage.new(move id, move cs, 1)).is_err()
+}

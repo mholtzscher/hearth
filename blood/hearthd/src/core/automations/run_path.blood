@@ -1,0 +1,63 @@
+namespace hearthd.core.automations
+
+@derive(Copy, Eq)
+pub enum PathError { Stopped, WrongSequence, WrongStep, WrongKind, WrongSelection, WrongStatus, Repeated }
+
+pub enum StepTransition { Succeeded, Selected(Selection), Running, Failed, Interrupted }
+
+/// Pending siblings are stored in reverse order. A validated Definition bounds
+/// the stack to 64 Steps and the depth of each owned subtree to eight.
+pub struct RunPath {
+    priv pending: Vec<Step>,
+    priv sequence: u64,
+    priv started: bool,
+    priv status: RunStatus,
+}
+
+priv fn push_steps(mut pending: Vec<Step>, steps: [Step]) {
+    for i in 0..steps.len() { pending.push(steps[steps.len() - i - 1].clone()) }
+}
+
+pub fn RunPath.new(pinned: Definition) -> RunPath {
+    let pending: Vec<Step> = []
+    push_steps(mut pending, pinned.steps())
+    RunPath { pending: move pending, sequence: 0, started: false, status: .Running }
+}
+
+pub fn RunPath.current(path: RunPath) -> Option<view Step> {
+    if path.status != .Running || path.pending.is_empty() { return .None }
+    path.pending.get_view(path.pending.len() - 1)
+}
+
+pub fn RunPath.sequence(path: RunPath) -> u64 { path.sequence }
+pub fn RunPath.status(path: RunPath) -> RunStatus { path.status }
+
+/// A running reach keeps its sequence for the eventual terminal update.
+pub fn RunPath.advance(mut path: RunPath, sequence: u64, id: str, kind: StepKind, transition: StepTransition)
+    fails { PathError } {
+    let .Some(step) = path.current() else { fail .Stopped }
+    if sequence != path.sequence { fail .WrongSequence }
+    if step.id() != id { fail .WrongStep }
+    if step.kind() != kind { fail .WrongKind }
+    let children: Vec<Step> = match transition {
+        .Running => {
+            if path.started { fail .Repeated }
+            path.started = true
+            return
+        },
+        .Failed => { path.status = .Failed; return },
+        .Interrupted => { path.status = .Interrupted; return },
+        .Selected(selection) => selected_children(step, selection)?,
+        .Succeeded => {
+            if kind == .If || kind == .Choose { fail .WrongSelection }
+            []
+        },
+    }
+    let _ = path.pending.pop() ?? fail .Stopped
+    while !children.is_empty() {
+        path.pending.push(children.pop() ?? fail .Stopped)
+    }
+    path.started = false
+    path.sequence += 1
+    if path.pending.is_empty() { path.status = .Succeeded }
+}

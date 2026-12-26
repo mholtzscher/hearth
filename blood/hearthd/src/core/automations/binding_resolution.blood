@@ -1,0 +1,64 @@
+namespace hearthd.core.automations
+
+priv fn count_fragment(value: sdk.Value, depth: u64, mut nodes: u64) -> u64 fails { BindingError } {
+    if depth > 16 || nodes == 8192 { fail .Limit }
+    nodes += 1
+    match value {
+        .Object(o) => {
+            if o.members().len() > 128 { fail .Limit }
+            let size = std.num.max(1, o.members().len()) + 1
+            for member in o.members() {
+                size += sdk.Object.quoted_size(member.key()) + 1 + count_fragment(member.value(), depth + 1, mut nodes)?
+            }
+            size
+        },
+        .Items(items) => {
+            if items.len() > 128 { fail .Limit }
+            let size = std.num.max(1, items.len()) + 1
+            for item in items { size += count_fragment(item, depth + 1, mut nodes)? }
+            size
+        },
+        .Null => 4,
+        .Boolean(b) => if b { 4 } else { 5 },
+        .Text(s) => sdk.Object.quoted_size(s),
+        .Number(n) => n.as_str().len(),
+    }
+}
+
+priv fn check_fragment(value: sdk.Value) fails { BindingError } {
+    let nodes: u64 = 0
+    if count_fragment(value, 1, mut nodes)? > 65536 { fail .Limit }
+}
+
+// Supply owned Run metadata, Trigger fragments, committed variables and
+// Step-id -> {output: ...} entries. Resolve a batch against one immutable
+// snapshot; publish its replacement only after committing the evidence.
+pub struct BindingSnapshot {
+    priv env: hearthd.core.expr.Environment
+}
+
+pub fn BindingSnapshot.resolve(snapshot: BindingSnapshot, binding: ValueBinding) -> sdk.Value fails { BindingError } {
+    if binding.body is .Literal(v) { return v.clone() }
+    resolve_typed(snapshot, binding)?.to_sdk() ?? fail .Limit
+}
+
+priv fn resolve_typed(snapshot: BindingSnapshot, binding: ValueBinding) -> hearthd.core.expr.Value fails { BindingError } {
+    match binding.body {
+        .Literal(v) => typed_fragment(v)?,
+        .Expression { program } => match try program.evaluate(snapshot.env) {
+            .Ok(value) => move value,
+            .Err(error) => fail evaluation_error(error),
+        },
+    }
+}
+
+pub fn BindingSnapshot.resolve_text(snapshot: BindingSnapshot, binding: ValueBinding) -> str fails { BindingError } {
+    let .Text(s) = snapshot.resolve(binding)? else { fail .WrongType }
+    s.clone()
+}
+
+pub fn BindingSnapshot.resolve_payload(snapshot: BindingSnapshot, binding: ValueBinding) -> sdk.Object fails { BindingError } {
+    if binding.body is .Literal(.Object(payload)) { return payload.clone() }
+    let .Object(o) = snapshot.resolve(binding)? else { fail .WrongType }
+    o.clone()
+}

@@ -1,0 +1,142 @@
+namespace hearthd.config
+
+priv fn decode_provider(kind: str, text: str) needs { std.sys.Env, std.sys.Fs } fails { Error } {
+    let doc = yaml.Doc.parse_all_with(text, yaml.Options { allow_duplicate_keys: false }) ?? fail .InvalidYaml
+    let node = doc.doc_root(0) ?? fail .InvalidYaml
+    match kind {
+        "zigbee2mqtt" => { let _ = zigbee2mqtt_settings(doc, node)? }
+        "zwavejs" => { let _ = zwavejs_settings(doc, node)? }
+        "musicassistant" => { let _ = musicassistant_settings(doc, node)? }
+        "homekit" => { let _ = homekit_settings(doc, node)? }
+        "esphome" => { let _ = esphome_settings(doc, node)? }
+        "august" => { let _ = august_settings(doc, node)? }
+        "levoit" => { let _ = levoit_settings(doc, node)? }
+        _ => fail .InvalidAdapter
+    }
+}
+
+test "nested broker settings reject aliases, duplicates, flat fields and unsafe endpoints" {
+    provide { std.sys.MemFs(), std.sys.Env.Test } {
+        decode_provider("zigbee2mqtt", "mqtt:\n  url: tcp://127.0.0.1:1883\n  base_topic: zigbee2mqtt")?
+        decode_provider("zigbee2mqtt", "mqtt:\n  url: mqtt://[::1]:1883\n  base_topic: upstairs")?
+        for bad in ["url: tcp://a:1", "mqtt: &m {url: 'tcp://a:1', base_topic: a}", "mqtt: {url: 'tcp://a:1', base_topic: a, base_topic: b}",
+            "mqtt: {url: 'tcp://a:1', base_topic: a, password: x}", "mqtt: {url: 'tcp://a:1', base_topic: a/b}"] {
+            assert (try decode_provider("zigbee2mqtt", bad)).is_err()
+        }
+        for bad in ["tcp://a:1/", "mqtt://u@a:1", "tcp://a", "mqtt://a:0", "tcp://a:65536", "tcp://[:::]:1", "tcp://[1.2.3.4::1.2.3.4]:1", "tcp://[::1]x:1", "mqtt://a:2#"] {
+            assert (try decode_provider("zigbee2mqtt", "mqtt:\n  url: '$bad'\n  base_topic: a")).is_err()
+        }
+    }
+}
+
+test "WebSocket settings require an explicit port and a valid unescaped authority" {
+    provide { std.sys.MemFs(), std.sys.Env.Test } {
+        for good in ["ws://127.0.0.1:3000", "ws://[2001:db8::1]:80/", "ws://node:65535"] {
+            decode_provider("zwavejs", "zwave_js:\n  url: '$good'")?
+        }
+        for bad in ["ws://a", "wss://a:3", "ws://a:1?", "ws://a:1/path", "ws://a:1#", "ws://a: 1", "ws://a:1 ",
+            "ws://x@y:1", "ws://[1::2::3]:1", "ws://::1:2", "ws://[1:2]:2", "ws://999.0.0.1:3", "ws://a:65536"] {
+            assert (try decode_provider("zwavejs", "zwave_js:\n  url: '$bad'")).is_err()
+        }
+    }
+}
+
+test "Music Assistant requires one token reference and a bare origin" {
+    provide { std.sys.MemFs(), std.sys.Env.Test } {
+        std.sys.Env.Test.set("PLAYER", "a.b_~-")
+        std.sys.write_text("token", " synthetic\n")?
+        decode_provider("musicassistant", "server_url: http://127.0.0.1:8095\ntoken_file: token")?
+        decode_provider("musicassistant", "server_url: https://[::1]/\ntoken_env: PLAYER")?
+        std.sys.Env.Test.set("PLAYER", " a.b_~- ")
+        assert (try decode_provider("musicassistant", "server_url: http://node\ntoken_env: PLAYER")) is .Err(.SecretUnavailable)
+        for bad in ["token: raw", "token_file: token\ntoken_env: PLAYER", "token_env: MISSING", "token_env: ' PLAYER'"] {
+            assert (try decode_provider("musicassistant", "server_url: https://node\n$bad")).is_err()
+        }
+        for bad in ["https://a:", "https://a:0", "https://a:65536", "https://a/path", "https://[foo]", "https://a%20b", "http://a:1//"] {
+            assert (try decode_provider("musicassistant", "server_url: '$bad'\ntoken_file: missing")) is .Err(.InvalidAdapter)
+        }
+    }
+}
+
+test "HomeKit applies defaults and strict bridge limits without a Core URL" {
+    provide { std.sys.MemFs(), std.sys.Env.Test } {
+        assert (try decode_provider("mystery", "{}")) is .Err(.InvalidAdapter)
+        decode_provider("homekit", "data_dir: /var/lib/hearth-adapter-homekit")?
+        decode_provider("homekit", "data_dir: /bridge\nbridge_name: East\nlisten_port: 1024\ninterfaces: [en0, en1]\nresync_interval: 0.25m\ntemperature_display_unit: fahrenheit")?
+        for bad in ["bridge_name: '  '", "listen_port: '1024'", "listen_port: 1023", "resync_interval: 14.999s",
+            "resync_interval: 10m1ns", "interfaces: en0", "temperature_display_unit: C", "core_url: http://old", "nats_url: old"] {
+            assert (try decode_provider("homekit", "data_dir: /bridge\n$bad")).is_err()
+        }
+    }
+}
+
+test "login providers validate monitoring and intervals before private file access" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = dir.join("login")?
+        let file = "credentials_file: '$path'"
+        let plan = "$file\ninstallation_id: 00000000-0000-4000-8000-000000000001\nlocks:\n  - binding_key: front-door\n    lock_id: '11111111111111111111111111111111'\n    name: Front Door"
+        for bad in ["    commands_enabled: true", "    commands_enabled: 'false'", "poll_interval: 16m", "inventory_interval: 4m", "poll_interval: 0"] {
+            assert (try decode_provider("august", "$plan\n$bad")) is .Err(.InvalidAdapter)
+        }
+        assert (try decode_provider("august", plan)) is .Err(.SecretUnavailable)
+        assert (try decode_provider("levoit", "$file\ntime_zone: ' UTC '")) is .Err(.InvalidAdapter)
+        assert (try decode_provider("levoit", "$file\ntime_zone: ../UTC")) is .Err(.InvalidAdapter)
+        assert (try decode_provider("levoit", "$file\npoll_interval: 29s")) is .Err(.InvalidDuration)
+        let login = "{\"email\":\"a@b\",\"password\":\" test \"}"
+        synthetic_file(path, login, 0o600)?
+        decode_provider("august", "$plan\n    commands_enabled: false\npoll_interval: 1m30s\ninventory_interval: 1h")?
+        decode_provider("august", plan)?
+        decode_provider("levoit", file)?
+        decode_provider("levoit", "$file\npoll_interval: .5m\ntime_zone: America/New_York")?
+        synthetic_file(path, login, 0o644)?
+        assert (try decode_provider("levoit", file)) is .Err(.SecretUnavailable)
+        assert (try decode_provider("august", plan)) is .Err(.SecretUnavailable)
+    }
+}
+
+test "ESPHome validates blocked rows but never reads blocked keys or downgrades enabled devices" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = dir.join("noise")?
+        let scan = "discovery: {enabled: true, allow_insecure_plaintext: true}"
+        let row = "devices:\n  - mac: '02:00:00:00:00:ab'\n    encryption_key_file: '$path'"
+        let blocked = "$scan\nblocklist: ['02:00:00:00:00:AB']\n$row"
+        decode_provider("esphome", blocked)?
+        assert (try decode_provider("esphome", "$scan\n$row")) is .Err(.SecretUnavailable)
+        for bad in ["insecure_plaintext: true", "address: node.local.", "address: 'fe80::1%en0'", "port: 0",
+            "include: [sensor/A]\n    exclude: [sensor/A]", "include: [unknown/A]", "encryption_key: raw"] {
+            assert (try decode_provider("esphome", "$blocked\n    $bad")).is_err()
+        }
+        let second = "\n  - mac: '02:00:00:00:00:AB'"
+        assert (try decode_provider("esphome", "$scan\n$row$second")) is .Err(.InvalidAdapter)
+        assert (try decode_provider("esphome", "$scan\n$row$second\n    port: 65536")) is .Err(.InvalidAdapter)
+        synthetic_file(path, "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n", 0o600)?
+        decode_provider("esphome", "$row\n    address: '2001:db8::1'\n    port: 6054")?
+        decode_provider("esphome", "$scan\n$row\n    include: [sensor/Uptime]\n    exclude: [light/RGB Light]")?
+        let device = "devices:\n  - mac: '02:00:00:00:00:02'\n    address: node.example"
+        decode_provider("esphome", "$device\n    insecure_plaintext: true")?
+        assert (try decode_provider("esphome", "$scan\n$device")).is_err()
+        assert (try decode_provider("esphome", "discovery: {allow_insecure_plaintext: true}\n$row\n    address: node")).is_err()
+    }
+}
+
+test "ESPHome checks static declarations before filtering every blocked device" {
+    provide { std.sys.MemFs(), std.sys.Env.Test } {
+        let header = "discovery: {enabled: false}\nblocklist: ['02:00:00:00:00:AB']"
+        let row = "$header\ndevices:\n  - mac: '02:00:00:00:00:ab'"
+        let keyed = "$row\n    address: node\n    encryption_key_file: absent"
+        decode_provider("esphome", keyed)?
+        assert (try decode_provider("esphome", header)) is .Err(.InvalidAdapter)
+        assert (try decode_provider("esphome", "$header\ndevices: []")) is .Err(.InvalidAdapter)
+        assert (try decode_provider("esphome", "$row\n    encryption_key_file: absent")) is .Err(.InvalidAdapter)
+        assert (try decode_provider("esphome", "$row\n    address: node")) is .Err(.InvalidAdapter)
+        for bad in ["port: 0", "insecure_plaintext: true", "include: [sensor/]"] {
+            assert (try decode_provider("esphome", "$keyed\n    $bad")) is .Err(.InvalidAdapter)
+        }
+        let other = "\n  - mac: '02:00:00:00:00:ac'\n    address: other\n    encryption_key_file: absent"
+        assert (try decode_provider("esphome", "$keyed$other")) is .Err(.SecretUnavailable)
+    }
+}

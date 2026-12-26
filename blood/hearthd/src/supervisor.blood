@@ -1,0 +1,235 @@
+namespace hearthd
+
+priv linear struct Slot {
+    priv adapter_id: str,
+    priv run: str,
+    priv generation: u64,
+    priv worker: hearthd.runtime.Worker,
+    priv pending: Option<hearthd.runtime.EndReason>,
+}
+
+@derive(Copy)
+priv enum FenceFailure {
+    Storage(hearthd.storage.StorageError),
+    Health(hearthd.core.adapters.HealthError),
+}
+
+/// One supervisor per process. Generations span all adapters and replacements.
+pub linear struct Supervisor {
+    priv bridge_replies: Vec<BridgeWaiter>,
+    priv ingress: hearthd.runtime.Ingress,
+    priv slots: Vec<Slot>,
+    priv last: u64,
+    priv stopping: bool,
+    priv shutdown_failure: Option<FenceFailure>,
+}
+
+pub fn Supervisor.new() -> Supervisor {
+    Supervisor { bridge_replies: Vec.new_linear<BridgeWaiter>(), ingress: hearthd.runtime.Ingress.new(), slots: Vec.new_linear<Slot>(), last: 0, stopping: false, shutdown_failure: .None }
+}
+
+pub fn Supervisor.start(mut s: Supervisor, mut db: hearthd.storage.Database, move adapter: hearthd.config.Adapter, software: str, version: str, at: std.time.Timestamp, entry: (move hearthd.runtime.WorkerContext<hearthd.config.Adapter>) -> ()) -> u64 needs { hearthd.storage.SQLite, std.sys.Clock, std.sys.Random, std.sys.Threads } fails { hearthd.storage.StorageError, hearthd.core.adapters.HealthError, std.os.Errno, std.sys.IoError } {
+    start_with_bridge(mut s, mut db, move adapter, software, version, at, false, entry)?
+}
+
+/// Only the composition root opts a bridge generation into cross-adapter access.
+priv fn start_with_bridge(mut s: Supervisor, mut db: hearthd.storage.Database, move adapter: hearthd.config.Adapter, software: str, version: str, at: std.time.Timestamp, bridge: bool, entry: (move hearthd.runtime.WorkerContext<hearthd.config.Adapter>) -> ()) -> u64 needs { hearthd.storage.SQLite, std.sys.Clock, std.sys.Random, std.sys.Threads } fails { hearthd.storage.StorageError, hearthd.core.adapters.HealthError, std.os.Errno, std.sys.IoError } {
+    if s.stopping { fail .Active }
+    for slot in s.slots.view_linear() {
+        if slot.adapter_id == adapter.adapter_id { fail .Active }
+    }
+    let id = adapter.adapter_id.clone()
+    let run = hearthd.core.adapters.activate(mut db, id, software, version, at)?
+    s.last += 1
+    let generation = s.last
+    let role: runtime.WorkerRole = if adapter.settings is .Simulator { .SimulatorControl }
+        else if bridge && adapter.settings is .HomeKit(_) { .Bridge } else { .Adapter }
+    let spawned = try hearthd.runtime.Worker.spawn(s.ingress, id, generation, move adapter, role, entry)
+    match move spawned {
+        .Err(error) => {
+            hearthd.core.adapters.fence(mut db, id, run, .Exited, at)?
+            fail error
+        }
+        .Ok(worker) => s.slots.push_linear(Slot {
+            adapter_id: move id, run: move run, generation, worker: move worker, pending: .None,
+        })
+    }
+    generation
+}
+
+priv fn Slot.persist(mut slot: Slot, mut db: hearthd.storage.Database, at: std.time.Timestamp) needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, hearthd.core.adapters.HealthError } {
+    if slot.pending is .Some(reason) {
+        hearthd.core.adapters.fence(mut db, slot.adapter_id, slot.run, reason, at)?
+        slot.pending = .None
+    }
+}
+
+/// Close every affected route before the first fallible write.
+pub fn Supervisor.check(mut s: Supervisor, mut db: hearthd.storage.Database, at: std.time.Timestamp) needs { hearthd.storage.SQLite, std.sys.Clock } fails { hearthd.storage.StorageError, hearthd.core.adapters.HealthError } {
+    let now = std.sys.Clock.now()
+    for i in 0..s.slots.len_linear() {
+        if s.slots[i].worker.check(now) is .Some(reason) { s.slots[i].pending = .Some(reason) }
+        if s.stopping {
+            if s.slots[i].worker.shutdown(now) is .Some(reason) { s.slots[i].pending = .Some(reason) }
+        }
+    }
+    // One rejected update must not prevent other instances from going offline.
+    let first = s.shutdown_failure
+    for i in 0..s.slots.len_linear() {
+        let failure: Option<FenceFailure> = try {
+            s.slots[i].persist(mut db, at)?
+            .None
+        } catch {
+            hearthd.core.adapters.HealthError.Active => .Some(.Health(.Active)),
+            hearthd.core.adapters.HealthError.Missing => .Some(.Health(.Missing)),
+            hearthd.core.adapters.HealthError.Stale => .Some(.Health(.Stale)),
+            error => .Some(.Storage(error)),
+        }
+        if first.is_none() { first = failure }
+    }
+    if s.stopping { s.shutdown_failure = first }
+    match first {
+        .Some(.Storage(error)) => fail error,
+        .Some(.Health(error)) => fail error,
+        .None => {}
+    }
+}
+
+pub fn Supervisor.stop(mut s: Supervisor, mut db: hearthd.storage.Database, at: std.time.Timestamp) needs { hearthd.storage.SQLite, std.sys.Clock } fails { hearthd.storage.StorageError, hearthd.core.adapters.HealthError } {
+    s.stopping = true
+    s.ingress.close()
+    defer discard_bridge_replies(std.mem.replace(mut s.bridge_replies, Vec.new_linear<BridgeWaiter>()))
+    // A worker can be waiting on a queued Core request. Release its reply
+    // after fencing, even if the durable write fails. Closed ingress is bounded.
+    defer {
+        loop {
+            let next = s.try_recv()
+            match move next {
+                .None => break
+                .Some(work) => hearthd.runtime.CoreWork.discard(move work)
+            }
+        }
+    }
+    s.check(mut db, at)?
+}
+
+pub fn Supervisor.try_recv(s: Supervisor) -> Option<hearthd.runtime.CoreWork> {
+    s.ingress.try_recv()
+}
+
+/// Check before applying CoreWork; a queued item can outlive its worker.
+pub fn Supervisor.active_run(s: Supervisor, id: str, generation: u64) -> Option<str> {
+    for slot in s.slots.view_linear() {
+        if slot.adapter_id == id && slot.worker.routes(generation) { return .Some(slot.run.clone()) }
+    }
+    .None
+}
+
+pub fn Supervisor.active_generation(s: Supervisor, id: str, run: str) -> Option<u64> {
+    for slot in s.slots.view_linear() {
+        if slot.adapter_id == id && slot.run == run && slot.worker.routes(slot.generation) {
+            return .Some(slot.generation)
+        }
+    }
+    .None
+}
+
+pub fn Supervisor.can_enqueue(s: Supervisor, id: str, generation: u64) fails { hearthd.runtime.AdmissionError } {
+    for slot in s.slots.view_linear() {
+        if slot.adapter_id == id { return slot.worker.can_enqueue(generation)? }
+    }
+    fail .Closed
+}
+
+pub fn Supervisor.enqueue(mut s: Supervisor, mut db: hearthd.storage.Database, id: str, generation: u64, move request: sdk.Send, at: std.time.Timestamp) -> hearthd.runtime.Dispatch<sdk.SendOutcome> needs { hearthd.storage.SQLite, std.sys.Clock } fails { hearthd.storage.StorageError, hearthd.core.adapters.HealthError } {
+    for i in 0..s.slots.len_linear() {
+        if s.slots[i].adapter_id == id && s.slots[i].generation == generation {
+            let result = s.slots[i].worker.enqueue(move request)
+            match move result {
+                .Ended(reason) => {
+                    s.slots[i].pending = .Some(reason)
+                    s.slots[i].persist(mut db, at)?
+                    return .Ended(reason)
+                }
+                .Accepted(pending) => return .Accepted(move pending)
+                .Refused(error) => return .Refused(error)
+            }
+        }
+    }
+    .Refused(.Closed)
+}
+
+pub fn Supervisor.enqueue_command(mut s: Supervisor, mut db: hearthd.storage.Database, id: str, generation: u64, move request: sdk.Command, at: std.time.Timestamp) -> hearthd.runtime.Dispatch<sdk.CommandAnswer> needs { hearthd.storage.SQLite, std.sys.Clock } fails { hearthd.storage.StorageError, hearthd.core.adapters.HealthError } {
+    for i in 0..s.slots.len_linear() {
+        if s.slots[i].adapter_id == id && s.slots[i].generation == generation {
+            let result = s.slots[i].worker.enqueue_command(move request)
+            match move result {
+                .Ended(reason) => {
+                    s.slots[i].pending = .Some(reason)
+                    s.slots[i].persist(mut db, at)?
+                    return .Ended(reason)
+                }
+                .Accepted(pending) => return .Accepted(move pending)
+                .Refused(error) => return .Refused(error)
+            }
+        }
+    }
+    .Refused(.Closed)
+}
+
+pub fn Supervisor.enqueue_call(mut s: Supervisor, mut db: hearthd.storage.Database, id: str, generation: u64, move request: sdk.Call, at: std.time.Timestamp) -> hearthd.runtime.Dispatch<sdk.CallOutcome> needs { hearthd.storage.SQLite, std.sys.Clock } fails { hearthd.storage.StorageError, hearthd.core.adapters.HealthError } {
+    for i in 0..s.slots.len_linear() {
+        if s.slots[i].adapter_id == id && s.slots[i].generation == generation {
+            let result = s.slots[i].worker.enqueue_call(move request)
+            match move result {
+                .Ended(reason) => {
+                    s.slots[i].pending = .Some(reason)
+                    s.slots[i].persist(mut db, at)?
+                    return .Ended(reason)
+                }
+                .Accepted(pending) => return .Accepted(move pending)
+                .Refused(error) => return .Refused(error)
+            }
+        }
+    }
+    .Refused(.Closed)
+}
+
+pub fn Supervisor.collect<T: std.Portable + std.Clone>(s: Supervisor, id: str, generation: u64, move pending: hearthd.runtime.Pending<T>) -> hearthd.runtime.Collection<T> needs { std.sys.Clock } {
+    for slot in s.slots.view_linear() {
+        if slot.adapter_id == id && slot.generation == generation {
+            return slot.worker.collect(move pending)
+        }
+    }
+    hearthd.runtime.Pending.fence(move pending)
+}
+
+/// During operation retain failed fences for retry before replacement. On shutdown
+/// stop reports the failure and startup recovery owns any abandoned durable rows.
+pub fn Supervisor.reap(mut s: Supervisor) -> bool {
+    let old = std.mem.replace(mut s.slots, Vec.new_linear<Slot>())
+    Vec.drain_with(move old) { move slot =>
+        if !s.stopping && slot.pending.is_some() {
+            s.slots.push_linear(move slot)
+        } else {
+            let Slot { adapter_id, run, generation, worker, pending } = move slot
+            let result = hearthd.runtime.Worker.reap(move worker)
+            match move result {
+                .Waiting(left) => s.slots.push_linear(Slot {
+                    adapter_id: move adapter_id, run: move run, generation, worker: move left, pending,
+                })
+                .Joined(_) => {}
+            }
+        }
+    }
+    s.slots.is_empty_linear()
+}
+
+pub fn Supervisor.finish(move s: Supervisor) -> Option<Supervisor> {
+    let Supervisor { bridge_replies, ingress, slots, last, stopping, shutdown_failure } = move s
+    let result = Vec.into_empty(move slots)
+    match move result {
+        .Ok(_) => { discard_bridge_replies(move bridge_replies); hearthd.runtime.Ingress.drain(move ingress); .None }
+        .Err(left) => .Some(Supervisor { bridge_replies: move bridge_replies, ingress: move ingress, slots: move left, last, stopping, shutdown_failure })
+    }
+}

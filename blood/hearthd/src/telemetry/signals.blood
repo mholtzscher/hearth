@@ -1,0 +1,87 @@
+namespace hearthd.telemetry
+
+@derive(Copy, Eq)
+priv enum Severity { Debug, Info, Warn, Error }
+
+@derive(Copy, Eq)
+priv enum SpanKind { Internal, Server, Client }
+
+@derive(Copy, Eq)
+priv enum PointKind { Counter, Gauge }
+
+priv enum LabelValue {
+    Text(str),
+    Int(i64),
+    Bool(bool),
+}
+
+priv struct Label {
+    priv key: str,
+    priv value: LabelValue,
+}
+
+priv fn label(key: str, move value: LabelValue) -> Label {
+    Label { key: key.clone(), value: move value }
+}
+
+priv struct LogRecord {
+    priv time_ns: u64,
+    priv level: Severity,
+    priv event: str,
+    priv attributes: Vec<Label>,
+    priv context: Option<Context>,
+}
+
+priv struct Span {
+    priv context: Context,
+    priv parent: Option<Context>,
+    priv name: str,
+    priv kind: SpanKind,
+    priv start_ns: u64,
+    priv end_ns: u64,
+    priv attributes: Vec<Label>,
+    priv failed: bool,
+}
+
+priv struct Point {
+    priv name: str,
+    priv unit: str,
+    priv kind: PointKind,
+    priv value: u64,
+    priv attributes: Vec<Label>,
+}
+
+priv fn log_record(time_ns: u64, level: Severity, event: str, move attributes: Vec<Label>,
+    context: Option<Context>) -> LogRecord {
+    LogRecord {
+        time_ns: time_ns,
+        level: level,
+        event: event.clone(),
+        attributes: move attributes,
+        context: context,
+    }
+}
+
+priv fn span(context: Context, parent: Option<Context>, name: str, kind: SpanKind,
+    start_ns: u64, end_ns: u64, move attributes: Vec<Label>, failed: bool) -> Span {
+    Span {
+        context: context,
+        parent: parent,
+        name: name.clone(),
+        kind: kind,
+        start_ns: start_ns,
+        end_ns: end_ns,
+        attributes: move attributes,
+        failed: failed,
+    }
+}
+
+priv fn point(name: str, unit: str, kind: PointKind, value: u64, move attributes: Vec<Label>) -> Point {
+    Point {
+        name: name.clone(),
+        unit: unit.clone(),
+        kind: kind,
+        value: value,
+        attributes: move attributes,
+    }
+}

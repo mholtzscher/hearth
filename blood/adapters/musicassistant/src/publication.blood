@@ -1,0 +1,119 @@
+namespace musicassistant
+
+priv struct Device { entity: sdk.EntityId, name: str, capabilities: Vec<bool> }
+priv struct Account {
+    known: Map<str, Device>, routes: Map<sdk.EntityId, str>, heads: Map<str, Anchor>,
+}
+
+priv fn account() -> Account needs { sdk.OwnedMappings, sdk.Turn, std.sys.Clock } fails { sdk.MappingError } {
+    let data = Account { known: Map.new(), routes: Map.new(), heads: Map.new() }
+    let cursor: Option<sdk.MappingCursor> = .None
+    while !sdk.Turn.cancelled() {
+        let page = sdk.OwnedMappings.page(cursor, deadline(4_000_000_000))?
+        for m in page.items {
+            if m.key.as_str() == "playback" {
+                data.known.insert(m.binding.as_str().to_owned(), Device {
+                    entity: m.entity.clone(), name: "", capabilities: [],
+                })
+            }
+        }
+        cursor = page.next.clone()
+        if cursor.is_none() { break }
+    }
+    move data
+}
+
+priv enum PublicationError {
+    Invalid, Registration(sdk.RegistrationError), Report(sdk.ReportError), Rejected(sdk.RejectionCode),
+    Health(sdk.HealthError), Availability(sdk.AvailabilityError), Cancelled,
+}
+
+priv fn register(mut a: Account, key: str, id: str, name: str, p: Player, until: sdk.Deadline)
+    -> Device needs { sdk.CorePort } fails { PublicationError } {
+    let capabilities: Vec<bool> = [feature(p, "pause"), feature(p, "volume_set"), feature(p, "volume_mute")]
+    if a.known.lookup(key) is .Some(d) && d.name == name && d.capabilities == capabilities { return d.clone() }
+    let binding = sdk.BindingKey.parse(key) ?? fail .Invalid
+    let playback_key = sdk.EntityKey.parse("playback") ?? fail .Invalid
+    let speaker = sdk.DeviceSpec.new(name, .Some(id.clone()), .Speaker) ?? fail .Invalid
+    let controls = support(p) ?? fail .Invalid
+    let spec = sdk.EntitySpec.new(playback_key.clone(), id, "Playback", .Media(move controls), .None) ?? fail .Invalid
+    let site = sdk.binding(move binding, move speaker, [move spec]) ?? fail .Invalid
+    let result = sdk.CorePort.register(move site, until) catch { e => fail .Registration(e) }
+    if result.entities.len() != 1 { fail .Invalid }
+    let .Some(row) = result.entities.lookup(playback_key) else { fail .Invalid }
+    let device = Device { entity: row.id.clone(), name: name.clone(), capabilities }
+    a.known.insert(key.clone(), device.clone())
+    move device
+}
+
+priv fn publish(entity: sdk.EntityId, move value: sdk.MediaState, received: std.time.Timestamp,
+    proof: Option<sdk.Evidence>, until: sdk.Deadline)
+    needs { sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random } fails { PublicationError } {
+    if sdk.Turn.cancelled() { fail .Cancelled }
+    let uuid = std.Uuid.v7() ?? fail .Invalid
+    let id = sdk.ObservationId.parse("obs_$uuid") ?? fail .Invalid
+    let reading = sdk.Observation.new(id.clone(), entity.clone(), .Media(move value), received, .None)
+    if proof is .Some(e) { reading = sdk.linked(e, move reading) ?? fail .Invalid }
+    let receipt = sdk.CorePort.report(move reading, until) catch { e => fail .Report(move e) }
+    if receipt.id() != id { fail .Invalid }
+    // Enablement can change without a new registration. Core checks each
+    // sample; a disabled speaker must not suppress other speakers' reports.
+    if receipt.decision() is .Rejected(.Disabled) && proof.is_none() { return }
+    if receipt.decision() is .Rejected(code) { fail .Rejected(code) }
+}
+
+priv fn reason(code: str) -> sdk.HealthReason fails { PublicationError } {
+    sdk.HealthReason.parse("adapter.hearth-adapter-music-assistant.$code") ?? fail .Invalid
+}
+
+priv fn refresh(mut a: Account, origin: str, response: Response, until: sdk.Deadline)
+    needs { sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random, providerid.Native } fails { PublicationError } {
+    let rows: Option<Vec<Option<Player>>> = .None
+    if response is .Body(text) { rows = (try std.json.decode<Vec<Option<Player>>>(text)).ok() }
+    let received = std.sys.Clock.wall()
+    if sdk.Turn.cancelled() { fail .Cancelled }
+    let status: sdk.HealthStatus = if rows.is_some() { .Healthy } else { .Unhealthy(reason("player_inventory_unavailable")?) }
+    let health = sdk.Health { status: move status, source_observed_at: received }
+    let revision = sdk.CorePort.health(move health, until) catch { e => fail .Health(e) }
+    let .Some(players) = rows else { return }
+    let seen: Set<str> = Set.new()
+    let next_routes: Map<sdk.EntityId, str> = Map.new()
+    let reports: Vec<sdk.AvailabilityEntry> = []
+    for row in players {
+        if sdk.Turn.cancelled() { fail .Cancelled }
+        let .Some(p) = row else { continue }
+        let .Some(id) = p.player_id else { continue }
+        let .Some(name) = p.name else { continue }
+        if p.r#type != .Some("player") || !bounded(id, 128) || !bounded(name, 128) { continue }
+        let hash = providerid.base32(id) ?? fail .Invalid
+        let key = "ma-$hash"
+        if !seen.insert(key.clone()) { continue }
+        let d = register(mut a, key, id, name, p, until)?
+        next_routes.insert(d.entity.clone(), id.clone())
+        let available = p.available == .Some(true)
+        if available {
+            let value = state(mut a.heads, origin, id, p, received) ?? fail .Invalid
+            publish(d.entity, move value, received, .None, until)?
+        }
+        let flag: sdk.AvailabilityStatus = if available { .Available } else { .Unavailable(reason("player_unavailable")?) }
+        reports.push(sdk.AvailabilityEntry { entity: d.entity.clone(), status: move flag, source_observed_at: received })
+    }
+    a.routes = move next_routes
+    for key in a.known.keys_view() {
+        if seen.contains(key) { continue }
+        let .Some(d) = a.known.get_view(key) else { fail .Invalid }
+        reports.push(sdk.AvailabilityEntry { entity: d.entity.clone(),
+            status: .Unavailable(reason("player_not_in_inventory")?), source_observed_at: received })
+    }
+    let i: u64 = 0
+    while i < reports.len() {
+        if sdk.Turn.cancelled() { fail .Cancelled }
+        let end = std.num.min(i + 256, reports.len())
+        let uuid = std.Uuid.v7() ?? fail .Invalid
+        let id = sdk.AvailabilityId.parse("avl_$uuid") ?? fail .Invalid
+        let batch = sdk.Availability.new(id.clone(), reports.slice(i, end)) ?? fail .Invalid
+        let receipt = sdk.CorePort.availability(revision, move batch, until) catch { e => fail .Availability(move e) }
+        if receipt.id() != id || receipt.count() != end - i { fail .Invalid }
+        i = end
+    }
+}

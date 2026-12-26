@@ -1,0 +1,47 @@
+namespace hearthd.core.agent
+
+priv fn transient(end: transport.ModelEnd) -> bool {
+    let code = end.status
+    if code == 0 { return end.read_error }
+    if code >= 200 && code < 300 { return false }
+    end.should_retry ?? (code == 408 || code == 409 || code == 429 || (code >= 500 && code < 600))
+}
+
+@derive(Copy)
+priv enum RetryDelay { Invalid, Excessive, Wait(u64) }
+
+priv fn numeric_delay(value: str, unit: f64) -> RetryDelay {
+    let n = std.num.parse_f64(value) ?? return .Invalid
+    // Literal infinities are invalid hints; overflowing positive numbers veto replay.
+    if !n.is_finite() && std.text.ascii_lower_str(value).contains("inf") { return .Invalid }
+    if n > 120000000000.0 / unit { return .Excessive }
+    if !n.is_finite() || n < 0.0 { return .Invalid }
+    .Wait((n * unit).to_u64())
+}
+
+priv fn server_delay(ms: str, seconds: str, wall: std.time.Timestamp) -> RetryDelay {
+    let first = numeric_delay(ms, 1000000.0)
+    if !(first is .Invalid) { return first }
+    let second = numeric_delay(seconds, 1000000000.0)
+    if !(second is .Invalid) { return second }
+    if seconds.len() != 29 || !seconds.ends_with(" GMT") { return .Invalid }
+    let .Some(at) = transport.http_date(seconds) else { return .Invalid }
+    if at <= wall { return .Wait(0) }
+    let remaining = std.time.between(wall, at)
+    if remaining > std.time.seconds(120) { return .Excessive }
+    .Wait(remaining.ns.to_u64())
+}
+
+priv fn retry_delay_ns(end: transport.ModelEnd) -> Option<u64> needs { std.sys.Clock, std.sys.Random } {
+    if !transient(end) { return .None }
+    match server_delay(end.retry_after_ms.trim(), end.retry_after.trim(), std.sys.Clock.wall()) {
+        .Excessive => .None,
+        .Wait(ns) => .Some(ns),
+        .Invalid => {
+            let bytes = std.sys.Random.bytes(4) ?? return .Some(500000000)
+            let sample: u64 = 0
+            for byte in bytes { sample = sample * 256 + byte.to_u64() }
+            .Some(500000000 - sample * 125000000 / 4294967296)
+        },
+    }
+}

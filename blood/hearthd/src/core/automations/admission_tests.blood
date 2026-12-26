@@ -1,0 +1,49 @@
+namespace hearthd.core.devices
+
+pub struct Garden { pub runtime: str, pub entity: sdk.EntityId }
+
+pub fn garden(mut db: hearthd.storage.Database, at: std.time.Timestamp) -> Garden
+    needs { hearthd.storage.SQLite, std.sys.Clock, std.sys.Random }
+    fails { hearthd.storage.StorageError, hearthd.core.adapters.HealthError, std.os.Errno,
+        sdk.BindingError, sdk.IdentityError, sdk.MeasurementError, sdk.RegistrationError, NotFound } {
+    let runtime = hearthd.core.adapters.activate(mut db, "home", "weather", "1", at)?
+    let key = sdk.EntityKey.parse("tree-pollen-level")?
+    let spec = sdk.EntitySpec.new(key.clone(), "tree", "Tree Pollen Level",
+        .Numeric(sdk.Category.new(1, 5)?.numeric(.None)?), .Some(true))?
+    let site = sdk.binding(sdk.BindingKey.parse("location")?, sdk.DeviceSpec.new("Garden", .Some("home"))?, [move spec])?
+    let registration = hearthd.core.devices.register(mut db, "home", runtime, site, at)?
+    let entity = registration.entities.get(key)?
+    db.batch("""
+        INSERT INTO notification_destinations VALUES
+        ('ndst_01950000-0000-7000-8000-000000000002','discord-main','household','run_fixture','Household alerts')
+        """)?
+    Garden { runtime: move runtime, entity: entity.id.clone() }
+}
+
+pub fn report_tree(mut db: hearthd.storage.Database, site: Garden, suffix: str, n: f64)
+    -> hearthd.core.devices.DeviceFact needs { hearthd.telemetry.Completion, hearthd.storage.SQLite, std.sys.Random, std.sys.Clock }
+    fails { sdk.IdentityError, sdk.MeasurementError, sdk.ReportError, NotFound } {
+    let at = std.sys.Clock.wall()
+    let observation = sdk.Observation.new(
+        sdk.ObservationId.parse("obs_01950000-0000-7000-8000-00000000000$suffix")?,
+        site.entity.clone(), .Numeric(sdk.Category.new(1, 5)?.numeric(.None)?.measure(n)?),
+        at, .None,
+    )
+    let projection = hearthd.core.devices.project(mut db, "home", site.runtime, move observation, at)?
+    let Projection { receipt, fact } = move projection
+    assert receipt.id().as_str() == "obs_01950000-0000-7000-8000-00000000000$suffix"
+    match move fact {
+        .Some(item) => move item,
+        .None => fail NotFound {},
+    }
+}
+
+
+pub fn recorded_fact(move projection: EventProjection) -> DeviceFact fails { NotFound } {
+    let EventProjection { receipt, fact } = move projection
+    assert receipt.decision() is .Recorded
+    match move fact {
+        .Some(item) => move item,
+        .None => fail NotFound {},
+    }
+}

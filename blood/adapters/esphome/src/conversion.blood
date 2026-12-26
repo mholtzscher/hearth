@@ -1,0 +1,51 @@
+namespace esphome
+
+// All callers check a bounded finite interval before converting to an integer.
+priv fn rounded(n: f64) -> i64 {
+    if n < 0.0 { -std.f64.floor(-n + 0.5).to_i64() } else { std.f64.floor(n + 0.5).to_i64() }
+}
+
+priv fn temperature(n: f64) -> Option<sdk.MilliCelsius> {
+    if !(n >= -273151.0 && n <= 1000001.0) { return .None }
+    sdk.MilliCelsius.check(rounded(n))
+}
+
+priv fn sensor_value(conversion: Conversion, support: sdk.Support, n: f64) -> Option<sdk.StateValue> {
+    let value = match conversion {
+        .Identity => n, .Celsius => n * 1000.0, .Fahrenheit => (n - 32.0) * 5000.0 / 9.0,
+        .Pascal => n / 100.0, .Kilopascal => n * 10.0,
+    }
+    match support {
+        .Sensor(.Temperature) => .Some(.Sensor(.Temperature(temperature(value) ?? return .None))),
+        .Sensor(s) => .Some(.Sensor(sdk.SensorState.number(s, value) ?? return .None)),
+        .Numeric(s) => .Some(.Numeric(s.measure(value) ?? return .None)),
+        _ => .None,
+    }
+}
+
+priv fn valid_fraction(n: f64) -> bool { n >= 0.0 && n <= 1.0 }
+
+priv fn light_value(support: sdk.Support, state: LightState) -> Option<sdk.StateValue> {
+    match support {
+        .Power => .Some(.Power(state.on)),
+        .Light(.Brightness) => {
+            if state.on && !valid_fraction(state.brightness) { return .None }
+            let percent: i64 = if state.on { std.num.max(1, rounded(state.brightness * 100.0)) } else { 0 }
+            .Some(.Light(.Brightness(sdk.Brightness.check(percent) ?? return .None)))
+        },
+        .Light(.Rgb) => {
+            let rgb = state.rgb
+            let level = state.color_brightness
+            if !valid_fraction(rgb.red) || !valid_fraction(rgb.green) || !valid_fraction(rgb.blue) ||
+                !valid_fraction(level) { return .None }
+            let color = sdk.ColorRgb.new(rounded(rgb.red * level * 255.0), rounded(rgb.green * level * 255.0),
+                rounded(rgb.blue * level * 255.0)) ?? return .None
+            .Some(.Light(.Rgb { active: (state.color_mode & 32) != 0, color }))
+        },
+        .Setting(_) => {
+            let effect = if state.effect.is_empty() { "None" } else { state.effect.clone() }
+            setting_value(support, .Enumeration(sdk.SettingLabel.new(effect) ?? return .None))
+        },
+        _ => .None,
+    }
+}

@@ -1,0 +1,56 @@
+namespace hearthd.tools
+
+@derive(std.Json)
+priv struct AvailabilityTransition {
+    status: str,
+    source: str,
+    @std.Json(omit_empty: true) reason_code: Option<str>,
+    @std.Json(omit_empty: true) source_observed_at: Option<str>,
+    observed_at: str,
+}
+
+@derive(std.Json)
+priv struct AvailabilityCollection {
+    items: Vec<AvailabilityTransition>,
+    @std.Json(omit_empty: true) next_cursor: Option<str>,
+}
+
+priv fn availability_transition(change: hearthd.core.devices.AvailabilityChange) -> AvailabilityTransition {
+    let status = match change.status {
+        .Unknown(_) => "unknown",
+        .Available => "available",
+        .Unavailable(_) => "unavailable",
+    }
+    let reason_code: Option<str> = match change.status {
+        .Unknown(code) | .Unavailable(code) => .Some(code.clone()),
+        .Available => .None,
+    }
+    let source_observed_at: Option<str> = match change.source_observed_at {
+        .Some(at) => .Some(std.time.format_rfc3339(at)),
+        .None => .None,
+    }
+    AvailabilityTransition {
+        status, source: change.source.clone(), reason_code, source_observed_at,
+        observed_at: std.time.format_rfc3339(change.since),
+    }
+}
+
+pub fn list_entity_availability_history(mut db: hearthd.storage.Database, p: Parameters) -> ToolResult needs { hearthd.storage.SQLite } {
+    if (try p.only(["entity_id", "limit", "cursor"])) is .Err(err) { return history_argument_error(err) }
+    let entity = match try history_entity(p) { .Ok(v) => v, .Err(err) => return history_argument_error(err) }
+    let paging = match try p.page() { .Ok(v) => v, .Err(err) => return history_argument_error(err) }
+    let resource = "entity_availability"
+    let scope: Option<str> = .None
+    let before = history_before(paging, entity, resource, scope) ?? return history_invalid("invalid cursor")
+    let result = hearthd.core.devices.availability_page(mut db, entity, before, paging.limit) catch {
+        hearthd.storage.StorageError.InvalidInput => return history_invalid("invalid page"),
+        hearthd.storage.StorageError.Create(_) | hearthd.storage.StorageError.SQLiteCode(_) |
+        hearthd.storage.StorageError.Parameters | hearthd.storage.StorageError.InvalidColumn |
+        hearthd.storage.StorageError.Configuration => return internal_error(),
+    }
+    let .Some(page) = result else { return history_missing() }
+    let next_cursor = history_next(page.next_before, entity, resource, scope) ?? return internal_error()
+    let items: Vec<AvailabilityTransition> = []
+    for change in page.items { items.push(availability_transition(change)) }
+    success(AvailabilityCollection { items, next_cursor })
+}

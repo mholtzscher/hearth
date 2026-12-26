@@ -1,0 +1,57 @@
+namespace hearthd.core.agent
+
+priv layer ModelPeer(move reply: transport.ModelPoll): transport.ModelIO needs { transport.ModelIO } {
+    fn start(url: str, bearer: str, session: transport.ModelSession, payload: [u8], timeout_ms: u64)
+        -> transport.ModelStream fails { transport.StartError } {
+        assert bearer == "synthetic"
+        let body = std.text.from_utf8_slice(payload) ?? ""
+        assert body.contains("system") && !body.contains(bearer)
+        if session is .None { assert url.ends_with("/responses") }
+        else {
+            assert url.ends_with("/chat/completions")
+            assert session is .Fireworks(id) && id == "conv"
+        }
+        assert timeout_ms > 0 && timeout_ms <= 300000
+        transport.ModelStream.inert()
+    }
+    fn poll(mut stream: transport.ModelStream) -> transport.ModelPoll { reply.clone() }
+    fn close(move stream: transport.ModelStream) { transport.ModelIO.close(move stream) }
+}
+
+priv fn model_settings() -> hearthd.config.Agent fails { hearthd.config.Error } {
+    provide { std.sys.MemFs(), std.sys.Env.Test } {
+        std.sys.Env.Test.set("HEARTH_OPENAI_API_KEY", "synthetic")
+        std.sys.Env.Test.set("HEARTHD_HOUSEHOLD_TIMEZONE", "UTC")
+        std.sys.Env.Test.set("HEARTHD_SQLITE_PATH", "env.db")
+        let cfg = hearthd.config.load([])?
+        cfg.agent
+    }
+}
+
+priv fn sse(data: str) -> transport.ModelPoll {
+    .Chunk { status: 200, bytes: std.bytes.of_str("data: $data\n\n") }
+}
+
+test "generation announces once before preserving Responses continuation and delivering one result" {
+    provide { transport.Live, std.sys.Clock.Test, std.sys.Random.Fixed } {
+        let settings = model_settings()?
+        let now = std.sys.Clock.now()
+        let limit = turn_deadline(settings, now, sdk.Deadline { monotonic_ns: std.u64.MAX })
+        assert limit.monotonic_ns == now + 300000000000
+        let added = r#"{"type":"response.output_item.added","item":{"type":"function_call","call_id":"a","name":"read"}}"#
+        provide { ModelPeer(sse(added)) } {
+            let g = Generation.start(settings, "system", [], [], limit, "conv", false)?
+            defer g.close()
+            let events: Vec<Preparing> = []
+            assert g.advance(now, mut events)?.is_none()
+            assert g.advance(now, mut events)?.is_none()
+            assert events.len() == 1 && events[0].name == "read"
+            let output = r#"[{"type":"function_call","call_id":"a","name":"read","arguments":"{}"}]"#
+            provide { ModelPeer(sse("{\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":$output}}")) } {
+                let .Some(response) = g.advance(now, mut events)? else { assert false; return }
+                assert response.continuation is .Some(.Responses(raw)) && raw == output
+                assert g.advance(now, mut events)?.is_none()
+            }
+        }
+    }
+}

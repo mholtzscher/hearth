@@ -1,0 +1,50 @@
+namespace hearthd.core.automations
+
+test "current State distinguishes actual null from absence and checks bounded age before selection" {
+    provide { hearthd.telemetry.Completion.Discard, std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("read.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:01Z")?
+        let site = hearthd.core.devices.garden(mut db, at)?
+        let init = initialize_values(sdk.Object.parse("{}")?, sdk.Object.parse("{}")?, decode_variable_bindings(.None, .None, true)?)?
+        let values = ValueCandidate.after_commit(move init)
+        let step = Step { id: "sensor", body: .ReadState { entity_id: site.entity.clone(), value_pointer: "/a~1b/0", max_age_seconds: .Some(1), on_unusable: .Null } }
+        assert read_state(mut db, values, step, at)?.evidence().reason() == .Some(.StateMissing)
+        let fact = hearthd.core.devices.report_tree(mut db, site, "1", 4.0)?
+        let _ = hearthd.core.devices.DeviceFact.consume(move fact)
+        db.batch("""
+            UPDATE entity_states SET observed_at='2026-01-01T00:00:00.000000000Z',
+                value_json='{"a/b":[null]}'
+            """)?
+        let pending = read_state(mut db, values, step, at)?
+        assert pending.evidence().reason().is_none() && pending.evidence().output() is .Null
+        let output = ValueBinding.expression("steps.sensor.output", false)?
+        assert (try values.snapshot()?.resolve(output)).is_err()
+        let after = ValueCandidate.after_commit(move pending)
+        assert after.snapshot()?.resolve(output)? is .Null
+        let late = std.time.Timestamp { ns: at.ns + 1 }
+        let early = std.time.Timestamp { ns: at.ns - 1000000001 }
+        assert read_state(mut db, values, step, late)?.evidence().reason() == .Some(.EvidenceExpired)
+        assert read_state(mut db, values, step, early)?.evidence().reason() == .Some(.EvidenceInFuture)
+        db.batch("UPDATE entity_states SET value_json='{}'")?
+        assert read_state(mut db, values, step, at)?.evidence().reason() == .Some(.PointerMissing)
+        let strict = Step { id: "sensor", body: .ReadState { entity_id: site.entity.clone(), value_pointer: "/x", max_age_seconds: .None, on_unusable: .Fail } }
+        assert (try read_state(mut db, values, strict, at)) is .Err(.Unusable(_))
+        let absent = Step { id: "other", body: .ReadState { entity_id: sdk.EntityId.parse("ent_01950000-0000-7000-8000-000000000003")?, value_pointer: "", max_age_seconds: .None, on_unusable: .Null } }
+        assert read_state(mut db, values, absent, at)?.evidence().reason() == .Some(.EntityMissing)
+        db.batch(r#"UPDATE entity_states SET value_json='{"x":9007199254740993}'"#)?
+        let present = read_state(mut db, values, strict, early)?
+        assert present.evidence().output().equivalent(.Number(sdk.NumberLiteral.parse("9007199254740993")?))
+        assert encode_read_evidence(strict, present.evidence())?.contains("\"output\":9007199254740993,")
+        assert after.snapshot()?.resolve(output)? is .Null
+        db.batch(r#"UPDATE entity_states SET value_json='{"x":1,"x":2}'"#)?
+        assert (try read_state(mut db, values, step, late)) is .Err(.Corrupt)
+        db.batch(r#"UPDATE entity_states SET value_json='{"hidden":9223372036854775808}'"#)?
+        assert (try read_state(mut db, values, step, late)) is .Err(.Value(.Invalid))
+        assert (try values.snapshot()?.resolve(output)).is_err()
+        let failure = encode_read_failure(step, .Value(.Invalid))?
+        assert decode_read_failure(failure, step)?.code == "expression_value_invalid"
+    }
+}

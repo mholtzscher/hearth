@@ -1,0 +1,24 @@
+namespace hearthd.core.agent
+
+// The first user pins the conversation independently of the replay window.
+pub fn conversation_provider(mut db: hearthd.storage.Database, id: str) -> Option<hearthd.config.Provider>
+needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, DialogError } {
+    require_conversation(mut db, id)?
+    let pin: Option<hearthd.config.Provider> = .None
+    db.query("""
+        SELECT coalesce(json_extract(message_json,'$.extra.hearth_model_provider'),'openai')
+        FROM agent_messages WHERE conversation_id=? AND role='user' ORDER BY id LIMIT 1
+        """, [.Text(id.clone())]) { row =>
+        let .Text(name) = row[0] else { return .Err(.InvalidColumn) }
+        let .Ok(provider) = try stored_provider(name) else { return .Err(.InvalidColumn) }
+        pin = .Some(provider)
+        .Ok(())
+    }?
+    pin
+}
+
+priv fn check_provider(mut db: hearthd.storage.Database, id: str, provider: hearthd.config.Provider)
+needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, DialogError } {
+    if conversation_provider(mut db, id)? is .Some(pin) && pin != provider { fail .ProviderChanged }
+}
+

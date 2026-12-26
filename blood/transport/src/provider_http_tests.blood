@@ -1,0 +1,85 @@
+namespace transport;
+
+priv fn admitted(request: ProviderRequest, url: str, body: [u8]) -> bool needs { ProviderHttp, Https } {
+    let handle = Handle.new()
+    defer cancel(move handle)
+    ProviderHttp.start(mut handle, request, url, body, 1048576, 310000) catch {
+        StartError {} => { return false }
+    }
+    true
+}
+
+priv fn synthetic(move token: str) -> AugustHeaders {
+    AugustHeaders { application_id: "example", branding: "fixture", country: "XX", version: "test", user_agent: "test", token }
+}
+
+test "cloud profiles require HTTPS and reject injected headers and GET uploads before polling" {
+    provide { Live } {
+        let url = "https://example.invalid/"
+        let plain = "http://127.0.0.1/"
+        let body = std.bytes.of_str("{}")
+        assert admitted(.PubNubGet, url, [])
+        assert !admitted(.PubNubGet, plain, [])
+        assert !admitted(.PubNubGet, url, body)
+        assert admitted(.AugustPost(synthetic("")), url, body)
+        assert admitted(.AugustGet(synthetic("session")), url, [])
+        assert !admitted(.AugustGet(synthetic("")), url, [])
+        assert !admitted(.AugustGet(synthetic("session")), plain, [])
+        assert !admitted(.AugustPost(synthetic("bad\rheader")), url, body)
+        assert admitted(.VeSyncPost { user_agent: "" }, url, body)
+        assert admitted(.VeSyncPost { user_agent: "fixture" }, url, body)
+        assert !admitted(.VeSyncPost { user_agent: "bad\nheader" }, url, body)
+        assert !admitted(.VeSyncPost { user_agent: "" }, plain, body)
+        assert !admitted(.MusicPost(""), plain, body)
+        assert !admitted(.MusicPost("bad\r\nheader"), plain, body)
+    }
+}
+
+test "configured music origin receives one authenticated JSON POST and returns raw JSON" {
+    provide { Live, std.sys.Host } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let stream = Handle.new(200)
+        defer Https.close(move stream)
+        ProviderHttp.start(mut stream, .MusicPost("fixture"), "http://127.0.0.1:$port/api", std.bytes.of_str("{}"), 262144, 3000)?
+        let until = std.sys.Clock.now() + 5000000000
+        std.sys.Net.set_nonblocking(listener, true)?
+        let peer = loop {
+            assert std.sys.Clock.now() < until
+            assert Https.poll(mut stream, 0) is .None
+            let fd = std.sys.Net.accept(listener) catch {
+                std.sys.IoError { kind: .WouldBlock, .. } => continue
+                std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path }
+            }
+            break move fd
+        }
+        defer std.sys.Net.close_quiet(move peer)
+        std.sys.Net.set_nonblocking(peer, true)?
+        let buf = std.bytes.Bytes.new()
+        loop {
+            assert std.sys.Clock.now() < until
+            assert Https.poll(mut stream, 0) is .None
+            let n = std.sys.Net.recv_upto(peer, mut buf, 8192) catch {
+                std.sys.IoError { kind: .WouldBlock, .. } => continue
+                std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path }
+            }
+            assert n > 0
+            if buf.to_str()?.ends_with("\r\n\r\n{}") { break }
+        }
+        let request = buf.to_str()?
+        assert request.starts_with("POST /api HTTP/1.1\r\n")
+        assert request.contains("Authorization: Bearer fixture\r\n")
+        assert request.contains("Content-Type: application/json\r\n")
+        std.sys.Net.send(peer, "HTTP/1.1 200 OK\r\nX-August-Access-Token: ignored\r\nContent-Length: 4\r\n\r\nnull")?
+        loop {
+            assert std.sys.Clock.now() < until
+            if Https.poll(mut stream, 0) is .Some(reply) {
+                assert reply.status == 200 && !reply.read_error && !reply.over_limit
+                assert reply.august_access_token.is_empty()
+                assert std.text.from_utf8(reply.body)? == "null"
+                break
+            }
+        }
+    }
+}

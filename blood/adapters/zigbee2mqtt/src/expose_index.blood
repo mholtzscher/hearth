@@ -1,0 +1,91 @@
+namespace zigbee2mqtt
+
+priv struct Scope { location: str, suffix: str, prefix: str }
+priv struct Endpoint { number: u64, key: str, name: str }
+
+priv fn endpoints(doc: std.json.Cursor) -> Vec<Endpoint> fails { DiscoveryError } {
+    let fields = doc.field("endpoints") ?? return []
+    check_object(fields)?
+    let result: Vec<Endpoint> = []
+    loop {
+        let .Some(item) = fields.next_field() ?? fail .Malformed else { break }
+        let key = item.key_str() ?? fail .Malformed
+        let number = std.num.parse_u64(key) ?? continue
+        check_object(item.value)?
+        result.push(Endpoint { number, key: move key, name: string_field(item.value, "name")? })
+    }
+    result
+}
+
+priv fn resolve_scope(label: str, points: Vec<Endpoint>) -> Option<Scope> {
+    if label.is_empty() { return .Some(Scope { location: "root", suffix: "", prefix: "" }) }
+    let resolved: Option<u64> = .None
+    for point in points {
+        if point.key != label && point.name != label { continue }
+        if resolved is .Some(previous) && previous != point.number { return .None }
+        resolved = .Some(point.number)
+    }
+    let number = resolved ?? return .None
+    let text = label.trim()
+    let parsed: Option<i64> = try std.num.parse_i64(text)
+    let prefix = if text.is_empty() || parsed.is_some() { "ep$number " } else { "$text " }
+    .Some(Scope { location: "ep$number", suffix: "-ep$number", prefix: move prefix })
+}
+
+priv struct Index {
+    ieee: str
+    roots: Vec<Expose>
+    points: Vec<Endpoint>
+    counts: Map<str, u64>
+    foreign: Set<str>
+    modes: Map<str, u64>
+}
+
+priv fn increment(mut counts: Map<str, u64>, key: str) {
+    let n = counts.lookup(key) ?? 0
+    counts.insert(key.clone(), n + 1)
+}
+
+priv fn count_properties(items: Vec<Expose>, mut counts: Map<str, u64>, mut foreign: Set<str>) {
+    for item in items {
+        if !item.property.is_empty() {
+            increment(mut counts, item.property)
+            if item.family != "enum" || item.name != "color_mode" {
+                let _ = foreign.insert(item.property.clone())
+            }
+        }
+        count_properties(item.features, mut counts, mut foreign)
+    }
+}
+
+priv fn mode_property(root: Expose) -> str {
+    if root.endpoint.is_empty() { "color_mode" } else { "color_mode_${root.endpoint}" }
+}
+
+priv fn index_exposes(ieee: str, move roots: Vec<Expose>, move points: Vec<Endpoint>) -> Index {
+    let counts: Map<str, u64> = Map.new()
+    let foreign: Set<str> = Set.new()
+    let modes: Map<str, u64> = Map.new()
+    count_properties(roots, mut counts, mut foreign)
+    for root in roots {
+        if root.family == "light" && resolve_scope(root.endpoint, points).is_some() {
+            increment(mut modes, mode_property(root))
+        }
+    }
+    Index { ieee: ieee.clone(), roots, points, counts: move counts, foreign: move foreign, modes: move modes }
+}
+
+priv fn unique(items: Vec<Expose>, family: str, name: str) -> Option<view Expose> {
+    let index: Option<u64> = .None
+    for i in 0..items.len() {
+        if items[i].family == family && items[i].name == name {
+            if index.is_some() { return .None }
+            index = .Some(i)
+        }
+    }
+    items.get_view(index ?? return .None)
+}
+
+priv fn single_property(idx: Index, item: Expose) -> bool {
+    idx.counts.lookup(item.property) == .Some(1)
+}

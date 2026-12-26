@@ -1,0 +1,99 @@
+namespace hearthd.api
+
+priv const SUMMARY_PATH: str = "/v1/entities/ent_01890f47-7a6b-7c4d-8e9f-0123456789ab/state/history"
+priv const SUMMARY_BODY: str = r#"{"range":{"from":"2026-11-01T09:00:00Z","to":"2026-11-01T10:00:00Z"},"select_field":"","result":{"kind":"summary","metrics":{"min":{"operation":"min"}}}}"#
+
+test "v0.46 paired history buckets and household summary from retained temperature cells" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("history.db")?, .Create)?
+        defer db.close()?
+        let target = Target.parse(SUMMARY_PATH)?
+        let now = std.time.parse_rfc3339("2026-11-01T10:00:00Z")?
+        assert query_entity_state_history(mut db, target, "application/json", SUMMARY_BODY, now, "metric").status == 404
+        hearthd.core.devices.seed_history(mut db)?
+        db.batch("""
+            UPDATE entities SET type_id='hearth.temperature/v1',support_json='{"state":{},"operations":{}}';
+            """)?
+        let bucket = SUMMARY_BODY.replace("\"metrics\"", r#""bucket":{"duration":"1h","alignment":"range_start"},"metrics""#)
+        let result = query_entity_state_history(mut db, target, "application/json; charset=utf-8", bucket, now, "metric")
+        assert result.status == 200
+        assert result.body == r#"{"kind":"summary","entity_id":"ent_01890f47-7a6b-7c4d-8e9f-0123456789ab","range":{"from":"2026-11-01T09:00:00Z","to":"2026-11-01T10:00:00Z"},"time_axis":"observed_at","coverage":{"basis":"retained_observations","completeness":"unverified"},"bucket":{"duration":"1h0m0s","alignment":"range_start"},"buckets":[{"range":{"from":"2026-11-01T09:00:00Z","to":"2026-11-01T10:00:00Z"},"canonical":{"unit":"mCel","metrics":{"min":null}},"display":{"unit":"Cel","label":"°C","fraction_digits":1,"metrics":{"min":null}}}]}"#
+        db.batch("INSERT INTO observation_rollups SELECT id,'',1793523600,1,0,0,'20000',20000,20000 FROM entities;")?
+        let us = query_entity_state_history(mut db, target, "application/json", SUMMARY_BODY, now, "us")
+        assert us.status == 200 && us.body.contains(r#""canonical":{"unit":"mCel","metrics":{"min":20000}}"#)
+        assert us.body.contains(r#""display":{"unit":"[degF]","label":"°F","fraction_digits":1,"metrics":{"min":68"#)
+        db.batch("UPDATE observation_rollups SET null_count=1;")?
+        let rejected = query_entity_state_history(mut db, target, "application/json", SUMMARY_BODY, now, "metric")
+        assert rejected.status == 422 && rejected.body.contains("value_type") && rejected.body.contains("body.result.metrics.min")
+        let gap = SUMMARY_BODY.replace("\"kind\"", r#""nulls":"gap","kind""#)
+        assert query_entity_state_history(mut db, target, "application/json", gap, now, "us").body.contains("\"min\":null")
+    }
+}
+
+test "malformed wire fields never reach SQLite and invalid ranges carry a public location" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("errors.db")?, .Create)?
+        defer db.close()?
+        let target = Target.parse(SUMMARY_PATH)?
+        let now = std.time.parse_rfc3339("2026-11-01T10:00:00Z")?
+        for bad in [SUMMARY_BODY.replace("summary", "observations"), SUMMARY_BODY.replace("operation", "Operation"),
+            SUMMARY_BODY.replace("\"kind\"", r#""nulls":null,"kind""#), SUMMARY_BODY.replace("min", "avg"),
+            SUMMARY_BODY.replace("\"range\"", r#""range":{},"range""#), SUMMARY_BODY.replace("09:00", "29:00"),
+            SUMMARY_BODY.replace("\"operation\"", r#""operation":"min","operation""#), "$SUMMARY_BODY{}"] {
+            let response = query_entity_state_history(mut db, target, "application/json", bad, now, "metric")
+            assert response.status == 400 && response.body.contains("Invalid query body.")
+        }
+        let future = SUMMARY_BODY.replace("10:00", "10:01")
+        let response = query_entity_state_history(mut db, target, "application/json", future, now, "metric")
+        assert response.status == 422 && response.body.contains("body.range")
+        assert query_entity_state_history(mut db, target, "text/plain", SUMMARY_BODY, now, "metric").status == 415
+        assert history_media("Application/JSON; example=\"x;y\"; charset=utf-8")
+        let padded = std.bytes.Bytes.with_capacity(1048576)
+        padded.push_str(SUMMARY_BODY)
+        padded.push_bytes(Vec.filled<u8>(1048576 - SUMMARY_BODY.len(), 32))
+        assert query_entity_state_history(mut db, target, "application/json", padded, now, "metric").status == 404
+        let malformed = SUMMARY_BODY.replace("\"metrics\"", r#""bucket":{"duration":"private","alignment":"range_start"},"metrics""#)
+        let duration = query_entity_state_history(mut db, target, "application/json", malformed, now, "metric")
+        assert duration.status == 400 && duration.body.contains("body.result.bucket.duration") && !duration.body.contains("private")
+        assert query_entity_state_history(mut db, target, "application/json; bad", SUMMARY_BODY, now, "metric").status == 415
+        let missing = Target.parse("/v1/entities/nope/state/history")?
+        assert query_entity_state_history(mut db, missing, "application/json", SUMMARY_BODY, now, "metric").body.contains("Invalid Entity ID.")
+        let bytes = Vec.filled<u8>(1048577, 32)
+        assert query_entity_state_history(mut db, target, "application/json", bytes, now, "metric").status == 413
+        assert history_sql_failure(9).status == 503 && history_sql_failure(9).body.contains("query_canceled")
+        assert history_sql_failure(1).status == 500
+    }
+}
+
+test "state history POST treats only an empty body as framework validation before media and ID" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("empty.db")?, .Create)?
+        defer db.close()?
+        let target = Target.parse(SUMMARY_PATH)?
+        let invalid = Target.parse("/v1/entities/not-an-entity-id/state/history")?
+        let now = std.time.parse_rfc3339("2026-11-01T10:00:00Z")?
+        let json = query_entity_state_history(mut db, target, "application/json", "", now, "metric")
+        let none = query_entity_state_history(mut db, target, "", "", now, "metric")
+        let text = query_entity_state_history(mut db, target, "text/plain", "", now, "metric")
+        let bad_id = query_entity_state_history(mut db, invalid, "application/json", "", now, "metric")
+        for response in [json, none, text, bad_id] {
+            assert response.status == 400 && response.content_type == "application/problem+json"
+            assert response.body == r#"{"title":"Bad Request","status":400,"detail":"request body is required"}"#
+        }
+        let whitespace = query_entity_state_history(mut db, target, "application/json", " ", now, "metric")
+        assert whitespace.status == 400 && whitespace.content_type == "application/problem+json"
+        assert whitespace.body == r#"{"title":"Bad Request","status":400,"detail":"Invalid query body.","code":"invalid_query"}"#
+        let media = query_entity_state_history(mut db, target, "text/plain", SUMMARY_BODY, now, "metric")
+        assert media.status == 415 && media.content_type == "application/problem+json"
+        assert media.body == r#"{"title":"Unsupported Media Type","status":415,"detail":"Expected application/json.","code":"invalid_query"}"#
+        let id = query_entity_state_history(mut db, invalid, "application/json", SUMMARY_BODY, now, "metric")
+        assert id.status == 400 && id.content_type == "application/problem+json"
+        assert id.body == r#"{"title":"Bad Request","status":400,"detail":"Invalid Entity ID.","code":"invalid_query"}"#
+    }
+}

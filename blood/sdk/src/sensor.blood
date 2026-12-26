@@ -1,0 +1,92 @@
+namespace sdk
+
+@derive(Copy, Eq)
+pub enum BinaryKind { Contact, Vibration }
+
+@derive(Copy, Eq)
+pub enum SensorSupport {
+    Binary(Option<BinaryKind>),
+    Pressure,
+    RelativeHumidity,
+    Speed,
+    Temperature,
+    Text,
+}
+
+pub fn SensorSupport.type_id(s: SensorSupport) -> str {
+    match s {
+        .Binary(_) => "hearth.binarysensor/v1",
+        .Pressure => "hearth.pressure/v1",
+        .RelativeHumidity => "hearth.relativehumidity/v1",
+        .Speed => "hearth.speed/v1",
+        .Temperature => "hearth.temperature/v1",
+        .Text => "hearth.textsensor/v1",
+    }
+}
+
+pub fn SensorSupport.quantity_kind(s: SensorSupport) -> Option<QuantityKind> {
+    match s {
+        .Pressure => .Some(.AtmosphericPressure),
+        .RelativeHumidity => .Some(.RelativeHumidity),
+        .Speed => .Some(.Speed),
+        .Temperature => .Some(.Temperature),
+        .Text => .None,
+        .Binary(_) => .None,
+    }
+}
+
+/// A generic boolean can acquire a meaning once, preserving earlier observations.
+pub fn SensorSupport.compatible(previous: SensorSupport, current: SensorSupport) -> bool {
+    previous == current || (previous is .Binary(.None) && current is .Binary(_))
+}
+
+@derive(Copy, Eq)
+pub struct SensorReading { priv support: SensorSupport, priv value: f64 }
+@derive(Eq)
+pub struct SensorText { priv value: str }
+
+pub fn SensorReading.value(r: SensorReading) -> f64 { r.value }
+pub fn SensorReading.support(r: SensorReading) -> SensorSupport { r.support }
+pub fn SensorText.value(t: SensorText) -> view str { t.value }
+
+@derive(Eq)
+pub enum SensorState {
+    Binary(bool),
+    Number(SensorReading),
+    Temperature(MilliCelsius),
+    Text(SensorText),
+}
+
+pub fn SensorState.number(s: SensorSupport, value: f64) -> SensorState fails { MeasurementError } {
+    let maximum: f64 = match s {
+        .Pressure => 2000.0,
+        .RelativeHumidity => 100.0,
+        .Speed => 200.0,
+        _ => fail .InvalidUnit,
+    }
+    if !(value >= 0.0 && value <= maximum) { fail .OutOfRange }
+    .Number(SensorReading { support: s, value })
+}
+
+pub fn SensorState.temperature(value: i64) -> SensorState fails { MeasurementError } {
+    let .Some(t) = MilliCelsius.check(value) else { fail .OutOfRange }
+    .Temperature(t)
+}
+
+pub fn SensorState.text(move value: str) -> SensorState fails { MeasurementError } {
+    let count: u64 = 0
+    for c in value.chars() {
+        count += 1
+        if count > 128 { fail .OutOfRange }
+    }
+    .Text(SensorText { value: move value })
+}
+
+pub fn SensorSupport.accepts(s: SensorSupport, state: SensorState) -> bool {
+    match state {
+        .Binary(_) => s is .Binary(_),
+        .Number(r) => s == r.support(),
+        .Temperature(_) => s is .Temperature,
+        .Text(_) => s is .Text,
+    }
+}

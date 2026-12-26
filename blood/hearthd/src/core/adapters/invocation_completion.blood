@@ -1,0 +1,67 @@
+namespace hearthd.core.adapters
+
+pub struct InvocationChange { pub invocation: Invocation, pub changed: bool }
+
+/// Only a changed commit permits terminal reporting. Errors never permit redispatch.
+pub fn complete_invocation(mut db: hearthd.storage.Database, call: sdk.Call, outcome: sdk.CallOutcome,
+    at: std.time.Timestamp) -> InvocationChange needs { hearthd.telemetry.Completion, hearthd.storage.SQLite, std.sys.Clock } fails { hearthd.storage.StorageError, InvocationError } {
+    provide { hearthd.storage.AdmissionCommit.Live } {
+        complete_checked(mut db, call, outcome, at)?
+    }
+}
+
+priv fn complete_checked(mut db: hearthd.storage.Database, call: sdk.Call, outcome: sdk.CallOutcome,
+    at: std.time.Timestamp) -> InvocationChange
+    needs { hearthd.telemetry.Completion, hearthd.storage.SQLite, hearthd.storage.AdmissionCommit, std.sys.Clock } fails { hearthd.storage.StorageError, InvocationError } {
+    let expired = std.sys.Clock.now() >= call.until().monotonic_ns
+    db.begin()?
+    defer { if db.transaction_open() { db.rollback() ?? fail .Indeterminate } }
+    let item = get_invocation(mut db, call.id())?
+    if item.revision != call.revision() || !item.descriptor.same_descriptor(call.spec())
+        || item.arguments.object().normalized() != call.arguments().object().normalized() { fail .InvalidColumn }
+    if item.completion.is_some() {
+        db.rollback()?
+        return InvocationChange { invocation: move item, changed: false }
+    }
+    let evidence = call.normalize(outcome.clone())
+    if expired && (evidence is .Succeeded(_) || evidence is .Failed(_)) {
+        evidence = .Unknown(sdk.CallUncertainty.parse("outcome_timeout") ?? fail .InvalidColumn)
+    }
+    let params = outcome_columns(evidence)
+    let completed = if at.ns < item.started_at.ns { item.started_at } else { at }
+    params.push(.Text(hearthd.core.storage_time(completed)))
+    params.push(.Text(call.id().as_str().to_owned()))
+    let report: Option<hearthd.telemetry.Published> = .None
+    let changed = false
+    db.query("""
+        UPDATE adapter_function_invocations SET status=?,result_json=?,reason_code=?,completed_at=?
+        WHERE id=? AND status='running' RETURNING id,status,reason_code,started_at,completed_at
+        """, params) { row =>
+        report = invocation_report_from_row(row)
+        changed = true
+        .Ok(())
+    }?
+    if !changed { fail .InvalidColumn }
+    let result = get_invocation(mut db, call.id())?
+    finish_invocation_write(hearthd.storage.AdmissionCommit.finish(mut db))?
+    if db.transaction_open() { fail .Indeterminate }
+    publish_invocation(report)
+    InvocationChange { invocation: move result, changed }
+}
+
+/// Corrupt detail evidence cannot block interruption of other running calls.
+pub fn recover_invocations(mut db: hearthd.storage.Database, at: std.time.Timestamp) -> u64 needs { hearthd.telemetry.Completion, hearthd.storage.SQLite } fails { hearthd.storage.StorageError, InvocationError } {
+    db.begin()?
+    defer { if db.transaction_open() { db.rollback() ?? fail .Indeterminate } }
+    let reports: Vec<Option<hearthd.telemetry.Published>> = []
+    db.query("""
+        UPDATE adapter_function_invocations SET status='unknown',reason_code='core_restarted',
+            completed_at=max(started_at,?) WHERE status='running' RETURNING id,status,reason_code,started_at,completed_at
+        """, [.Text(hearthd.core.storage_time(at))]) { row =>
+        reports.push(invocation_report_from_row(row))
+        .Ok(())
+    }?
+    finish_invocation_write(db.commit_write())?
+    for report in reports { publish_invocation(report) }
+    reports.len()
+}

@@ -1,0 +1,352 @@
+namespace hearthd
+
+priv fn bridge_turn(mut app: Application, mut db: storage.Database, mut s: Supervisor, mut commands: Commands)
+needs { telemetry.Completion, storage.SQLite, storage.AdmissionCommit, core.Digest, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    let limit = until_limit()
+    while !serve_provider(mut app, mut db, mut s, mut commands) {
+        std.sys.Clock.sleep(std.time.nanos(100_000))
+        assert std.sys.Clock.now() < limit.monotonic_ns
+    }
+}
+
+// A synchronous request after a nonblocking request proves the previous
+// writer turn finished before the worker inspects the local cells.
+priv fn bridge_gate() needs { sdk.CorePort, std.sys.Clock } {
+    let health = sdk.Health { status: .Healthy, source_observed_at: std.sys.Clock.wall() }
+    assert (try sdk.CorePort.health(move health, until_limit())) is .Err(.Indeterminate)
+}
+
+priv fn take_bridge_gate(s: Supervisor) -> runtime.CoreReply<sdk.HealthRevision, sdk.HealthError>
+needs { std.sys.Clock } {
+    loop {
+        match move take_write(s) {
+            .Health { adapter_id: _, generation: _, until: _, status: _, reply } => break move reply
+            other => { runtime.CoreWork.discard(move other); assert false }
+        }
+    }
+}
+
+priv fn watch_scenario() needs { sdk.BridgePort, sdk.CorePort, std.sys.Clock }
+fails { sdk.BridgeClosed, sdk.BridgeAdmissionError, sdk.BridgeSnapshotError, sdk.IdentityError,
+    sdk.EventSupportError, sdk.BindingError, sdk.RegistrationError, sdk.EventError,
+    sdk.ReportError, sdk.MeasurementError, NotFound } {
+    assert sdk.BridgePort.next_change()? is .Some(.Gap)
+    let reading = writer_reading()?
+    let sensor = reading.entity.clone()
+    assert sdk.CorePort.report(move reading, until_limit())?.decision() is .Applied
+    let name = sdk.EventName.parse("press")?
+    let support = sdk.EventSupport.new([name.clone()])?
+    let key = sdk.EntityKey.parse("button")?
+    let button = sdk.EntitySpec.new(key.clone(), "button", "Button", .EnumEvent(support.clone()), .None)?
+    let site = sdk.binding(sdk.BindingKey.parse("remote")?, sdk.DeviceSpec.new("Remote", .None)?, [move button])?
+    let registration = sdk.CorePort.register(move site, until_limit())?
+    let entity = registration.entities.get(key)?.id
+    for i in 1..=67 {
+        let event = support.event(sdk.EventId.parse("evt_01950000-0000-7000-8000-000000000${100+i}")?,
+            entity.clone(), name.clone(), turn_time(i.to_i64()), sdk.CorrelationId.parse("cor_01912345-6789-7abc-8def-0123456789ac")?)?
+        assert sdk.CorePort.event(event.clone(), until_limit())?.decision() is .Recorded
+        if i == 67 { assert sdk.CorePort.event(move event, until_limit())?.decision() is .Duplicate }
+    }
+    // One refresh and 63 events fill the queue; event 64 produces the gap.
+    assert sdk.BridgePort.next_change()? is .Some(.Gap)
+    sdk.BridgePort.snapshot(until_limit())?
+    bridge_gate()
+    let .Some(inv) = sdk.BridgePort.next_snapshot()? else { fail NotFound {} }
+    assert inv.entities.len() == 2 && inv.devices.len() == 2
+    for row in inv.entities {
+        if row.id == sensor {
+            let .Some(state) = row.state else { fail NotFound {} }
+            assert state.value is .Numeric(n) && n == 4.0
+        } else { assert row.id == entity && row.state.is_none() }
+    }
+    for i in 65..=67 {
+        let .Some(.Occurrence(o)) = sdk.BridgePort.next_change()? else { fail NotFound {} }
+        assert o.entity == entity && o.emitted_at == turn_time(i.to_i64())
+        assert o.id.as_str() == "evt_01950000-0000-7000-8000-000000000${100+i}"
+        assert o.receive_order == i.to_i64()
+    }
+    assert sdk.BridgePort.next_change()?.is_none()
+}
+
+priv fn watching_bridge(move ctx: runtime.WorkerContext<config.Adapter>) needs { std.sys.Clock } {
+    defer runtime.WorkerContext.release(move ctx)
+    provide { runtime.CoreSender.BridgeBound(ctx.sender), runtime.CoreSender.Bound(ctx.sender) } {
+        let passed: Option<()> = try watch_scenario()
+        assert passed.is_some()
+    }
+}
+
+test "committed watch overflow recovers state without replaying occurrences" {
+    provide { telemetry.Completion.Discard, std.sys.Host, std.sys.Threads.Live, storage.SQLite, core.Digest, storage.AdmissionCommit.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("watch.db")?, .Create)?
+        defer db.close()?
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let commands = Commands.new()
+        defer release_commands(move commands)
+        let app = new_application(boot_timers(mut db, "UTC")?)
+        let generation = start_with_bridge(mut s, mut db, homekit_adapter("bridge")?, "test", "1", std.sys.Clock.wall(), true) { move ctx =>
+            provide { std.sys.Clock.Live } { watching_bridge(move ctx) }
+        }?
+        // Register, report, register, 67 events, duplicate, snapshot.
+        for _ in 0..72 { bridge_turn(mut app, mut db, mut s, mut commands) }
+        runtime.CoreReply.discard(take_bridge_gate(s))
+        let limit = until_limit()
+        while s.active_run("bridge", generation).is_some() { assert std.sys.Clock.now() < limit.monotonic_ns }
+        finish_writer(mut s, mut db)?
+        check_rows(mut db, "SELECT count(*) FROM entity_events", 67)?
+    }
+}
+
+priv fn command_probe(mode: str) needs { sdk.CorePort, sdk.BridgePort, std.sys.Clock }
+fails { sdk.IdentityError, sdk.BridgeAdmissionError, sdk.BridgeClosed, NotFound } {
+    let entity = sdk.EntityId.parse("ent_01950000-0000-7000-8000-000000000001")?
+    let until = sdk.Deadline { monotonic_ns: std.sys.Clock.now() + 90000000000 }
+    assert sdk.BridgePort.next_change()? is .Some(.Gap)
+    let ticket = sdk.BridgePort.execute(entity.clone(), .CoverSet(sdk.CoverPosition(50)), until)?
+    if mode == "linked" {
+        let after = sdk.BridgePort.execute(move entity, .CoverStop, until)?
+        sdk.BridgePort.snapshot(until)?
+        bridge_gate()
+        assert (try sdk.BridgePort.next_snapshot()) is .Err(.Closed)
+        let .Some(refused) = sdk.BridgePort.next_completion()? else { fail NotFound {} }
+        assert refused.ticket == after && refused.outcome is .Refused(.Closed)
+        assert sdk.BridgePort.next_change()? is .Some(.Refresh)
+    } else { bridge_gate() }
+    let .Some(done) = sdk.BridgePort.next_completion()? else { fail NotFound {} }
+    assert done.ticket == ticket
+    if mode == "linked" {
+        let .Satisfied { command: _, observation } = done.outcome else { fail NotFound {} }
+        assert observation.as_str() == "obs_01950000-0000-7000-8000-000000000001"
+    } else if mode == "timeout" {
+        assert done.outcome is .Failed { command: _, reason: .OutcomeTimeout }
+    } else {
+        assert mode == "lost" && done.outcome is .Indeterminate(.Some(_))
+    }
+    assert sdk.BridgePort.next_completion()?.is_none()
+}
+
+priv fn command_bridge(move ctx: runtime.WorkerContext<config.Adapter>) needs { std.sys.Clock } {
+    defer runtime.WorkerContext.release(move ctx)
+    provide { runtime.CoreSender.BridgeBound(ctx.sender), runtime.CoreSender.Bound(ctx.sender) } {
+        let passed: Option<()> = try command_probe(ctx.settings.adapter_id)
+        assert passed.is_some()
+    }
+}
+
+priv fn release_probe(s: Supervisor, mode: str, generation: u64, move gate: runtime.CoreReply<sdk.HealthRevision, sdk.HealthError>)
+needs { std.sys.Clock } {
+    runtime.CoreReply.discard(move gate)
+    let limit = until_limit()
+    while s.active_run(mode, generation).is_some() { assert std.sys.Clock.now() < limit.monotonic_ns }
+}
+
+priv fn gated_target(move ctx: runtime.WorkerContext<config.Adapter>) needs { std.sys.Clock } {
+    provide { runtime.CoreSender.Bound(ctx.sender) } { bridge_gate() }
+    evidence_worker(move ctx)
+}
+
+test "bridge command drains linked evidence while later snapshot and command are refused" {
+    provide { telemetry.Completion.Discard, std.sys.Host, std.sys.Threads.Live, storage.SQLite, core.Digest, storage.AdmissionCommit.Live, api.Http } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("linked.db")?, .Create)?
+        defer db.close()?
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let commands = Commands.new()
+        defer release_commands(move commands)
+        let app = new_application(boot_timers(mut db, "UTC")?)
+        let server = api.Server.open("127.0.0.1", 0)?
+        defer server.close()
+        let deliveries = Deliveries.new()
+        defer finish_deliveries(move deliveries)
+        let calls = Invocations.new()
+        defer release_invocations(move calls)
+        let _ = command_entity(mut db)?
+        let target = s.start(mut db, settings("one"), "controls", "1", std.sys.Clock.wall()) { move ctx =>
+            provide { std.sys.Clock.Live } { gated_target(move ctx) }
+        }?
+        assert !bridge_enabled(s, "one", target)
+        let target_gate = take_bridge_gate(s)
+        let gen = start_with_bridge(mut s, mut db, homekit_adapter("linked")?, "test", "1", std.sys.Clock.wall(), true) { move ctx =>
+            provide { std.sys.Clock.Live } { command_bridge(move ctx) }
+        } catch {
+            error => { runtime.CoreReply.discard(move target_gate); fail error }
+        }
+        bridge_turn(mut app, mut db, mut s, mut commands)
+        assert s.bridge_replies.len_linear() == 1
+        app.accepting = false
+        bridge_turn(mut app, mut db, mut s, mut commands)
+        bridge_turn(mut app, mut db, mut s, mut commands)
+        let hold = take_bridge_gate(s)
+        runtime.CoreReply.discard(move target_gate)
+        bridge_turn(mut app, mut db, mut s, mut commands)
+        completions(mut app, mut server, mut db, mut s, mut deliveries, mut commands, mut calls)
+        assert s.bridge_replies.len_linear() == 1
+        bridge_turn(mut app, mut db, mut s, mut commands)
+        completions(mut app, mut server, mut db, mut s, mut deliveries, mut commands, mut calls)
+        release_probe(s, "linked", gen, move hold)
+        assert s.bridge_replies.is_empty_linear() && commands.is_empty()
+        assert app.suppressed == 1 && app.runs.is_empty()
+        check_rows(mut db, "SELECT count(*) FROM commands WHERE status='satisfied'", 1)?
+        check_rows(mut db, "SELECT count(*) FROM commands", 1)?
+        finish_writer(mut s, mut db)?
+        assert !bridge_enabled(s, "linked", gen)
+    }
+}
+
+priv fn timeout_target(move ctx: runtime.WorkerContext<config.Adapter>) needs { std.sys.Clock } {
+    provide { runtime.CoreSender.Bound(ctx.sender) } { bridge_gate() }
+    observed_worker(move ctx)
+}
+
+test "bridge command timeout is durable and unrelated results keep their original owner" {
+    provide { telemetry.Completion.Discard, std.sys.Host, std.sys.Threads.Live, storage.SQLite, core.Digest, storage.AdmissionCommit.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        for mode in ["timeout", "lost"] {
+            let db = storage.Database.boot(dir.join("$mode.db")?, .Create)?
+            defer db.close()?
+            let s = Supervisor.new()
+            defer dispose(move s)
+            let commands = Commands.new()
+            defer release_commands(move commands)
+            let app = new_application(boot_timers(mut db, "UTC")?)
+            let _ = command_entity(mut db)?
+            let other = core.devices.reserve_command_identity()?
+            let target = s.start(mut db, settings("one"), "controls", "1", std.sys.Clock.wall()) { move ctx =>
+                provide { std.sys.Clock.Live } { timeout_target(move ctx) }
+            }?
+            let target_gate = take_bridge_gate(s)
+            let gen = start_with_bridge(mut s, mut db, homekit_adapter(mode)?, "test", "1", std.sys.Clock.wall(), true) { move ctx =>
+                provide { std.sys.Clock.Live } { command_bridge(move ctx) }
+            } catch {
+                error => { runtime.CoreReply.discard(move target_gate); fail error }
+            }
+            bridge_turn(mut app, mut db, mut s, mut commands)
+            let hold = take_bridge_gate(s)
+            runtime.CoreReply.discard(move target_gate)
+            let accepted = barrier(s, target)
+            if mode == "timeout" { assert commands.advance(mut db, s).is_empty() }
+            assert !complete_bridge_command(mut s, .PersistenceFailed { id: move other.id, cause: .WriteTimeout })
+            assert s.bridge_replies.len_linear() == 1
+            if mode == "lost" {
+                provide { LostCommandCommit } {
+                    let answers = advance_commands(mut commands, mut db, s)
+                    assert answers.len() == 1 && answers[0] is .PersistenceFailed { cause: .Indeterminate { .. }, .. }
+                    assert complete_bridge_command(mut s, answers[0])
+                    assert !complete_bridge_command(mut s, answers[0])
+                }
+            } else {
+                let now = std.sys.Clock.now()
+                provide { std.sys.Clock.Test } {
+                    std.sys.Clock.Test.advance(std.time.nanos(now + 61000000000 - std.sys.Clock.now()))
+                    let answers = commands.advance(mut db, s)
+                    assert answers.len() == 1
+                    assert answers[0] is .Committed(item) && item.state is .Failed(.OutcomeTimeout)
+                    assert complete_bridge_command(mut s, answers[0])
+                    assert !complete_bridge_command(mut s, answers[0])
+                }
+            }
+            runtime.CoreReply.discard(move accepted)
+            release_probe(s, mode, gen, move hold)
+            finish_writer(mut s, mut db)?
+            let status = if mode == "timeout" { "outcome_timeout" } else { "accepted" }
+            check_rows(mut db, "SELECT count(*) FROM commands WHERE status='$status'", 1)?
+            check_rows(mut db, "SELECT count(*) FROM commands", 1)?
+        }
+    }
+}
+
+priv fn enqueue_probe(move ctx: runtime.WorkerContext<config.Adapter>) needs { std.sys.Clock } {
+    provide { runtime.CoreSender.BridgeBound(ctx.sender) } {
+        let .Ok(entity) = try sdk.EntityId.parse("ent_01950000-0000-7000-8000-000000000001") else {
+            assert false
+            return runtime.WorkerContext.release(move ctx)
+        }
+        let attempt = try sdk.BridgePort.execute(move entity, .CoverStop, until_limit())
+        if ctx.settings.adapter_id == "ordinary" { assert attempt is .Err(.Closed) }
+        else { assert attempt.is_ok() }
+    }
+    if ctx.settings.adapter_id == "stale" { runtime.WorkerContext.release(move ctx) }
+    else { parked_delivery_worker(move ctx) }
+}
+
+test "ordinary worker and fenced bridge cannot admit work and emergency shutdown discards the live reservation" {
+    provide { telemetry.Completion.Discard, std.sys.Host, std.sys.Threads.Live, storage.SQLite, core.Digest, storage.AdmissionCommit.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("abandon.db")?, .Create)?
+        defer db.close()?
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let commands = Commands.new()
+        defer release_commands(move commands)
+        let app = new_application(boot_timers(mut db, "UTC")?)
+        let _ = command_entity(mut db)?
+        let ordinary = start_with_bridge(mut s, mut db, settings("ordinary"), "test", "1", std.sys.Clock.wall(), true) { move ctx =>
+            provide { std.sys.Clock.Live } { enqueue_probe(move ctx) }
+        }?
+        assert !bridge_enabled(s, "ordinary", ordinary)
+        assert bridge_route(s, "ordinary", ordinary, true, until_limit()) is .Closed
+        let stale = start_with_bridge(mut s, mut db, homekit_adapter("stale")?, "test", "1", std.sys.Clock.wall(), true) { move ctx =>
+            provide { std.sys.Clock.Live } { enqueue_probe(move ctx) }
+        }?
+        let limit = until_limit()
+        while s.active_run("stale", stale).is_some() { assert std.sys.Clock.now() < limit.monotonic_ns }
+        s.check(mut db, std.sys.Clock.wall())?
+        assert !bridge_enabled(s, "stale", stale)
+        bridge_turn(mut app, mut db, mut s, mut commands)
+        assert commands.is_empty() && s.bridge_replies.is_empty_linear()
+        check_rows(mut db, "SELECT count(*) FROM commands", 0)?
+        let live = start_with_bridge(mut s, mut db, homekit_adapter("live")?, "test", "1", std.sys.Clock.wall(), true) { move ctx =>
+            provide { std.sys.Clock.Live } { enqueue_probe(move ctx) }
+        }?
+        assert live > stale && bridge_enabled(s, "live", live)
+        bridge_turn(mut app, mut db, mut s, mut commands)
+        assert s.bridge_replies.len_linear() == 1
+        db.begin()?
+        abandon_writer(mut s)
+        assert s.bridge_replies.is_empty_linear()
+        while !s.reap() { assert std.sys.Clock.now() < limit.monotonic_ns }
+        assert !bridge_enabled(s, "live", live)
+        discard_commands(s, mut commands)
+        assert db.transaction_open()
+        db.rollback()?
+        check_rows(mut db, "SELECT count(*) FROM commands", 1)?
+    }
+}
+
+priv fn homekit_gap_watcher(move ctx: runtime.WorkerContext<config.Adapter>) needs { std.sys.Clock } {
+    defer runtime.WorkerContext.release(move ctx)
+    provide { runtime.CoreSender.BridgeBound(ctx.sender), runtime.CoreSender.Bound(ctx.sender) } {
+        let passed: Option<()> = try homekit.verify_gap_recovery()
+        assert passed.is_some()
+    }
+}
+
+test "homekit watch discards snapshot overtaken by gap overflow and recovers committed state" {
+    provide { telemetry.Completion.Discard, std.sys.Host, std.sys.Threads.Live, storage.SQLite, core.Digest, storage.AdmissionCommit.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("homekit-gap.db")?, .Create)?
+        defer db.close()?
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let commands = Commands.new()
+        defer release_commands(move commands)
+        let app = new_application(boot_timers(mut db, "UTC")?)
+        let generation = start_with_bridge(mut s, mut db, homekit_adapter("gap")?, "test", "1", std.sys.Clock.wall(), true) { move ctx =>
+            provide { std.sys.Clock.Live } { homekit_gap_watcher(move ctx) }
+        }?
+        // Register, report, snapshot, gate, 64 events, report, two events, gate, snapshot, gate.
+        for _ in 0..75 { bridge_turn(mut app, mut db, mut s, mut commands) }
+        let limit = until_limit()
+        while s.active_run("gap", generation).is_some() { assert std.sys.Clock.now() < limit.monotonic_ns }
+        finish_writer(mut s, mut db)?
+        check_rows(mut db, "SELECT count(*) FROM entity_events", 66)?
+    }
+}

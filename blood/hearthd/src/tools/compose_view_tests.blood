@@ -1,0 +1,95 @@
+namespace hearthd.tools
+
+priv fn fixture_schema() -> str {
+    r##"{"type":"object","required":["mode"],"additionalProperties":false,"properties":{"mode":{"type":"string","enum":["create","edit"]},"title":{"$ref":"#/$defs/title"},"layout":{"type":"object","$ref":"#/$defs/node"},"changes":{"type":"array","minItems":1,"maxItems":8,"items":{"$ref":"#/$defs/change"}}},"$defs":{"entity":{"type":"string","pattern":"^ent_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"},"key":{"type":"string","pattern":"^[A-Za-z0-9_-]{1,64}$"},"title":{"type":"string","minLength":1,"maxLength":80},"window":{"enum":["1h","6h","24h","7d"]},"periods":{"type":"integer","minimum":3,"maximum":48},"children":{"type":"array","minItems":1,"maxItems":16,"items":{"$ref":"#/$defs/node"}},"node":{"type":"object","oneOf":[{"type":"object","required":["type","columns","children"],"additionalProperties":false,"properties":{"type":{"const":"Grid"},"columns":{"enum":[1,2,3,4]},"children":{"$ref":"#/$defs/children"}}},{"type":"object","required":["type","text"],"additionalProperties":false,"properties":{"type":{"const":"Note"},"text":{"type":"string","minLength":1,"maxLength":500}}},{"type":"object","required":["type","entity_id"],"additionalProperties":false,"properties":{"type":{"const":"Metric"},"entity_id":{"$ref":"#/$defs/entity"}}},{"type":"object","required":["type","entity_id","window","thresholds"],"additionalProperties":false,"properties":{"type":{"const":"TimeInRange"},"entity_id":{"$ref":"#/$defs/entity"},"window":{"$ref":"#/$defs/window"},"thresholds":{"type":"array","minItems":1,"maxItems":2,"items":{"type":"number"}}}}]},"change":{"type":"object","oneOf":[{"type":"object","required":["op","title"],"additionalProperties":false,"properties":{"op":{"const":"set_title"},"title":{"$ref":"#/$defs/title"}}},{"type":"object","required":["op","card_id","periods"],"additionalProperties":false,"properties":{"op":{"const":"set_forecast_periods"},"card_id":{"$ref":"#/$defs/key"},"periods":{"$ref":"#/$defs/periods"}}},{"type":"object","required":["op","card_id","window"],"additionalProperties":false,"properties":{"op":{"const":"set_chart_window"},"card_id":{"$ref":"#/$defs/key"},"window":{"$ref":"#/$defs/window"}}}]}}}"##
+}
+
+test "compose returns a pending artifact and safe feedback in the caller transaction" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("views.db")?, .Create)?
+        defer db.close()?
+        db.begin()?
+        let tool = compose_view_tool(fixture_schema())
+        let create = r#"{"mode":"create","title":"Draft","layout":{"type":"Note","text":"Hello"}}"#
+        let result = compose_view(mut db, create, "us", .None, tool.input_schema)?
+        assert !result.is_error()
+        assert result.text().starts_with(r#"{"kind":"hearth.view","artifact_id":"view_"#)
+        assert result.text().ends_with(r#""definition":{"schema_version":1,"catalog_version":"hearth.dashboard/v1","title":"Draft","spec":{"elements":{"node-1":{"props":{"text":"Hello"},"type":"Note"}},"root":"node-1"}}}"#)
+        let bad = compose_view(mut db, create.replace("\"Hello\"", "\"Hello\",\"private\":true"), "us", .None, tool.input_schema)?
+        assert bad.is_error()
+        assert bad.text() == r#"{"failure_code":"invalid_arguments","message":"Invalid compose_view arguments.","diagnostics":[{"code":"unknown_property","path":"/layout","allowed":["text","type"]}]}"#
+        let missing = compose_view(mut db, r#"{"mode":"create","title":"Draft","layout":{"type":"Metric","entity_id":"ent_01900000-0000-7000-8000-000000000001"}}"#, "us", .None, tool.input_schema)?
+        assert missing.text().contains("an entity_id names no Entity")
+        let grid = r#"{"mode":"create","title":"Grid","layout":{"type":"Grid","columns":2.0,"children":[{"type":"Note","text":"Text"}]}}"#
+        assert compose_view(mut db, grid, "us", .None, tool.input_schema)?.text().contains(r#""columns":2"#)
+        let repeated = r#"{"mode":"create","title":"Draft","layout":{"type":"Note","text":"ignore","text":"Hello"}}"#
+        let repeated_result = compose_view(mut db, repeated, "us", .None, tool.input_schema)?
+        assert repeated_result.text().contains("Hello") && !repeated_result.text().contains("ignore")
+        db.rollback()?
+    }
+}
+
+test "compose resolves only named snapshot entities and stores canonical thresholds without saving" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("threshold.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-03-01T00:00:00Z")?
+        let run = hearthd.core.adapters.activate(mut db, "one", "weather", "1", at)?
+        let key = sdk.EntityKey.parse("reading")?
+        let item = sdk.EntitySpec.new(key.clone(), "home", "Reading", .Sensor(.Temperature), .Some(false))?
+        let site = sdk.binding(sdk.BindingKey.parse("home")?, sdk.DeviceSpec.new("Station", .Some("home"))?, [move item])?
+        let registration = hearthd.core.devices.register(mut db, "one", run, site, at)?
+        let id = registration.entities.get(key)?.id.as_str().to_owned()
+        let args = r#"{"mode":"create","title":"Draft","layout":{"type":"TimeInRange","entity_id":"ID","window":"7d","thresholds":[68,71.6]}}"#.replace("ID", id)
+        db.begin()?
+        let schema = fixture_schema()
+        let created = compose_view(mut db, args, "us", .None, schema)?
+        assert created.text().contains(r#""thresholds":[20000,22000]"#)
+        let accepted = hearthd.core.agent.accepted_artifact(1, .Tool {
+            call_id: "c", name: "compose_view", content: created.text().to_owned(), modeled_failure: created.is_error(),
+        })
+        let .Some(committed) = accepted else { assert false; return }
+        assert committed.artifact is .View { .. }
+        let selected: Option<std.json.Value> = .Some(std.json.Value.parse(created.text())?)
+        let edit = r#"{"mode":"edit","changes":[{"op":"set_title","title":"Updated"}]}"#
+        assert compose_view(mut db, edit, "us", .None, schema)?.text().contains("draft_required")
+        assert compose_view(mut db, args, "us", selected, schema)?.text().contains("draft_selected")
+        let revised = compose_view(mut db, edit, "us", selected, schema)?
+        assert revised.text().contains("Updated") && revised.text().contains(r#""thresholds":[20000,22000]"#)
+        db.batch("DELETE FROM entities")?
+        let stale = compose_view(mut db, edit, "us", selected, schema)?
+        assert stale.text().contains("an entity_id names no Entity; open the selected draft in the dashboard editor")
+        db.batch("DROP TABLE entities")?
+        let failed = false
+        let _ = compose_view(mut db, edit, "us", selected, schema) catch {
+            hearthd.storage.StorageError.SQLiteCode(1) => { failed = true; internal_error() }
+            _ => ?
+        }
+        assert failed
+        db.rollback()?
+    }
+}
+
+test "compact schema orders and caps safe diagnostics and matches exact integral spellings" {
+    let root = std.json.Value.parse(fixture_schema())?
+    let .Some(defs) = member(root, r"$defs") else { assert false; return }
+    let bad = r#"{"type":"Note","private":"secret"}"#
+    let children = std.text.join(Vec.filled<str>(10, move bad), ",")
+    let v = std.json.Value.parse("{\"mode\":\"create\",\"title\":\"Grid\",\"layout\":{\"type\":\"Grid\",\"columns\":2.0,\"children\":[$children]}}")?
+    let a = Admission {}
+    admit_view(mut a, defs, root, v, "")
+    assert a.issues.len() == 8
+    assert a.issues[0].path == "/layout/children/0" && a.issues[0].code == "unknown_property"
+    assert a.issues[7].path == "/layout/children/3/text"
+    assert !std.json.encode(a.issues).contains("private")
+    let b = Admission {}
+    let edit = std.json.Value.parse(r#"{"mode":"edit","changes":[{"op":"unsafe"}]}"#)?
+    admit_view(mut b, defs, root, edit, "")
+    assert b.issues.len() == 1 && b.issues[0].path == "/changes/0/op"
+    assert b.issues[0].allowed == ["set_title", "set_forecast_periods", "set_chart_window"]
+    assert !view_equal(std.json.Value.parse("2.0000000000000000001")?, std.json.Value.parse("2")?)
+}

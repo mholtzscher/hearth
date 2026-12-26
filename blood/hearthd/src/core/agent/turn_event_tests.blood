@@ -1,0 +1,31 @@
+namespace hearthd.core.agent
+
+test "only a committed shown question suppresses the final reply" {
+    let trace = TurnTrace.new()
+    let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+    let _ = trace.start(ToolCall { id: "q", name: "ask_user", arguments: "{}" })
+    for rejected in [true, false] {
+        let msg: Message = .Tool { call_id: "q", name: "ask_user", content: ASK_USER_RESULT, modeled_failure: rejected }
+        let events = trace.record(StoredMessage { id: 2, created_at: at, message: move msg })
+        assert events.len() == 1 && events[0] is .ToolFinished { .. }
+        assert trace.question_asked() != rejected
+    }
+    let (event, items) = TurnTrace.finish(move trace, "hidden")
+    assert items.is_empty()
+    assert event is .Finished { reply, tool_calls } && reply.is_empty() && tool_calls[0] == "ask_user"
+}
+
+test "presentation follows result delivery but blocking artifacts follow row order" {
+    let trace = TurnTrace.new()
+    let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+    let raw = r#"{"kind":"hearth.view","artifact_id":"view_01950000-0000-7000-8000-000000000001","definition":{"schema_version":1,"catalog_version":"hearth.dashboard/v1","title":"Test","spec":{"root":"n","elements":{"n":{"type":"Note","props":{"text":"Yes"}}}}}}"#
+    let ids: Vec<i64> = [9, 2]
+    for id in ids {
+        let msg: Message = .Tool { call_id: "$id", name: "compose_view", content: raw.replace("001", "00$id"), modeled_failure: false }
+        let events = trace.record(StoredMessage { id, created_at: at, message: move msg })
+        assert events.len() == 2 && events[0] is .ToolFinished { .. }
+        assert events[1] is .Presented { call_id, .. } && call_id == "$id"
+    }
+    let (_, items) = TurnTrace.finish(move trace, "done")
+    assert items[0] is .View { artifact_id, .. } && artifact_id.ends_with("002")
+}

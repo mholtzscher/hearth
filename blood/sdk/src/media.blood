@@ -1,0 +1,79 @@
+namespace sdk
+
+@derive(Copy, Eq)
+pub enum MediaError { InvalidSupport, InvalidState }
+
+@derive(Copy, Eq)
+pub enum PlaybackTarget { Idle, Playing, Paused }
+
+@derive(Copy, Eq)
+pub enum MediaPlayback { Known(PlaybackTarget), Unknown }
+
+@derive(Copy, Eq)
+pub enum MediaGrouping { Standalone, Grouped, Unknown }
+
+pub type MediaVolume = i64 where self >= 0 && self <= 100
+pub type MediaSeconds = i64 where self >= 0 && self <= 86400
+pub type MediaDuration = i64 where self > 0 && self <= 86400
+
+@derive(Eq)
+pub struct MediaPosition { priv seconds: MediaSeconds, priv anchor: str }
+
+pub fn MediaPosition.new(seconds: MediaSeconds, anchor: str) -> MediaPosition fails { MediaError } {
+    if anchor.len() != 20 || !anchor.ends_with("Z") { fail .InvalidState }
+    let instant = std.time.parse_rfc3339(anchor) ?? fail .InvalidState
+    if std.time.format_rfc3339(instant) != anchor { fail .InvalidState }
+    MediaPosition { seconds, anchor: anchor.clone() }
+}
+
+pub fn MediaPosition.seconds(p: MediaPosition) -> MediaSeconds { p.seconds }
+pub fn MediaPosition.anchor(p: MediaPosition) -> view str { p.anchor }
+
+priv fn media_artwork(url: str) -> bool {
+    if !fits(url, 2048) { return false }
+    let start: u64 = if url.starts_with("https://") { 8 } else if url.starts_with("http://") { 7 } else { return false }
+    let end = url.find_from("/", start) ?? return false
+    if end == start || url.byte(start) == ':' { return false }
+    for i in start..url.len() {
+        let c = url.byte(i)
+        if c <= 32 || c == 127 || c == '\\' { return false }
+        if i < end && (c == '@' || c == '?' || c == '#' || c == '%') { return false }
+    }
+    true
+}
+
+pub struct MediaState {
+    priv playback: MediaPlayback
+    priv grouping: MediaGrouping
+    priv volume: Option<MediaVolume>
+    priv muted: Option<bool>
+    priv title: Option<str>
+    priv artist: Option<str>
+    priv album: Option<str>
+    priv duration: Option<MediaDuration>
+    priv position: Option<MediaPosition>
+    priv artwork: Option<str>
+}
+
+pub fn MediaState.new(playback: MediaPlayback, grouping: MediaGrouping, volume: Option<MediaVolume>,
+    muted: Option<bool>, move title: Option<str>, move artist: Option<str>, move album: Option<str>,
+    duration: Option<MediaDuration>, move position: Option<MediaPosition>, move artwork: Option<str>)
+    -> MediaState fails { MediaError } {
+    if title is .Some(t) && !fits(t, 200) { fail .InvalidState }
+    if artist is .Some(a) && !fits(a, 200) { fail .InvalidState }
+    if album is .Some(b) && !fits(b, 200) { fail .InvalidState }
+    if artwork is .Some(url) && !media_artwork(url) { fail .InvalidState }
+    MediaState { playback, grouping, volume, muted, title: move title, artist: move artist,
+        album: move album, duration, position: move position, artwork: move artwork }
+}
+
+pub fn MediaState.playback(s: MediaState) -> MediaPlayback { s.playback }
+pub fn MediaState.grouping(s: MediaState) -> MediaGrouping { s.grouping }
+pub fn MediaState.volume(s: MediaState) -> Option<MediaVolume> { s.volume }
+pub fn MediaState.muted(s: MediaState) -> Option<bool> { s.muted }
+pub fn MediaState.title(s: MediaState) -> view Option<str> { s.title }
+pub fn MediaState.artist(s: MediaState) -> view Option<str> { s.artist }
+pub fn MediaState.album(s: MediaState) -> view Option<str> { s.album }
+pub fn MediaState.duration(s: MediaState) -> Option<MediaDuration> { s.duration }
+pub fn MediaState.position(s: MediaState) -> view Option<MediaPosition> { s.position }
+pub fn MediaState.artwork(s: MediaState) -> view Option<str> { s.artwork }

@@ -1,0 +1,154 @@
+namespace homekit
+
+@derive(Copy)
+priv struct ReadyPress { aid: u64, iid: u64, value: u64 }
+
+priv struct WatchBatch {
+    inventory: Option<sdk.BridgeInventory> = .None,
+    presses: Vec<ReadyPress> = [],
+    wake: sdk.Deadline,
+    stale: bool = true,
+}
+
+priv struct Watch {
+    interval: u64,
+    due: u64 = 0,
+    retry: u64 = 0,
+    reading: bool = false,
+    dirty: bool = true,
+    recovering: bool = true,
+    interrupted: bool = false,
+    last: Option<std.time.Timestamp> = .None,
+    pending: Vec<sdk.BridgeOccurrence> = [],
+    held: Map<str, i64>,
+    published: bool = false,
+    buttons: Map<str, HapAddress>,
+}
+
+priv fn new_watch(settings: Settings) -> Watch {
+    Watch { interval: settings.resync_interval_ns, held: Map.new(), buttons: Map.new() }
+}
+
+// Install once per published generation. Live delivery never scans the plan.
+priv fn watch_publish(mut w: Watch, plan: HapPlan) {
+    w.published = true
+    w.buttons = Map.new()
+    w.held = Map.new()
+    for t in plan.targets {
+        if t.characteristic is .ProgrammableSwitchEvent {
+            w.buttons.insert(t.assignment.entity_id.clone(), HapAddress { aid: t.aid, iid: t.iid })
+        }
+    }
+}
+
+priv fn watch_gap(mut w: Watch) {
+    w.dirty = true
+    w.recovering = true
+    w.interrupted = w.reading
+    w.pending.clear()
+    w.held = Map.new()
+}
+
+priv fn watch_drain(mut w: Watch) -> bool needs { sdk.BridgePort } fails { sdk.BridgeClosed } {
+    for _ in 0..64 {
+        let .Some(change) = sdk.BridgePort.next_change()? else { return false }
+        match move change {
+            .Gap => watch_gap(mut w),
+            .Refresh => { w.dirty = true },
+            .Occurrence(event) => {
+                if w.pending.len() == 64 { watch_gap(mut w) }
+                w.pending.push(move event)
+            },
+        }
+    }
+    true
+}
+
+priv fn older_than(now: std.time.Timestamp, then: std.time.Timestamp, ns: i64) -> bool {
+    then.ns <= std.i64.MAX - ns && now.ns > then.ns + ns
+}
+
+priv fn watch_deliver(mut w: Watch, now: std.time.Timestamp) -> Vec<ReadyPress> {
+    let ready: Vec<ReadyPress> = []
+    for event in w.pending {
+        let id = event.entity.as_str()
+        let .Some(address) = w.buttons.lookup(id) else { continue }
+        if older_than(now, event.emitted_at, 30000000000) { continue }
+        let name = event.name.as_str()
+        if name == "held" {
+            let last = w.held.lookup(id)
+            w.held.insert(id.to_owned(), event.emitted_at.ns)
+            if last is .Some(ns) && (ns > std.i64.MAX - 2000000000 || event.emitted_at.ns < ns + 2000000000) {
+                continue
+            }
+        } else {
+            let _ = w.held.remove(id)
+        }
+        if hap_press(name) is .Some(value) {
+            ready.push(ReadyPress { aid: address.aid, iid: address.iid, value })
+        }
+    }
+    w.pending.clear()
+    ready
+}
+
+priv fn watch_failed(mut w: Watch, tick: u64) {
+    w.dirty = true
+    w.retry = tick + 1000000000
+}
+
+priv fn watch_collect(mut w: Watch, tick: u64) -> Option<sdk.BridgeInventory>
+    needs { sdk.BridgePort } fails { sdk.BridgeClosed } {
+    if !w.reading { return .None }
+    let result = sdk.BridgePort.next_snapshot() catch {
+        sdk.BridgeSnapshotError.Closed => fail .Closed,
+        sdk.BridgeSnapshotError.Storage | sdk.BridgeSnapshotError.Deadline => {
+            w.reading = false
+            watch_failed(mut w, tick)
+            return .None
+        },
+    }
+    if result is .Some(inv) {
+        w.reading = false
+        if w.interrupted { return .None }
+        if w.last is .Some(last) {
+            if inv.read_at.ns < last.ns {
+                watch_failed(mut w, tick)
+                return .None
+            }
+        }
+        w.last = .Some(inv.read_at)
+        w.recovering = false
+        w.due = tick + w.interval
+    }
+    result
+}
+
+priv fn watch_request(mut w: Watch, tick: u64) needs { sdk.BridgePort } fails { sdk.BridgeClosed } {
+    if w.reading || tick < w.retry || (!w.dirty && tick < w.due) { return }
+    match try sdk.BridgePort.snapshot(sdk.Deadline { monotonic_ns: tick + 1000000000 }) {
+        .Err(.Closed) | .Err(.StaleGeneration) => fail .Closed,
+        .Err(_) => watch_failed(mut w, tick),
+        .Ok(_) => {
+            w.reading = true
+            w.interrupted = false
+            w.dirty = false
+        },
+    }
+}
+
+// Port readiness also wakes the worker. Drain invalidations before accepting
+// the snapshot so changes racing the read schedule another pass.
+priv fn watch_advance(mut w: Watch, tick: u64, now: std.time.Timestamp) -> WatchBatch
+    needs { sdk.BridgePort } fails { sdk.BridgeClosed } {
+    let more = watch_drain(mut w)?
+    let inventory = watch_collect(mut w, tick)?
+    watch_request(mut w, tick)?
+    let publish_pending = !w.recovering && !w.published && !w.pending.is_empty() && inventory.is_some()
+    let wake = if more || publish_pending { tick } else if w.reading { tick + 1000000000 }
+        else if w.dirty { w.retry } else { w.due }
+    let result = WatchBatch { inventory, wake: sdk.Deadline { monotonic_ns: wake } }
+    if w.last is .Some(last) { result.stale = older_than(now, last, (3 * w.interval).to_i64()) }
+    if !w.recovering && w.published { result.presses = watch_deliver(mut w, now) }
+    result
+}

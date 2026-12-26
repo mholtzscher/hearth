@@ -1,0 +1,91 @@
+namespace hearthd.core.expr
+
+priv fn collection(mut p: Parser, t: Token) -> u64 fails { CompileError } {
+    let object = t.text == "{"
+    let close = if object { "}" } else { "]" }
+    let items: Vec<u64> = []
+    while !accept(mut p, close) {
+        if object {
+            let k = take(mut p)
+            let key = if k.text == "(" {
+                p.cursor -= 1
+                expression(mut p, 0)?
+            } else if k.kind is .Quoted { string_literal(mut p, k)? }
+            else if identifier(k) || k.kind is .Number { add(mut p, .Text, k, [])? }
+            else { fail token_error(k) }
+            expect(mut p, ":")?
+            let value = expression(mut p, 0)?
+            items.push(add(mut p, .Pair, t, [key, value])?)
+        } else { items.push(expression(mut p, 0)?) }
+        if accept(mut p, close) { break }
+        expect(mut p, ",")?
+    }
+    let form: Form = if object { .Object } else { .Array }
+    add(mut p, form, t, move items)?
+}
+
+priv fn call(mut p: Parser, name: Token, move args: Vec<u64>) -> u64 fails { CompileError } {
+    if !identifier(name) || !builtin(name.text) { fail token_error(name) }
+    expect(mut p, "(")?
+    let special = predicate_call(name.text)
+    while current(p).text != ")" {
+        if special && args.len() >= 2 && !arity(name.text, args.len() + 1) { fail token_error(current(p)) }
+        if special && args.len() == 1 {
+            let start = current(p).to_owned()
+            let outer_type = p.pointer_type
+            p.pointer_type = p.nodes[args[0]].element
+            let previous = std.mem.replace(mut p.predicate, name.text.clone())
+            let braces = accept(mut p, "{")
+            let body = if braces { sequence(mut p)? } else { expression(mut p, 0)? }
+            if braces { expect(mut p, "}")? }
+            p.pointer_type = outer_type
+            p.predicate = move previous
+            args.push(add(mut p, .Predicate, start, [body])?)
+        } else {
+            args.push(expression(mut p, 0)?)
+        }
+        if current(p).text == ")" { break }
+        expect(mut p, ",")?
+    }
+    if special && !arity(name.text, args.len()) { fail token_error(current(p)) }
+    expect(mut p, ")")?
+    add(mut p, .Call, name, move args)?
+}
+
+priv fn postfix(mut p: Parser, base: u64) -> u64 fails { CompileError } {
+    let value = base
+    let chain = false
+    while current(p).text == "." || current(p).text == "?." || current(p).text == "[" {
+        let t = take(mut p)
+        let optional = t.text == "?."
+        // Only the outermost chain consumes a short-circuit result.
+        if chain { value = p.nodes[value].children[0] }
+        chain = chain || optional
+        let form: Form = if optional { .Optional } else { .Member }
+        if t.text == "[" || (optional && accept(mut p, "[")) {
+            if optional { t = p.tokens[p.cursor - 1].clone() }
+            let args: Vec<u64> = [value]
+            let open = current(p).text == ":"
+            if !open { args.push(expression(mut p, 0)?) }
+            if accept(mut p, ":") {
+                form = .Slice
+                if current(p).text != "]" { args.push(expression(mut p, 0)?) }
+            }
+            expect(mut p, "]")?
+            value = add(mut p, form, t, move args)?
+            p.nodes[value].optional = optional
+            p.nodes[value].open_start = open
+        } else {
+            let key = take(mut p)
+            if !(key.kind is .Word) { fail token_error(key) }
+            let field = add(mut p, .Text, key, [])?
+            value = add(mut p, form, key, [value, field])?
+            p.nodes[value].optional = optional
+        }
+        if chain {
+            let at = p.nodes[value].token.clone()
+            value = add(mut p, .Chain, at, [value])?
+        }
+    }
+    value
+}

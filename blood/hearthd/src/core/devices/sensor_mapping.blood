@@ -1,0 +1,84 @@
+namespace hearthd.core.devices
+
+priv fn decode_sensor_support(id: str, json: str) -> sdk.SensorSupport fails { MappingError } {
+    let support: sdk.SensorSupport = match id {
+        "hearth.binarysensor/v1" => .Binary(.None),
+        "hearth.pressure/v1" => .Pressure,
+        "hearth.relativehumidity/v1" => .RelativeHumidity,
+        "hearth.speed/v1" => .Speed,
+        "hearth.temperature/v1" => .Temperature,
+        "hearth.textsensor/v1" => .Text,
+        _ => fail .UnknownType,
+    }
+    let doc = std.json.Cursor.new(json)
+    let _ = members(doc, ["state", "operations"])?
+    let operations = doc.field("operations") ?? fail .InvalidSupport
+    let _ = members(operations, [])?
+    let state = doc.field("state") ?? fail .InvalidSupport
+    if support is .Binary(_) {
+        let keys = members(state, ["binary_kind"])?
+        if keys.contains("binary_kind") {
+            return match text(state, "binary_kind")? {
+                "contact" => .Binary(.Some(.Contact)),
+                "vibration" => .Binary(.Some(.Vibration)),
+                _ => fail .InvalidSupport,
+            }
+        }
+    } else {
+        let _ = members(state, [])?
+    }
+    support
+}
+
+priv fn encode_sensor_support(s: sdk.SensorSupport) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.key("state")
+    w.begin_object()
+    if s is .Binary(.Some(kind)) {
+        w.field_str("binary_kind", match kind {
+            .Contact => "contact",
+            .Vibration => "vibration",
+        })
+    }
+    w.end_object()
+    w.key("operations")
+    w.begin_object()
+    w.end_object()
+    w.end_object()
+    w.finish()
+}
+
+// All six schemas have fixed constraints. Classification never changes the stored boolean.
+priv fn decode_sensor_state(s: sdk.SensorSupport, json: str) -> sdk.SensorState fails { MappingError } {
+    match s {
+        .Binary(_) => .Binary(std.json.decode<bool>(json) ?? fail .InvalidState),
+        .Temperature => {
+            let n = std.json.decode<i64>(json) ?? fail .InvalidState
+            sdk.SensorState.temperature(n) ?? fail .InvalidState
+        },
+        .Text => {
+            let value = std.json.decode<str>(json) ?? fail .InvalidState
+            sdk.SensorState.text(move value) ?? fail .InvalidState
+        },
+        _ => {
+            let n = std.json.decode<f64>(json) ?? fail .InvalidState
+            sdk.SensorState.number(s, n) ?? fail .InvalidState
+        },
+    }
+}
+
+priv fn encode_sensor_state(state: sdk.SensorState) -> str {
+    match state {
+        .Binary(b) => std.json.encode(b),
+        .Temperature(t) => {
+            let value: i64 = t
+            std.json.encode(value)
+        },
+        .Text(t) => std.json.encode(t.value()),
+        .Number(r) => {
+            let n = r.value()
+            if integral(n) { std.json.encode(n.to_i64()) } else { std.json.encode(n) }
+        },
+    }
+}

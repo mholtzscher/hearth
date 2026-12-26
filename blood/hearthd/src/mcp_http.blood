@@ -1,0 +1,35 @@
+namespace hearthd
+
+pub fn read_mcp(mut server: api.Server, request: api.Request, catalog: str) -> mcp.Action
+    needs { api.Http } fails { api.HttpError } {
+    let token = request.token
+    let headers = mcp.Headers {
+        local_loopback: server.local_loopback(token)?,
+        host: server.request_header(token, .Host)? ?? "",
+        content_type: server.content_type(token)? ?? "",
+        accept: server.request_header(token, .Accept)? ?? "",
+        version: server.request_header(token, .McpProtocolVersion)? ?? "",
+        mcp_method: server.request_header(token, .McpMethod)? ?? "",
+        mcp_name: server.request_header(token, .McpName)?,
+    }
+    let method = match request.method {
+        .Post => "POST", .Get => "GET", .Head => "HEAD", .Put => "PUT",
+        .Delete => "DELETE", .Options => "OPTIONS", .Patch => "PATCH",
+    }
+    mcp.receive(method, headers, request.body, catalog)
+}
+
+pub fn write_mcp(mut server: api.Server, token: api.Token, reply: mcp.Reply)
+    needs { api.Http } fails { api.HttpError } {
+    try {
+        if !reply.allow.is_empty() { server.header(token, "Allow", reply.allow)? }
+        if reply.nosniff { server.header(token, "X-Content-Type-Options", "nosniff")? }
+        if !reply.cache_control.is_empty() { server.header(token, "Cache-Control", reply.cache_control)? }
+        if !reply.connection.is_empty() { server.header(token, "Connection", reply.connection)? }
+        if !reply.accel_buffering.is_empty() { server.header(token, "X-Accel-Buffering", reply.accel_buffering)? }
+        server.reply(token, reply.status, reply.content_type, reply.body)?
+    } catch {
+        api.HttpError.Gone => return
+        _ => ?
+    }
+}

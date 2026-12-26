@@ -1,0 +1,81 @@
+namespace hearthd.storage
+
+test "catalog replacement preserves pinned success and interrupted invocation evidence" {
+    provide { std.sys.Host, SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let path = dir.join("functions.db")?
+        {
+            let db = Database.boot(path, .Create)?
+            defer db.close()?
+            db.batch("""
+                INSERT INTO adapter_instances(adapter_id,health_status,health_source,health_since,health_evidence_at,health_revision)
+                VALUES ('weather','healthy','core','2026-01-01T00:00:00.000000000Z','2026-01-01T00:00:00.000000000Z',1);
+                INSERT INTO adapter_runtimes(runtime_id,adapter_id,software_name,software_version,claimed_at)
+                VALUES ('run_01912345-6789-7abc-8def-0123456789ab','weather','weather','1','2026-01-01T00:00:00.000000000Z');
+                INSERT INTO adapter_function_catalogs
+                SELECT adapter_id,'old',runtime_id,'2026-01-01T00:00:00.123456789Z','[{"key":"refresh"}]' FROM adapter_runtimes;
+                INSERT INTO adapter_function_invocations
+                    (id,adapter_id,runtime_id,catalog_revision,function_key,descriptor_json,arguments_json,started_at,deadline,status)
+                SELECT ids.id,adapter_id,runtime_id,catalog_revision,'refresh','{"key":"refresh"}','{}',
+                    registered_at,'2026-01-01T00:00:05.123456789Z','running'
+                FROM adapter_function_catalogs CROSS JOIN (SELECT 'afi_1' AS id UNION ALL SELECT 'afi_2') ids;
+                """)?
+            for sql in [
+                "UPDATE adapter_function_catalogs SET runtime_id='missing'",
+                "UPDATE adapter_function_catalogs SET adapter_id='missing'",
+                "UPDATE adapter_function_catalogs SET functions_json='invalid'",
+                "UPDATE adapter_function_invocations SET arguments_json='invalid'",
+                "UPDATE adapter_function_invocations SET status='succeeded',completed_at=deadline",
+                "UPDATE adapter_function_invocations SET status='unknown',completed_at=deadline",
+            ] {
+                assert (try db.batch(sql)) is .Err(.SQLiteCode(19))
+            }
+            db.batch("""
+                UPDATE adapter_function_invocations SET status='succeeded',result_json='{"ok":true}',
+                    completed_at='2026-01-01T00:00:01.123456789Z' WHERE id='afi_1';
+                INSERT OR REPLACE INTO adapter_function_catalogs
+                SELECT adapter_id,'new',runtime_id,'2026-01-01T00:00:02.123456789Z','[]' FROM adapter_runtimes;
+                """)?
+        }
+        let db = Database.boot(path, .Existing)?
+        defer db.close()?
+        db.batch("""
+            UPDATE adapter_function_invocations SET status='unknown',reason_code='core_restarted',
+                completed_at='2026-01-01T00:00:03.123456789Z' WHERE status='running'
+            """)?
+        expect(mut db, "SELECT catalog_revision FROM adapter_function_catalogs", .Text("new"))?
+        expect(mut db, """
+            SELECT count(*) FROM adapter_function_invocations WHERE catalog_revision='old'
+                AND descriptor_json='{"key":"refresh"}' AND started_at='2026-01-01T00:00:00.123456789Z'
+                AND deadline='2026-01-01T00:00:05.123456789Z'
+            """, .Integer(2))?
+        expect(mut db, """
+            SELECT completed_at FROM adapter_function_invocations WHERE id='afi_1'
+                AND status='succeeded' AND result_json='{"ok":true}'
+            """, .Text("2026-01-01T00:00:01.123456789Z"))?
+        expect(mut db, """
+            SELECT completed_at FROM adapter_function_invocations WHERE id='afi_2'
+                AND status='unknown' AND reason_code='core_restarted' AND result_json IS NULL
+            """, .Text("2026-01-01T00:00:03.123456789Z"))?
+    }
+}
+
+test "boot requires function history and partial retention indexes" {
+    provide { std.sys.Host, SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let path = dir.join("indexes.db")?
+        {
+            let db = Database.boot(path, .Create)?
+            defer db.close()?
+            expect(mut db, """
+                SELECT count(*) FROM pragma_index_list('adapter_function_invocations')
+                WHERE (name IN ('adapter_function_invocations_by_adapter','adapter_function_invocations_by_function') AND partial=0)
+                   OR (name='adapter_function_invocations_retention' AND partial=1)
+                """, .Integer(3))?
+            db.batch("DROP INDEX adapter_function_invocations_retention")?
+        }
+        refused(path, .Unmarked)?
+    }
+}

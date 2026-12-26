@@ -1,0 +1,44 @@
+namespace sdk
+
+test "published standards select the new band exactly at each cutoff" {
+    let names: Vec<str> = ["us_aqi", "epa_pm25_2024", "who_uv"]
+    let units: Vec<str> = ["index", "µg/m³", "index"]
+    let starts: Vec<Vec<f64>> = [
+        [0.0, 51.0, 101.0, 151.0, 201.0, 301.0],
+        [0.0, 9.1, 35.5, 55.5, 125.5, 225.5],
+        [0.0, 3.0, 6.0, 8.0, 11.0],
+    ]
+    let air: Vec<str> = ["Good", "Moderate", "Unhealthy for sensitive groups", "Unhealthy", "Very unhealthy", "Hazardous"]
+    let uv: Vec<str> = ["Low", "Moderate", "High", "Very high", "Extreme"]
+    let concerns: Vec<Concern> = [.Normal, .Elevated, .Elevated, .High, .High, .High]
+    for i in 0..names.len() {
+        let standard = StandardScale.parse(names[i])?
+        assert standard.as_str() == names[i]
+        let scale = standard.resolve(units[i])?
+        assert scale.kind() == .Continuous
+        assert scale.standard() == .Some(standard)
+        assert scale.bands().len() == starts[i].len()
+        for j in 0..starts[i].len() {
+            let cutoff = starts[i][j]
+            let band = scale.band_at(cutoff)?
+            assert band.start() == cutoff
+            assert band.concern() == concerns[j]
+            if i == 2 { assert band.words() == uv[j] } else { assert band.words() == air[j] }
+            let previous = if j == 0 { 0 } else { j - 1 }
+            assert scale.band_at(cutoff - 0.000001)?.start() == starts[i][previous]
+        }
+        assert scale.band_at(10000.0)?.start() == starts[i][starts[i].len() - 1]
+    }
+}
+
+test "standard bands may exceed sensor bounds but must match its unit" {
+    assert (try StandardScale.parse("nz_aqi")) is .Err(.InvalidScale)
+    let pm = StandardScale.parse("epa_pm25_2024")?
+    assert (try pm.resolve("index")) is .Err(.InvalidUnit)
+    let scale = pm.resolve("µg/m³")?
+    assert (try NumericSupport.sensor(.None, "index", 1.0, 10.0, .Some(scale.clone()))) is .Err(.InvalidUnit)
+    let s = NumericSupport.sensor(.Some(.ParticulateMatter), "µg/m³", 1.0, 10.0, .Some(move scale))?
+    assert !s.accepts(11.0)
+    let m = s.measure(9.1)?
+    assert m.support().scale() is .Some(_)
+}

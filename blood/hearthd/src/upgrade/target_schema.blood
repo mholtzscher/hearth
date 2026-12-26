@@ -1,0 +1,71 @@
+namespace hearthd.storage
+
+// Private in-file helper for an independent fresh reference schema. The public
+// schema check stays in hearthd.upgrade; this mirrors Database.open only for
+// the :memory: reference connection that production file paths deliberately reject.
+priv fn open_schema_reference() -> Database needs { SQLite } fails { StorageError } {
+    let bits: u64 = 0
+    provide { std.mem.Arena } {
+        let path = std.ffi.CStr.from_str(":memory:") catch { std.Malformed { .. } => fail .InvalidInput }
+        let code = SQLite.open(path, 1, mut bits)
+        if code != 0 { fail .SQLiteCode(code) }
+    }
+    Database { raw: Handle { bits }, budget: 0 }
+}
+
+namespace hearthd.upgrade
+
+@derive(Eq)
+priv struct SchemaObject {
+    kind: str,
+    name: str,
+    table: str,
+    sql: Option<str>,
+}
+
+priv fn schema_rows(mut db: hearthd.storage.Database) -> Vec<SchemaObject>
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let rows: Vec<SchemaObject> = []
+    db.query("""
+        SELECT type, name, tbl_name, sql FROM main.sqlite_schema
+        ORDER BY type COLLATE BINARY, name COLLATE BINARY,
+                 tbl_name COLLATE BINARY, sql COLLATE BINARY
+        """, []) { row =>
+        if row.len() != 4 { return .Err(.Configuration) }
+        let .Text(kind) = row[0] else { return .Err(.Configuration) }
+        let .Text(name) = row[1] else { return .Err(.Configuration) }
+        let .Text(table) = row[2] else { return .Err(.Configuration) }
+        let sql: Option<str> = match row[3] {
+            .Null => .None,
+            .Text(value) => .Some(value.clone()),
+            _ => return .Err(.Configuration),
+        }
+        rows.push(SchemaObject {
+            kind: kind.clone(),
+            name: name.clone(),
+            table: table.clone(),
+            sql,
+        })
+        .Ok(())
+    }?
+    move rows
+}
+
+/// Compare every staging object in main against a fresh unmarked schema from
+/// Database.create_unmarked on an independent in-memory connection. Attached
+/// databases such as legacy are excluded. The marker is not published here.
+pub fn check_target_schema(mut db: hearthd.storage.Database)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let reference: hearthd.storage.Database = hearthd.storage.open_schema_reference()?
+    defer reference.close()?
+    reference.create_unmarked()?
+    let expected = schema_rows(mut reference)?
+    let actual = schema_rows(mut db)?
+    if actual.len() != expected.len() { fail .Configuration }
+    for i in 0..actual.len() {
+        if actual[i].kind != expected[i].kind || actual[i].name != expected[i].name
+            || actual[i].table != expected[i].table || actual[i].sql != expected[i].sql {
+            fail .Configuration
+        }
+    }
+}

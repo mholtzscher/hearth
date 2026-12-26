@@ -1,0 +1,64 @@
+namespace hearthd.storage
+
+test "dashboard revisions and agent history survive reopen with lookup and retention indexes" {
+    provide { std.sys.Host, SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let path = dir.join("household.db")?
+        {
+            let db = Database.boot(path, .Create)?
+            defer db.close()?
+            db.batch("""
+                INSERT INTO dashboards VALUES ('home',1,'{}','a','b');
+                INSERT INTO agent_conversations VALUES ('aconv_home','a');
+                INSERT INTO agent_messages(conversation_id,role,message_json,created_at)
+                VALUES ('aconv_home','user','{}','b');
+                """)?
+            for invalid in [
+                "UPDATE dashboards SET revision=0",
+                "UPDATE dashboards SET definition_json='bad'",
+                "INSERT INTO agent_conversations VALUES ('bad','a')",
+                "UPDATE agent_messages SET role=''",
+                "UPDATE agent_messages SET role=printf('%033d',1)",
+                "UPDATE agent_messages SET conversation_id='aconv_missing'",
+                "UPDATE agent_messages SET message_json='bad'",
+            ] {
+                assert (try db.batch(invalid)) is .Err(.SQLiteCode(19))
+            }
+        }
+        {
+            let db = Database.boot(path, .Existing)?
+            defer db.close()?
+            expect(mut db, "SELECT revision FROM dashboards WHERE id='home'", .Integer(1))?
+            expect(mut db, "SELECT role FROM agent_messages WHERE id=1", .Text("user"))?
+            expect(mut db, "SELECT group_concat(name) FROM pragma_index_info('agent_messages_conversation_idx')", .Text("conversation_id,id"))?
+            expect(mut db, "SELECT group_concat(name) FROM pragma_index_info('agent_messages_conversation_created_idx')", .Text("conversation_id,created_at"))?
+            expect(mut db, "SELECT group_concat(name) FROM pragma_index_info('agent_conversations_created_idx')", .Text("created_at"))?
+            db.batch("DELETE FROM agent_conversations")?
+            expect(mut db, "SELECT count(*) FROM agent_messages", .Integer(0))?
+        }
+    }
+}
+
+test "boot refuses incomplete household storage before mutation" {
+    provide { std.sys.Host, SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        for object in [
+            "TABLE dashboards",
+            "TABLE agent_conversations",
+            "TABLE agent_messages",
+            "INDEX agent_conversations_created_idx",
+            "INDEX agent_messages_conversation_idx",
+            "INDEX agent_messages_conversation_created_idx",
+        ] {
+            let path = dir.join("$object.db")?
+            {
+                let db = Database.boot(path, .Create)?
+                defer db.close()?
+                db.batch("DROP $object")?
+            }
+            refused(path, .Unmarked)?
+        }
+    }
+}

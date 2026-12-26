@@ -1,0 +1,63 @@
+namespace hearthd.core.devices
+
+test "one-change pages reproduce registration and every effective change across healthy revisions" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let path = dir.join("data.db")?
+        let a = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let b = std.time.parse_rfc3339("2026-01-02T00:00:00Z")?
+        let c = std.time.parse_rfc3339("2026-01-03T00:00:00Z")?
+        let d = std.time.parse_rfc3339("2026-01-04T00:00:00Z")?
+        let e = std.time.parse_rfc3339("2026-01-05T00:00:00Z")?
+        let f = std.time.parse_rfc3339("2026-01-06T00:00:00Z")?
+        let up = sdk.Health { status: .Healthy, source_observed_at: a }
+        let down = sdk.Health { status: .Unhealthy(sdk.HealthReason.parse("adapter.down")?), source_observed_at: b }
+        let db = hearthd.storage.Database.boot(path, .Create)?
+        defer db.close()?
+        let run = hearthd.core.adapters.activate(mut db, "one", "weather", "1", a)?
+        let rev = hearthd.core.adapters.report_health(mut db, "one", run, up, a)?
+        let site = station("home", "s", [sensor("level", "pollen", false)?])?
+        let binding = register(mut db, "one", run, site, b)?
+        let item = binding.entities.get(sdk.EntityKey.parse("level")?)?
+        assert !item.enabled
+        let entity = item.id.clone()
+        let _ = report_availability(mut db, "one", run, rev, evidence(entity, "1", a)?, c)?
+        let _ = report_availability(mut db, "one", run, rev, evidence(entity, "2", b)?, d)?
+        let current = read_availability(mut db, entity)?
+        assert current.since == c && current.evidence_at == d
+        let _ = hearthd.core.adapters.report_health(mut db, "one", run, down, d)?
+        let recovered = hearthd.core.adapters.report_health(mut db, "one", run, up, e)?
+        let _ = report_availability(mut db, "one", run, recovered, evidence(entity, "3", c)?, e)?
+        assert read_availability(mut db, entity)?.since == e
+
+        let all = availability_history(mut db, entity, .None, 20)?
+        let _ = report_availability(mut db, "one", run, recovered, evidence(entity, "4", d)?, f)?
+        let repeated = read_availability(mut db, entity)?
+        assert repeated.since == e && repeated.evidence_at == f
+        assert same_history(all, availability_history(mut db, entity, .None, 20)?)
+        let statuses: Vec<EffectiveStatus> = [.Available, .Unknown("hearth.awaiting_entity_report"),
+            .Unavailable("adapter.down"), .Available, .Unknown("hearth.awaiting_entity_report")]
+        let times = [e, e, d, c, b]
+        let sources = ["entity_report", "adapter_health", "adapter_health", "entity_report", "core"]
+        let observed: Vec<Option<std.time.Timestamp>> = [.Some(c), .Some(a), .Some(b), .Some(a), .None]
+        assert all.len() == statuses.len()
+        let cursor: Option<i64> = .None
+        for i in 0..all.len() {
+            assert all[i].status == statuses[i] && all[i].since == times[i]
+            assert all[i].source == sources[i] && all[i].source_observed_at == observed[i]
+            let .Some(page) = availability_page(mut db, entity, cursor, 1)? else { fail NotFound {} }
+            assert page.items.len() == 1
+            let row = page.items[0]
+            assert row.receive_order == all[i].receive_order && row.status == all[i].status
+            assert row.since == all[i].since && row.source == all[i].source
+            assert row.source_observed_at == all[i].source_observed_at
+            if i + 1 < all.len() {
+                assert page.next_before == .Some(row.receive_order)
+            } else {
+                assert page.next_before.is_none()
+            }
+            cursor = page.next_before
+        }
+    }
+}

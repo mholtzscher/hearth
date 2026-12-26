@@ -1,0 +1,11 @@
+namespace sdk
+
+@derive(Eq, Hash)
+pub struct AttemptId { priv text: str }
+
+pub fn AttemptId.parse(text: str) -> AttemptId fails { IdentityError } {
+    check_id(text, "ntf_")?
+    AttemptId { text: text.clone() }
+}
+
+pub fn AttemptId.as_str(value: AttemptId) -> view str { value.text }

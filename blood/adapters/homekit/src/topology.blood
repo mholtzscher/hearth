@@ -1,0 +1,110 @@
+namespace homekit
+
+priv fn same_items<T: Eq>(a: [T], b: [T]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i] != b[i] { return false }
+    }
+    true
+}
+
+priv fn same_quantity(a: sdk.Quantity, b: sdk.Quantity) -> bool {
+    a.kind() == b.kind() && a.unit() == b.unit() && a.minimum() == b.minimum() && a.maximum() == b.maximum()
+}
+
+priv fn same_numeric(a: sdk.NumericSupport, b: sdk.NumericSupport) -> bool {
+    if !same_quantity(a.quantity(), b.quantity()) { return false }
+    let .Some(x) = a.scale() else { return b.scale().is_none() }
+    let .Some(y) = b.scale() else { return false }
+    if x.kind() != y.kind() || x.standard() != y.standard() || x.bands().len() != y.bands().len() { return false }
+    for i in 0..x.bands().len() {
+        let p = x.bands()[i]
+        let q = y.bands()[i]
+        if p.start() != q.start() || p.words() != q.words() || p.concern() != q.concern() { return false }
+    }
+    true
+}
+
+priv fn same_series(a: sdk.Series, b: sdk.Series) -> bool {
+    if a.key() != b.key() || a.name() != b.name() || !same_numeric(a.support(), b.support()) { return false }
+    let .Some(x) = a.detail() else { return b.detail().is_none() }
+    let .Some(y) = b.detail() else { return false }
+    x.name() == y.name() && same_quantity(x.quantity(), y.quantity())
+}
+
+priv fn same_outlook(a: sdk.OutlookSupport, b: sdk.OutlookSupport) -> bool {
+    if a.series().len() != b.series().len() { return false }
+    for i in 0..a.series().len() {
+        if !same_series(a.series()[i], b.series()[i]) { return false }
+    }
+    true
+}
+
+priv fn same_setting(a: sdk.SettingSupport, b: sdk.SettingSupport) -> bool {
+    match a {
+        .Lock(x) => b is .Lock(y) && x == y,
+        .Action(x) => b is .Action(y) && x.values() == y.values(),
+        .Enumeration(x) => b is .Enumeration(y) && x.values() == y.values(),
+        .Numeric(x) => b is .Numeric(y) && x.minimum() == y.minimum() && x.maximum() == y.maximum()
+            && x.kind() == y.kind() && x.unit() == y.unit() && x.choices() == y.choices(),
+    }
+}
+
+priv fn same_support(a: sdk.Support, b: sdk.Support) -> bool {
+    match a {
+        .Power => b is .Power,
+        .Light(x) => b is .Light(y) && x == y,
+        .Cover(x) => b is .Cover(y) && x == y,
+        .Sensor(x) => b is .Sensor(y) && x == y,
+        .Forecast(x) => b is .Forecast(y) && x == y,
+        .Setting(x) => b is .Setting(y) && same_setting(x, y),
+        .Numeric(x) => b is .Numeric(y) && same_numeric(x, y),
+        .DailyOutlook(x) => b is .DailyOutlook(y) && same_outlook(x, y),
+        .EnumEvent(x) => b is .EnumEvent(y) && same_items(x.names(), y.names()),
+        .Media(x) => b is .Media(y) && same_items(x.actions(), y.actions()) && same_items(x.targets(), y.targets()),
+        .Climate(x) => b is .Climate(y) && x.temperatures() == y.temperatures()
+            && x.humidity_minimum() == y.humidity_minimum() && x.humidity_maximum() == y.humidity_maximum()
+            && same_items(x.modes(), y.modes()) && same_items(x.fan_modes(), y.fan_modes())
+            && same_items(x.operations(), y.operations()),
+    }
+}
+
+priv fn has_humidity(e: sdk.BridgeEntity) -> bool {
+    e.state is .Some(s) && s.value is .Climate(v) && v.current_humidity.is_some()
+}
+
+priv struct InventoryIndex { devices: Map<str, u64>, entities: Map<str, u64> }
+
+priv fn inventory_index(inv: sdk.BridgeInventory) -> InventoryIndex {
+    let index = InventoryIndex { devices: Map.new(), entities: Map.new() }
+    for i in 0..inv.devices.len() { index.devices.insert(inv.devices[i].id.as_str().to_owned(), i) }
+    for i in 0..inv.entities.len() { index.entities.insert(inv.entities[i].id.as_str().to_owned(), i) }
+    index
+}
+
+priv fn topology_changed(exposures: Vec<Exposure>, published: sdk.BridgeInventory, current: sdk.BridgeInventory) -> bool {
+    let old = inventory_index(published)
+    let next = inventory_index(current)
+    for e in exposures {
+        let first = old.devices.lookup(e.device_id)
+        let second = next.devices.lookup(e.device_id)
+        if first.is_some() != second.is_some() { return true }
+        if first is .Some(i) && second is .Some(j) {
+            if published.devices[i].kind != current.devices[j].kind || published.devices[i].name != current.devices[j].name {
+                return true
+            }
+        }
+        for assignment in e.entities {
+            let a = old.entities.lookup(assignment.entity_id)
+            let b = next.entities.lookup(assignment.entity_id)
+            if a.is_some() != b.is_some() { return true }
+            if a is .Some(i) && b is .Some(j) {
+                let x = published.entities[i]
+                let y = current.entities[j]
+                if x.device_id != y.device_id || !same_support(x.support, y.support) { return true }
+                if e.kind == "thermostat" && has_humidity(x) != has_humidity(y) { return true }
+            }
+        }
+    }
+    false
+}

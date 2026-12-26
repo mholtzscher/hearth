@@ -1,0 +1,63 @@
+namespace homekit
+
+priv struct AccessoryList {
+    paired: bool,
+    count: u64,
+    accessories: Vec<sdk.Value> = [],
+    candidates: Vec<sdk.Value> = [],
+    truncated: bool = false,
+}
+
+priv fn list_object(move list: AccessoryList) -> sdk.Object fails { sdk.ObjectError } {
+    let fields: Map<str, sdk.Value> = Map.new()
+    fields.insert("paired", .Boolean(list.paired))
+    fields.insert("accessory_count", number_value(list.count)?)
+    fields.insert("accessory_limit", number_value(149)?)
+    fields.insert("truncated", .Boolean(list.truncated))
+    fields.insert("accessories", .Items(list.accessories))
+    fields.insert("candidates", .Items(list.candidates))
+    sdk.Object.from_map(fields)?
+}
+
+priv fn append_row(mut rows: Vec<sdk.Value>, move row: sdk.Object, mut remaining: u64, mut truncated: bool) {
+    let size = row.normalized().len() + if rows.is_empty() { 0 } else { 1 }
+    if rows.len() >= 512 || size > remaining {
+        truncated = true
+        return
+    }
+    remaining -= size
+    rows.push(.Object(move row))
+}
+
+priv fn list_accessories(inv: sdk.BridgeInventory, exposures: Map<str, Exposure>, paired: bool)
+    -> sdk.Object fails { sdk.ObjectError } {
+    let list = AccessoryList { paired, count: exposures.len() }
+    // Reserve the longer spelling of truncated=false. A smaller later row can still fit.
+    let remaining: u64 = 65536 - list_object(list.clone())?.normalized().len()
+    let ids: Vec<str> = []
+    for id in exposures.keys_view() { ids.push(id.clone()) }
+    ids.sort()
+    for id in ids {
+        let .Some(e) = exposures.get_view(id) else { fail .InvalidValue }
+        let .Ok(row) = try describe_accessory(e, inv, mut list.truncated) else {
+            list.truncated = true
+            continue
+        }
+        append_row(mut list.accessories, move row, mut remaining, mut list.truncated)
+    }
+    let indices: Vec<u64> = []
+    for i in 0..inv.devices.len() {
+        if !exposures.contains(inv.devices[i].id.as_str()) { indices.push(i) }
+    }
+    indices.sort_by { a, b => inv.devices[a].id.as_str().cmp(inv.devices[b].id.as_str()) }
+    for i in indices {
+        let .Ok(candidate) = try describe_candidate(inv.devices[i], inv, mut list.truncated) else {
+            list.truncated = true
+            continue
+        }
+        if candidate is .Some(row) {
+            append_row(mut list.candidates, move row, mut remaining, mut list.truncated)
+        }
+    }
+    list_object(move list)?
+}

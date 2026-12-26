@@ -1,0 +1,80 @@
+namespace hearthd
+
+priv fn app_exchange(mut db: storage.Database, message: str, ready: bool) -> str
+    needs { telemetry.Completion, telemetry.Traffic, storage.AdmissionCommit, core.Digest, api.Http, api.Assets, transport.Https, transport.ModelIO,
+        storage.SQLite, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Fs, std.sys.Net }
+    fails { api.HttpError, std.sys.IoError, std.Malformed } {
+    dispatch_exchange(mut db, message, ready, false)?
+}
+
+priv fn dispatch_exchange(mut db: storage.Database, message: str, ready: bool, controls_enabled: bool) -> str
+    needs { telemetry.Completion, telemetry.Traffic, storage.AdmissionCommit, core.Digest, api.Http, api.Assets, transport.Https, transport.ModelIO,
+        storage.SQLite, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Fs, std.sys.Net }
+    fails { api.HttpError, std.sys.IoError, std.Malformed } {
+    let server = api.Server.open("127.0.0.1", 0)?
+    defer server.close()
+    let app = new_application(boot_timers(mut db, "UTC") ?? { fail .Invalid })
+    app.accepting = ready
+    app.catalog = r#"[{"name":"list_labels"},{"name":"create_label"},{"name":"list_entities"}]"#
+    let s = Supervisor.new()
+    defer dispose(move s)
+    let deliveries = Deliveries.new()
+    defer finish_deliveries(move deliveries)
+    let commands = Commands.new()
+    defer finish_commands(move commands)
+    let calls = Invocations.new()
+    defer finish_invocations(move calls)
+    let artwork = ArtworkRequests.new()
+    defer artwork.close()
+    let controls = SimulatorRequests.new()
+    defer controls.close()
+    let cfg = cycle_settings() ?? { fail .Invalid }
+    let agents = open_agent(cfg)
+    defer Vec.drain_with(move agents) { move owner => close_agent(move owner, mut server) }
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(server.bound_port()), .None)?
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.send(fd, message)?
+    let until = until_limit()
+    while !dispatch_client(mut app, mut server, mut db, mut s, mut deliveries, mut commands, mut calls,
+        mut artwork, mut controls, mut agents, cfg, controls_enabled, "UTC", "metric") {
+        assert std.sys.Clock.now() < until.monotonic_ns
+        server.step()?
+    }
+    std.sys.Net.set_nonblocking(fd, true)?
+    let buf = std.bytes.Bytes.new()
+    loop {
+        server.step()?
+        assert std.sys.Clock.now() < until.monotonic_ns
+        let n = std.sys.Net.recv_upto(fd, mut buf, 8192) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => continue
+            _ => ?
+        }
+        let text = buf.to_str()?
+        if n == 0 || text.ends_with("\n\n") { return text }
+    }
+}
+
+priv fn rpc_message(name: str, arguments: str) -> str {
+    let body = "{\"jsonrpc\":\"2.0\",\"id\":17,\"method\":\"tools/call\",\"params\":{\"name\":\"$name\",\"arguments\":$arguments}}"
+    "${mcp_post(body.len())}$body"
+}
+
+test "application MCP distinguishes protocol errors, tool failures and admission without exposing the catalog" {
+    provide { telemetry.Completion.Discard, telemetry.Traffic.Discard, std.sys.Host, std.sys.Threads.Live, api.Http, api.Assets,
+        transport.Live, storage.SQLite, storage.AdmissionCommit.Live, core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("mcp.db")?, .Create)?
+        defer db.close()?
+        assert app_exchange(mut db, wire("GET", "/mcp.json", "", ""), true)?.contains(" 404 ")
+        assert app_exchange(mut db, wire("GET", "/mcp", "", ""), true)?.contains("Allow: POST")
+        assert app_exchange(mut db, rpc_message("missing", "{}"), true)?.contains("-32602")
+        assert app_exchange(mut db, rpc_message("create_label", "{}"), true)?.contains("\"isError\":true")
+        let create = rpc_message("create_label", r#"{"name":"Kitchen","kind":"area"}"#)
+        assert app_exchange(mut db, create, false)?.contains("unavailable")
+        assert !app_exchange(mut db, rpc_message("list_labels", "{}"), true)?.contains("Kitchen")
+        let created = app_exchange(mut db, create, true)?
+        assert created.contains("\"id\":17") && created.contains("\"structuredContent\"") && created.contains("Kitchen")
+        assert app_exchange(mut db, rpc_message("list_labels", "{}"), true)?.contains("Kitchen")
+    }
+}

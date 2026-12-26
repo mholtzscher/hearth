@@ -1,0 +1,32 @@
+namespace hearthd.core.automations
+
+priv fn matches_pinned(row: Vec<hearthd.storage.Value>, pinned: Definition) -> bool fails { hearthd.storage.StorageError } {
+    let .Text(raw) = row[0] else { fail .InvalidColumn }
+    let .Ok(saved) = try decode_definition(raw, 131424) else { fail .InvalidColumn }
+    encode_definition(saved) == encode_definition(pinned)
+}
+
+priv fn failure_reason(evidence: hearthd.core.notifications.Evidence) -> str fails { ExecutionError } {
+    match evidence {
+        .Accepted(_) => fail .Conflict,
+        .Rejected(reason) => match reason {
+            .DestinationUnknown => "destination_unknown",
+            .InvalidMessage => "invalid_message",
+            .ProviderForbidden => "provider_forbidden",
+            .ProviderRateLimited => "provider_rate_limited",
+            .ProviderRejected => "provider_rejected",
+        },
+        .NotSent(reason) => match reason {
+            .DestinationUnavailable => "destination_unavailable",
+            .AdapterBusy => "adapter_busy",
+            .DeadlineExpired => "deadline_expired",
+        },
+        .Unknown(reason) => match reason {
+            .OutcomeTimeout => "outcome_timeout",
+            .InvalidResponse => "invalid_response",
+            .TransportError => "transport_error",
+            .CoreRestarted => "core_restarted",
+            .ProviderError => "provider_error",
+        },
+    }
+}

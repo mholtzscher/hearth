@@ -1,0 +1,70 @@
+namespace transport;
+
+pub enum ModelSession { None, OpenCodeGo(str), Fireworks(str) }
+pub linear struct ModelStream { priv id: u64 }
+/// Inert handle for substitute ModelIO layers. A live poll reports read_error.
+pub fn ModelStream.inert() -> ModelStream { ModelStream { id: 0 } }
+
+pub struct ModelEnd {
+    pub status: u64,
+    pub read_error: bool,
+    pub over_limit: bool,
+    pub timed_out: bool,
+    pub retry_after: str,
+    pub retry_after_ms: str,
+    pub should_retry: Option<bool> = .None,
+}
+pub enum ModelPoll { Pending, Chunk { status: u64, bytes: Vec<u8> }, Done(ModelEnd) }
+
+/// timeout_ms covers the entire POST from start. Poll never waits. Check
+/// status before parsing chunks. Close after Done or earlier to cancel.
+pub shareable service ModelIO {
+    fn start(url: str, bearer: str, session: ModelSession, payload: [u8], timeout_ms: u64) -> ModelStream fails { StartError };
+    fn poll(mut stream: ModelStream) -> ModelPoll;
+    fn close(move stream: ModelStream);
+}
+
+priv layer ModelCurl: ModelIO needs { Native } {
+    fn start(url: str, bearer: str, session: ModelSession, payload: [u8], timeout_ms: u64) -> ModelStream fails { StartError } {
+        if url.len() > 8192 || bearer.len() > 4096 { fail StartError {} }
+        let kind: u64 = match session {
+            .None => 1,
+            .OpenCodeGo(_) => 2,
+            .Fireworks(_) => 3,
+        }
+        let value = match session {
+            .None => "",
+            .OpenCodeGo(v) => v,
+            .Fireworks(v) => v,
+        }
+        if value.len() > 4096 { fail StartError {} }
+        let id = Native.start(0, 3, std.bytes.of_str(url), std.bytes.of_str(bearer), payload, 16777216, timeout_ms, 0, kind, std.bytes.of_str(value))
+        if id == 0 { fail StartError {} }
+        ModelStream { id }
+    }
+
+    fn poll(mut stream: ModelStream) -> ModelPoll {
+        let id = stream.id
+        let result = Native.poll(id, 0)
+        let status = Native.status(id)
+        if result < 3 {
+            let bytes = copy_bytes(id, 2)
+            if !bytes.is_empty() { return .Chunk { status, bytes } }
+        }
+        if result == 0 { return .Pending }
+        .Done(ModelEnd {
+            status,
+            read_error: result == 2 || result == 4,
+            over_limit: result == 3,
+            timed_out: result == 4,
+            retry_after: std.text.from_utf8(copy_bytes(id, 1)) ?? "",
+            should_retry: copy_bytes(id, 6).get_cloned(0).map { move value => value == 1 },
+            retry_after_ms: std.text.from_utf8(copy_bytes(id, 3)) ?? "",
+        })
+    }
+
+    fn close(move stream: ModelStream) {
+        let ModelStream { id } = move stream
+        Native.close(id)
+    }
+}

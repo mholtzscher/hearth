@@ -1,0 +1,152 @@
+namespace hearthd.simulator
+
+priv layer TestControls(reader: view Receiver): Controls needs { std.sys.Clock } {
+    fn poll() -> Option<Request> { reader.try_recv() }
+}
+
+priv layer ClosingInbox(step: view Shared<Atomic<u64>>): sdk.Inbox {
+    fn receive(until: sdk.Deadline) -> sdk.AdapterWork fails { sdk.ReceiveError } {
+        let n = step.with { a => a.fetch_add(1, .Release) }
+        if n < 2 {
+            assert until.monotonic_ns > 0 && until.monotonic_ns < 8_000_000
+            fail .Timeout
+        }
+        assert until.monotonic_ns == 8_000_000
+        fail .Closed
+    }
+}
+
+priv layer CycleTurn(step: view Shared<Atomic<u64>>): sdk.Turn {
+    fn cancelled() -> bool { false }
+    fn schedule(next: Option<sdk.Deadline>) {
+        if step.with({ a => a.load(.Acquire) }) == 0 { assert next.is_none() }
+        else { assert next is .Some(d) && d.monotonic_ns == 5_000_000_000 }
+    }
+}
+
+test "pause and resume each yield an inbox turn and restore the device schedule before idle" {
+    let step = Shared.new_atomic<u64>(0)
+    defer Shared.release_atomic(move step)
+    let port = Port.new()
+    defer Port.drain(move port)
+    let reader = port.receiver()
+    defer Receiver.release(move reader)
+    let out = std.sync.Channel.new<sdk.Observation>(2)
+    defer std.sync.Channel.release(move out)
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, ScriptPort(out, false, false),
+        TestControls(reader), ClosingInbox(step), CycleTurn(step) } {
+        let devices = parse_devices(CYCLE_ROW)?
+        let id = sdk.EntityId.parse(LIGHT)?
+        let pause = port.submit(.Pause(id.clone()), limit())?
+        let .Ok(resume) = try port.submit(.Resume(move id), limit()) else {
+            ControlPending.cancel(move pause)
+            assert false
+            return
+        }
+        run("sim", 7, Profile { devices: move devices, notifications: .None, functions: .None })
+        assert terminal(move pause) is .Answer(.Entity(a)) && a.paused
+        assert terminal(move resume) is .Answer(.Entity(b)) && !b.paused
+        assert step.with { a => a.load(.Acquire) } == 3
+    }
+}
+
+priv const DISABLED_ROWS: str = r#"[{"binding_key":"plug","name":"Plug","kind":"relay","entities":[{"key":"power","name":"Power","type":"hearth.power/v1","support":{"state":{},"operations":{"set":{}}},"initial":false,"outputs":{"interval":"5s","values":[true,false]}}]},{"binding_key":"keypad","name":"Keypad","kind":"sensor","entities":[{"key":"press","name":"Press","type":"hearth.enumevent/v1","support":{"state":{},"operations":{},"events":{"names":["single_press","double_press"]}},"outputs":{"interval":"5s","values":["double_press","single_press"]}}]}]"#
+
+priv fn release_clock(move time: Shared<Atomic<u64>>) { Shared.release_atomic(move time) }
+
+priv layer StepClock(move time: Shared<Atomic<u64>>): std.sys.Clock {
+    defer release_clock(move time)
+    fn now() -> u64 { time.with { a => a.load(.Acquire) } }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: 1789223404000000000 } }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 { 0 }
+    fn sleep(d: std.time.Duration) {
+        time.with { a => a.store(a.load(.Acquire) + d.ns.to_u64(), .Release) }
+    }
+}
+
+priv layer DisabledPort(accepted: view Shared<Atomic<u64>>, rejected: view Shared<Atomic<u64>>): sdk.CorePort {
+    fn register(move site: sdk.Binding, until: sdk.Deadline) -> sdk.Registration fails { sdk.RegistrationError } {
+        assert site.entities().len() == 1
+        let spec = site.entities()[0]
+        let id = if spec.key().as_str() == "power" {
+            sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789ab") ?? fail .InvalidMapping
+        } else {
+            assert spec.key().as_str() == "press"
+            sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789ac") ?? fail .InvalidMapping
+        }
+        let entities: Map<sdk.EntityKey, sdk.Registered> = Map.new()
+        entities.insert(spec.key().to_owned(), sdk.Registered { id: move id, enabled: true })
+        let device = sdk.DeviceId.parse(if site.key().as_str() == "plug" {
+            "dev_01912345-6789-7abc-8def-0123456789ab"
+        } else {
+            assert site.key().as_str() == "keypad"
+            "dev_01912345-6789-7abc-8def-0123456789ac"
+        }) ?? fail .InvalidMapping
+        sdk.Registration { device: move device, entities: move entities }
+    }
+    fn health(move status: sdk.Health, until: sdk.Deadline) -> sdk.HealthRevision fails { sdk.HealthError } {
+        assert status.status is .Healthy
+        sdk.HealthRevision.new(1) ?? fail .Storage
+    }
+    fn availability(revision: sdk.HealthRevision, move update: sdk.Availability, until: sdk.Deadline)
+    -> sdk.AvailabilityReceipt fails { sdk.AvailabilityError } {
+        assert revision.value() == 1 && update.entries().len() == 2
+        update.receipt(update.entries()[0].source_observed_at)
+    }
+    fn report(move reading: sdk.Observation, until: sdk.Deadline) -> sdk.Receipt fails { sdk.ReportError } {
+        if reading.value is .Power(on) && on {
+            accepted.with { a => a.fetch_add(1, .Release) }
+            return sdk.Receipt.observation(move reading.id, .Applied)
+        }
+        if reading.value is .Power(on) && !on {
+            rejected.with { a => a.fetch_add(1, .Release) }
+            return sdk.Receipt.observation(move reading.id, .Rejected(.Disabled))
+        }
+        assert false
+        sdk.Receipt.observation(move reading.id, .Rejected(.UnsupportedValue))
+    }
+    fn event(move event: sdk.EntityEvent, until: sdk.Deadline) -> sdk.EventReceipt fails { sdk.EventError } {
+        if event.name().as_str() == "double_press" {
+            accepted.with { a => a.fetch_add(1, .Release) }
+            return event.receipt(.Recorded)
+        }
+        assert event.name().as_str() == "single_press"
+        rejected.with { a => a.fetch_add(1, .Release) }
+        event.receipt(.Rejected(.EntityDisabled))
+    }
+    fn catalog(move catalog: sdk.Catalog, until: sdk.Deadline) -> sdk.Revision fails { sdk.CatalogError } { fail .Closed }
+    fn destinations(move entries: sdk.Destinations, until: sdk.Deadline)
+    -> sdk.DestinationMap fails { sdk.DestinationError } { fail .InvalidMapping }
+}
+
+priv layer SteppingInbox(step: view Shared<Atomic<u64>>, time: view Shared<Atomic<u64>>): sdk.Inbox {
+    fn receive(until: sdk.Deadline) -> sdk.AdapterWork fails { sdk.ReceiveError } {
+        let n = step.with { a => a.fetch_add(1, .Release) }
+        if n >= 4 { fail .Closed }
+        time.with { a => a.store((n + 1) * 5_000_000_000, .Release) }
+        fail .Timeout
+    }
+}
+
+priv layer WorkerLoopTurn: sdk.Turn {
+    fn cancelled() -> bool { false }
+    fn schedule(next: Option<sdk.Deadline>) {}
+}
+
+test "disabled periodic observation and event rejections do not terminate the worker" {
+    let time = Shared.new_atomic<u64>(0)
+    defer Shared.release_atomic(move time)
+    let step = Shared.new_atomic<u64>(0)
+    defer Shared.release_atomic(move step)
+    let accepted = Shared.new_atomic<u64>(0)
+    defer Shared.release_atomic(move accepted)
+    let rejected = Shared.new_atomic<u64>(0)
+    defer Shared.release_atomic(move rejected)
+    provide { StepClock(time.share()), std.sys.Random.Fixed, DisabledPort(accepted, rejected),
+        SteppingInbox(step, time), WorkerLoopTurn, NoControls } {
+        run("sim", 7, Profile { devices: parse_devices(DISABLED_ROWS)?, notifications: .None, functions: .None })
+    }
+    assert time.with { a => a.load(.Acquire) } == 20_000_000_000
+    assert accepted.with { a => a.load(.Acquire) } == 4
+    assert rejected.with { a => a.load(.Acquire) } == 2
+}

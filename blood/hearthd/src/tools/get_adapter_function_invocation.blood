@@ -1,0 +1,20 @@
+namespace hearthd.tools
+
+pub fn get_adapter_function_invocation(mut db: hearthd.storage.Database, p: Parameters) -> ToolResult
+    needs { hearthd.storage.SQLite } {
+    p.only(["invocation_id"]) catch { e => return invalid_parameters(e) }
+    let raw = p.text("invocation_id") catch { e => return invalid_parameters(e) }
+    let id = sdk.InvocationId.parse(raw) ?? return invalid_function_input()
+    let item = hearthd.core.adapters.get_invocation(mut db, id) catch {
+        hearthd.core.adapters.InvocationError.NotFound =>
+            return failure("invocation_not_found", "function invocation not found", "{}"),
+        hearthd.core.adapters.InvocationError.InvalidArguments | hearthd.core.adapters.InvocationError.CatalogChanged |
+        hearthd.core.adapters.InvocationError.AdapterUnavailable | hearthd.core.adapters.InvocationError.DeadlineExpired |
+        hearthd.core.adapters.InvocationError.IdConflict | hearthd.core.adapters.InvocationError.InvalidFilter |
+        hearthd.core.adapters.InvocationError.AdapterNotFound | hearthd.core.adapters.InvocationError.Indeterminate |
+        hearthd.storage.StorageError.Create(_) | hearthd.storage.StorageError.InvalidInput |
+        hearthd.storage.StorageError.SQLiteCode(_) | hearthd.storage.StorageError.Parameters |
+        hearthd.storage.StorageError.InvalidColumn | hearthd.storage.StorageError.Configuration => return internal_error(),
+    }
+    success_json(history_document(item, true))
+}

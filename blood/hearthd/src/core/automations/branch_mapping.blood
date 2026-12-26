@@ -1,0 +1,113 @@
+namespace hearthd.core.automations
+
+priv fn branch_predicate(doc: std.json.Cursor, mut budget: StepBudget) -> BranchCondition fails { DefinitionError } {
+    let ids: Set<str> = Set.new()
+    let root = doc.field("conditions") ?? fail .Invalid
+    let result = branch_node(root, 1, mut ids)?
+    budget.conditions += ids.len()
+    if budget.conditions > 256 { fail .Invalid }
+    move result
+}
+
+priv fn branch_node(doc: std.json.Cursor, depth: u64, mut ids: Set<str>) -> BranchCondition fails { DefinitionError } {
+    if depth > 8 || ids.len() >= 64 { fail .Invalid }
+    let id = step_slug(doc, "id")?
+    if !ids.insert(id.clone()) { fail .Invalid }
+    let kind = payload_text(doc, "kind") ?? fail .Invalid
+    match kind {
+        "entity_state" => .State(decode_condition_payload(step_raw(doc)?) ?? fail .Invalid),
+        "trigger" => {
+            let _ = payload_fields(doc, ["id", "kind", "trigger_ids"]) ?? fail .Invalid
+            let items = doc.field("trigger_ids") ?? fail .Invalid
+            let names: Vec<str> = []
+            loop {
+                let .Some(item) = items.next_elem() ?? fail .Invalid else { break }
+                let name = item.as_str() ?? fail .Invalid
+                let _ = sdk.EntityKey.parse(name) ?? fail .Invalid
+                if names.len() == 32 || names.contains(name) { fail .Invalid }
+                names.push(move name)
+            }
+            if names.is_empty() { fail .Invalid }
+            .Trigger(move id, move names)
+        },
+        "expression" => {
+            let _ = payload_fields(doc, ["id", "kind", "expr"]) ?? fail .Invalid
+            let expr = payload_text(doc, "expr") ?? fail .Invalid
+            .Expression(move id, ValueBinding.expression(expr, false) ?? fail .Invalid)
+        },
+        "not" => {
+            let _ = payload_fields(doc, ["id", "kind", "child"]) ?? fail .Invalid
+            let child = doc.field("child") ?? fail .Invalid
+            .Not(move id, branch_node(child, depth + 1, mut ids)?)
+        },
+        _ if kind == "all" || kind == "any" => {
+            let _ = payload_fields(doc, ["id", "kind", "children"]) ?? fail .Invalid
+            let items = doc.field("children") ?? fail .Invalid
+            let children: Vec<BranchCondition> = []
+            loop {
+                let .Some(item) = items.next_elem() ?? fail .Invalid else { break }
+                children.push(branch_node(item, depth + 1, mut ids)?)
+            }
+            if children.is_empty() { fail .Invalid }
+            if kind == "all" { .All(move id, move children) } else { .Any(move id, move children) }
+        },
+        _ => fail .Invalid,
+    }
+}
+
+priv fn branch_group(id: str, kind: str, nodes: Vec<BranchCondition>) -> str {
+    let items: Vec<str> = []
+    for node in nodes { items.push(branch_json(node)) }
+    "{\"id\":\"$id\",\"kind\":\"$kind\",\"children\":[${std.text.join(items, ",")}]}"
+}
+
+priv fn branch_json(node: BranchCondition) -> str {
+    match node {
+        .State(value) => value.encode(),
+        .Trigger(id, names) => "{\"id\":\"$id\",\"kind\":\"trigger\",\"trigger_ids\":${std.json.encode(names)}}",
+        .Expression(id, expr) => "{\"id\":\"$id\",\"kind\":\"expression\",\"expr\":${encode_binding(expr)}}",
+        .All(id, nodes) => branch_group(id, "all", nodes),
+        .Any(id, nodes) => branch_group(id, "any", nodes),
+        .Not(id, child) => "{\"id\":\"$id\",\"kind\":\"not\",\"child\":${branch_json(child)}}",
+    }
+}
+
+priv fn optional_arm(doc: std.json.Cursor, keys: Vec<str>, key: str, depth: u64, mut budget: StepBudget) -> Option<Vec<Step>> fails { DefinitionError } {
+    if !keys.contains(key) { return .None }
+    let items = doc.field(key) ?? fail .Invalid
+    .Some(step_sequence(items, depth + 1, mut budget)?)
+}
+
+priv fn step_if(doc: std.json.Cursor, depth: u64, mut budget: StepBudget) -> StepBody fails { DefinitionError } {
+    let keys = payload_fields(doc, ["id", "kind", "conditions", "then", "else"]) ?? fail .Invalid
+    let conditions = branch_predicate(doc, mut budget)?
+    let items = doc.field("then") ?? fail .Invalid
+    let yes = step_sequence(items, depth + 1, mut budget)?
+    let no = optional_arm(doc, keys, "else", depth, mut budget)?
+    .If { conditions: move conditions, then_steps: move yes, otherwise: move no }
+}
+
+priv fn step_choose(doc: std.json.Cursor, depth: u64, mut budget: StepBudget) -> StepBody fails { DefinitionError } {
+    let keys = payload_fields(doc, ["id", "kind", "branches", "default"]) ?? fail .Invalid
+    let items = doc.field("branches") ?? fail .Invalid
+    let ids: Set<str> = Set.new()
+    let branches: Vec<ChooseBranch> = []
+    loop {
+        let .Some(item) = items.next_elem() ?? fail .Invalid else { break }
+        let _ = payload_fields(item, ["id", "conditions", "steps"]) ?? fail .Invalid
+        let id = step_slug(item, "id")?
+        if branches.len() == 32 || !ids.insert(id.clone()) { fail .Invalid }
+        let conditions = branch_predicate(item, mut budget)?
+        let children = item.field("steps") ?? fail .Invalid
+        let steps = step_sequence(children, depth + 1, mut budget)?
+        branches.push(ChooseBranch { id: move id, conditions: move conditions, steps: move steps })
+    }
+    if branches.is_empty() { fail .Invalid }
+    let fallback = optional_arm(doc, keys, "default", depth, mut budget)?
+    .Choose { branches: move branches, fallback: move fallback }
+}
+
+priv fn arm_json(key: str, arm: Option<Vec<Step>>) -> str {
+    if arm is .Some(steps) { return ",\"$key\":${encode_steps(steps)}" }
+    ""
+}

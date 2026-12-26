@@ -1,0 +1,52 @@
+namespace sdk
+
+@derive(Copy, Eq)
+pub enum LightOperation {
+    Brightness(Brightness),
+    Hs(ColorHs),
+    Rgb(ColorRgb),
+    Temperature(Mired),
+    Xy(ColorXy),
+}
+
+pub fn LightOperation.name(op: LightOperation) -> str { "set" }
+
+pub fn LightOperation.policy(op: LightOperation) -> OperationPolicy {
+    OperationPolicy { outcome: .Observed, deadline_ms: 10000 }
+}
+
+pub fn LightSupport.supports(s: LightSupport, op: LightOperation) -> bool {
+    match op {
+        .Brightness(_) => s is .Brightness,
+        .Hs(_) => s is .Hs,
+        .Rgb(_) => s is .Rgb,
+        .Temperature(n) => s is .Temperature(t) && light_in_range(t, n) && n % t.step() == 0,
+        .Xy(_) => s is .Xy,
+    }
+}
+
+priv fn light_distance(a: i64, b: i64) -> i64 {
+    if a > b { a - b } else { b - a }
+}
+
+pub fn LightOperation.satisfies(op: LightOperation, state: LightState) -> bool {
+    match op {
+        .Brightness(n) => state is .Brightness(v) && light_distance(n, v) <= 1,
+        .Hs(target) => {
+            let .Hs { active, color } = state else { return false }
+            let d = light_distance(target.hue(), color.hue())
+            active && (d <= 5 || 360 - d <= 5) && light_distance(target.saturation(), color.saturation()) <= 5
+        },
+        .Rgb(target) => {
+            let .Rgb { active, color } = state else { return false }
+            active && light_distance(target.red(), color.red()) <= 1
+                && light_distance(target.green(), color.green()) <= 1
+                && light_distance(target.blue(), color.blue()) <= 1
+        },
+        .Temperature(n) => state is .Temperature { active, value } && active && value == n,
+        .Xy(target) => {
+            let .Xy { active, color } = state else { return false }
+            active && light_distance(target.x(), color.x()) <= 200 && light_distance(target.y(), color.y()) <= 200
+        },
+    }
+}

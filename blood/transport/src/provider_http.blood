@@ -1,0 +1,65 @@
+namespace transport;
+
+pub struct AugustHeaders {
+    pub application_id: str,
+    pub branding: str,
+    pub country: str,
+    pub version: str,
+    pub user_agent: str,
+    pub token: str,
+}
+
+pub enum ProviderRequest {
+    MusicPost(str),
+    VeSyncPost { user_agent: str },
+    AugustPost(AugustHeaders),
+    AugustGet(AugustHeaders),
+    PubNubGet,
+}
+
+/// Queue once on a fresh Handle. Poll and close through Https, including on failure.
+/// Only MusicPost permits HTTP. Callers validate configured origins and paths.
+/// Empty VeSync agent omits the header; empty August POST token sends an empty header.
+pub shareable service ProviderHttp {
+    fn start(mut handle: Handle, request: ProviderRequest, url: str, json: [u8], max_bytes: u64, timeout_ms: u64) fails { StartError };
+}
+
+priv layer ProviderCurl: ProviderHttp needs { Native } {
+    fn start(mut handle: Handle, request: ProviderRequest, url: str, json: [u8], max_bytes: u64, timeout_ms: u64) fails { StartError } {
+        if handle.id != 0 || url.len() > 8192 { fail StartError {} }
+        let id = match request {
+            .MusicPost(token) => submit(handle, 6, url, json, max_bytes, timeout_ms, ProviderHeaders { token: std.bytes.of_str(token) }),
+            .VeSyncPost { user_agent } => submit(handle, 7, url, json, max_bytes, timeout_ms, ProviderHeaders { agent: std.bytes.of_str(user_agent) }),
+            .AugustPost(h) => submit_august(handle, 8, url, json, max_bytes, timeout_ms, h),
+            .AugustGet(h) => submit_august(handle, 9, url, json, max_bytes, timeout_ms, h),
+            .PubNubGet => submit(handle, 10, url, json, max_bytes, timeout_ms, ProviderHeaders {}),
+        }
+        if id == 0 { fail StartError {} }
+        handle.id = id
+    }
+}
+
+priv struct ProviderHeaders {
+    token: Vec<u8> = [],
+    agent: Vec<u8> = [],
+    key: Vec<u8> = [],
+    brand: Vec<u8> = [],
+    country: Vec<u8> = [],
+    version: Vec<u8> = [],
+}
+
+priv fn submit_august(handle: Handle, code: u64, url: str, json: [u8], limit: u64, timeout: u64, h: AugustHeaders) -> u64 needs { Native } {
+    submit(handle, code, url, json, limit, timeout, ProviderHeaders {
+        token: std.bytes.of_str(h.token),
+        agent: std.bytes.of_str(h.user_agent),
+        key: std.bytes.of_str(h.application_id),
+        brand: std.bytes.of_str(h.branding),
+        country: std.bytes.of_str(h.country),
+        version: std.bytes.of_str(h.version),
+    })
+}
+
+priv fn submit(handle: Handle, code: u64, url: str, json: [u8], limit: u64, timeout: u64, headers: ProviderHeaders) -> u64 needs { Native } {
+    Native.provider(code, std.bytes.of_str(url), json, limit, timeout, handle.body_status,
+        headers.token, headers.agent, headers.key, headers.brand, headers.country, headers.version)
+}

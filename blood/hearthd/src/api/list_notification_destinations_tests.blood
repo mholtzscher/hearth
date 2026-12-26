@@ -1,0 +1,31 @@
+namespace hearthd.api
+
+test "destination pages use stable IDs and a null cursor on an exactly full final page" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("destinations.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let run = hearthd.core.adapters.activate(mut db, "discord", "discord", "1", at)?
+        let batch = sdk.Destinations.new([
+            sdk.DestinationSpec.new(sdk.DestinationKey.parse("home")?, "Household alerts")?,
+            sdk.DestinationSpec.new(sdk.DestinationKey.parse("other")?, "Other")?,
+        ])?
+        let _ = hearthd.core.notifications.register(mut db, "discord", run, batch)?
+        let path = "/v1/notification-destinations?limit=1"
+        let first = list_notification_destinations(mut db, Target.parse(path)?)
+        assert first.status == 200 && first.content_type == "application/json"
+        let page = std.json.decode<DestinationPage>(first.body)?
+        assert page.items.len() == 1 && page.items[0].available
+        let cursor = page.next_cursor ?? ""
+        let id = page.items[0].id.clone()
+        assert decode_cursor(cursor)? == "{\"version\":1,\"kind\":\"destination\",\"id\":\"$id\",\"time\":\"\",\"filter\":\"\"}"
+        let second = list_notification_destinations(mut db, Target.parse("$path&cursor=$cursor")?)
+        let last = std.json.decode<DestinationPage>(second.body)?
+        assert last.items.len() == 1 && last.items[0].id > id
+        assert second.body.contains("\"next_cursor\":null")
+        assert first.body.contains("Household alerts") || second.body.contains("Household alerts")
+        assert list_notifications(mut db, Target.parse("/v1/notifications?cursor=$cursor")?).status == 422
+    }
+}

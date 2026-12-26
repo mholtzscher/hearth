@@ -43,7 +43,6 @@ const adapter = z.looseObject({
         software_name: z.string(),
         software_version: z.string(),
         claimed_at: z.string(),
-        lease_expires_at: z.string(),
       })
       .optional(),
   }),
@@ -201,7 +200,8 @@ const AdapterDetail = ({ adapterId }: AdapterSelection) => {
                   "Software",
                   `${data.health.runtime.software_name} ${data.health.runtime.software_version}`,
                 ] as [string, ReactNode],
-                ["Lease expires", data.health.runtime.lease_expires_at] as [
+                ["Status", data.health.runtime.status] as [string, ReactNode],
+                ["Activated", data.health.runtime.claimed_at] as [
                   string,
                   ReactNode,
                 ],

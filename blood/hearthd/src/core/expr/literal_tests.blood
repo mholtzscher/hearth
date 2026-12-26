@@ -1,0 +1,38 @@
+namespace hearthd.core.expr
+
+test "numeric spelling selects exact integer or decimal payload" {
+    let p = Program.compile("[9007199254740993, 9223372036854775807, 1e3, .25, 0xFF, 0b101, 0o77, 1_000]", false)?
+    assert node(p, 0).integer == 9007199254740993
+    assert node(p, 1).integer == std.i64.MAX
+    assert node(p, 2).decimal == 1000.0
+    assert node(p, 3).decimal == 0.25
+    assert node(p, 4).integer == 255 && node(p, 5).integer == 5
+    assert node(p, 6).integer == 63 && node(p, 7).integer == 1000
+    for s in ["9223372036854775808", "-9223372036854775809", "0x", "0b2", "1e+", "1e9999"] {
+        assert rejected(s, false).located
+    }
+}
+
+test "integer magnitude must fit before unary negation" {
+    // Expr v1.18.2 rejects the unsigned magnitude even when the signed result would fit.
+    let error = rejected("-9223372036854775808", false)
+    assert error.code == "expression_type" && error.located
+    assert error.start == 19 && error.end == 20
+    let _ = Program.compile("-9223372036854775807", false)?
+}
+
+test "escaped scalars decode while doubled backticks quote raw text" {
+    let p = Program.compile(r"['\u00E9\u{1F642}\n\x41\101', `a``b\n`]", false)?
+    assert node(p, 0).token.text == "é🙂\nAA"
+    assert node(p, 1).token.text == "a`b\\n"
+    for s in [r"'\q'", r"'\u{}'", r"'\U00110000'", "'unterminated", "`missing"] {
+        assert rejected(s, false).located
+    }
+}
+
+test "byte escapes retain arbitrary octets without Unicode transcoding" {
+    let p = Program.compile(r"b'\xff\000'", false)?
+    let literal = node(p, root(p))
+    assert literal.bytes.len() == 2 && literal.bytes[0] == 255 && literal.bytes[1] == 0
+    assert rejected(r"b'\u0041'", false).located
+}

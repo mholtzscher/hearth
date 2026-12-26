@@ -1,0 +1,72 @@
+namespace homekit
+
+priv struct AcceptedWrite { serial: u64, pending: Option<hap.Value> }
+
+priv struct WriteQueue {
+    batches: Vec<WriteBatch> = [],
+    latest: Map<HapAddress, AcceptedWrite>,
+    serial: u64 = 0,
+    closed: bool = false,
+}
+
+priv fn new_writes() -> WriteQueue { WriteQueue { latest: Map.new() } }
+
+priv fn write_reachable(entity: sdk.BridgeEntity) -> bool {
+    entity.enabled && !(entity.availability is .Unavailable) && entity.state.is_some()
+}
+
+// The worker must also suppress ordinary refresh publications while a target
+// is pending. Reachability still takes precedence over optimistic reads.
+priv fn write_pending(q: WriteQueue, t: HapTarget) -> Option<hap.Value> {
+    let .Some(last) = q.latest.get_view(HapAddress { aid: t.aid, iid: t.iid }) else { return .None }
+    last.pending.clone()
+}
+
+priv fn write_read(q: WriteQueue, t: HapTarget, entity: sdk.BridgeEntity) -> hap.Value fails { hap.Status } {
+    if write_reachable(entity) && t.assignment.entity_id == entity.id.as_str() {
+        if write_pending(q, t) is .Some(v) { return v.clone() }
+    }
+    hap_read(t, entity)?
+}
+
+priv fn enqueue_write(mut q: WriteQueue, plan: HapPlan, inv: sdk.BridgeInventory, request: hap.Request,
+    now: u64) fails { hap.Status } {
+    if q.closed { fail .Communication }
+    let .Some(value) = request.write else { fail .Invalid }
+    if request.iid == IDENTIFY_IID {
+        for a in plan.accessories {
+            if a.aid == request.aid {
+                if !(value is .Bool(_)) { fail .Invalid }
+                return
+            }
+        }
+        fail .Missing
+    }
+    let .Some(t) = hap_target(plan, request.aid, request.iid) else {
+        if (try hap_static(plan, request.aid, request.iid)).is_ok() { fail .Invalid }
+        fail .Missing
+    }
+    let .Some(entity) = hap_find(inv, t.assignment) else { fail .Communication }
+    if !t.writable { fail .Invalid }
+    if !write_reachable(entity) { fail .Communication }
+    let .Some(intent) = write_intent(t, value, entity.support)? else { return }
+    let i = write_batch(mut q.batches, t.aid, intent, now)?
+    q.serial += 1
+    let address = HapAddress { aid: t.aid, iid: t.iid }
+    let pending: Option<hap.Value> = match intent {
+        .Immediate(.CoverSet(n)) => .Some(.UInt(n.to_u64())),
+        .Direct(.Setting(.Lock(target))) => .Some(hap_flag(target is .Locked)),
+        _ => .None,
+    }
+    q.latest.insert(address, AcceptedWrite { serial: q.serial, pending })
+    q.batches[i].receipts.push(WriteReceipt { address, serial: q.serial })
+    q.batches[i].steps.push(WriteStep { assignment: t.assignment.clone(), intent: intent.clone() })
+}
+
+priv fn submit_write(mut q: WriteQueue, plan: HapPlan, inv: sdk.BridgeInventory, request: hap.Request,
+    now: u64) -> hap.Answer {
+    match try enqueue_write(mut q, plan, inv, request, now) {
+        .Ok(_) => .Written,
+        .Err(status) => .Failed(status),
+    }
+}

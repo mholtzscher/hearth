@@ -1,0 +1,100 @@
+namespace hearthd.core.views
+
+priv fn component(c: Card, p: sdk.Object, mut refs: Vec<Reference>) fails { DefinitionError } {
+    labels(p)?
+    match c.kind {
+        "Note" | "Heading" => {
+            fields(p, ["text"], [])?
+            length(text(p, "text")?, if c.kind == "Note" { 500 } else { 120 })?
+        }
+        "Device" => {
+            fields(p, ["device"], ["label"])?
+            let device = obj(p, "device")?
+            fields(device, ["kind", "device_id"], [])?
+            if text(device, "kind")? != "device" { fail .Schema }
+            let id = sdk.DeviceId.parse(text(device, "device_id")?) ?? fail .Schema
+            refs.push(.Device(move id))
+        }
+        "Metric" => {
+            fields(p, ["source"], ["label", "trend", "range"])?
+            let b = row_binding(c, p, .Numeric)?
+            if p.lookup("range").is_some() {
+                if !(p.lookup("range") is .Some(.Boolean(true))) { fail .Schema }
+                if !state_field(b.entity_type, b.field)?.bounded { fail .Bounds }
+                b.with_range = true
+            }
+            append_read(mut refs, move b, optional_text(p, "trend")?)
+        }
+        "State" | "WeekPattern" => {
+            fields(p, ["source"], ["label", "words"])?
+            refs.push(.Entity(row_binding(c, p, .Discrete)?))
+        }
+        "PeriodTotals" => {
+            fields(p, ["source", "style", "period"], ["label", "words"])?
+            one_of(p, "period", ["hour", "day"])?
+            one_of(p, "style", ["columns", "ledger"])?
+            refs.push(.Entity(row_binding(c, p, .Discrete)?))
+        }
+        "Gauge" | "WeekGrid" => {
+            fields(p, ["source"], ["label"])?
+            refs.push(.Entity(row_binding(c, p, .Numeric)?))
+        }
+        "TimeInRange" => {
+            fields(p, ["source", "thresholds", "window"], ["label"])?
+            let last: Option<f64> = .None
+            for item in items(p, "thresholds", 1, 2)? {
+                let .Number(n) = item else { fail .Schema }
+                let value = std.num.parse_f64(n.as_str()) ?? fail .Thresholds
+                if !value.is_finite() || (last is .Some(prev) && value <= prev) { fail .Thresholds }
+                last = .Some(value)
+            }
+            refs.push(.Entity(row_binding(c, p, .Numeric)?))
+        }
+        "TimeSeries" => {
+            fields(p, ["title", "series"], ["compare"])?
+            if p.lookup("compare").is_some() { one_of(p, "compare", ["typical"])? }
+            rows(c, p, .History, 1, 8, mut refs)?
+        }
+        "Ranking" => {
+            fields(p, ["title", "rows"], ["range"])?
+            if p.lookup("range").is_some() { let _ = window(p, "range")? }
+            rows(c, p, .Numeric, 2, 12, mut refs)?
+        }
+        "GaugeList" => {
+            fields(p, ["title", "rows"], [])?
+            rows(c, p, .Numeric, 2, 8, mut refs)?
+        }
+        "ReadingList" => {
+            fields(p, ["title", "rows"], [])?
+            rows(c, p, .AnyScalar, 1, 12, mut refs)?
+        }
+        "StateTimeline" => {
+            fields(p, ["title", "rows", "window", "style"], [])?
+            one_of(p, "style", ["lanes", "ledger", "feed"])?
+            rows(c, p, .Discrete, 1, 12, mut refs)?
+        }
+        "ToggleList" => {
+            fields(p, ["title", "rows"], ["all_off"])?
+            if p.lookup("all_off").is_some() && !(p.lookup("all_off") is .Some(.Boolean(true))) { fail .Schema }
+            rows(c, p, .Whole("power"), 1, 12, mut refs)?
+        }
+        "ToggleTile" => toggle(c, p, mut refs)?
+        "AirPurifier" => purifier(c, p, mut refs)?
+        "Cover" => {
+            fields(p, ["source", "layout"], ["label", "confirm_open"])?
+            if p.lookup("confirm_open").is_some() && !(p.lookup("confirm_open") is .Some(.Boolean(_))) { fail .Schema }
+            refs.push(.Entity(row_binding(c, p, .Whole("cover"))?))
+        }
+        "Thermostat" => {
+            fields(p, ["source"], ["label"])?
+            refs.push(.Entity(row_binding(c, p, .Whole("thermostat"))?))
+        }
+        "MediaPlayer" => {
+            fields(p, ["source"], ["label", "layout"])?
+            refs.push(.Entity(row_binding(c, p, .Whole("mediaplayer"))?))
+        }
+        "Forecast" | "Outlook" => forecast(c, p, mut refs)?
+        "Wind" | "OutsideNow" | "Rain" | "Pressure" => weather(c, p, mut refs)?
+        _ => fail .Schema
+    }
+}

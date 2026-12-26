@@ -1,0 +1,28 @@
+namespace hearthd
+
+priv fn release_invocations(move invocations: Invocations) {
+    loop (owner: Invocations = move invocations) {
+        assert owner.empty()
+        match move Invocations.finish(move owner) {
+            .None => break
+            .Some(left) => continue(move left)
+        }
+    }
+}
+
+// After join no worker can send another reply. Leave durable recovery to startup.
+priv fn discard_invocations(supervisor: Supervisor, mut invocations: Invocations) needs { std.sys.Clock } {
+    while !invocations.empty() {
+        let old = std.mem.replace(mut invocations.work, Vec.new_linear<InvocationWork>())
+        Vec.drain_with(move old) { move work =>
+            let result = poll_invocation(supervisor, move work)
+            match move result {
+                .Writing { .. } => {}
+                .Waiting { call, adapter, generation, pending } => invocations.work.push_linear(.Waiting {
+                    call: move call, adapter: move adapter, generation, pending: move pending,
+                })
+            }
+        }
+    }
+}
+

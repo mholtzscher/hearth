@@ -1,0 +1,15 @@
+namespace hearthd.api
+
+pub fn get_adapter(mut db: hearthd.storage.Database, target: Target) -> Response
+    needs { hearthd.storage.SQLite } {
+    if target.segments.len() != 3 { return problem(404, "not found") }
+    let item = hearthd.core.adapters.get_adapter(mut db, target.segments[2]) catch {
+        hearthd.core.adapters.InstanceError.InvalidId => return invalid_adapter_id(),
+        hearthd.core.adapters.InstanceError.NotFound => return problem(404, "adapter not found"),
+        hearthd.core.adapters.InstanceError.InvalidPage => return problem(400, "invalid page"),
+        hearthd.storage.StorageError.Create(_) | hearthd.storage.StorageError.InvalidInput |
+        hearthd.storage.StorageError.SQLiteCode(_) | hearthd.storage.StorageError.Parameters |
+        hearthd.storage.StorageError.InvalidColumn | hearthd.storage.StorageError.Configuration => return problem(500, "internal error"),
+    }
+    json(200, std.json.encode(adapter_body(item)))
+}

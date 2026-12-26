@@ -1,0 +1,28 @@
+namespace sdk
+
+test "send bounds count Unicode scalars and preserve text" {
+    let id = AttemptId.parse("ntf_01912345-1234-7123-8123-123456789abc")?
+    let until = Deadline { monotonic_ns: 77 }
+    let recorded_deadline = std.time.Timestamp { ns: 1777687200000000123 }
+    let title = ""
+    let body = ""
+    for _ in 0..256 { title.push("é") }
+    for _ in 0..2000 { body.push("🍎") }
+    let request = Send.new(id, "room-1", title, body, until, recorded_deadline)?
+    assert request.id() == id
+    assert request.title() == title
+    assert request.message() == body
+    assert request.destination() == "room-1"
+    assert request.until().monotonic_ns == 77
+    assert request.recorded_deadline().ns == recorded_deadline.ns
+    assert ProviderReceipt.parse(title)?.as_str() == title
+    assert (try ProviderReceipt.parse("${title}x")).is_err()
+    assert (try ProviderReceipt.parse("")).is_err()
+    assert (try Send.new(id, "room", "${title}x", body, until, recorded_deadline)).is_err()
+    assert (try Send.new(id, "room", title, "${body}x", until, recorded_deadline)).is_err()
+    assert (try Send.new(id, "room", "", " \t\n", until, recorded_deadline)).is_err()
+    assert (try Send.new(id, "room", "", "　 ", until, recorded_deadline)).is_err()
+    assert (try Send.new(id, "Bad", "", body, until, recorded_deadline)).is_err()
+    let simple = Send.new(id, "room", "", " hi ", until, recorded_deadline)?
+    assert simple.message() == " hi "
+}

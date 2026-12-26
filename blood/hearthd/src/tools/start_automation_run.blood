@@ -1,0 +1,29 @@
+namespace hearthd.tools
+
+pub fn start_automation_run(mut db: hearthd.storage.Database, p: Parameters, launch: (move hearthd.core.automations.Launch) -> ())
+    -> ToolResult needs { hearthd.storage.SQLite, hearthd.storage.AdmissionCommit, hearthd.telemetry.Completion, std.sys.Clock, std.sys.Random } {
+    if (try p.only(["automation_id", "bypass_conditions"])) is .Err(e) { return invalid_parameters(e) }
+    let id = write_target(p) catch { e => return move e }
+    let bypass = false
+    if p.lookup("bypass_conditions").is_some() {
+        bypass = p.boolean("bypass_conditions") catch { e => return invalid_parameters(e) }
+    }
+    let result = hearthd.core.automations.admit_manual(mut db, id, bypass, std.sys.Clock.wall()) ?? return internal_error()
+    match move result {
+        .Missing => missing_automation(),
+        .Busy => failure("automation_busy", "automation already has a running run", "{}"),
+        .Skip { id: skip, reason } => {
+            let code = match reason {
+                "conditions_false" | "conditions_unknown" => reason.clone(),
+                _ => "conditions_blocked",
+            }
+            failure(code, "automation conditions prevented manual admission",
+                "{\"history_id\":\"$skip\",\"history_url\":\"/v1/automations/$id/history/$skip\"}")
+        },
+        .Launch(item) => {
+            let run = item.run.as_str().to_owned()
+            launch(move item)
+            success_json("{\"automation_id\":\"$id\",\"run_id\":\"$run\",\"status\":\"running\"}")
+        },
+    }
+}

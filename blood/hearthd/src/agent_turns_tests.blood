@@ -1,0 +1,152 @@
+namespace hearthd
+
+priv fn bridge_answer(handle: u64, id: str) -> ToolOutcome {
+    ToolOutcome { target: .Agent { turn: handle, call_id: id.clone() },
+        result: tools.success_json(r#"{"devices_ok":true}"#) }
+}
+
+test "disconnected queued turns serialize while another conversation reaches the bridge" {
+    provide { telemetry.Completion.Discard, std.sys.Host, std.sys.Threads.Live, api.Http, storage.SQLite, core.Digest, transport.Live, CyclePeer("[$DEVICE_CALL]") } {
+        let guard = std.sys.ignore_sigpipe_scoped()?
+        defer guard.restore()
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("queue.db")?, .Create)?
+        defer db.close()?
+        let s = api.Server.open("127.0.0.1", 0)?
+        defer s.close()
+        let settings = cycle_settings()?
+        settings.turn_timeout_ns = 30000000000
+        let a = core.agent.create_conversation(mut db, std.sys.Clock.wall())?
+        let b = core.agent.create_conversation(mut db, std.sys.Clock.wall())?
+        let first = core.agent.ConversationId.parse(a.id)?
+        let other = core.agent.ConversationId.parse(b.id)?
+        let q = AgentTurns.new()
+        defer q.close(mut s)
+        for text in ["one", "two", "three"] {
+            let token = disconnected(mut s)?.token
+            let input = core.agent.parse_turn_input("{\"text\":\"$text\"}")?
+            if text == "three" {
+                enqueue_turn(mut q, mut s, other, move input, token, false, settings)
+            } else {
+                enqueue_turn(mut q, mut s, first, move input, token, text == "two", settings)
+            }
+        }
+        let assets = tool_assets()
+        let catalog = agent_catalog()
+        for i in 0..3 {
+            s.step()?
+            assert q.advance(mut s, mut db, settings, assets, catalog, "us").is_empty()
+        }
+        let bridges = q.advance(mut s, mut db, settings, assets, catalog, "us")
+        assert bridges.len() == 2 && bridges[0].turn != bridges[1].turn
+        assert core.agent.list_messages(mut db, a.id)?.len() == 2
+        assert core.agent.list_messages(mut db, b.id)?.len() == 2
+        assert q.state(first) is .Some(.Running(_)) && q.state(other) is .Some(.Running(_))
+        for id in ["bad", "a", "a"] {
+            assert q.complete(mut s, mut db, bridge_answer(1, id)).is_empty()
+        }
+        assert core.agent.list_messages(mut db, a.id)?.len() == 3
+        assert core.agent.list_messages(mut db, b.id)?.len() == 2
+        let final_output = r#"[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Done"}]}]"#
+        provide { CyclePeer(final_output.clone()) } {
+            for i in 0..2 { assert q.advance(mut s, mut db, settings, assets, catalog, "us").is_empty() }
+        }
+        assert q.state(first) is .Some(.Running(_))
+        assert q.advance(mut s, mut db, settings, assets, catalog, "us").is_empty()
+        let rows = core.agent.list_messages(mut db, a.id)?
+        assert rows.len() == 5 && rows[4].message is .User { text, .. } && text == "two"
+        for i in 0..2 { assert q.advance(mut s, mut db, settings, assets, catalog, "us").is_empty() }
+        let next = q.advance(mut s, mut db, settings, assets, catalog, "us")
+        assert next.len() == 1 && next[0].turn == 2
+        assert q.complete(mut s, mut db, bridge_answer(1, "a")).is_empty()
+        assert core.agent.list_messages(mut db, a.id)?.len() == 6
+        assert q.complete(mut s, mut db, bridge_answer(next[0].turn, "a")).is_empty()
+        provide { CyclePeer(final_output) } {
+            for i in 0..2 { assert q.advance(mut s, mut db, settings, assets, catalog, "us").is_empty() }
+        }
+        assert q.state(first).is_none() && q.state(other) is .Some(.Running(_))
+        q.stop(mut s)
+        assert q.state(first).is_none() && q.state(other).is_none()
+        assert q.complete(mut s, mut db, bridge_answer(3, "a")).is_empty()
+        assert core.agent.list_messages(mut db, b.id)?.len() == 2
+    }
+}
+
+test "submission deadline expires queued input without overwriting the running prompt" {
+    provide { telemetry.Completion.Discard, std.sys.Host, std.sys.Threads.Live, api.Http, storage.SQLite, core.Digest, transport.Live, CyclePeer("[$DEVICE_CALL]") } {
+        let guard = std.sys.ignore_sigpipe_scoped()?
+        defer guard.restore()
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("deadline.db")?, .Create)?
+        defer db.close()?
+        let s = api.Server.open("127.0.0.1", 0)?
+        defer s.close()
+        let settings = cycle_settings()?
+        settings.turn_timeout_ns = 30000000000
+        let c = core.agent.create_conversation(mut db, std.sys.Clock.wall())?
+        let id = core.agent.ConversationId.parse(c.id)?
+        let q = AgentTurns.new()
+        defer q.close(mut s)
+        let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(s.bound_port()), .None)?
+        defer std.sys.Net.close_quiet(move fd)
+        std.sys.Net.send(fd, wire("POST", "/messages", "{}", "application/json"))?
+        let waiting = request(mut s)?.token
+        let running = disconnected(mut s)?.token
+        let assets = tool_assets()
+        let catalog = agent_catalog()
+        provide { std.sys.Clock.Test } {
+            let a = core.agent.parse_turn_input(r#"{"text":"first"}"#)?
+            let b = core.agent.parse_turn_input(r#"{"text":"queued"}"#)?
+            enqueue_turn(mut q, mut s, id, move a, running, false, settings)
+            enqueue_turn(mut q, mut s, id, move b, waiting, false, settings)
+            assert q.advance(mut s, mut db, settings, assets, catalog, "us").is_empty()
+            assert q.state(id) is .Some(.Running(_))
+            std.sys.Clock.Test.advance(std.time.nanos(settings.turn_timeout_ns))
+            assert q.advance(mut s, mut db, settings, assets, catalog, "us").is_empty()
+            assert q.state(id) is .Some(.Failed { error, prompt, .. })
+                && prompt == "first" && error == "agent turn timed out"
+        }
+        let text = response(mut s, fd)?
+        assert text.starts_with("HTTP/1.1 504") && text.contains("agent turn timed out")
+        assert core.agent.list_messages(mut db, c.id)?.len() == 1
+        q.stop(mut s)
+        assert q.state(id) is .Some(.Failed { .. })
+    }
+}
+
+test "stop closes admission and cancels waiting turns without appending them" {
+    provide { telemetry.Completion.Discard, std.sys.Host, std.sys.Threads.Live, api.Http, storage.SQLite, core.Digest, transport.Live } {
+        let guard = std.sys.ignore_sigpipe_scoped()?
+        defer guard.restore()
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("drain.db")?, .Create)?
+        defer db.close()?
+        let s = api.Server.open("127.0.0.1", 0)?
+        defer s.close()
+        let settings = cycle_settings()?
+        let c = core.agent.create_conversation(mut db, std.sys.Clock.wall())?
+        let id = core.agent.ConversationId.parse(c.id)?
+        let q = AgentTurns.new()
+        defer q.close(mut s)
+        let first = core.agent.parse_turn_input(r#"{"text":"first"}"#)?
+        let gone = disconnected(mut s)?.token
+        enqueue_turn(mut q, mut s, id, move first, gone, false, settings)
+        assert q.advance(mut s, mut db, settings, tool_assets(), agent_catalog(), "us").is_empty()
+        for expected in ["agent turn canceled", "agent admission is unavailable"] {
+            let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(s.bound_port()), .None)?
+            defer std.sys.Net.close_quiet(move fd)
+            std.sys.Net.send(fd, wire("POST", "/messages", r#"{"text":"next"}"#, "application/json"))?
+            let req = request(mut s)?
+            send_agent_message(mut q, mut s, mut db, req, c.id, settings, true, false)?
+            q.stop(mut s)
+            let text = response(mut s, fd)?
+            assert text.starts_with("HTTP/1.1 503") && text.contains(expected)
+            assert q.state(id).is_none()
+            assert q.advance(mut s, mut db, settings, tool_assets(), agent_catalog(), "us").is_empty()
+            assert core.agent.list_messages(mut db, c.id)?.len() == 1
+        }
+    }
+}

@@ -1,0 +1,35 @@
+namespace hearthd
+
+priv fn release_commands(move commands: Commands) {
+    loop (owner: Commands = move commands) {
+        assert owner.is_empty()
+        match move Commands.finish(move owner) {
+            .None => break
+            .Some(left) => continue(move left)
+        }
+    }
+}
+
+// After join no worker can send another reply. Leave durable recovery to startup.
+priv fn discard_commands(supervisor: Supervisor, mut commands: Commands) needs { std.sys.Clock } {
+    while !commands.is_empty() {
+        let old = std.mem.replace(mut commands.work, Vec.new_linear<CommandWork>())
+        Vec.drain_with(move old) { move work =>
+            let result = poll_command(supervisor, move work)
+            match move result {
+                .Done(_) | .Saving { .. } => {}
+                .Waiting { attempt, pending } => commands.work.push_linear(.Waiting {
+                    attempt: move attempt, pending: move pending,
+                })
+            }
+        }
+    }
+}
+
+// Ordinary work is refused by write after the cut. Keep the shared ingress
+// available for linked observations until every reserved dependency is done.
+priv fn close_if_drained(app: Application, commands: Commands, deliveries: Deliveries, invocations: Invocations, mut s: Supervisor) -> bool {
+    if app.accepting || !invocations.empty() || !commands.is_empty() || !app.runs.is_empty() || !deliveries.is_empty() { return false }
+    s.ingress.close()
+    true
+}

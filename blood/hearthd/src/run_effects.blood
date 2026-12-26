@@ -1,0 +1,36 @@
+namespace hearthd
+
+pub enum EffectStart { Waiting, Immediate(core.automations.EffectReceipt) }
+
+/// Called once after the running Step commits. The controller retains its
+/// pinned effect for reconciliation; this index only owns pending replies.
+pub fn EffectWaiters.dispatch(mut owner: EffectWaiters, run: core.automations.RunId,
+    effect: core.automations.StepEffect, accepting: bool, mut db: storage.Database,
+    mut supervisor: Supervisor, mut commands: Commands, mut deliveries: Deliveries,
+    mut invocations: Invocations) -> EffectStart needs { telemetry.Completion, storage.SQLite, core.Digest, std.sys.Clock } {
+    let key = match effect {
+        .Command(c) => c.identity.id.as_str().to_owned(),
+        .Notification(n) => n.attempt.as_str().to_owned(),
+        .Function(f) => f.id.as_str().to_owned(),
+    }
+    if owner.pending.contains(key) || db.transaction_open() { return .Immediate(.Unverified) }
+    if !accepting {
+        return .Immediate(match effect {
+            .Command(_) => .NoCommand(.Stopping),
+            .Notification(_) => .NoAttempt(.AdmissionClosed),
+            .Function(_) => .NoInvocation(.AdmissionClosed),
+        })
+    }
+    let receipt = match effect {
+        .Command(c) => start_step_command(mut db, mut supervisor, mut commands, c),
+        .Notification(n) => start_step_delivery(mut db, mut supervisor, mut deliveries, n),
+        .Function(f) => start_step_function(mut db, mut supervisor, mut invocations, f),
+    }
+    match receipt {
+        .Command | .Notification | .Function(_) => {
+            owner.pending.insert(move key, EffectReply { run: run.clone(), receipt: move receipt })
+            .Waiting
+        },
+        _ => .Immediate(move receipt),
+    }
+}

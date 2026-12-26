@@ -1,0 +1,48 @@
+namespace esphome
+
+test "static devices need their own transport and keys cannot permit plaintext" {
+    let mac = "02:00:00:00:00:ab"
+    assert Device.new(mac, "node", .None, .None, false, [], []).is_none()
+    assert Device.new(mac, "node", .None, .Some(Vec.filled<u8>(32, 1)), true, [], []).is_none()
+    assert Device.new(mac, "node", .None, .Some(Vec.filled<u8>(31, 1)), false, [], []).is_none()
+    let d = Device.new(mac, "node", .None, .Some(Vec.filled<u8>(32, 1)), false, [], []) ?? { assert false; return }
+    assert d.port == .Some(6053)
+    assert d.policy is .Encrypted(_)
+    let s = Settings.new(.AllowPlaintext, [d], ["02:00:00:00:00:AB"]) ?? { assert false; return }
+    assert s.devices.is_empty()
+    assert s.blocklist.contains(mac)
+}
+
+test "overrides require discovery, unique MACs and disjoint exposure" {
+    let mac = "02:00:00:00:00:ab"
+    let d = Device.new(mac, "", .None, .None, false, ["sensor/Uptime"], []) ?? { assert false; return }
+    assert d.port.is_none()
+    assert d.policy is .Inherit
+    assert Settings.new(.Disabled, [d.clone()], []).is_none()
+    assert Settings.new(.RequireKeyByDefault, [d.clone(), d.clone()], []).is_none()
+    assert Settings.new(.RequireKeyByDefault, [d], []).is_some()
+    assert Device.new(mac, "", .None, .None, false, ["light/RGB"], ["light/RGB"]).is_none()
+}
+
+test "discovery cannot downgrade an encrypted advertisement or a keyed override" {
+    assert !permits_plaintext(.AllowPlaintext, .Plaintext, true)
+    assert !permits_plaintext(.AllowPlaintext, .Encrypted(Vec.filled<u8>(32, 1)), false)
+    assert !permits_plaintext(.RequireKeyByDefault, .Inherit, false)
+    assert permits_plaintext(.AllowPlaintext, .Inherit, false)
+    assert permits_plaintext(.RequireKeyByDefault, .Plaintext, false)
+}
+
+test "empty static output requires at least one declared MAC and complete blocklist coverage" {
+    let declared = Set.new<str>()
+    let mac = "02:00:00:00:00:ab"
+    assert Settings.new(.Disabled, [], [mac.clone()]).is_none()
+    assert Settings.all_blocked(declared, [mac.clone()]).is_none()
+    assert declared.insert(mac.clone())
+    assert Settings.all_blocked(declared, ["02:00:00:00:00:ac"]).is_none()
+    assert Settings.all_blocked(declared, [mac.clone(), "invalid"]).is_none()
+    assert Settings.all_blocked(declared, [mac.clone(), "02:00:00:00:00:AB"]).is_none()
+    let settings = Settings.all_blocked(declared, ["02:00:00:00:00:AB"]) ?? { assert false; return }
+    assert settings.discovery == .Disabled
+    assert settings.devices.is_empty()
+    assert settings.blocklist.contains(mac)
+}

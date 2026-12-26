@@ -1,0 +1,22 @@
+namespace hearthd.api
+
+pub fn retire_adapter(mut db: hearthd.storage.Database, target: Target) -> Response
+    needs { hearthd.storage.SQLite, std.sys.Clock } {
+    if target.segments.len() != 3 { return problem(404, "not found") }
+    let _ = hearthd.core.adapters.retire_adapter(mut db, target.segments[2], std.sys.Clock.wall()) catch {
+        hearthd.core.adapters.InstanceError.InvalidId => return invalid_adapter_id(),
+        hearthd.core.adapters.InstanceError.NotFound => return problem(404, "adapter not found"),
+        hearthd.core.adapters.InstanceError.InvalidPage => return problem(400, "invalid page"),
+        hearthd.core.adapters.RetirementError.Active =>
+            return retirement_conflict("adapter_online", "adapter has an active runtime"),
+        hearthd.core.adapters.RetirementError.OwnsDevices =>
+            return retirement_conflict("adapter_owns_devices", "adapter still owns devices"),
+        hearthd.core.adapters.RetirementError.FunctionRunning =>
+            return retirement_conflict("adapter_function_running", "adapter has a running function invocation"),
+        hearthd.core.adapters.RetirementError.Indeterminate(_) |
+        hearthd.storage.StorageError.Create(_) | hearthd.storage.StorageError.InvalidInput |
+        hearthd.storage.StorageError.SQLiteCode(_) | hearthd.storage.StorageError.Parameters |
+        hearthd.storage.StorageError.InvalidColumn | hearthd.storage.StorageError.Configuration => return problem(500, "internal error"),
+    }
+    Response { status: 204, content_type: "", body: "" }
+}

@@ -1,0 +1,32 @@
+namespace hearthd.core.automations
+
+@derive(Copy, Eq)
+pub enum StepKind { Command, Notification, Function, SubAutomation, Delay, SetVariables, ReadState, If, Choose }
+
+pub fn Step.kind(step: Step) -> StepKind {
+    match step.body() {
+        .Command { .. } => .Command,
+        .Notification { .. } => .Notification,
+        .Function { .. } => .Function,
+        .SubAutomation(_) => .SubAutomation,
+        .Delay(_) => .Delay,
+        .SetVariables(_) => .SetVariables,
+        .ReadState { .. } => .ReadState,
+        .If { .. } => .If,
+        .Choose { .. } => .Choose,
+    }
+}
+
+pub fn StepKind.as_str(kind: StepKind) -> str {
+    match kind {
+        .Command => "command",
+        .Notification => "notification",
+        .Function => "function",
+        .SubAutomation => "sub_automation",
+        .Delay => "delay",
+        .SetVariables => "set_variables",
+        .ReadState => "read_state",
+        .If => "if",
+        .Choose => "choose",
+    }
+}

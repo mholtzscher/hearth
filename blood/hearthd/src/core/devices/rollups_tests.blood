@@ -1,0 +1,137 @@
+namespace hearthd.core.devices
+
+priv fn expect_cell(mut db: hearthd.storage.Database, start: i64, expected: Vec<hearthd.storage.Value>)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let rows: u64 = 0
+    db.query("""
+        SELECT sample_count, null_count, invalid_count, sum_value, min_value, max_value
+        FROM observation_rollups WHERE field_path='' AND cell_start=?
+        """, [.Integer(start)]) { row =>
+        assert row == expected
+        rows += 1
+        .Ok(())
+    }?
+    assert rows == 1
+}
+
+test "unchanged categories count, nulls stay separate and rollback restores the prior minute" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("history.db")?, .Create)?
+        defer db.close()?
+        let id = sdk.EntityId.parse("ent_01950000-0000-7000-8000-000000000001")?
+        let sensor = sdk.Category.new(1, 5)?.numeric(.None)?
+        let support: sdk.Support = .Numeric(sensor.clone())
+        let last = std.time.Timestamp { ns: 59999999999 }
+        let next = std.time.Timestamp { ns: 60000000000 }
+        db.begin()?
+        let readings: Vec<f64> = [4.0, 4.0, 2.0]
+        for n in readings {
+            record_rollups(mut db, id, support, .Numeric(sensor.measure(n)?), last)?
+        }
+        record_rollups(mut db, id, support, .Null, last)?
+        record_rollups(mut db, id, support, .Null, next)?
+        db.commit()?
+        expect_cell(mut db, 0, [.Integer(3), .Integer(1), .Integer(0), .Text("10"), .Integer(2), .Integer(4)])?
+        db.begin()?
+        record_rollups(mut db, id, support, .Numeric(sensor.measure(5.0)?), next)?
+        expect_cell(mut db, 60, [.Integer(1), .Integer(1), .Integer(0), .Text("5"), .Integer(5), .Integer(5)])?
+        db.rollback()?
+        expect_cell(mut db, 60, [.Integer(0), .Integer(1), .Integer(0), .Text("0"), .Null, .Null])?
+    }
+}
+
+test "retained numstats binary fractions and mixed extrema survive a new sample" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("history.db")?, .Create)?
+        defer db.close()?
+        let id = sdk.EntityId.parse("ent_01950000-0000-7000-8000-000000000001")?
+        let sensor = sdk.NumericSupport.new(sdk.Quantity.new(.Some(.AllergenConcentration), "/m³", 0.0, 1000000.0)?, .None)?
+        let support: sdk.Support = .Numeric(sensor.clone())
+        let at = std.time.Timestamp { ns: 0 }
+        db.batch("""
+            INSERT INTO observation_rollups VALUES
+            ('ent_01950000-0000-7000-8000-000000000001','',0,1,2,3,'3602879701896397/36028797018963968',0.1,0.1)
+            """)?
+        db.begin()?
+        record_rollups(mut db, id, support, .Numeric(sensor.measure(0.2)?), at)?
+        expect_cell(mut db, 0, [.Integer(2), .Integer(2), .Integer(3), .Text("10808639105689191/36028797018963968"), .Real(0.1), .Real(0.2)])?
+        record_rollups(mut db, id, support, .Numeric(sensor.measure(1000000.0)?), at)?
+        expect_cell(mut db, 0, [.Integer(3), .Integer(2), .Integer(3), .Text("36028807827603073689191/36028797018963968"), .Real(0.1), .Integer(1000000)])?
+        db.commit()?
+        db.batch("UPDATE observation_rollups SET sum_value='bad'")?
+        assert (try record_rollups(mut db, id, support, .Null, at)).is_err()
+    }
+}
+
+test "retained integer extrema stay exact and opposite signs reduce to canonical sums" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("history.db")?, .Create)?
+        defer db.close()?
+        let id = sdk.EntityId.parse("ent_01950000-0000-7000-8000-000000000001")?
+        let sensor = sdk.NumericSupport.new(sdk.Quantity.new(.None, "1", -10.0, 10000000000000000.0)?, .None)?
+        let support: sdk.Support = .Numeric(sensor.clone())
+        let at = std.time.Timestamp { ns: -1 }
+        db.batch("""
+            INSERT INTO observation_rollups VALUES
+            ('ent_01950000-0000-7000-8000-000000000001','',-60,1,0,0,'9007199254740993',9007199254740993,9007199254740993)
+            """)?
+        db.begin()?
+        record_rollups(mut db, id, support, .Numeric(sensor.measure(9007199254740992.0)?), at)?
+        expect_cell(mut db, -60, [.Integer(2), .Integer(0), .Integer(0), .Text("18014398509481985"), .Integer(9007199254740992), .Integer(9007199254740993)])?
+        let next = std.time.Timestamp { ns: 0 }
+        record_rollups(mut db, id, support, .Numeric(sensor.measure(-1.75)?), next)?
+        record_rollups(mut db, id, support, .Numeric(sensor.measure(0.25)?), next)?
+        expect_cell(mut db, 0, [.Integer(2), .Integer(0), .Integer(0), .Text("-3/2"), .Real(-1.75), .Real(0.25)])?
+        record_rollups(mut db, id, support, .Numeric(sensor.measure(1.5)?), next)?
+        expect_cell(mut db, 0, [.Integer(3), .Integer(0), .Integer(0), .Text("0"), .Real(-1.75), .Real(1.5)])?
+        db.commit()?
+        db.batch("UPDATE observation_rollups SET min_value='invalid'")?
+        assert (try record_rollups(mut db, id, support, .Null, at)).is_err()
+    }
+}
+
+test "minute cells include absent fixed leaves and exclude forecast periods" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("fields.db")?, .Create)?
+        defer db.close()?
+        let id = sdk.EntityId.parse("ent_01950000-0000-7000-8000-000000000001")?
+        let at = std.time.Timestamp { ns: 0 }
+        let range = sdk.ClimateRange.new(sdk.MilliCelsius(-10000), sdk.MilliCelsius(32000))?
+        let climate: sdk.Support = .Climate(sdk.ClimateSupport.new([.Heat], [], range, sdk.ClimateHumidity(0.0), sdk.ClimateHumidity(100.0), [])?)
+        let c = sdk.ClimateState { mode: .Heat, current_temperature: .Some(sdk.MilliCelsius(-500)),
+            target_humidity: .Some(sdk.ClimateHumidity(55.5)) }
+        record_rollups(mut db, id, climate, .Climate(move c), at)?
+        record_rollups(mut db, id, climate, .Climate(sdk.ClimateState { mode: .Heat }), at)?
+        let speaker = sdk.MediaSupport.new([], [])?
+        let music = decode_media_state(speaker, r#"{"duration_seconds":200,"grouping":"standalone","playback":"playing","position_anchored_at":"2026-11-21T20:15:03Z","position_seconds":0,"volume_percent":42}"#)?
+        record_rollups(mut db, id, .Media(move speaker), .Media(move music), at)?
+        record_rollups(mut db, id, .Light(.Rgb), .Light(.Rgb { active: false, color: sdk.ColorRgb.new(5, 9, 0)? }), at)?
+        let dial: sdk.Support = .Setting(sdk.SettingSupport.numeric(0.0, 10.0, .None, .None, ["auto"])?)
+        record_rollups(mut db, id, dial, .Setting(.Choice(sdk.SettingLabel.new("auto")?)), at)?
+        record_rollups(mut db, id, dial, .Setting(.Value(sdk.SettingNumber.new(1.25)?)), at)?
+        record_rollups(mut db, id, .Sensor(.Speed), .Sensor(sdk.SensorState.number(.Speed, 2.5)?), at)?
+        let day = r#"{"periods":[{"starts_at":"2026-11-09T06:00:00Z","date":"2026-11-09","temperature_max":0}]}"#
+        record_rollups(mut db, id, .Forecast(.Daily), .Forecast(decode_forecast_state(.Daily, day)?), at)?
+        let rows: Vec<str> = []
+        db.query("""
+            SELECT field_path || ':' || sample_count || ':' || null_count || ':' || sum_value
+            FROM observation_rollups ORDER BY field_path
+            """, []) { row =>
+            let .Text(text) = row[0] else { return .Err(.InvalidColumn) }
+            rows.push(text.clone())
+            .Ok(())
+        }?
+        assert rows == [":1:0:5/2", "/blue:1:0:0", "/current_humidity:0:2:0", "/current_temperature:1:1:-500",
+            "/duration_seconds:1:0:200", "/green:1:0:9", "/position_seconds:1:0:0", "/red:1:0:5",
+            "/target_humidity:1:1:111/2", "/target_temperature:0:2:0", "/target_temperature_high:0:2:0",
+            "/target_temperature_low:0:2:0", "/value:1:1:5/4", "/volume_percent:1:0:42"]
+    }
+}

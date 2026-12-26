@@ -1,0 +1,8 @@
+namespace hearthd.core.expr
+
+test "duration preserves signed nanoseconds and rejects overflow" {
+    assert duration_ns("-1m.5s1µs")? == -60500001000
+    assert duration_ns("-9223372036854775808ns")? == std.i64.MIN
+    assert (try duration_ns("9223372036854775808ns")) is .Err(.Runtime)
+    assert (try duration_ns("1.")) is .Err(.Runtime)
+}

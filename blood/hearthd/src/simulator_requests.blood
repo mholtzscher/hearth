@@ -1,0 +1,66 @@
+namespace hearthd
+
+priv linear struct ControlSlot { id: str, pending: simulator.ControlPending }
+priv linear struct SimulatorBatch {
+    token: api.Token,
+    plan: api.SimulatorPlan,
+    waiting: Vec<ControlSlot>,
+    replies: Vec<api.SimulatorReply>,
+}
+
+pub linear struct SimulatorRequests { priv batches: Vec<SimulatorBatch> }
+
+pub fn SimulatorRequests.new() -> SimulatorRequests {
+    SimulatorRequests { batches: Vec.new_linear<SimulatorBatch>() }
+}
+
+priv fn abandon_batch(move batch: SimulatorBatch) {
+    let SimulatorBatch { token: _, plan: _, waiting, replies: _ } = move batch
+    Vec.drain_with(move waiting) { move slot =>
+        let ControlSlot { id: _, pending } = move slot
+        simulator.ControlPending.cancel(move pending)
+    }
+}
+
+/// Call at shutdown with HTTP admission stopped. The server owns closing held
+/// connections. Abandon replies without retrying or undoing started effects.
+pub fn SimulatorRequests.close(move owner: SimulatorRequests) {
+    let SimulatorRequests { batches } = move owner
+    Vec.drain_with(move batches) { move batch => abandon_batch(move batch) }
+}
+
+priv fn SimulatorBatch.poll(mut batch: SimulatorBatch) needs { std.sys.Clock } {
+    let old = std.mem.replace(mut batch.waiting, Vec.new_linear<ControlSlot>())
+    Vec.drain_with(move old) { move slot =>
+        let ControlSlot { id, pending } = move slot
+        let result = simulator.ControlPending.poll(move pending)
+        match move result {
+            .Waiting(p) => batch.waiting.push_linear(ControlSlot { id: move id, pending: move p })
+            .Answer(output) => batch.replies.push(api.SimulatorReply { adapter_id: move id, output: move output })
+            .Closed | .Expired => batch.replies.push(api.SimulatorReply { adapter_id: move id, output: .Unavailable })
+        }
+    }
+}
+
+/// Poll each outstanding cell once, even when an earlier peer is still waiting.
+pub fn SimulatorRequests.advance(mut owner: SimulatorRequests, mut server: api.Server)
+    needs { api.Http, std.sys.Clock } fails { api.HttpError } {
+    let old = std.mem.replace(mut owner.batches, Vec.new_linear<SimulatorBatch>())
+    let error: Option<api.HttpError> = .None
+    Vec.drain_with(move old) { move batch =>
+        if (try server.drained(batch.token)) is .Err(reason) {
+            if reason != .Gone { error = .Some(reason) }
+            abandon_batch(move batch)
+        } else {
+            batch.poll()
+            if batch.waiting.is_empty_linear() {
+                let response = api.simulator_response(batch.plan, batch.replies)
+                if (try server.respond(batch.token, move response)) is .Err(reason) { error = .Some(reason) }
+                abandon_batch(move batch)
+            } else {
+                owner.batches.push_linear(move batch)
+            }
+        }
+    }
+    if error is .Some(reason) { fail reason }
+}

@@ -1,0 +1,89 @@
+namespace hearthd.api
+
+priv fn write_history_range(mut w: std.json.Writer, bounds: hearthd.core.devices.HistoryRange) {
+    w.key("range")
+    w.begin_object()
+    w.field_str("from", std.time.format_rfc3339(bounds.start))
+    w.field_str("to", std.time.format_rfc3339(bounds.end))
+    w.end_object()
+}
+
+priv fn write_history_metrics(mut w: std.json.Writer, values: Map<str, hearthd.core.devices.HistoryNumber>) {
+    w.key("metrics")
+    w.begin_object()
+    for key in values.keys_view() {
+        match values.lookup(key) {
+            .Some(.Integer(n)) => w.field(key, n),
+            .Some(.Real(n)) => w.field(key, n),
+            _ => {
+                let gap: Option<i64> = .None
+                w.field(key, gap)
+            },
+        }
+    }
+    w.end_object()
+}
+
+priv fn write_history_pair(mut w: std.json.Writer, unit: str, display: hearthd.core.devices.HistoryDisplay,
+    stored: Map<str, hearthd.core.devices.HistoryNumber>, shown: Map<str, hearthd.core.devices.HistoryNumber>) {
+    w.key("canonical")
+    w.begin_object()
+    w.field_str("unit", unit)
+    write_history_metrics(mut w, stored)
+    w.end_object()
+    w.key("display")
+    w.begin_object()
+    w.field_str("unit", display.unit)
+    w.field_str("label", display.label)
+    w.field("fraction_digits", display.fraction_digits)
+    write_history_metrics(mut w, shown)
+    w.end_object()
+}
+
+priv fn paired_history(answer: hearthd.core.devices.HistoryQueryResult, display: hearthd.core.devices.HistoryDisplay) -> Response {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("kind", "summary")
+    w.field_str("entity_id", answer.entity.as_str())
+    write_history_range(mut w, answer.range)
+    w.field_str("time_axis", "observed_at")
+    w.key("coverage")
+    w.begin_object()
+    w.field_str("basis", "retained_observations")
+    w.field_str("completeness", "unverified")
+    w.end_object()
+    match answer.data {
+        .Overall(values) => {
+            let .Overall(shown) = display.data else { return history_internal() }
+            write_history_pair(mut w, answer.unit, display, values, shown)
+        },
+        .Bucketed { width_ns, buckets } => {
+            let .Bucketed { buckets: shown, .. } = display.data else { return history_internal() }
+            if buckets.len() != shown.len() { return history_internal() }
+            let minutes = width_ns / 60000000000
+            let hours = if minutes >= 60 { "${minutes / 60}h" } else { "" }
+            w.key("bucket")
+            w.begin_object()
+            w.field_str("duration", "${hours}${minutes % 60}m0s")
+            w.field_str("alignment", "range_start")
+            w.end_object()
+            w.key("buckets")
+            w.begin_array()
+            for i in 0..buckets.len() {
+                w.begin_object()
+                write_history_range(mut w, buckets[i].range)
+                write_history_pair(mut w, answer.unit, display, buckets[i].metrics, shown[i].metrics)
+                w.end_object()
+            }
+            w.end_array()
+        },
+    }
+    w.end_object()
+    let body = w.finish()
+    if body.len() > 4194304 { return history_problem(422, "query_limit", "History query result exceeds the limit.") }
+    // Go's JSON encoder escapes HTML characters even in caller-chosen metric names.
+    let encoded = body.replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e")
+        .replace(" ", "\\u2028").replace(" ", "\\u2029")
+    if encoded.len() > 4194304 { return history_problem(422, "query_limit", "History query result exceeds the limit.") }
+    json(200, move encoded)
+}

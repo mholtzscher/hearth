@@ -1,0 +1,471 @@
+namespace hearthd.api
+
+priv fn diag_put(path: str, body: str) -> Request {
+    Request { token: Token { id: 1 }, method: .Put, target: path.clone(), body: std.bytes.of_str(body) }
+}
+
+priv fn diag_count(mut db: hearthd.storage.Database, expected: i64)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let actual: i64 = -1
+    db.query("SELECT count(*) FROM automations", []) { row =>
+        let .Integer(n) = row[0] else { return .Err(.InvalidColumn) }
+        actual = n
+        .Ok(())
+    }?
+    assert actual == expected
+}
+
+test "definition diagnostics preserve detail paths allowed and UTF-8 spans on POST and PUT" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("diagnostics.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let root = Target.parse("/v1/automations")?
+        let id = "aut_01890f47-7a6b-7c4d-8e9f-0123456789ab"
+        let path = "/v1/automations/$id"
+        let leaf = r#"{"id":"wait","kind":"delay"}"#
+        let extra = r#"{"id":"wait","kind":"delay","duration_ms":1,"SENSITIVE-secret":true}"#
+        let syntax = r#"{"name":"SENSITIVE-name","enabled":true,"triggers":[{"id":"clock","kind":"cron","expression":"* * * * *"}],"steps":[{"id":"branch","kind":"if","conditions":{"id":"syntax","kind":"expression","expr":"'私' + )"},"then":[{"id":"wait","kind":"delay","duration_ms":1}]}]}"#
+        for method in ["POST", "PUT"] {
+            let prefix = if method == "POST" { "" } else { "/definition" }
+            let missing = "{\"name\":\"SENSITIVE-name\",\"enabled\":true,\"triggers\":[{\"id\":\"clock\",\"kind\":\"cron\",\"expression\":\"* * * * *\"}],\"steps\":[$leaf]}"
+            let response = if method == "POST" {
+                create_automation(mut db, root, missing, at)
+            } else {
+                replace_automation(mut db, diag_put(path, "{\"expected_revision\":1,\"definition\":$missing}"), at)
+            }
+            assert response.status == 400 && response.content_type == "application/problem+json"
+            assert !response.body.contains("SENSITIVE") && !response.body.contains("私")
+            let doc = std.json.Cursor.new(response.body)
+            assert doc.field("type")?.as_str()? == "about:blank"
+            assert doc.field("title")?.as_str()? == "Bad Request"
+            assert doc.field("status")?.as_i64()? == 400
+            assert doc.field("code")?.as_str()? == "invalid_automation"
+            assert doc.field("detail")?.as_str()? == "invalid automation request at $prefix/steps/0/duration_ms"
+            let diagnostics = doc.field("diagnostics")?
+            let issue = diagnostics.next_elem()? ?? fail NotFound {}
+            assert issue.field("code")?.as_str()? == "missing_property"
+            assert issue.field("path")?.as_str()? == "$prefix/steps/0/duration_ms"
+            assert !response.body.contains("\"allowed\"") && !response.body.contains("\"step_id\"")
+            assert !response.body.contains("\"span\"") && diagnostics.next_elem()?.is_none()
+
+            let unknown = "{\"name\":\"SENSITIVE-name\",\"enabled\":true,\"triggers\":[{\"id\":\"clock\",\"kind\":\"cron\",\"expression\":\"* * * * *\"}],\"steps\":[$extra]}"
+            let bad_property = if method == "POST" {
+                create_automation(mut db, root, unknown, at)
+            } else {
+                replace_automation(mut db, diag_put(path, "{\"expected_revision\":1,\"definition\":$unknown}"), at)
+            }
+            assert bad_property.status == 400 && !bad_property.body.contains("SENSITIVE")
+            let property_doc = std.json.Cursor.new(bad_property.body)
+            assert property_doc.field("detail")?.as_str()? == "invalid automation request at $prefix/steps/0"
+            let property_diagnostics = property_doc.field("diagnostics")?
+            let property_issue = property_diagnostics.next_elem()? ?? fail NotFound {}
+            assert property_issue.field("code")?.as_str()? == "unknown_property"
+            assert property_issue.field("path")?.as_str()? == "$prefix/steps/0"
+            let allowed = property_issue.field("allowed")?
+            let first = allowed.next_elem()? ?? fail NotFound {}
+            assert first.as_str()? == "duration_ms"
+            let second = allowed.next_elem()? ?? fail NotFound {}
+            assert second.as_str()? == "id"
+            let third = allowed.next_elem()? ?? fail NotFound {}
+            assert third.as_str()? == "kind"
+            assert allowed.next_elem()?.is_none() && property_diagnostics.next_elem()?.is_none()
+
+            let expression = if method == "POST" {
+                create_automation(mut db, root, syntax, at)
+            } else {
+                replace_automation(mut db, diag_put(path, "{\"expected_revision\":1,\"definition\":$syntax}"), at)
+            }
+            assert expression.status == 400 && !expression.body.contains("SENSITIVE") && !expression.body.contains("私")
+            let expression_doc = std.json.Cursor.new(expression.body)
+            assert expression_doc.field("detail")?.as_str()? == "invalid automation request at $prefix/steps/0/conditions/expr"
+            let expression_diagnostics = expression_doc.field("diagnostics")?
+            let expression_issue = expression_diagnostics.next_elem()? ?? fail NotFound {}
+            assert expression_issue.field("code")?.as_str()? == "expression_type"
+            assert expression_issue.field("path")?.as_str()? == "$prefix/steps/0/conditions/expr"
+            assert expression_issue.field("step_id")?.as_str()? == "branch"
+            assert expression_issue.field("condition_id")?.as_str()? == "syntax"
+            let span = expression_issue.field("span")?
+            assert span.field("start")?.as_u64()? == 8 && span.field("end")?.as_u64()? == 9
+            assert expression_diagnostics.next_elem()?.is_none()
+        }
+        diag_count(mut db, 0)?
+    }
+}
+
+test "definition transport distinguishes empty malformed and legacy JSON null on POST and PUT" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("transport.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let root = Target.parse("/v1/automations")?
+        let id = "aut_01890f47-7a6b-7c4d-8e9f-0123456789ab"
+        let path = "/v1/automations/$id"
+        for method in ["POST", "PUT"] {
+            let empty = if method == "POST" {
+                create_automation(mut db, root, "", at)
+            } else {
+                replace_automation(mut db, diag_put(path, ""), at)
+            }
+            assert empty.status == 400 && empty.content_type == "application/problem+json"
+            let empty_doc = std.json.Cursor.new(empty.body)
+            assert empty_doc.field("title")?.as_str()? == "Bad Request"
+            assert empty_doc.field("status")?.as_i64()? == 400
+            assert empty_doc.field("detail")?.as_str()? == "request body is required"
+            assert !empty.body.contains("\"code\"") && !empty.body.contains("\"type\"")
+
+            let malformed = if method == "POST" {
+                create_automation(mut db, root, "{", at)
+            } else {
+                replace_automation(mut db, diag_put(path, "{"), at)
+            }
+            assert malformed.status == 422 && malformed.content_type == "application/problem+json"
+            let malformed_doc = std.json.Cursor.new(malformed.body)
+            assert malformed_doc.field("title")?.as_str()? == "Unprocessable Entity"
+            assert malformed_doc.field("status")?.as_i64()? == 422
+            assert malformed_doc.field("detail")?.as_str()? == "validation failed"
+            let errors = malformed_doc.field("errors")?
+            let error = errors.next_elem()? ?? fail NotFound {}
+            assert error.field("location")?.as_str()? == "body"
+            assert error.field("message")?.as_str()? == "unexpected end of JSON input"
+            assert !malformed.body.contains("\"value\"") && errors.next_elem()?.is_none()
+
+            let null_definition = if method == "POST" {
+                create_automation(mut db, root, "null", at)
+            } else {
+                replace_automation(mut db, diag_put(path, "{\"expected_revision\":1,\"definition\":null}"), at)
+            }
+            assert null_definition.status == 400
+            let null_doc = std.json.Cursor.new(null_definition.body)
+            assert null_doc.field("code")?.as_str()? == "invalid_automation"
+            assert null_doc.field("detail")?.as_str()? == "invalid automation request"
+            let null_diagnostics = null_doc.field("diagnostics")?
+            let null_issue = null_diagnostics.next_elem()? ?? fail NotFound {}
+            assert null_issue.field("code")?.as_str()? == "invalid_definition"
+            let prefix = if method == "POST" { "" } else { "/definition" }
+            assert null_issue.field("path")?.as_str()? == prefix
+            assert null_diagnostics.next_elem()?.is_none()
+        }
+        diag_count(mut db, 0)?
+    }
+}
+
+test "nested Function adapter failures return 422 diagnostics on POST and PUT without writes" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("functions.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let root = Target.parse("/v1/automations")?
+        let id = "aut_01890f47-7a6b-7c4d-8e9f-0123456789ab"
+        let path = "/v1/automations/$id"
+        let zeros = std.text.join(Vec.filled<str>(64, "0"), "")
+        let call = "{\"id\":\"lookup\",\"kind\":\"function\",\"adapter_id\":\"demo\",\"function_key\":\"inspect\",\"contract_fingerprint\":\"sha256-v1:$zeros\",\"arguments\":{\"flag\":true}}"
+        let definition = "{\"name\":\"SENSITIVE-name\",\"enabled\":false,\"triggers\":[{\"id\":\"clock\",\"kind\":\"cron\",\"expression\":\"* * * * *\"}],\"steps\":[{\"id\":\"route\",\"kind\":\"if\",\"conditions\":{\"id\":\"gate\",\"kind\":\"expression\",\"expr\":\"true\"},\"then\":[$call]}]}"
+        for method in ["POST", "PUT"] {
+            let prefix = if method == "POST" { "" } else { "/definition" }
+            let location = if method == "POST" { "body.steps[0].then[0]" } else { "body.definition.steps[0].then[0]" }
+            let response = if method == "POST" {
+                create_automation(mut db, root, definition, at)
+            } else {
+                replace_automation(mut db, diag_put(path, "{\"expected_revision\":1,\"definition\":$definition}"), at)
+            }
+            assert response.status == 422 && response.content_type == "application/problem+json"
+            assert !response.body.contains("SENSITIVE")
+            let doc = std.json.Cursor.new(response.body)
+            assert doc.field("type")?.as_str()? == "about:blank"
+            assert doc.field("title")?.as_str()? == "Unprocessable Entity"
+            assert doc.field("status")?.as_i64()? == 422
+            assert doc.field("code")?.as_str()? == "invalid_function_reference"
+            assert doc.field("detail")?.as_str()? == "invalid automation Function reference"
+            let diagnostics = doc.field("diagnostics")?
+            let issue = diagnostics.next_elem()? ?? fail NotFound {}
+            assert issue.field("code")?.as_str()? == "adapter_not_found"
+            assert issue.field("path")?.as_str()? == "$prefix/steps/0/then/0"
+            assert issue.field("step_id")?.as_str()? == "lookup"
+            assert diagnostics.next_elem()?.is_none()
+            let errors = doc.field("errors")?
+            let error = errors.next_elem()? ?? fail NotFound {}
+            assert error.field("location")?.as_str()? == location
+            assert error.field("message")?.as_str()? == "step lookup: adapter_not_found"
+            assert !response.body.contains("\"value\"") && errors.next_elem()?.is_none()
+        }
+        diag_count(mut db, 0)?
+    }
+}
+
+test "Function save reasons offline descriptors stale revisions and storage failures preserve public classes" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let root = Target.parse("/v1/automations")?
+        let zeros = std.text.join(Vec.filled<str>(64, "0"), "")
+        let function_definition = "{\"name\":\"Lookup\",\"enabled\":false,\"triggers\":[],\"steps\":[{\"id\":\"lookup\",\"kind\":\"function\",\"adapter_id\":\"demo\",\"function_key\":\"inspect\",\"contract_fingerprint\":\"sha256-v1:$zeros\",\"arguments\":{\"flag\":true}}]}"
+        {
+            let db = hearthd.storage.Database.boot(dir.join("adapter-missing.db")?, .Create)?
+            defer db.close()?
+            let response = create_automation(mut db, root, function_definition, at)
+            assert response.status == 422 && response.body.contains("adapter_not_found")
+            diag_count(mut db, 0)?
+        }
+        {
+            let db = hearthd.storage.Database.boot(dir.join("functions.db")?, .Create)?
+            defer db.close()?
+            let run = hearthd.core.adapters.activate(mut db, "bridge", "bridge", "1", at)?
+            let key = sdk.FunctionKey.parse("inspect")?
+            let input = sdk.ObjectSchema.parse(r#"{"type":"object","properties":{"flag":{"type":"boolean"}},"required":["flag"]}"#)?
+            let output = sdk.ObjectSchema.parse(r#"{"type":"object"}"#)?
+            let spec = sdk.FunctionSpec.new(key.clone(), "Inspect", input.clone(), output.clone(), 1000)?
+            let _ = hearthd.core.adapters.register_catalog(mut db, "bridge", run, sdk.Catalog.new([move spec])?, at)?
+            let digest = hearthd.core.adapters.get_function(mut db, "bridge", key)?.fingerprint.as_str().to_owned()
+            let definition = function_definition.replace("\"demo\"", "\"bridge\"").replace("sha256-v1:$zeros", digest)
+            let missing = create_automation(mut db, root, definition.replace("\"inspect\"", "\"missing\""), at)
+            assert missing.status == 422 && missing.body.contains("invalid_function_reference") && missing.body.contains("function_not_found")
+            let changed = create_automation(mut db, root, definition.replace(digest, "sha256-v1:$zeros"), at)
+            assert changed.status == 422 && changed.body.contains("function_contract_changed")
+            let invalid = create_automation(mut db, root, definition.replace("true", "\"SENSITIVE\""), at)
+            assert invalid.status == 422 && invalid.body.contains("invalid_function_arguments")
+            assert !invalid.body.contains("SENSITIVE")
+            diag_count(mut db, 0)?
+            hearthd.core.adapters.fence(mut db, "bridge", run, .Stopped, at)?
+            assert !hearthd.core.adapters.get_function(mut db, "bridge", key)?.callable
+            let saved = create_automation(mut db, root, definition, at)
+            assert saved.status == 201
+            let saved_id = std.json.Cursor.new(saved.body).field("id")?.as_str()?
+            let path = "/v1/automations/$saved_id"
+            let replacement = "{\"expected_revision\":1,\"definition\":$definition}"
+            let updated = replace_automation(mut db, diag_put(path, replacement), at)
+            assert updated.status == 200 && updated.body.contains("\"revision\":2")
+            let stale = replace_automation(mut db, diag_put(path, replacement), at)
+            assert stale.status == 409 && stale.body.contains("revision_conflict")
+            diag_count(mut db, 1)?
+        }
+        {
+            let db = hearthd.storage.Database.boot(dir.join("storage.db")?, .Create)?
+            defer db.close()?
+            let run = hearthd.core.adapters.activate(mut db, "bridge", "bridge", "1", at)?
+            let key = sdk.FunctionKey.parse("inspect")?
+            let input = sdk.ObjectSchema.parse(r#"{"type":"object","properties":{"flag":{"type":"boolean"}}}"#)?
+            let output = sdk.ObjectSchema.parse(r#"{"type":"object"}"#)?
+            let spec = sdk.FunctionSpec.new(key, "Inspect", input, output, 1000)?
+            let _ = hearthd.core.adapters.register_catalog(mut db, "bridge", run, sdk.Catalog.new([move spec])?, at)?
+            db.batch("UPDATE adapter_function_catalogs SET functions_json='[]'")?
+            let definition = function_definition.replace("\"demo\"", "\"bridge\"")
+            let response = create_automation(mut db, root, definition, at)
+            assert response.status == 500
+            let doc = std.json.Cursor.new(response.body)
+            assert doc.field("code")?.as_str()? == "internal_error"
+            assert doc.field("detail")?.as_str()? == "internal error"
+            assert !response.body.contains("SENSITIVE") && !response.body.contains("InvalidColumn")
+            diag_count(mut db, 0)?
+        }
+    }
+}
+
+test "missing non-Function references stay plain invalid_automation on POST and PUT" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("references.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let root = Target.parse("/v1/automations")?
+        let id = "aut_01890f47-7a6b-7c4d-8e9f-0123456789ab"
+        let path = "/v1/automations/$id"
+        let definition = r#"{"name":"Notify","enabled":false,"triggers":[],"steps":[{"id":"notify","kind":"notification","destination_id":"ndst_01950000-0000-7000-8000-000000000002","title":"Hi","message":"Missing destination"}]}"#
+        let post = create_automation(mut db, root, definition, at)
+        assert post.status == 400 && post.content_type == "application/problem+json"
+        let post_doc = std.json.Cursor.new(post.body)
+        assert post_doc.field("code")?.as_str()? == "invalid_automation"
+        assert post_doc.field("detail")?.as_str()? == "invalid automation request"
+        assert !post.body.contains("diagnostics")
+        let put = replace_automation(mut db, diag_put(path, "{\"expected_revision\":1,\"definition\":$definition}"), at)
+        assert put.status == 400 && put.content_type == "application/problem+json"
+        let put_doc = std.json.Cursor.new(put.body)
+        assert put_doc.field("code")?.as_str()? == "invalid_automation"
+        assert put_doc.field("detail")?.as_str()? == "invalid automation request"
+        assert !put.body.contains("diagnostics")
+        diag_count(mut db, 0)?
+    }
+}
+
+
+priv fn diagnostic_write(mut db: hearthd.storage.Database, method: str, root: Target, path: str, definition: str, at: std.time.Timestamp) -> Response
+    needs { hearthd.storage.SQLite, hearthd.core.Digest, std.sys.Clock, std.sys.Random } {
+    if method == "POST" { return create_automation(mut db, root, definition, at) }
+    replace_automation(mut db, diag_put(path, "{\"expected_revision\":1,\"definition\":$definition}"), at)
+}
+
+test "definition diagnostics aggregate sibling and alternative schema failures on POST and PUT" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("aggregate.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let root = Target.parse("/v1/automations")?
+        let id = "aut_01890f47-7a6b-7c4d-8e9f-0123456789ab"
+        let api_path = "/v1/automations/$id"
+        for method in ["POST", "PUT"] {
+            let prefix = if method == "POST" { "" } else { "/definition" }
+            let empty = diagnostic_write(mut db, method, root, api_path, "{}", at)
+            assert empty.status == 400 && empty.content_type == "application/problem+json"
+            let empty_doc = std.json.Cursor.new(empty.body)
+            assert empty_doc.field("code")?.as_str()? == "invalid_automation"
+            assert empty_doc.field("detail")?.as_str()? == "invalid automation request at $prefix/name"
+            let missing = empty_doc.field("diagnostics")?
+            let count: u64 = 0
+            loop {
+                let .Some(item) = missing.next_elem()? else { break }
+                let path = item.field("path")?.as_str()?
+                assert path == "$prefix/name" || path == "$prefix/enabled" ||
+                    path == "$prefix/triggers" || path == "$prefix/steps"
+                assert item.field("code")?.as_str()? == "missing_property"
+                count += 1
+            }
+            assert count == 4
+
+            let lamp = "ent_01950000-0000-7000-8000-000000000001"
+            let two = "{\"name\":\"Two\",\"enabled\":false,\"triggers\":[],\"steps\":[{\"id\":\"a\",\"kind\":\"command\",\"entity_id\":\"$lamp\",\"operation\":\"set\",\"parameters\":{\"value\":true},\"SENSITIVE-one\":true},{\"id\":\"b\",\"kind\":\"command\",\"entity_id\":\"$lamp\",\"operation\":\"set\",\"parameters\":{\"value\":true},\"SENSITIVE-two\":true}]}"
+            let response = diagnostic_write(mut db, method, root, api_path, two, at)
+            assert response.status == 400 && !response.body.contains("SENSITIVE")
+            let two_doc = std.json.Cursor.new(response.body)
+            assert two_doc.field("detail")?.as_str()? == "invalid automation request at $prefix/steps/0"
+            let two_diags = two_doc.field("diagnostics")?
+            let saw_first = false
+            let saw_second = false
+            loop {
+                let .Some(item) = two_diags.next_elem()? else { break }
+                let issue = item.field("path")?.as_str()?
+                if issue == "$prefix/steps/0" { saw_first = true }
+                if issue == "$prefix/steps/1" { saw_second = true }
+                assert item.field("code")?.as_str()? == "unknown_property"
+                let allowed = item.field("allowed")?
+                let names: Vec<str> = []
+                loop {
+                    let .Some(name) = allowed.next_elem()? else { break }
+                    names.push(name.as_str()?.clone())
+                }
+                assert names == ["entity_id", "id", "kind", "operation", "parameters", "parameters_expr"]
+            }
+            assert saw_first && saw_second
+
+            let nested = "{\"name\":\"Nested\",\"enabled\":false,\"triggers\":[],\"steps\":[{\"id\":\"route\",\"kind\":\"if\",\"conditions\":{\"id\":\"pressed\",\"kind\":\"pressed\"},\"then\":[{\"id\":\"on_fan\",\"kind\":\"command\",\"entity_id\":\"$lamp\",\"operation\":\"set\",\"parameters\":{\"value\":true},\"SENSITIVE-when\":{\"trigger_id\":\"clock\"}}]}]}"
+            let nested_response = diagnostic_write(mut db, method, root, api_path, nested, at)
+            assert nested_response.status == 400 && !nested_response.body.contains("SENSITIVE")
+            let nested_doc = std.json.Cursor.new(nested_response.body)
+            assert nested_doc.field("detail")?.as_str()? == "invalid automation request at $prefix/steps/0/conditions/kind"
+            let nested_diags = nested_doc.field("diagnostics")?
+            let saw_kind = false
+            let saw_property = false
+            loop {
+                let .Some(item) = nested_diags.next_elem()? else { break }
+                let issue_path = item.field("path")?.as_str()?
+                let code = item.field("code")?.as_str()?
+                if issue_path == "$prefix/steps/0/conditions/kind" {
+                    assert code == "unknown_kind"
+                    let allowed = item.field("allowed")?
+                    let names: Vec<str> = []
+                    loop {
+                        let .Some(name) = allowed.next_elem()? else { break }
+                        names.push(name.as_str()?.clone())
+                    }
+                    assert names == ["expression", "entity_state", "trigger", "all", "any", "not"]
+                    saw_kind = true
+                }
+                if issue_path == "$prefix/steps/0/then/0" {
+                    assert code == "unknown_property"
+                    saw_property = true
+                }
+            }
+            assert saw_kind && saw_property
+        }
+        diag_count(mut db, 0)?
+    }
+}
+
+test "root invalid_definition stays detailed while grammar and entity failures stay generic" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("classification.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let root = Target.parse("/v1/automations")?
+        let id = "aut_01890f47-7a6b-7c4d-8e9f-0123456789ab"
+        let api_path = "/v1/automations/$id"
+        let cron_bad = r#"{"name":"Cron","enabled":false,"triggers":[{"id":"clock","kind":"cron","expression":"0 25 * * *"}],"steps":[{"id":"wait","kind":"delay","duration_ms":1}]}"#
+        let command_bad = r#"{"name":"Entity","enabled":false,"triggers":[],"steps":[{"id":"on_fan","kind":"command","entity_id":"ent_not-a-uuid","operation":"set","parameters":{"value":true}}]}"#
+        for method in ["POST", "PUT"] {
+            let prefix = if method == "POST" { "" } else { "/definition" }
+            let array = diagnostic_write(mut db, method, root, api_path, "[]", at)
+            assert array.status == 400 && array.content_type == "application/problem+json"
+            let array_doc = std.json.Cursor.new(array.body)
+            assert array_doc.field("code")?.as_str()? == "invalid_automation"
+            assert array_doc.field("detail")?.as_str()? == "invalid automation request"
+            let array_diags = array_doc.field("diagnostics")?
+            let root_issue = array_diags.next_elem()? ?? fail NotFound {}
+            assert root_issue.field("code")?.as_str()? == "invalid_definition"
+            assert root_issue.field("path")?.as_str()? == prefix
+            assert array_diags.next_elem()?.is_none()
+
+            for bad in [cron_bad.clone(), command_bad.clone()] {
+                let generic = diagnostic_write(mut db, method, root, api_path, bad, at)
+                assert generic.status == 400 && generic.content_type == "application/problem+json"
+                let generic_doc = std.json.Cursor.new(generic.body)
+                assert generic_doc.field("code")?.as_str()? == "invalid_automation"
+                assert generic_doc.field("detail")?.as_str()? == "invalid automation request"
+                assert !generic.body.contains("\"diagnostics\"") && !generic.body.contains("\"path\"")
+            }
+        }
+        diag_count(mut db, 0)?
+    }
+}
+
+test "typed normalization diagnostics retain condition and step owners on POST and PUT" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("owners.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let root = Target.parse("/v1/automations")?
+        let id = "aut_01890f47-7a6b-7c4d-8e9f-0123456789ab"
+        let api_path = "/v1/automations/$id"
+        let trigger_ref = r#"{"name":"Route","enabled":false,"triggers":[{"id":"clock","kind":"cron","expression":"0 7 * * *"}],"steps":[{"id":"route","kind":"if","conditions":{"id":"pressed","kind":"trigger","trigger_ids":["missing"]},"then":[{"id":"wait","kind":"delay","duration_ms":1}]}]}"#
+        let duplicate_condition = r#"{"name":"Conditions","enabled":false,"triggers":[],"conditions":{"id":"root","kind":"all","children":[{"id":"same","kind":"entity_state","entity_id":"ent_01950000-0000-7000-8000-000000000001","value_pointer":"","operator":"eq","operand":true},{"id":"same","kind":"entity_state","entity_id":"ent_01950000-0000-7000-8000-000000000002","value_pointer":"","operator":"eq","operand":true}]},"steps":[{"id":"wait","kind":"delay","duration_ms":1}]}"#
+        for method in ["POST", "PUT"] {
+            let prefix = if method == "POST" { "" } else { "/definition" }
+            let ref_response = diagnostic_write(mut db, method, root, api_path, trigger_ref, at)
+            assert ref_response.status == 400
+            let ref_doc = std.json.Cursor.new(ref_response.body)
+            assert ref_doc.field("detail")?.as_str()? == "invalid automation request at $prefix/steps/0/conditions"
+            let ref_diags = ref_doc.field("diagnostics")?
+            let ref_issue = ref_diags.next_elem()? ?? fail NotFound {}
+            assert ref_issue.field("code")?.as_str()? == "invalid_condition"
+            assert ref_issue.field("path")?.as_str()? == "$prefix/steps/0/conditions"
+            assert ref_issue.field("condition_id")?.as_str()? == "pressed"
+            assert ref_issue.field("step_id")?.as_str()? == "route"
+            assert ref_diags.next_elem()?.is_none()
+
+            let dup_response = diagnostic_write(mut db, method, root, api_path, duplicate_condition, at)
+            assert dup_response.status == 400
+            let dup_doc = std.json.Cursor.new(dup_response.body)
+            assert dup_doc.field("detail")?.as_str()? == "invalid automation request at $prefix/conditions/children/1"
+            let dup_diags = dup_doc.field("diagnostics")?
+            let dup_issue = dup_diags.next_elem()? ?? fail NotFound {}
+            assert dup_issue.field("code")?.as_str()? == "invalid_condition"
+            assert dup_issue.field("path")?.as_str()? == "$prefix/conditions/children/1"
+            assert dup_issue.field("condition_id")?.as_str()? == "same"
+            assert !dup_response.body.contains("\"step_id\"")
+            assert dup_diags.next_elem()?.is_none()
+        }
+        diag_count(mut db, 0)?
+    }
+}

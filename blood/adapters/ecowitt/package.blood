@@ -1,0 +1,9 @@
+Package {
+    name: "ecowitt",
+    deps: [Dep { name: "sdk" }, Dep { name: "mqtt", allow_ffi: true }],
+    ffi: Ffi {
+        symbols: ["hearth_ecowitt_sha256", "hearth_ecowitt_equal"],
+        common: Link { c_sources: ["native/identity.c"] },
+        linux: Link { libs: ["crypto"] },
+    },
+}

@@ -1,0 +1,69 @@
+namespace hearthd
+
+test "dispatch after agent shutdown validates streams before rejecting admission without writes" {
+    provide { telemetry.Completion.Discard, telemetry.Traffic.Discard, std.sys.Host, std.sys.Threads.Live, api.Http, api.Assets,
+        transport.Live, storage.SQLite, storage.AdmissionCommit.Live, core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("drain.db")?, .Create)?
+        defer db.close()?
+        let c = core.agent.create_conversation(mut db, std.sys.Clock.wall())?
+        let server = api.Server.open("127.0.0.1", 0)?
+        defer server.close()
+        let app = new_application(boot_timers(mut db, "UTC")?)
+        app.accepting = false
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let deliveries = Deliveries.new()
+        defer finish_deliveries(move deliveries)
+        let commands = Commands.new()
+        defer finish_commands(move commands)
+        let calls = Invocations.new()
+        defer finish_invocations(move calls)
+        let artwork = ArtworkRequests.new()
+        defer artwork.close()
+        let controls = SimulatorRequests.new()
+        defer controls.close()
+        let cfg = cycle_settings()?
+        let agents = open_agent(cfg)
+        defer Vec.drain_with(move agents) { move owner => close_agent(move owner, mut server) }
+        stop_agent(mut agents, mut server)
+        let base = "/v1/agent/conversations"
+        let path = "$base/missing/messages/stream"
+        let media = "application/json"
+        let body = r#"{"text":"hello"}"#
+        let requests = [
+            wire("GET", path, "", ""), wire("OPTIONS", path, "", ""),
+            wire("POST", path, "{", media), wire("POST", path, body, media),
+            wire("POST", "$base/${c.id}/messages/stream", body, media),
+            wire("POST", base, "{}", media),
+            wire("POST", path, "", media),
+            empty_stream_post(path, "Transfer-Encoding: chunked\r\n\r\n0\r\n\r\n"),
+        ]
+        let replies: Vec<str> = []
+        for message in requests {
+            let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(server.bound_port()), .None)?
+            defer std.sys.Net.close_quiet(move fd)
+            std.sys.Net.send(fd, message)?
+            let until = until_limit()
+            while !dispatch_client(mut app, mut server, mut db, mut s, mut deliveries, mut commands, mut calls,
+                mut artwork, mut controls, mut agents, cfg, false, "UTC", "metric") {
+                assert std.sys.Clock.now() < until.monotonic_ns
+                server.step()?
+            }
+            replies.push(response(mut server, fd)?)
+        }
+        assert replies[0].starts_with("HTTP/1.1 405") && replies[0].contains("Allow: OPTIONS, POST")
+        assert replies[1].starts_with("HTTP/1.1 204") && replies[1].contains("Allow: OPTIONS, POST")
+        assert replies[2].starts_with("HTTP/1.1 400") && replies[2].ends_with("{\"error\":\"invalid JSON body\"}\n")
+        for i in 3..5 {
+            assert replies[i].starts_with("HTTP/1.1 503") && replies[i].contains("Content-Type: application/json\r\n")
+            assert replies[i].split("\r\n\r\n")[1] == "{\"error\":\"agent admission is unavailable\"}\n"
+        }
+        assert replies[5].starts_with("HTTP/1.1 503") && replies[5].contains("application/problem+json")
+        assert_empty_stream(replies[6], "agent message text is required")
+        assert_empty_stream(replies[7], "invalid JSON body")
+        assert core.agent.list_conversations(mut db)?.len() == 1
+        assert core.agent.list_messages(mut db, c.id)?.is_empty()
+    }
+}

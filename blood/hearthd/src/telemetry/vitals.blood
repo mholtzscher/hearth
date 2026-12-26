@@ -1,0 +1,61 @@
+namespace hearthd.telemetry
+
+@derive(Copy, Eq)
+pub enum HealthStatus { Healthy, Unhealthy, Unknown }
+
+pub struct HealthSample {
+    pub adapter_id: str,
+    pub status: HealthStatus,
+}
+
+priv fn status_label(status: HealthStatus) -> str {
+    match status {
+        .Healthy => "healthy",
+        .Unhealthy => "unhealthy",
+        .Unknown => "unknown",
+    }
+}
+
+priv fn ready_point(ready: bool) -> Point {
+    let reason = if ready { "ready" } else { "not_ready" }
+    let attributes: Vec<Label> = []
+    attributes.push(label("hearth.readiness.reason", .Text(reason)))
+    let value: u64 = if ready { 1 } else { 0 }
+    point("hearth.core.ready", "1", .Gauge, value, move attributes)
+}
+
+priv fn health_point(adapter_id: str, current: HealthStatus, status: HealthStatus) -> Point {
+    let attributes: Vec<Label> = []
+    attributes.push(label("hearth.adapter.id", .Text(adapter_id.clone())))
+    attributes.push(label("hearth.adapter.health.status", .Text(status_label(status))))
+    let value: u64 = if current == status { 1 } else { 0 }
+    point("hearth.adapter.health", "1", .Gauge, value, move attributes)
+}
+
+/// Publish readiness and Adapter health gauges from one fresh snapshot.
+pub service Vitals {
+    fn enabled() -> bool;
+    fn update(ready: bool, adapters: [HealthSample]);
+}
+
+pub layer Vitals.Live(counts: view Shared<Mutex<Counts>>, metrics: bool): Vitals {
+    fn enabled() -> bool { metrics && sampling(counts).is_some() }
+
+    fn update(ready: bool, adapters: [HealthSample]) {
+        if !metrics || sampling(counts).is_none() { return }
+        let snapshot: Vec<Point> = []
+        snapshot.push(ready_point(ready))
+        for sample in adapters {
+            let id = sample.adapter_id
+            snapshot.push(health_point(id, sample.status, .Healthy))
+            snapshot.push(health_point(id, sample.status, .Unhealthy))
+            snapshot.push(health_point(id, sample.status, .Unknown))
+        }
+        set_gauges(counts, move snapshot)
+    }
+}
+
+pub layer Vitals.Discard: Vitals {
+    fn enabled() -> bool { false }
+    fn update(_ready: bool, _adapters: [HealthSample]) {}
+}

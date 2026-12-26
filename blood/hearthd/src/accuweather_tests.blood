@@ -1,0 +1,92 @@
+namespace hearthd
+
+priv struct Levels { mold: str, tree: str, entity: str }
+
+priv fn canonical_levels(mut db: hearthd.storage.Database, omitted: bool) -> Levels
+    needs { hearthd.storage.SQLite } fails { hearthd.api.RequestError, std.json.Bad } {
+    let target = hearthd.api.Target.parse("/v1/entities?units=canonical")?
+    let response = hearthd.api.list_entities(mut db, target, "us")
+    assert response.status == 200 && !response.body.contains("\"next_cursor\"")
+    let rows = std.json.Cursor.new(response.body).field("items")?
+    let levels = Levels { mold: "", tree: "", entity: "" }
+    while rows.next_elem()? is .Some(row) {
+        assert row.field("adapter_id")?.as_str()? == "weather"
+        let name = row.field("adapter_name")?.as_str()?
+        if name != "Mold Level" && name != "Tree Pollen Level" { continue }
+        let state = row.field("state")?
+        let id = state.field("observation_id")?.as_str()?
+        let availability = row.field("availability")?
+        if name == "Mold Level" {
+            assert levels.mold.is_empty()
+            levels.entity = row.field("id")?.as_str()?
+            levels.mold = id.clone()
+            assert state.field("value")?.as_u64()? == 2
+            if omitted {
+                assert availability.field("status")?.as_str()? == "unavailable"
+                assert availability.field("reason")?.field("code")?.as_str()? == "adapter.hearth-adapter-accuweather.level_unavailable"
+            } else { assert availability.field("status")?.as_str()? == "available" }
+        } else {
+            assert levels.tree.is_empty()
+            levels.tree = id.clone()
+            assert availability.field("status")?.as_str()? == "available"
+            let expected: u64 = if omitted { 4 } else { 3 }
+            assert state.field("value")?.as_u64()? == expected
+        }
+    }
+    assert !levels.mold.is_empty() && !levels.tree.is_empty()
+    move levels
+}
+
+priv fn commit_forecast(mut db: hearthd.storage.Database, s: Supervisor, readings: u64)
+    needs { telemetry.Completion, hearthd.storage.SQLite, hearthd.core.Digest, std.sys.Clock, std.sys.Random } {
+    // Health and availability precede all readings, including the daily outlook.
+    for _ in 0..2 { without_fact(write(mut db, s, take_write(s), true)) }
+    for _ in 0..readings {
+        let fact = write(mut db, s, take_write(s), true)
+        match move fact {
+            .None => assert false,
+            .Some(item) => {
+                let body = hearthd.core.devices.DeviceFact.consume(move item)
+                if body is .Reading(reading) {
+                    assert reading.disposition() is .Applied
+                } else { assert false }
+            }
+        }
+    }
+}
+
+test "missing Mold today preserves its canonical State and only Observation while Tree advances" {
+    provide { telemetry.Completion.Discard, std.sys.Host, transport.Live, std.sys.Threads.Live, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("mold.db")?, .Create)?
+        defer db.close()?
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let adapters = provider_settings()?
+        let weather = loop {
+            let adapter = adapters.pop()?
+            if adapter.settings is .AccuWeather { .. } { break move adapter }
+        }
+        assert weather.adapter_id == "weather"
+        let generation = s.start(mut db, move weather, "hearth-adapter-accuweather", "1", std.sys.Clock.wall(), forecast_worker)?
+        without_fact(write(mut db, s, take_write(s), true))
+        commit_forecast(mut db, s, 5)
+        let before = canonical_levels(mut db, false)?
+        commit_forecast(mut db, s, 3)
+        // Inbox closes after the last receipt. Leave health unfenced until both reads finish.
+        let limit = until_limit()
+        while s.active_run("weather", generation).is_some() { assert std.sys.Clock.now() < limit.monotonic_ns }
+        let after = canonical_levels(mut db, true)?
+        assert after.entity == before.entity && after.mold == before.mold
+        assert after.tree != before.tree
+        let count: u64 = 0
+        db.query("SELECT observation_id,state_value_json FROM observations WHERE entity_id=?1", [.Text(before.entity.clone())]) { row =>
+            assert row[0] == .Text(before.mold.clone()) && row[1] == .Text("2")
+            count += 1
+            .Ok(())
+        }?
+        assert count == 1
+        finish_writer(mut s, mut db)?
+    }
+}

@@ -1,0 +1,101 @@
+namespace hearthd.core.devices
+
+test "re-enabling disabled reports requires the same healthy revision and generation" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let path = dir.join("data.db")?
+        let a = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let b = std.time.parse_rfc3339("2026-01-02T00:00:00Z")?
+        let c = std.time.parse_rfc3339("2026-01-03T00:00:00Z")?
+        let d = std.time.parse_rfc3339("2026-01-04T00:00:00Z")?
+        let e = std.time.parse_rfc3339("2026-01-05T00:00:00Z")?
+        let up = sdk.Health { status: .Healthy, source_observed_at: a }
+        let down = sdk.Health { status: .Unhealthy(sdk.HealthReason.parse("adapter.down")?), source_observed_at: b }
+        let db = hearthd.storage.Database.boot(path, .Create)?
+        defer db.close()?
+        let run = hearthd.core.adapters.activate(mut db, "one", "weather", "1", a)?
+        let rev = hearthd.core.adapters.report_health(mut db, "one", run, up, a)?
+        let site = station("home", "s", [sensor("level", "pollen", false)?])?
+        let binding = register(mut db, "one", run, site, b)?
+        let item = binding.entities.get(sdk.EntityKey.parse("level")?)?
+        assert !item.enabled
+        let entity = item.id.clone()
+        let _ = report_availability(mut db, "one", run, rev, evidence(entity, "1", a)?, c)?
+        db.batch("UPDATE entities SET enabled=1")?
+        assert read_availability(mut db, entity)?.status is .Available
+        db.batch("UPDATE entities SET enabled=0")?
+        let _ = report_availability(mut db, "one", run, rev, evidence(entity, "2", b)?, c)?
+        let _ = hearthd.core.adapters.report_health(mut db, "one", run, down, d)?
+        db.batch("UPDATE entities SET enabled=1")?
+        assert read_availability(mut db, entity)?.status is .Unavailable("adapter.down")
+        db.batch("UPDATE entities SET enabled=0")?
+        let recovered = hearthd.core.adapters.report_health(mut db, "one", run, up, e)?
+        db.batch("UPDATE entities SET enabled=1")?
+        assert read_availability(mut db, entity)?.status is .Unknown("hearth.awaiting_entity_report")
+
+        db.batch("UPDATE entities SET enabled=0")?
+        let _ = report_availability(mut db, "one", run, recovered, evidence(entity, "3", c)?, e)?
+        assert read_availability(mut db, entity)?.status is .Available
+        hearthd.core.adapters.fence(mut db, "one", run, .Stopped, e)?
+        let next = hearthd.core.adapters.activate(mut db, "one", "weather", "2", e)?
+        let fresh = hearthd.core.adapters.report_health(mut db, "one", next, up, e)?
+        db.batch("UPDATE entities SET enabled=1")?
+        assert (try report_availability(mut db, "one", run, fresh, evidence(entity, "4", d)?, e)) is .Err(.StaleGeneration)
+        assert read_availability(mut db, entity)?.status is .Unknown("hearth.awaiting_entity_report")
+    }
+}
+
+test "receipt failure preserves health history through reopen without reviving prior evidence" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let path = dir.join("data.db")?
+        let a = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let b = std.time.parse_rfc3339("2026-01-02T00:00:00Z")?
+        let c = std.time.parse_rfc3339("2026-01-03T00:00:00Z")?
+        let d = std.time.parse_rfc3339("2026-01-04T00:00:00Z")?
+        let e = std.time.parse_rfc3339("2026-01-05T00:00:00Z")?
+        let up = sdk.Health { status: .Healthy, source_observed_at: a }
+        let down = sdk.Health { status: .Unhealthy(sdk.HealthReason.parse("adapter.down")?), source_observed_at: b }
+        let run = ""
+        let id = {
+            let db = hearthd.storage.Database.boot(path, .Create)?
+            defer db.close()?
+            run = hearthd.core.adapters.activate(mut db, "one", "weather", "1", a)?
+            let rev = hearthd.core.adapters.report_health(mut db, "one", run, up, a)?
+            let site = station("home", "s", [sensor("level", "pollen", false)?])?
+            let binding = register(mut db, "one", run, site, b)?
+            let item = binding.entities.get(sdk.EntityKey.parse("level")?)?
+            assert !item.enabled
+            let entity = item.id.clone()
+            let _ = report_availability(mut db, "one", run, rev, evidence(entity, "1", a)?, c)?
+            let _ = hearthd.core.adapters.report_health(mut db, "one", run, down, d)?
+            let recovered = hearthd.core.adapters.report_health(mut db, "one", run, up, e)?
+            db.batch("CREATE TEMP TRIGGER reject_receipt BEFORE INSERT ON entity_availability_receipts BEGIN SELECT RAISE(ABORT,'fail'); END")?
+            assert (try report_availability(mut db, "one", run, recovered, evidence(entity, "2", d)?, e)) is .Err(.Storage)
+            assert hearthd.core.adapters.read_health(mut db, "one")?.status is .Healthy
+            assert read_availability(mut db, entity)?.status is .Unknown("hearth.awaiting_entity_report")
+            move entity
+        }
+        let db = hearthd.storage.Database.boot(path, .Existing)?
+        defer db.close()?
+        hearthd.core.adapters.recover(mut db, e)?
+        assert read_availability(mut db, id)?.status is .Unavailable("hearth.core_restarted")
+        let next = hearthd.core.adapters.activate(mut db, "one", "weather", "2", e)?
+        assert read_availability(mut db, id)?.status is .Unknown("hearth.awaiting_health")
+        let fresh = hearthd.core.adapters.report_health(mut db, "one", next, up, e)?
+        db.batch("UPDATE entities SET enabled=1")?
+        assert read_availability(mut db, id)?.status is .Unknown("hearth.awaiting_entity_report")
+        let rows = availability_history(mut db, id, .None, 20)?
+        assert (try report_availability(mut db, "one", run, fresh, evidence(id, "2", d)?, e)) is .Err(.StaleGeneration)
+        assert (try report_availability(mut db, "one", next, sdk.HealthRevision.new(4)?, evidence(id, "3", d)?, e)) is .Err(.StaleRevision)
+        assert hearthd.core.adapters.read_health(mut db, "one")?.status is .Healthy
+        assert read_availability(mut db, id)?.status is .Unknown("hearth.awaiting_entity_report")
+        assert same_history(rows, availability_history(mut db, id, .None, 20)?)
+        assert rows.len() == 7 && rows[5].status is .Available
+        assert rows[4].status is .Unavailable("adapter.down") && rows[4].since == d
+        assert rows[3].status is .Unknown("hearth.awaiting_entity_report")
+        assert rows[3].source == "adapter_health" && rows[3].since == e && rows[3].source_observed_at == .Some(a)
+    }
+}

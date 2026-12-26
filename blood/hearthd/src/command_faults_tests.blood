@@ -1,0 +1,111 @@
+namespace hearthd
+
+priv layer LostCommandCommit: storage.AdmissionCommit needs { storage.SQLite } {
+    fn finish(mut db: storage.Database) -> storage.Commit {
+        assert db.commit_write() is .Committed
+        .Indeterminate(.SQLiteCode(5))
+    }
+}
+
+priv layer CommandRollback: storage.AdmissionCommit needs { storage.SQLite } {
+    fn finish(mut db: storage.Database) -> storage.Commit {
+        assert (try db.rollback()).is_ok()
+        .RolledBack(.SQLiteCode(5))
+    }
+}
+
+priv layer CommandCleanupFault: storage.AdmissionCommit needs { storage.SQLite } {
+    fn finish(mut db: storage.Database) -> storage.Commit {
+        assert db.transaction_open()
+        .Indeterminate(.SQLiteCode(5))
+    }
+}
+
+priv layer CommandNonBusy: storage.AdmissionCommit needs { storage.SQLite } {
+    fn finish(mut db: storage.Database) -> storage.Commit {
+        assert (try db.rollback()).is_ok()
+        .RolledBack(.SQLiteCode(10))
+    }
+}
+
+priv layer CommandOpenRollback: storage.AdmissionCommit needs { storage.SQLite } {
+    fn finish(mut db: storage.Database) -> storage.Commit {
+        assert db.transaction_open()
+        .RolledBack(.SQLiteCode(5))
+    }
+}
+
+test "only proven busy rollback retains the proposal for another turn" {
+    provide { telemetry.Completion.Discard, std.sys.Host, storage.SQLite, core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("commit.db")?, .Create)?
+        defer db.close()?
+        let at = std.sys.Clock.wall()
+        let run = core.adapters.activate(mut db, "one", "controls", "1", at)?
+        let entity = command_entity(mut db)?
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let owner = Commands.new()
+        defer finish_commands(move owner)
+        for i in 0..5 {
+            let key = core.devices.reserve_command_identity()?
+            let item = core.devices.start_command(mut db, key, entity, .CoverStop, .Some(run.clone()), at)?
+            assert item.state is .Requested
+            let attempt = CommandAttempt { item: move item, generation: 1, until: until_limit() }
+            owner.work.push_linear(command_write(move attempt, .None))
+            if i == 0 {
+                provide { LostCommandCommit } {
+                    let results = advance_commands(mut owner, mut db, s)
+                    assert results.len() == 1
+                    assert results[0] is .PersistenceFailed { id, cause: .Indeterminate { cause: .SQLiteCode(5), transaction_open: false } } && id == key.id
+                }
+            } else if i == 1 {
+                provide { CommandRollback } {
+                    let results = advance_commands(mut owner, mut db, s)
+                    assert results.is_empty()
+                }
+                assert !db.transaction_open()
+                assert core.devices.get_command(mut db, key.id)?.state is .Requested
+                let retained = owner.advance(mut db, s)
+                assert retained.len() == 1
+                assert retained[0] is .Committed(row) && row.identity.id == key.id && row.state is .Dispatched
+                let effect: core.automations.StepEffect = .Command(core.automations.CommandEffect {
+                    identity: key.clone(), entity: entity.clone(), operation: "stop", parameters: sdk.Object.parse("{}")? })
+                assert effect.reconcile(mut db, .Command, std.sys.Clock.wall())?.advances()
+            } else if i == 2 {
+                provide { CommandCleanupFault } {
+                    let results = advance_commands(mut owner, mut db, s)
+                    assert results.len() == 1
+                    assert results[0] is .PersistenceFailed { id, cause: .Indeterminate { cause: .SQLiteCode(5), transaction_open: true } } && id == key.id
+                }
+                assert db.transaction_open()
+                db.rollback()?
+            } else if i == 3 {
+                provide { CommandNonBusy } {
+                    let results = advance_commands(mut owner, mut db, s)
+                    assert results.len() == 1
+                    assert results[0] is .PersistenceFailed { id, cause: .RolledBack(.SQLiteCode(10)) } && id == key.id
+                }
+            } else {
+                provide { CommandOpenRollback } {
+                    let results = advance_commands(mut owner, mut db, s)
+                    assert results.len() == 1
+                    assert results[0] is .PersistenceFailed { id, cause: .RolledBack(.SQLiteCode(5)) } && id == key.id
+                }
+                assert db.transaction_open()
+                db.rollback()?
+            }
+            assert owner.is_empty()
+            assert owner.advance(mut db, s).is_empty()
+            let row = core.devices.get_command(mut db, key.id)?
+            if i < 2 { assert row.state is .Dispatched }
+            else { assert row.state is .Requested }
+        }
+        db.batch("ALTER TABLE commands RENAME TO unavailable_commands")?
+        let key = core.devices.reserve_command_identity()?
+        provide { storage.AdmissionCommit.Live } {
+            assert command_record(mut db, key.id, .Observe) is .Err(.Read(.SQLiteCode(1)))
+        }
+    }
+}

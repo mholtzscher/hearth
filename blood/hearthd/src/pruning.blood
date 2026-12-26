@@ -1,0 +1,112 @@
+namespace hearthd
+
+priv const PRUNE_LIMIT: u64 = 32
+
+@derive(Copy)
+priv enum Sweep {
+    Startup,
+    Waiting(u64),
+    Running(PendingSweep),
+}
+
+@derive(Copy)
+priv struct PendingSweep {
+    at: std.time.Timestamp
+    devices: bool = true
+    automations: bool = true
+    attempts: bool = true
+    invocations: bool = true
+    agent: bool = true
+    first: bool = true
+}
+
+@derive(Copy, Eq)
+priv enum Pruning { Idle, Worked, StopWriter }
+
+priv fn valid_retention(ns: u64) -> bool {
+    ns >= 691_200_000_000_000 && ns <= std.i64.MAX.to_u64()
+}
+
+priv fn prune_failure(owner: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("hearthd: event=core.history_prune_failed error_code=history_prune_failed module=$owner")
+}
+
+// Alternate owner groups. The second group also handles one batch of 50 conversations.
+priv fn writer_prune_turn(mut sweep: Sweep, mut db: storage.Database, accepting: bool,
+    observations_ns: u64, history_ns: u64, agent_ns: u64, protected: () -> Vec<str>) -> Pruning
+needs { storage.SQLite, std.sys.Clock, std.sys.Stdio } {
+    if !accepting { return .Idle }
+    if db.transaction_open() { return .StopWriter }
+    if sweep is .Waiting(finished) {
+        let now = std.sys.Clock.now()
+        if now < finished || now - finished < 3_600_000_000_000 { return .Idle }
+        sweep = .Startup
+    }
+    if sweep is .Startup {
+        sweep = .Running(PendingSweep { at: std.sys.Clock.wall() })
+    }
+    let .Running(work) = sweep else { return .Idle }
+    let at = work.at
+    if work.first {
+        if work.devices {
+            work.devices = match try core.devices.prune_batch(mut db, at, observations_ns, PRUNE_LIMIT) {
+                .Ok(rows) => rows.observations == PRUNE_LIMIT.to_i64() || rows.events == PRUNE_LIMIT.to_i64()
+                .Err(_) => { prune_failure("devices"); false }
+            }
+            if db.transaction_open() { return .StopWriter }
+        }
+        if work.attempts {
+            work.attempts = match try core.notifications.prune_attempts(mut db, at, PRUNE_LIMIT) {
+                .Ok(rows) => rows == PRUNE_LIMIT
+                .Err(_) => { prune_failure("notifications"); false }
+            }
+        }
+    } else {
+        if work.automations {
+            let age = history_ns.to_i64()
+            let cutoff = std.time.Timestamp { ns: if at.ns < std.i64.MIN + age { std.i64.MIN } else { at.ns - age } }
+            work.automations = match try core.automations.prune_batch(mut db, cutoff, PRUNE_LIMIT) {
+                .Ok(rows) => rows.history == PRUNE_LIMIT.to_i64() || rows.revisions == PRUNE_LIMIT.to_i64()
+                .Err(_) => { prune_failure("automations"); false }
+            }
+            if db.transaction_open() { return .StopWriter }
+        }
+        if work.invocations {
+            work.invocations = match try core.adapters.prune_invocations(mut db, at, PRUNE_LIMIT) {
+                .Ok(rows) => rows == PRUNE_LIMIT
+                .Err(_) => { prune_failure("adapters"); false }
+            }
+        }
+        if db.transaction_open() { return .StopWriter }
+        if work.agent {
+            work.agent = match try core.agent.prune_history(mut db, at, agent_ns, protected()) {
+                .Ok(rows) => rows == 50
+                .Err(_) => { prune_failure("agent"); false }
+            }
+        }
+    }
+    if db.transaction_open() { return .StopWriter }
+    let first_pending = work.devices || work.attempts
+    let second_pending = work.automations || work.invocations || work.agent
+    if first_pending || second_pending {
+        work.first = first_pending && (!work.first || !second_pending)
+        sweep = .Running(work)
+    } else {
+        sweep = .Waiting(std.sys.Clock.now())
+    }
+    .Worked
+}
+
+// Pending turns may still be waiting for their first committed user message.
+priv fn protected_conversations(agents: Vec<AgentClients>) -> Vec<str> {
+    let ids: Vec<str> = []
+    for owner in agents {
+        for key in owner.turns.busy.items_view() { ids.push(key.clone()) }
+        for handle in owner.turns.pending.keys_view() {
+            if owner.turns.pending.get_view(handle) is .Some(item) {
+                ids.push(item.id.as_str().to_owned())
+            }
+        }
+    }
+    move ids
+}

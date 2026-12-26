@@ -1,0 +1,31 @@
+namespace ecowitt
+
+priv fn registered(slot: Slot) -> sdk.Registration fails { sdk.IdentityError, sdk.BindingError, sdk.MeasurementError } {
+    let b = binding(slot, "Station")?
+    let n: u64 = if slot is .Gateway { 10 } else { 20 }
+    let device = sdk.DeviceId.parse("dev_01912345-6789-7abc-8def-0123456789$n")?
+    let entities: Map<sdk.EntityKey, sdk.Registered> = Map.new()
+    for e in b.entities() {
+        let id = sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789$n")?
+        entities.insert(e.key().to_owned(), sdk.Registered { id: move id, enabled: true })
+        n += 1
+    }
+    sdk.Registration { device, entities }
+}
+
+test "registration preserves ordered station identities and rejects incomplete mappings" {
+    let gateway = binding(.Gateway, "Home")?
+    let outdoor = binding(.OutdoorArray, "Roof")?
+    assert gateway.key().as_str() == "gateway"
+    assert gateway.device().name() == "Home"
+    assert gateway.entities().len == 4
+    assert outdoor.entities().len == 15
+    assert gateway.entities()[3].external_id() == "gateway/absolute-pressure"
+    assert outdoor.entities()[14].external_id() == "outdoor-array/yearly-rain"
+    let g = registered(.Gateway)?
+    let o = registered(.OutdoorArray)?
+    assert routes(g, o)?.len() == 19
+    assert (try routes(o, g)) is .Err(.InvalidMapping)
+    assert o.entities.remove(sdk.EntityKey.parse("yearly-rain")?).is_some()
+    assert (try routes(g, o)) is .Err(.InvalidMapping)
+}

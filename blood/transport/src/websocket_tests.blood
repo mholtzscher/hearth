@@ -1,0 +1,65 @@
+namespace transport;
+
+priv fn socket_rejected(url: str) -> bool needs { WebSocket } {
+    let socket = WebSocket.start(url, 100) catch {
+        SocketStartError.InvalidEndpoint => { return true },
+        SocketStartError.Unsupported => { return false },
+        SocketStartError.InvalidTimeout => { return false },
+        SocketStartError.Unavailable => { return false },
+    }
+    WebSocket.close(move socket)
+    false
+}
+
+test "admit only credential free ws authorities with an explicit TCP port" {
+    provide { WebSocketLive } {
+        for url in ["WS://host:1", "wss://host:1", "ws://host", "ws://:80", "ws://[::1]", "ws://host:0",
+                    "ws://host:65536", "ws://host:-1", "ws://host:1?", "ws://host:1#", "ws://host:1/a/..",
+                    "ws://a@host:1", "ws://host:1\0", "ws://host:1//", "ws://host:1\\"] {
+            assert socket_rejected(url)
+        }
+    }
+}
+
+test "cancel queued upgrades without dispatch or network access" {
+    provide { WebSocketLive } {
+        for url in ["ws://127.0.0.1:80", "ws://[::1]:65535/", "ws://host:1"] {
+            let socket = WebSocket.start(url, 100)?
+            defer WebSocket.close(move socket)
+            let result = try WebSocket.send(mut socket, "hello")
+            assert result.is_err()
+            assert WebSocket.dispatch(socket) is .Before
+        }
+    }
+}
+
+test "reassemble UTF8 across reads and reject incomplete final scalars" {
+    let message = std.bytes.Bytes.new()
+    assert socket_text(mut message, [226], 1, false) is .Pending
+    assert socket_text(mut message, [130], 0, false) is .Pending
+    let event = socket_text(mut message, [172], 0, true)
+    let .Text(value) = event else { assert false; return }
+    assert value == "€"
+    assert socket_text(mut message, [226], 0, true) is .Failed(.Invalid)
+}
+
+test "count all fragments and advertised bytes against one 16 MiB limit" {
+    let message = std.bytes.Bytes.new()
+    let chunk = Vec.filled<u8>(65536, 97)
+    for _ in 0..256 {
+        assert socket_text(mut message, chunk, 0, false) is .Pending
+    }
+    assert socket_text(mut message, [], 1, false) is .Failed(.Oversized)
+    assert socket_text(mut message, [97], 0, true) is .Failed(.Oversized)
+    let .Text(text) = socket_text(mut message, [], 0, true) else { assert false; return }
+    assert text.len() == 16777216
+    assert message.is_empty()
+}
+
+test "close status and reason must be valid" {
+    assert valid_close([])
+    assert valid_close([3, 232, 97])
+    assert !valid_close([3])
+    assert !valid_close([3, 237])
+    assert !valid_close([3, 232, 255])
+}

@@ -1,0 +1,53 @@
+namespace hearthd.core.automations
+
+pub struct SequenceCause {
+    pub trigger_id: str,
+    pub stages: Vec<sequence.Confirmation>,
+    pub deadline: Option<std.time.Timestamp>,
+}
+
+pub fn encode_sequence_evidence(cause: SequenceCause) -> str {
+    let end = if cause.deadline is .Some(t) { ",\"deadline\":\"${std.time.format_rfc3339(t)}\"" } else { "" }
+    "{\"trigger_id\":${std.json.encode(cause.trigger_id)},\"stages\":${completed_json(cause.stages)}$end}"
+}
+
+@derive(std.Json)
+priv struct StoredSequenceEvidence {
+    trigger_id: str,
+    stages: Vec<StoredConfirmation>,
+    deadline: Option<str>,
+}
+
+pub fn decode_sequence_evidence(raw: str) -> SequenceCause fails { hearthd.storage.StorageError } {
+    let doc = std.json.Cursor.new(raw)
+    let keys = payload_fields(doc, ["trigger_id", "stages", "deadline"]) ?? fail .InvalidColumn
+    let items = doc.field("stages") ?? fail .InvalidColumn
+    let count: u64 = 0
+    loop {
+        let .Some(item) = items.next_elem() ?? fail .InvalidColumn else { break }
+        count += 1
+        if count > 8 { fail .InvalidColumn }
+        let _ = payload_fields(item, ["started_at", "due_at", "confirmed_at"]) ?? fail .InvalidColumn
+    }
+    let stored = std.json.decode<StoredSequenceEvidence>(raw) ?? fail .InvalidColumn
+    let _ = sdk.EntityKey.parse(stored.trigger_id) ?? fail .InvalidColumn
+    if stored.stages.is_empty() || stored.stages.len() > 8 { fail .InvalidColumn }
+    let stages: Vec<sequence.Confirmation> = []
+    for item in stored.stages {
+        let start = history_time(item.started_at)?
+        let due = history_time(item.due_at)?
+        let at = history_time(item.confirmed_at)?
+        if due.ns <= start.ns || at.ns < due.ns { fail .InvalidColumn }
+        if !stages.is_empty() && start.ns <= stages[stages.len() - 1].confirmed_at.ns { fail .InvalidColumn }
+        stages.push(sequence.Confirmation {
+            timer: sequence.Timer { started_at: start, due_at: due }, confirmed_at: at,
+        })
+    }
+    let deadline: Option<std.time.Timestamp> = .None
+    if stored.deadline is .Some(text) {
+        let end = history_time(text)?
+        if stages.len() == 1 || stages[stages.len() - 1].confirmed_at.ns >= end.ns { fail .InvalidColumn }
+        deadline = .Some(end)
+    } else if keys.contains("deadline") { fail .InvalidColumn }
+    SequenceCause { trigger_id: stored.trigger_id.clone(), stages: move stages, deadline: deadline }
+}

@@ -5,8 +5,8 @@ Hearth maps an ESPHome climate entity to `hearth.thermostat/v1`, with Device kin
 Entities on the same Device. Cover kind takes precedence on a mixed
 cover/thermostat device.
 
-Upgrade Core before the ESPHome Adapter. Configure credentials, discovery, and
-static devices using the [ESPHome setup](esphome.md).
+Configure credentials, discovery, and static devices using the
+[ESPHome setup](esphome.md) under the household `adapters` entry.
 No firmware change or Home Assistant bridge is required.
 
 ## Read the thermostat
@@ -48,11 +48,11 @@ milli-Celsius: 20 °C is `20000`; convert Fahrenheit with
 `round((fahrenheit - 32) * 1000 / 1.8)`.
 
 Mode is a setting, not current equipment activity. A thermostat in `heat` can
-report `idle`. A missing reading means unknown, not zero, off, or idle.
-Each native frame replaces the thermostat snapshot; the Adapter does not merge
-earlier readings or sibling sensor State into it. Reported low/high targets may
-be inactive in the current mode or temporarily reflect separately updated
-equipment datapoints.
+report `idle`. A frame marked `missing` is ignored. Each native frame replaces
+the thermostat snapshot; the Adapter does not merge earlier readings or sibling
+sensor State into it. Do not infer equipment activity from an omitted optional
+reading. Reported low/high targets may be inactive in the current mode or
+temporarily reflect separately updated equipment datapoints.
 
 ## Send explicit setting Commands
 
@@ -154,18 +154,22 @@ Configuration/diagnostic/default-disabled entities still require exact
 include overrides, for example `include: ["number/Relative Humidity Offset"]`.
 The other supported override forms include `climate/HVAC` and
 `select/Fan Duty Cycle`. Exclusion and main-device eligibility still apply.
-Use `--log-level debug` to inspect fixed `device.capability_omitted` reason
-codes for unsupported entities or omitted thermostat control families.
+Include or exclude references that match no advertised entity are unmatched
+and have no effect. Unsupported or omitted Entities are not registered; check
+exact override references and per-Entity availability rather than assuming an
+omitted Entity exists.
 
 ## Evidence and limitations
 
-A successful socket write permits Command acceptance. Satisfaction requires
-an exact matching reported setting linked to that Command, not ambient
-temperature reaching a target or proof that HVAC equipment started.
-Intermediate reports can update State while a Command continues waiting.
-For an already-matching request, the Adapter reuses its existing same-connection
-subscription evidence after writing; the original receipt time remains visible.
-This shortcut is not a fresh physical measurement. Reconnects never replay writes.
+A successful socket write permits Command acceptance only after the Adapter
+confirms the native write completed. Satisfaction requires an exact matching
+reported setting received on the same live connection after the write and
+linked to that Command, not ambient temperature reaching a target or proof that
+HVAC equipment started. Intermediate reports can update State while a Command
+continues waiting. The Adapter does not reuse cached State for an
+already-matching request, so that Command still needs a fresh matching report
+before its deadline. Reconnects discard earlier evidence and never replay
+writes.
 
 The Adapter does not round thermostat targets to ESPHome visual steps.
 The Rheem's cached native metadata reported a 0.5 °C visual step while Home
@@ -188,7 +192,7 @@ When a reserved custom label causes the entire fan capability to be omitted,
 its otherwise unambiguous choices are omitted too. Without that collision,
 other standard modes and custom speed labels can be exposed after successful
 native discovery and registration.
-No cached `on` default can satisfy a Command.
+A zero-valued `on` report cannot satisfy a Command.
 
 Protocol/production-Core tests use a synthetic peer. The read-only Rheem probe
 did not complete native discovery: the endpoint rejected plaintext and presented

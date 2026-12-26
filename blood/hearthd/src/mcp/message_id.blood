@@ -1,0 +1,22 @@
+namespace hearthd.mcp
+
+priv fn message_id(raw: str) -> Result<jsonrpc.Id, Reply> {
+    if (try jsonrpc.parse_id(raw)) is .Ok(id) { return .Ok(move id) }
+    let kind = std.json.Cursor.new(raw).kind() ?? { return .Err(invalid_message()) }
+    let name = match kind {
+        .Array => "[]interface {}"
+        .Object => "map[string]interface {}"
+        .Bool => "bool"
+        .Number => {
+            // jsonrpc already consumed all exact i64s. Only a legacy floating
+            // token or an out-of-range integer reaches this conversion.
+            let n = std.num.parse_f64(raw) ?? { return .Err(invalid_message()) }
+            if n >= 9223372036854775808.0 { return .Ok(.Int(std.i64.MAX)) }
+            if n <= -9223372036854775808.0 { return .Ok(.Int(std.i64.MIN)) }
+            if n != n { return .Err(invalid_message()) }
+            return .Ok(.Int(n.to_i64()))
+        }
+        _ => { return .Err(invalid_message()) }
+    }
+    .Err(plain(400, "malformed payload: parse error: invalid ID type $name"))
+}

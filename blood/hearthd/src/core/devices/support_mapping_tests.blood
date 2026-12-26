@@ -1,0 +1,58 @@
+namespace hearthd.core.devices
+
+priv const SENSOR: str = "hearth.numericsensor/v1"
+priv const TREE: str = r#"{"state":{"maximum":5,"minimum":1,"quantity_kind":"category_level","scale":{"bands":[{"concern":"normal","from":1,"words":"Low"},{"concern":"elevated","from":2,"words":"Moderate"},{"concern":"elevated","from":3,"words":"High"},{"concern":"high","from":4,"words":"Very high"},{"concern":"high","from":5,"words":"Extreme"}],"kind":"category"},"unit":"1"},"operations":{}}"#
+priv const COUNT: str = r#"{"state":{"maximum":1000000,"minimum":0,"quantity_kind":"allergen_concentration","unit":"/m³"},"operations":{}}"#
+
+test "Go category bands and count use canonical field order and numbers" {
+    for raw in [TREE, COUNT] {
+        let support = decode_support(SENSOR, raw)?
+        assert type_id(support) == SENSOR
+        assert encode_support(support) == raw
+    }
+}
+
+test "numeric interpretation allows initial classification and changed bounds only" {
+    let raw = r#"{"operations":{},"state":{"unit":"1","minimum":0,"maximum":10}}"#
+    let old = decode_support(SENSOR, raw)?
+    let tree = decode_support(SENSOR, TREE)?
+    assert compatible_support(old, tree)
+    assert !compatible_support(tree, old)
+    assert !compatible_support(tree, decode_support(SENSOR, COUNT)?)
+    assert !compatible_support(old, decode_support(SENSOR, raw.replace("1\"", "V\""))?)
+}
+
+test "malformed support never silently loses fields or scales" {
+    let bad: Vec<str> = [
+        "{}", "null", "$TREE true", TREE.replace("operations", "unknown"),
+        TREE.replace("{}", "null"), TREE.replace("{}", r#"{"set":{}}"#),
+        TREE.replace("category_level", "temperature"), TREE.replace("category_level", "fake"),
+        TREE.replace("normal", "low"), TREE.replace("maximum", "other"), TREE.replace("words", "label"),
+        TREE.replace(r#""from":2"#, r#""from":1"#), TREE.replace(r#""from":1"#, r#""from":0"#),
+        COUNT.replace(r#""allergen_concentration""#, "null"),
+        COUNT.replace(r#""unit""#, r#""scale":null,"unit""#),
+    ]
+    for json in bad { assert (try decode_support(SENSOR, json)).is_err() }
+    assert (try decode_support("other", TREE)) is .Err(.UnknownType)
+    let named = r#"{"state":{"maximum":20,"minimum":0,"scale":{"standard":"who_uv"},"unit":"index"},"operations":{}}"#
+    assert encode_support(decode_support(SENSOR, named)?) == named
+    assert (try decode_support(SENSOR, named.replace("who_uv", "unknown"))) is .Err(.UnsupportedScale)
+    for invalid in [
+        named.replace("index", "ppm"),
+        named.replace(r#""standard":"#, r#""kind":"continuous","standard":"#),
+        named.replace(r#""standard":"#, r#""bands":[],"standard":"#),
+        TREE.replace(r#""kind":"category""#, r#""kind":"category","standard":"who_uv""#),
+    ] {
+        assert (try decode_support(SENSOR, invalid)) is .Err(.InvalidSupport)
+    }
+}
+
+test "binary sensor classification can be added once and forecast cadence cannot change" {
+    let raw = r#"{"state":{},"operations":{}}"#
+    let plain = decode_support("hearth.binarysensor/v1", raw)?
+    let contact = decode_support("hearth.binarysensor/v1", r#"{"state":{"binary_kind":"contact"},"operations":{}}"#)?
+    assert compatible_support(plain, contact)
+    assert !compatible_support(contact, plain)
+    assert !compatible_support(decode_support("hearth.dailyforecast/v1", raw)?,
+        decode_support("hearth.hourlyforecast/v1", raw)?)
+}

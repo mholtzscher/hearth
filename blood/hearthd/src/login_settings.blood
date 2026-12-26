@@ -1,0 +1,29 @@
+namespace hearthd.config
+
+priv fn levoit_settings(doc: yaml.Doc, node: yaml.NodeId) -> levoit.Settings needs { std.sys.Fs } fails { Error } {
+    let fields = mapping(doc, node, ["credentials_file", "poll_interval", "time_zone"])?
+    let poll = duration_ns(setting(doc, fields, "poll_interval", "60s")?)?
+    if poll < 30_000_000_000 || poll > 3_600_000_000_000 { fail .InvalidDuration }
+    let name = setting(doc, fields, "time_zone", "UTC")?
+    let zone = if name.is_empty() { "UTC" } else { move name }
+    let _ = zones.Zone.load(zone) ?? fail .InvalidAdapter
+    let login = levoit_credentials(scalar(doc, fields.lookup("credentials_file") ?? fail .InvalidAdapter)?)?
+    levoit.Settings.new(login.email.value, login.password.value, move zone, poll) ?? fail .InvalidAdapter
+}
+
+priv fn august_settings(doc: yaml.Doc, node: yaml.NodeId) -> august.Settings needs { std.sys.Fs } fails { Error } {
+    let fields = mapping(doc, node, ["credentials_file", "installation_id", "poll_interval", "inventory_interval", "locks"])?
+    let id = setting(doc, fields, "installation_id", "")?
+    let poll = duration_ns(setting(doc, fields, "poll_interval", "5m")?)?
+    let inventory = duration_ns(setting(doc, fields, "inventory_interval", "15m")?)?
+    let locks: Vec<august.Lock> = []
+    for row in setting_rows(doc, fields, "locks")? {
+        let lock = mapping(doc, row, ["binding_key", "lock_id", "name", "commands_enabled"])?
+        let key = sdk.BindingKey.parse(setting(doc, lock, "binding_key", "")?) ?? fail .InvalidAdapter
+        locks.push(august.Lock.new(move key, setting(doc, lock, "lock_id", "")?, setting(doc, lock, "name", "")?,
+            setting_flag(doc, lock, "commands_enabled")?) ?? fail .InvalidAdapter)
+    }
+    if !august.valid_installation(id, locks, poll, inventory) { fail .InvalidAdapter }
+    let login = august_credentials(scalar(doc, fields.lookup("credentials_file") ?? fail .InvalidAdapter)?)?
+    august.Settings.new(login.email.value, login.password.value, move id, move locks, poll, inventory) ?? fail .InvalidAdapter
+}

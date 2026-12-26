@@ -1,0 +1,74 @@
+namespace hearthd.core.automations
+
+priv fn retained_decision(mut db: hearthd.storage.Database, decision: AdmissionDecision, conditions: Option<ConditionPayload>,
+    at: std.time.Timestamp, manual: bool, reason: Option<str>) needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    db.execute("INSERT INTO decisions VALUES (?,?,?,?)", decision.columns())?
+    let checked = false
+    db.query("SELECT * FROM decisions ORDER BY rowid DESC LIMIT 1", []) { row =>
+        let restored = decision_from_row(row, conditions, at, manual, reason) ?? return .Err(.InvalidColumn)
+        checked = restored.allows() == decision.allows()
+        .Ok(())
+    }?
+    if !checked { fail .InvalidColumn }
+}
+
+test "Run relies on revision Conditions while unknown and false Skips retain their own tree" {
+    provide { hearthd.telemetry.Completion.Discard, std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("admission.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:01Z")?
+        let site = hearthd.core.devices.garden(mut db, at)?
+        let leaf = snapshot_leaf("a", site.entity.as_str(), "", "4")
+        let conditions: Option<ConditionPayload> = .Some(decode_condition_payload(leaf)?)
+        db.batch("CREATE TEMP TABLE decisions(mode TEXT,bypass INTEGER,result TEXT,doc TEXT); BEGIN")?
+        let unknown = decide_conditions(mut db, conditions, at, false, false)?
+        assert unknown.skip_reason() == .Some("conditions_unknown") && !unknown.allows()
+        assert unknown.json().contains("\"snapshot\":$leaf")
+        retained_decision(mut db, unknown, .None, at, false, unknown.skip_reason())?
+        db.batch("COMMIT")?
+        let fact = hearthd.core.devices.report_tree(mut db, site, "1", 4.0)?
+        let _ = hearthd.core.devices.DeviceFact.consume(move fact)
+        db.batch("BEGIN; UPDATE entity_states SET observed_at='2026-01-01T00:00:01.000000000Z'")?
+        let run = decide_conditions(mut db, conditions, at, false, false)?
+        assert run.allows() && !run.json().contains("snapshot")
+        retained_decision(mut db, run, conditions, at, false, .None)?
+        let bad = run.columns()
+        bad[3] = .Text(run.json().to_owned().replace("\"selected_value\":4", "\"selected_value\":5"))
+        assert (try decision_from_row(bad, conditions, at, false, .None)) is .Err(.InvalidColumn)
+        bad = run.columns()
+        bad[2] = .Text("unknown")
+        assert (try decision_from_row(bad, conditions, at, false, .None)) is .Err(.InvalidColumn)
+        db.batch("UPDATE entity_states SET value_json='5'")?
+        let denied = decide_conditions(mut db, conditions, at, false, false)?
+        assert denied.skip_reason() == .Some("conditions_false") && !denied.allows()
+        retained_decision(mut db, denied, .None, at, true, denied.skip_reason())?
+        db.batch("COMMIT")?
+    }
+}
+
+test "manual bypass and automatic blocks read no State and reject mismatched history" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("blocked.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:01Z")?
+        let leaf = snapshot_leaf("a", "ent_01950000-0000-7000-8000-000000000003", "", "4")
+        let conditions: Option<ConditionPayload> = .Some(decode_condition_payload(leaf)?)
+        db.batch("CREATE TEMP TABLE decisions(mode TEXT,bypass INTEGER,result TEXT,doc TEXT); ALTER TABLE entity_states RENAME TO unavailable_states")?
+        let bypass = decide_conditions(mut db, conditions, at, true, false)?
+        assert bypass.allows() && bypass.json() == "{\"mode\":\"bypassed\",\"bypass_requested\":true}"
+        retained_decision(mut db, bypass, conditions, at, true, .None)?
+        assert (try decision_from_row(bypass.columns(), conditions, at, false, .None)) is .Err(.InvalidColumn)
+        let stale = decide_conditions(mut db, conditions, at, false, true)?
+        assert !stale.allows() && stale.mode() == "not_evaluated"
+        retained_decision(mut db, stale, .None, at, false, .Some("stale_fact"))?
+        let busy = decide_conditions(mut db, .None, at, false, true)?
+        assert !busy.allows() && busy.mode() == "not_configured"
+        retained_decision(mut db, busy, .None, at, false, .Some("automation_busy"))?
+        let empty = decide_conditions(mut db, .None, at, true, false)?
+        assert empty.allows() && empty.bypassed() == 0
+    }
+}

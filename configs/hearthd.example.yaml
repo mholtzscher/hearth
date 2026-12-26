@@ -1,18 +1,29 @@
 # Core reads configs/hearthd.yaml when present; an explicit --config or
 # HEARTHD_CONFIG path must exist. Flags override environment variables, which
-# override YAML, which overrides built-in defaults. Each key has a --kebab-case
-# flag and HEARTHD_UPPER_SNAKE_CASE variable (nested agent keys use agent- /
-# AGENT_); for example --nats-url / HEARTHD_NATS_URL and
-# --agent-model / HEARTHD_AGENT_MODEL.
-# For manual deployment, replace nats_url with your operator-managed NATS endpoint.
-# The simulator stack supplies its worktree-specific settings with -- flags.
+# override YAML, which overrides built-in defaults for household settings.
+# List instances here. Reference their secrets by environment name or file.
 http_addr: 127.0.0.1:8080
-nats_url: nats://127.0.0.1:4222
+adapters:
+  - kind: accuweather
+    adapter_id: accuweather-home
+    settings:
+      api_key_env: HOME_WEATHER_KEY
+      location: {name: Home Allergy, latitude: 45.42, longitude: -75.69}
+      poll_interval: 1h
+  - kind: discord
+    adapter_id: discord-main
+    settings:
+      destinations:
+        household:
+          name: Household alerts
+          webhook_url_file: /run/secrets/discord-household-webhook
 sqlite_path: .data/hearthd.db
+# Use --create only when the SQLite database path does not exist.
+
 # Observation retention window (default 30d, minimum 8d). Applies on the startup prune pass.
 observation_retention: 720h
 # Automation history retention window for terminal Runs and Skips (default 30d, minimum 8d).
-# Applies on the startup prune pass; matched Device Fact receipts are retained.
+# Applies on the startup prune pass.
 automation_history_retention: 720h
 
 # The household agent is a required Core module: Core always constructs it, so

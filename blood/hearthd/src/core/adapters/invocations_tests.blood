@@ -1,0 +1,194 @@
+namespace hearthd.core.adapters
+
+priv fn invocation_fixture(mut db: hearthd.storage.Database, at: std.time.Timestamp) -> Function
+    needs { std.sys.Clock, std.sys.Random, hearthd.storage.SQLite, hearthd.core.Digest }
+    fails { hearthd.storage.StorageError, HealthError, std.os.Errno, sdk.CatalogError, DiscoveryError, sdk.IdentityError } {
+    let run = activate(mut db, "bridge", "bridge", "1", at)?
+    let catalog = decode_catalog(r#"[{"key":"inspect","description":"Inspect","input_schema":{"type":"object","properties":{"n":{"type":"number"}},"required":["n"]},"output_schema":{"type":"object","properties":{"n":{"type":"number"}},"required":["n"]},"timeout_ms":60000}]"#)?
+    let _ = register_catalog(mut db, "bridge", run, catalog, at)?
+    get_function(mut db, "bridge", sdk.FunctionKey.parse("inspect")?)?
+}
+
+test "admission rejects invalid input and stale routes; replacement preserves exact pinned evidence" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest, hearthd.telemetry.Completion.Discard } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("invocations.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let f = invocation_fixture(mut db, at)?
+        let exact = r#"{"n":9007199254740993,"tiny":1e-10000}"#
+        let args = sdk.Object.parse(exact)?
+        let id = reserve_invocation_id()?
+        let ns = std.sys.Clock.now()
+        let empty = sdk.Object.parse("{}")?
+        assert (try {
+            let _ = start_invocation(mut db, id, f, empty, at, ns)?
+            false
+        } catch { InvocationError.InvalidArguments => true, _ => ? })
+        assert (try {
+            let _ = get_invocation(mut db, id)?
+            false
+        } catch { InvocationError.NotFound => true, _ => ? })
+        let admitted = start_invocation(mut db, id, f, args, at, ns)?
+        let call = admitted.call
+        assert call.until().monotonic_ns == ns + 60000000000
+        assert call.revision() == f.revision && call.arguments().object().normalized() == exact
+        assert (try {
+            let _ = start_invocation(mut db, id, f, args, at, ns)?
+            false
+        } catch { InvocationError.IdConflict => true, _ => ? })
+        fence(mut db, "bridge", f.runtime_id, .Stopped, at)?
+        let stale = reserve_invocation_id()?
+        assert (try {
+            let _ = start_invocation(mut db, stale, f, args, at, ns)?
+            false
+        } catch { InvocationError.AdapterUnavailable => true, _ => ? })
+        let run = activate(mut db, "bridge", "bridge", "2", at)?
+        let replacement = decode_catalog(r#"[{"key":"inspect","description":"New","input_schema":{"type":"object"},"output_schema":{"type":"object","additionalProperties":false},"timeout_ms":1000}]"#)?
+        let _ = register_catalog(mut db, "bridge", run, replacement, at)?
+        assert (try {
+            let _ = start_invocation(mut db, stale, f, args, at, ns)?
+            false
+        } catch { InvocationError.CatalogChanged => true, _ => ? })
+        assert (try {
+            let _ = get_invocation(mut db, stale)?
+            false
+        } catch { InvocationError.NotFound => true, _ => ? })
+        let done = complete_invocation(mut db, call, call.result(args.clone()), at)?
+        assert done.changed
+        let again = complete_invocation(mut db, call, .Failed(sdk.CallFailure.parse("failed")?), at)?
+        assert !again.changed
+        assert again.invocation.completion is .Some(c) && c.outcome is .Succeeded(v) && v.object().normalized() == exact
+        db.execute("UPDATE adapter_function_invocations SET result_json='{}'", [])?
+        assert (try {
+            let _ = get_invocation(mut db, id)?
+            false
+        } catch { hearthd.storage.StorageError.InvalidColumn => true, _ => ? })
+    }
+}
+
+priv layer HiddenInvocationCommit: hearthd.storage.AdmissionCommit needs { hearthd.storage.SQLite } {
+    fn finish(mut db: hearthd.storage.Database) -> hearthd.storage.Commit {
+        assert db.commit_write() is .Committed
+        .Indeterminate(.SQLiteCode(10))
+    }
+}
+
+test "rollback leaves running evidence and hidden commit retains invalid response without repetition" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest, hearthd.telemetry.Completion.Discard } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("invocations.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let f = invocation_fixture(mut db, at)?
+        let exact = r#"{"n":9007199254740993,"tiny":1e-10000}"#
+        let args = sdk.Object.parse(exact)?
+        let id = reserve_invocation_id()?
+        let admission = start_invocation(mut db, id, f, args, at, std.sys.Clock.now())?
+        let other = sdk.ObjectSchema.parse(r#"{"type":"object"}"#)?
+        let wrong: sdk.CallOutcome = .Succeeded(other.check(args.clone())?)
+        db.batch("CREATE TRIGGER refuse BEFORE UPDATE ON adapter_function_invocations BEGIN SELECT RAISE(ABORT,'stop'); END;")?
+        assert (try {
+            let _ = complete_invocation(mut db, admission.call, wrong, at)?
+            false
+        } catch { hearthd.storage.StorageError.SQLiteCode(19) => true, _ => ? })
+        assert !db.transaction_open() && get_invocation(mut db, id)?.completion.is_none()
+        db.batch("DROP TRIGGER refuse")?
+        provide { HiddenInvocationCommit } {
+            assert (try {
+            let _ = complete_checked(mut db, admission.call, wrong, at)?
+            false
+        } catch { InvocationError.Indeterminate => true, _ => ? })
+        }
+        let done = get_invocation(mut db, id)?
+        assert done.completion is .Some(c) && c.outcome is .Unknown(e) && e.as_str() == "invalid_response"
+        assert recover_invocations(mut db, at)? == 0
+    }
+}
+
+test "restart clamps time, history scopes cursors and retention bounds each turn" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest, hearthd.telemetry.Completion.Discard } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("invocations.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let f = invocation_fixture(mut db, at)?
+        let exact = r#"{"n":9007199254740993,"tiny":1e-10000}"#
+        let args = sdk.Object.parse(exact)?
+        for _ in 0..2 {
+            let _ = start_invocation(mut db, reserve_invocation_id()?, f, args, at, std.sys.Clock.now())?
+        }
+        assert recover_invocations(mut db, std.time.Timestamp { ns: at.ns - 1 })? == 2
+        assert recover_invocations(mut db, at)? == 0
+        let first = list_invocations(mut db, "bridge", .None, .None, 1)?
+        assert first.items.len() == 1 && first.next.is_some()
+        let second = list_invocations(mut db, "bridge", .None, first.next, 1)?
+        assert second.items.len() == 1 && second.next.is_none() && second.items[0].id != first.items[0].id
+        assert second.items[0].completion is .Some(c) && c.at == at && c.outcome is .Unknown(e) && e.as_str() == "core_restarted"
+        let filter = sdk.FunctionKey.parse("other")?
+        assert (try {
+            let _ = list_invocations(mut db, "bridge", .Some(filter.clone()), first.next, 1)?
+            false
+        } catch { InvocationError.InvalidFilter => true, _ => ? })
+        assert list_invocations(mut db, "bridge", .Some(filter.clone()), .None, 0)?.items.is_empty()
+        let id = reserve_invocation_id()?
+        let _ = start_invocation(mut db, id, f, args, at, std.sys.Clock.now())?
+        let boundary = std.time.Timestamp { ns: at.ns + 2_592_000_000_000_000 }
+        assert prune_invocations(mut db, boundary, 1)? == 0
+        let after = std.time.Timestamp { ns: boundary.ns + 1 }
+        assert prune_invocations(mut db, after, 1)? == 1
+        assert prune_invocations(mut db, after, 500)? == 1
+        assert get_invocation(mut db, id)?.completion.is_none()
+        db.execute("UPDATE adapter_function_invocations SET arguments_json='{}'", [])?
+        assert (try {
+            let _ = list_invocations(mut db, "bridge", .None, .None, 1)?
+            false
+        } catch { hearthd.storage.StorageError.InvalidColumn => true, _ => ? })
+        assert recover_invocations(mut db, at)? == 1
+    }
+}
+
+priv layer RefusedInvocationCommit: hearthd.storage.AdmissionCommit needs { hearthd.storage.SQLite } {
+    fn finish(mut db: hearthd.storage.Database) -> hearthd.storage.Commit {
+        assert (try db.rollback()).is_ok()
+        .RolledBack(.SQLiteCode(10))
+    }
+}
+
+test "expiry rolls admission back and a late success cannot replace timeout evidence" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest, hearthd.telemetry.Completion.Discard } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("deadline.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.Timestamp { ns: 100 }
+        let f = invocation_fixture(mut db, at)?
+        let args = sdk.Object.parse(r#"{"n":1}"#)?
+        let id = reserve_invocation_id()?
+        provide { std.sys.Clock.Test } {
+            let start = std.sys.Clock.now()
+            std.sys.Clock.Test.advance(std.time.nanos(60000000000))
+            assert (try {
+                let _ = start_invocation(mut db, id, f, args, at, start)?
+                false
+            } catch { InvocationError.DeadlineExpired => true, _ => ? })
+            assert list_invocations(mut db, "bridge", .None, .None, 1)?.items.is_empty()
+            let admitted = start_invocation(mut db, id, f, args, at, std.sys.Clock.now())?
+            let success = admitted.call.result(args.clone())
+            provide { RefusedInvocationCommit } {
+                assert (try {
+                    let _ = complete_checked(mut db, admitted.call, success, at)?
+                    false
+                } catch { hearthd.storage.StorageError.SQLiteCode(10) => true, _ => ? })
+            }
+            assert get_invocation(mut db, id)?.completion.is_none()
+            std.sys.Clock.Test.advance(std.time.nanos(60000000000))
+            let late = complete_invocation(mut db, admitted.call, success, std.time.Timestamp { ns: 1 })?
+            assert late.invocation.completion is .Some(c) && c.at == at
+                && c.outcome is .Unknown(e) && e.as_str() == "outcome_timeout"
+        }
+    }
+}

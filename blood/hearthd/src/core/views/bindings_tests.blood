@@ -1,0 +1,125 @@
+namespace hearthd.core.views
+
+priv fn source_json(id: u64, name: str) -> str {
+    let digits = if id < 10 { "0$id" } else { "$id" }
+    "{\"kind\":\"entity-state\",\"entity_id\":\"ent_01900000-0000-7000-8000-0000000000$digits\",\"entity_type\":\"hearth.$name/v1\"}"
+}
+
+test "metric history is separate and inherits no range requirement" {
+    let source = source_json(1, "numericsensor")
+    let raw = test_view("{\"type\":\"Metric\",\"props\":{\"source\":$source,\"range\":true,\"trend\":\"24h\"}}")
+    let d = parse_definition(raw)?
+    assert d.references().len() == 2
+    let .Entity(now) = d.references()[0] else {
+        assert false
+        return
+    }
+    let .Entity(history) = d.references()[1] else {
+        assert false
+        return
+    }
+    assert now.id == history.id && now.with_range && !history.with_range
+    assert now.window.is_empty() && history.window == "24h"
+    assert (try parse_definition(raw.replace("numericsensor", "speed"))) is .Err(.Bounds)
+    assert (try parse_definition(raw.replace("true", "false"))) is .Err(.Schema)
+    let legacy = raw.replace("\"range\":true", "\"display\":{\"unit\":\"native\"}")
+    assert (try parse_definition(legacy)) is .Err(.Schema)
+    assert read_definition(legacy)?.raw() == legacy
+}
+
+test "purifier records support constraints without requiring a current device" {
+    let power = source_json(1, "power")
+    let dust = source_json(2, "numericsensor")
+    let mode = source_json(3, "enumsetting")
+    let props = "{\"layout\":\"tile\",\"power\":$power,\"pm25\":$dust,\"mode\":$mode}"
+    let raw = test_view("{\"type\":\"AirPurifier\",\"props\":$props}")
+    let d = parse_definition(raw)?
+    assert d.references().len() == 3
+    let .Entity(anchor) = d.references()[0] else {
+        assert false
+        return
+    }
+    let .Entity(pm) = d.references()[1] else {
+        assert false
+        return
+    }
+    let .Entity(setting) = d.references()[2] else {
+        assert false
+        return
+    }
+    assert pm.required_unit == "µg/m³"
+    assert pm.same_device_as is .Some(id) && id == anchor.id
+    assert setting.choices == .Modes
+    assert (try parse_definition(raw.replace("000002", "000001"))) is .Err(.Purifier)
+}
+
+test "rankings reject duplicate fields and conflicting fixed units" {
+    let a = source_json(1, "temperature")
+    let b = source_json(2, "temperature")
+    let rows_json = "[{\"source\":$a},{\"source\":$b}]"
+    let raw = test_view("{\"type\":\"Ranking\",\"props\":{\"title\":\"Rank\",\"rows\":$rows_json}}")
+    assert (try parse_definition(raw)).is_ok()
+    assert (try parse_definition(raw.replace(b, a))) is .Err(.Ranking)
+    assert (try parse_definition(raw.replace(b, source_json(2, "pressure")))) is .Err(.Ranking)
+    assert (try parse_definition(raw.replace(b, source_json(2, "numericsensor")))).is_ok()
+}
+
+test "the distinct resource cap spans cards and includes devices" {
+    let rows_json: Vec<str> = []
+    for i in 0..16 { rows_json.push("{\"source\":${source_json(i, "power")}}") }
+    let first = std.text.join(rows_json.slice(0, 8), ",")
+    let second = std.text.join(rows_json.slice(8, 16), ",")
+    let a = "{\"type\":\"ReadingList\",\"props\":{\"title\":\"A\",\"rows\":[$first]}}"
+    let b = "{\"type\":\"ReadingList\",\"props\":{\"title\":\"B\",\"rows\":[$second]}}"
+    let device = r#"{"type":"Device","props":{"device":{"kind":"device","device_id":"dev_01900000-0000-7000-8000-000000000000"}}}"#
+    let raw = test_view("{\"type\":\"Grid\",\"props\":{\"columns\":1},\"children\":[\"b\",\"c\",\"d\"]},\"b\":$a,\"c\":$b,\"d\":$device")
+    assert (try parse_definition(raw)) is .Err(.Resources)
+    let d = parse_definition(raw.replace(source_json(15, "power"), source_json(0, "power")))?
+    assert d.references().len() == 17
+    assert d.references()[16] is .Device(_)
+}
+
+test "outlook validates unique keys and retains their order for support checks" {
+    let source = source_json(3, "dailyoutlook")
+    let props = "{\"source\":$source,\"series\":[\"tree\",\"air\"],\"periods\":8}"
+    let raw = test_view("{\"type\":\"Outlook\",\"props\":$props}")
+    let d = parse_definition(raw)?
+    assert d.references().len() == 1
+    let .Entity(b) = d.references()[0] else {
+        assert false
+        return
+    }
+    assert b.series.len() == 2
+    assert b.series[0].as_str() == "tree" && b.series[1].as_str() == "air"
+    assert (try parse_definition(raw.replace("tree", "air"))) is .Err(.Outlook)
+    assert (try parse_definition(raw.replace("tree", "1bad"))) is .Err(.Schema)
+    assert (try parse_definition(raw.replace(":8}", ":9}"))) is .Err(.Schema)
+}
+
+test "time in range requires finite ascending thresholds and normalizes integer exponents" {
+    let source = source_json(4, "temperature")
+    let props = "{\"source\":$source,\"thresholds\":[-1.25e2,0.5],\"window\":\"6h\"}"
+    let raw = test_view("{\"type\":\"TimeInRange\",\"props\":$props}")
+    assert parse_definition(raw)?.normalized().contains("[-125,0.5]")
+    assert (try parse_definition(raw.replace("0.5", "-125"))) is .Err(.Thresholds)
+    assert (try parse_definition(raw.replace("0.5", "1e400"))).is_err()
+    assert (try parse_definition(raw.replace("0.5", "0,1"))) is .Err(.Schema)
+}
+
+test "pressure trend reuses the six-hour history measurement" {
+    let source = source_json(1, "pressure")
+    let raw = test_view("{\"type\":\"Pressure\",\"props\":{\"source\":$source,\"trend\":\"6h\"}}")
+    assert parse_definition(raw)?.references().len() == 2
+    let d = parse_definition(raw.replace("6h", "7d"))?
+    assert d.references().len() == 3
+    let .Entity(first) = d.references()[1] else {
+        assert false
+        return
+    }
+    let .Entity(second) = d.references()[2] else {
+        assert false
+        return
+    }
+    assert first.window == "6h" && second.window == "7d"
+    assert first.id == second.id
+}

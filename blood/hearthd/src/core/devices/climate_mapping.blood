@@ -1,0 +1,92 @@
+namespace hearthd.core.devices
+
+priv fn climate_temperature(doc: std.json.Cursor, key: str) -> sdk.MilliCelsius fails { MappingError } {
+    let field = doc.field(key) ?? fail .InvalidSupport
+    let value = field.as_i64() ?? fail .InvalidSupport
+    sdk.MilliCelsius.check(value) ?? fail .InvalidSupport
+}
+
+priv fn climate_humidity(doc: std.json.Cursor, key: str) -> sdk.ClimateHumidity fails { MappingError } {
+    sdk.ClimateHumidity.check(number(doc, key)?) ?? fail .InvalidSupport
+}
+
+priv fn climate_controls(doc: std.json.Cursor) -> Vec<sdk.ClimateControl> fails { MappingError } {
+    let names: Vec<str> = []
+    let controls = sdk.climate_controls()
+    for control in controls { names.push(control.name()) }
+    let fields = members(doc, names)?
+    let enabled: Vec<sdk.ClimateControl> = []
+    for control in controls {
+        if fields.contains(control.name()) {
+            let entry = doc.field(control.name()) ?? fail .InvalidSupport
+            let _ = members(entry, [])?
+            enabled.push(control)
+        }
+    }
+    enabled
+}
+
+priv fn decode_climate_support(id: str, json: str) -> sdk.ClimateSupport fails { MappingError } {
+    if id != sdk.CLIMATE_TYPE { fail .UnknownType }
+    let doc = std.json.Cursor.new(json)
+    let _ = members(doc, ["state", "operations"])?
+    let state = doc.field("state") ?? fail .InvalidSupport
+    let _ = members(state, ["modes", "fan_modes", "temperature_minimum", "temperature_maximum",
+        "humidity_minimum", "humidity_maximum"])?
+    let operations = doc.field("operations") ?? fail .InvalidSupport
+    let enabled = climate_controls(operations)?
+    let modes: Vec<sdk.ClimateMode> = []
+    let settings = state.field("modes") ?? fail .InvalidSupport
+    loop {
+        let .Some(item) = settings.next_elem() ?? fail .InvalidSupport else { break }
+        if modes.len() == 7 { fail .InvalidSupport }
+        let raw = item.as_str() ?? fail .InvalidSupport
+        modes.push(sdk.ClimateMode.parse(raw) ?? fail .InvalidSupport)
+    }
+    let fans: Vec<sdk.ClimateFanMode> = []
+    let labels = state.field("fan_modes") ?? fail .InvalidSupport
+    loop {
+        let .Some(item) = labels.next_elem() ?? fail .InvalidSupport else { break }
+        if fans.len() == 64 { fail .InvalidSupport }
+        let raw = item.as_str() ?? fail .InvalidSupport
+        fans.push(sdk.ClimateFanMode.new(raw) ?? fail .InvalidSupport)
+    }
+    let low = climate_temperature(state, "temperature_minimum")?
+    let high = climate_temperature(state, "temperature_maximum")?
+    let temperatures = sdk.ClimateRange.new(low, high) ?? fail .InvalidSupport
+    let minimum = climate_humidity(state, "humidity_minimum")?
+    let maximum = climate_humidity(state, "humidity_maximum")?
+    sdk.ClimateSupport.new(move modes, move fans, temperatures, minimum, maximum, move enabled) ?? fail .InvalidSupport
+}
+
+priv fn encode_climate_support(s: sdk.ClimateSupport) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.key("state")
+    w.begin_object()
+    let fans: Vec<str> = []
+    for fan in s.fan_modes() { fans.push(fan.as_str().to_owned()) }
+    w.field("fan_modes", fans)
+    write_number(mut w, "humidity_maximum", s.humidity_maximum())
+    write_number(mut w, "humidity_minimum", s.humidity_minimum())
+    let modes: Vec<str> = []
+    for mode in s.modes() { modes.push(mode.as_str()) }
+    w.field("modes", modes)
+    let maximum: i64 = s.temperatures().high()
+    let minimum: i64 = s.temperatures().low()
+    w.field("temperature_maximum", maximum)
+    w.field("temperature_minimum", minimum)
+    w.end_object()
+    w.key("operations")
+    w.begin_object()
+    for control in sdk.climate_controls() {
+        if s.advertises(control) {
+            w.key(control.name())
+            w.begin_object()
+            w.end_object()
+        }
+    }
+    w.end_object()
+    w.end_object()
+    w.finish()
+}

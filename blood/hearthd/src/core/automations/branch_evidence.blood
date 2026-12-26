@@ -1,0 +1,64 @@
+namespace hearthd.core.automations
+
+priv enum BranchLeaf {
+    State(ConditionEvidence),
+    Trigger(str, Vec<str>),
+    Expression(str, bool),
+}
+priv struct BranchRoot { id: Option<str>, result: ConditionResult, nodes: Vec<BranchLeaf> }
+priv fn branch_truth(value: bool) -> ConditionResult { if value { .True } else { .False } }
+
+priv fn branch_matches(names: Vec<str>, matched: [str]) -> Vec<str> {
+    let ids: Vec<str> = []
+    for name in names {
+        for actual in matched {
+            if name == actual { ids.push(name.clone()); break }
+        }
+    }
+    move ids
+}
+
+priv fn branch_root(step: Step, index: u64, condition: BranchCondition, move nodes: Vec<BranchLeaf>) -> BranchRoot fails { ConditionPayloadError } {
+    let id: Option<str> = .None
+    if step.body() is .Choose { branches, .. } { id = .Some(branches[index].id.clone()) }
+    let offset: u64 = 0
+    let result = branch_fold(condition, nodes, mut offset)?
+    BranchRoot { id: move id, result, nodes: move nodes }
+}
+
+priv fn branch_fold(node: BranchCondition, leaves: Vec<BranchLeaf>, mut index: u64) -> ConditionResult fails { ConditionPayloadError } {
+    match node {
+        .Not(_, child) => match branch_fold(child, leaves, mut index)? {
+            .True => .False, .False => .True, .Unknown => .Unknown,
+        },
+        .All(_, children) => branch_combine(children, .False, leaves, mut index)?,
+        .Any(_, children) => branch_combine(children, .True, leaves, mut index)?,
+        _ => {
+            let .Some(leaf) = leaves.get_view(index) else { fail .Invalid }
+            index += 1
+            match leaf {
+                .State(item) => item.result,
+                .Trigger(_, ids) => branch_truth(!ids.is_empty()),
+                .Expression(_, value) => branch_truth(value),
+            }
+        },
+    }
+}
+
+priv fn branch_combine(children: Vec<BranchCondition>, decisive: ConditionResult, leaves: Vec<BranchLeaf>, mut index: u64) -> ConditionResult fails { ConditionPayloadError } {
+    let result = branch_truth(decisive == .False)
+    for child in children {
+        let value = branch_fold(child, leaves, mut index)?
+        if value == decisive || (value == .Unknown && result != decisive) { result = value }
+    }
+    result
+}
+
+priv fn branch_leaves(node: BranchCondition, mut leaves: Vec<BranchCondition>) {
+    match node {
+        .All(_, children) => { for child in children { branch_leaves(child, mut leaves) } },
+        .Any(_, children) => { for child in children { branch_leaves(child, mut leaves) } },
+        .Not(_, child) => branch_leaves(child, mut leaves),
+        _ => leaves.push(node.clone()),
+    }
+}

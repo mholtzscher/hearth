@@ -1,0 +1,90 @@
+namespace hearthd.api
+
+test "function discovery pages the current catalog, retains retired descriptions and rejects replacement cursors" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("discovery.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let later = std.time.parse_rfc3339("2026-01-02T00:00:00Z")?
+        let path = "/v1/adapters/bridge/functions"
+        let list = Target.parse("$path?limit=1")?
+        let detail = Target.parse("$path/inspect")?
+        let missing = list_adapter_functions(mut db, list)
+        assert missing.status == 404 && missing.body.contains("adapter_not_found")
+        let run = hearthd.core.adapters.activate(mut db, "bridge", "bridge", "1", at)?
+        assert list_adapter_functions(mut db, list).body == r#"{"items":[]}"#
+        let doc = r#"{"key":"inspect","description":"Inspect","input_schema":{"type":"object"},"output_schema":{"type":"object"},"timeout_ms":1000}"#
+        let other = doc.replace("inspect", "status").replace(r#""input_schema":{"type":"object"}"#,
+            r#""input_schema":{"type":"object","properties":{"n":{"const":9007199254740993}}}"#)
+        let catalog = sdk.Catalog.new([hearthd.core.adapters.decode_descriptor(other)?,
+            hearthd.core.adapters.decode_descriptor(doc)?])?
+        let revision = hearthd.core.adapters.register_catalog(mut db, "bridge", run, catalog, at)?
+        let down = sdk.Health { status: .Unhealthy(sdk.HealthReason.parse("adapter.down")?), source_observed_at: at }
+        let _ = hearthd.core.adapters.report_health(mut db, "bridge", run, down, at)?
+        let first = list_adapter_functions(mut db, list)
+        assert first.status == 200
+        let token = std.json.Cursor.new(first.body).field("next_cursor")?.as_str()?
+        let expected = "{\"version\":1,\"kind\":\"functions\",\"adapter_id\":\"bridge\",\"revision\":\"${revision.as_str()}\",\"key\":\"inspect\"}"
+        assert decode_cursor(token)? == expected
+        let next = Target.parse("$path?cursor=$token")?
+        let second = list_adapter_functions(mut db, next)
+        assert second.status == 200 && !second.body.contains("next_cursor")
+        assert second.body.contains(r#""const":9007199254740993"#)
+        assert !second.body.contains("inspect")
+        let one = get_adapter_function(mut db, detail)
+        assert one.status == 200 && first.body.contains(one.body)
+        assert one.body.contains(revision.as_str()) && !one.body.contains(run)
+        assert one.body.contains("sha256-v1:f527a6cf069eea12f79d697c3895935a3e605ef3d07e244524a5472ab34058c3")
+        assert one.body.contains(r#""callable":true"#)
+        assert get_adapter_function(mut db, Target.parse("$path/missing")?).body.contains("function_not_found")
+        assert list_adapter_functions(mut db, Target.parse("/v1/adapters/other/functions?cursor=$token")?).status == 422
+        hearthd.core.adapters.fence(mut db, "bridge", run, .Stopped, later)?
+        db.batch("UPDATE adapter_instances SET retired_at=health_since WHERE adapter_id='bridge'")?
+        let retired = get_adapter_function(mut db, detail)
+        assert retired.status == 200 && retired.body == one.body.replace("true", "false")
+        assert list_adapter_functions(mut db, next).body.contains(r#""callable":false"#)
+        let replacement = hearthd.core.adapters.activate(mut db, "bridge", "bridge", "2", later)?
+        let _ = hearthd.core.adapters.register_catalog(mut db, "bridge", replacement, catalog, later)?
+        let conflict = list_adapter_functions(mut db, next)
+        assert conflict.status == 409 && conflict.content_type == "application/problem+json"
+        assert conflict.body == r#"{"title":"Conflict","status":409,"detail":"catalog_changed","code":"catalog_changed"}"#
+    }
+}
+
+test "function discovery rejects malformed positions before looking up the adapter" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("positions.db")?, .Create)?
+        defer db.close()?
+        let path = "/v1/adapters/bridge/functions"
+        let doc = r#"{"version":1,"kind":"functions","adapter_id":"bridge","revision":"afc_01912345-1234-7123-8123-123456789abc","key":"inspect"}"#
+        let valid = encode_cursor(doc)?
+        assert list_adapter_functions(mut db, Target.parse("$path?cursor=$valid")?).status == 404
+        for bad in [doc.replace("functions", "invocations"), doc.replace("afc_", "afi_"),
+            doc.replace("inspect", "Bad"), doc.replace("bridge", "other"),
+            doc.replace("}", ",\"extra\":1}"), doc.replace("}", ",\"time\":\"unexpected\"}")] {
+            let token = encode_cursor(bad)?
+            let response = list_adapter_functions(mut db, Target.parse("$path?cursor=$token")?)
+            assert response.status == 422 && response.content_type == "application/problem+json"
+            assert response.body == r#"{"title":"Unprocessable Entity","status":422,"detail":"invalid function input","code":"invalid_input"}"#
+        }
+        for limit in ["0", "201", "not-an-integer"] {
+            assert list_adapter_functions(mut db, Target.parse("$path?limit=$limit")?).status == 422
+        }
+        let invalid_limit = list_adapter_functions(mut db, Target.parse("$path?limit=201")?)
+        assert invalid_limit.status == 422
+        assert invalid_limit.body == r#"{"title":"Unprocessable Entity","status":422,"detail":"validation failed","errors":[{"message":"expected number <= 200","location":"query.limit","value":201}]}"#
+        let empty_limit = list_adapter_functions(mut db, Target.parse("$path?limit=")?)
+        assert empty_limit.status == 404 && empty_limit.body.contains("adapter_not_found")
+        let invalid_first = list_adapter_functions(mut db, Target.parse("$path?limit=201&limit=1")?)
+        assert invalid_first.status == 422 && invalid_first.body == invalid_limit.body
+        let valid_first = list_adapter_functions(mut db, Target.parse("$path?limit=1&limit=201")?)
+        assert valid_first.status == 404 && valid_first.body.contains("adapter_not_found")
+        let plus = list_adapter_functions(mut db, Target.parse("$path?limit=%2B1")?)
+        assert plus.status == 404 && plus.body.contains("adapter_not_found")
+        assert get_adapter_function(mut db, Target.parse("$path/Bad")?).status == 422
+    }
+}

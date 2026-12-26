@@ -1,0 +1,456 @@
+namespace musicassistant
+
+test "v0.46 playback state and sanitized imageproxy" {
+    let catalog = functions()?
+    assert catalog.entries().len() == 3
+    let p = std.json.decode<Player>(r#"{"player_id":"one","type":"player","group_members":[],"playback_state":"playing","current_media":{"uri":"track","elapsed_time":3.4,"duration":6.7}}"#)?
+    assert p.r#type == .Some("player")
+    let heads: Map<str, Anchor> = Map.new()
+    let s = state(mut heads, "http://local", "one", p, std.time.Timestamp { ns: 0 })?
+    assert s.duration() is .Some(d) && d == 7
+    assert s.position() is .Some(a) && a.seconds() == 3
+    let hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    assert artwork("http://local", "https://remote/imageproxy/$hash/?size=30&token=x&fmt=png") == .Some("http://local/imageproxy/$hash?fmt=png&size=30")
+}
+
+priv const PLAY_ARGS: str = r#"{"player_id":"bedroom-player","media_uri":"library://track/1","queue_mode":"replace","volume_percent":30}"#
+priv const PLAYING: str = r#"{"player_id":"bedroom-player","type":"player","available":true,"group_members":[],"active_group":null,"volume_level":30,"volume_muted":false,"playback_state":"playing","active_source":"bedroom-player"}"#
+priv const QUEUE: str = r#"{"queue_id":"bedroom-player","active":true,"state":"playing","current_item":{"media_item":{"uri":"library://track/1"}}}"#
+
+test "v0.46 play_media needs independent queue, source, exact track and volume" {
+    let .Some(t) = target(sdk.Object.parse(PLAY_ARGS)?) else { assert false; return }
+    assert playback(.Verify, t, .Body("true")) is .Next(.Waiting)
+    assert playback(.Play, t, .Body("null")) is .Next(.ReadQueue)
+    assert playback(.Play, t, .Body("null null")) is .Done(.Unknown("mutation_unconfirmed"))
+    assert playback(.Volume(sdk.MediaVolume(30)), t, .Refused) is .Done(.Failed("volume_rejected"))
+    let q = std.json.decode<Queue>(QUEUE)?
+    assert playback(.CheckPlayer(q.clone()), t, .Body(PLAYING)) is .Done(.Success(_))
+    for body in [PLAYING.replace("30","29"), PLAYING.replace("playing","paused"), PLAYING.replace("active_source","other")] {
+        assert playback(.CheckPlayer(q.clone()), t, .Body(body.clone())) is .Retry(.ReadQueue)
+    }
+    for body in [QUEUE.replace("true","false"), QUEUE.replace("track/1","track/10")] {
+        let wrong = std.json.decode<Queue>(body)?
+        assert playback(.CheckPlayer(move wrong), t, .Body(PLAYING)) is .Retry(.ReadQueue)
+    }
+    assert playback(.ReadQueue, t, .Body(QUEUE.replace("bedroom","other"))) is .Done(.Unknown("playback_unconfirmed"))
+    let start: Playback = .Play
+    assert body(rpc(start, t), "id").contains(r#""queue_id":"bedroom-player","media":"library://track/1","option":"replace""#)
+}
+
+test "control rechecks support and exact duration" {
+    let p = std.json.decode<Player>(r#"{"type":"player","available":true,"group_members":[],"active_source":"p","current_media":{"duration":9.7}}"#)?
+    assert control(p,"p",.Seek(sdk.MediaSeconds(10))).is_none()
+    assert control(p,"p",.Seek(sdk.MediaSeconds(9))) is .Some(s) && s.args == r#"{"player_id":"p","position":9}"#
+    assert control(p,"p",.SetPlayback(.Paused)).is_none()
+    assert control(p,"p",.NextTrack).is_some()
+}
+
+
+priv layer Registry(readings: view std.sync.Channel<bool>): sdk.CorePort {
+    fn register(move site: sdk.Binding, until: sdk.Deadline) -> sdk.Registration fails { sdk.RegistrationError } {
+        assert site.key().as_str() == "ma-o2jmhljvic5yapacbm5o4zwnrcdremru5igg44kdycw5op7ughwq"
+        assert site.device().kind() == .Speaker && site.entities()[0].key().as_str() == "playback"
+        let device = sdk.DeviceId.parse("dev_01912345-6789-7abc-8def-0123456789ab") ?? fail .Storage
+        let entity = sdk.EntityId.parse(ENTITY) ?? fail .Storage
+        let entries: Map<sdk.EntityKey, sdk.Registered> = Map.new()
+        entries.insert(site.entities()[0].key().to_owned(), sdk.Registered { id: move entity, enabled: true })
+        sdk.Registration { device, entities: move entries }
+    }
+
+    fn report(move reading: sdk.Observation, until: sdk.Deadline) -> sdk.Receipt fails { sdk.ReportError } {
+        let linked = reading.evidence().is_some()
+        assert reading.value is .Media(s) && s.playback() == (if linked { sdk.MediaPlayback.Known(.Idle) } else { sdk.MediaPlayback.Known(.Playing) })
+        assert readings.try_send(linked).is_ok()
+        sdk.Receipt.observation(reading.id.clone(), .Applied)
+    }
+
+    fn availability(revision: sdk.HealthRevision, move update: sdk.Availability, until: sdk.Deadline)
+    -> sdk.AvailabilityReceipt fails { sdk.AvailabilityError } {
+        assert update.entries().len() == 1 && update.entries()[0].status is .Available
+        update.receipt(update.entries()[0].source_observed_at)
+    }
+
+    fn event(move event: sdk.EntityEvent, until: sdk.Deadline) -> sdk.EventReceipt fails { sdk.EventError } {
+        fail .Closed
+    }
+
+    fn catalog(move catalog: sdk.Catalog, until: sdk.Deadline) -> sdk.Revision fails { sdk.CatalogError } {
+        assert catalog.entries().len() == 3
+        let .Ok(revision) = try sdk.Revision.parse("afc_01912345-1234-7123-8123-123456789abc") else { fail .Storage }
+        revision
+    }
+
+    fn health(move status: sdk.Health, until: sdk.Deadline) -> sdk.HealthRevision fails { sdk.HealthError } {
+        assert status.status is .Healthy
+        let .Ok(revision) = try sdk.HealthRevision.new(1) else { fail .Storage }
+        revision
+    }
+
+    fn destinations(move entries: sdk.Destinations, until: sdk.Deadline)
+    -> sdk.DestinationMap fails { sdk.DestinationError } {
+        fail .Closed
+    }
+}
+
+
+priv layer Mapping: sdk.OwnedMappings {
+    fn page(after: Option<sdk.MappingCursor>, until: sdk.Deadline) -> sdk.MappingPage fails { sdk.MappingError } {
+        sdk.MappingPage { items: [], next: .None }
+    }
+}
+priv layer Stop: sdk.Turn {
+    fn cancelled() -> bool { false }
+    fn schedule(next: Option<sdk.Deadline>) {}
+}
+priv layer Closed: sdk.Inbox {
+    fn receive(until: sdk.Deadline) -> sdk.AdapterWork fails { sdk.ReceiveError } { fail .Closed }
+}
+priv layer Post: transport.ProviderHttp {
+    fn start(mut handle: transport.Handle, request: transport.ProviderRequest, url: str, json: [u8], max_bytes: u64, timeout_ms: u64) fails { transport.StartError } {
+        assert request is .MusicPost("fixture")
+        assert url == "http://local/api" && max_bytes == 262144 && timeout_ms == 3000
+        assert (std.text.from_utf8_slice(json) ?? "").contains("players/all")
+    }
+}
+priv layer Peer: transport.Https needs { transport.Https } {
+    fn start(mut handle: transport.Handle, method: transport.Method, url: str, bearer: str, json: [u8], max_bytes: u64, timeout_ms: u64) fails { transport.StartError } { fail transport.StartError {} }
+    fn poll(mut handle: transport.Handle, max_wait_ms: u64) -> Option<transport.Response> {
+        .Some(transport.Response { status: 200, body: std.bytes.of_str("[]"), read_error: false, over_limit: false, retry_after: "" })
+    }
+    fn close(move handle: transport.Handle) { transport.cancel(move handle) }
+}
+test "poll uses bounded authenticated provider request" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, providerid.Native, transport.Live } {
+        let readings = std.sync.Channel.new<bool>(2)
+        defer std.sync.Channel.release(move readings)
+        provide { Registry(readings), Mapping, Stop, Closed, Post, Peer } {
+            run(Settings { origin: "http://local", token: "fixture" })?
+        }
+    }
+}
+
+priv const ENTITY: str = "ent_01912345-6789-7abc-8def-0123456789ab"
+priv const SPEAKER: str = r#"{"player_id":"one","name":"Room","available":true,"group_members":[],"type":"player","playback_state":"playing"}"#
+
+priv layer OrderedPost(base: u64): transport.ProviderHttp needs { std.sys.Clock } {
+    fn start(mut handle: transport.Handle, request: transport.ProviderRequest, url: str, json: [u8],
+        max_bytes: u64, timeout_ms: u64) fails { transport.StartError } {
+        assert request is .MusicPost("fixture")
+        assert url == "http://local/api" && max_bytes == 262144 && timeout_ms == 3000
+        let text = std.text.from_utf8_slice(json) ?? ""
+        match std.sys.Clock.now() - base {
+            0 => { assert text.contains("hearth-player-inventory") }
+            3 => { assert text.contains("afi_") && text.contains("players/all") }
+            5 | 7 => { assert text.contains("cmd_") && text.contains("players/get") }
+            6 => { assert text.contains("players/cmd/stop") }
+            _ => { assert false }
+        }
+    }
+}
+
+priv layer OrderedPeer(base: u64): transport.Https needs { transport.Https, std.sys.Clock } {
+    fn start(mut handle: transport.Handle, method: transport.Method, url: str, bearer: str, json: [u8],
+        max_bytes: u64, timeout_ms: u64) fails { transport.StartError } { fail transport.StartError {} }
+    fn poll(mut handle: transport.Handle, max_wait_ms: u64) -> Option<transport.Response> {
+        assert max_wait_ms == 0
+        let elapsed = std.sys.Clock.now() - base
+        if elapsed <= 2 {
+            if elapsed == 2 { std.sys.Clock.sleep(std.time.nanos(1)) }
+            return .None
+        }
+        let text = match elapsed {
+            3 => "[]"
+            4 => "[$SPEAKER]"
+            5 => SPEAKER.clone()
+            6 => "null"
+            7 => SPEAKER.replace("playing", "idle")
+            _ => { assert false; return .None }
+        }
+        .Some(transport.Response { status: 200, body: std.bytes.of_str(text), read_error: false, over_limit: false, retry_after: "" })
+    }
+    fn close(move handle: transport.Handle) { transport.cancel(move handle) }
+}
+
+priv layer OrderedInbox(base: u64, cmd: view sdk.Command, call: view sdk.Call,
+    commands: view std.sync.Channel<Option<sdk.CommandAnswer>>, calls: view std.sync.Channel<Option<sdk.CallOutcome>>):
+    sdk.Inbox needs { std.sys.Clock } {
+    fn receive(until: sdk.Deadline) -> sdk.AdapterWork fails { sdk.ReceiveError } {
+        let elapsed = std.sys.Clock.now() - base
+        std.sys.Clock.sleep(std.time.nanos(1))
+        if elapsed == 0 { return sdk.command(cmd.to_owned(), commands.sink()) }
+        if elapsed == 1 { return sdk.call(call.to_owned(), calls.sink()) }
+        if elapsed == 3 {
+            assert calls.try_recv() is .Ok(.Some(.Succeeded(_)))
+            assert commands.try_recv().is_err()
+        }
+        if elapsed == 6 { assert commands.try_recv() is .Ok(.Some(.Accepted)) }
+        if elapsed >= 7 { fail .Closed }
+        fail .Timeout
+    }
+}
+
+test "discovery passes a pending poll but control waits for registration and links a fresh player read" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, providerid.Native, transport.Live } {
+        let base = std.sys.Clock.now()
+        let until = deadline(10_000_000_000)
+        let cmd = sdk.Command.new(sdk.CommandId.parse("cmd_01912345-6789-7abc-8def-0123456789ab")?,
+            sdk.CorrelationId.parse("cor_01912345-6789-7abc-8def-0123456789ac")?, sdk.EntityId.parse(ENTITY)?,
+            .Media(.SetPlayback(.Idle)), 1, until, std.sys.Clock.wall())?
+        let catalog = functions()?
+        let spec = catalog.entries()[0]
+        let call = sdk.Call.new(sdk.InvocationId.parse("afi_01912345-1234-7123-8123-123456789abc")?,
+            sdk.Revision.parse("afc_01912345-1234-7123-8123-123456789abc")?, spec.clone(), spec.input().check(sdk.Object.parse("{}")?)?, until)?
+        let commands = std.sync.Channel.new<Option<sdk.CommandAnswer>>(1)
+        defer std.sync.Channel.release(move commands)
+        let calls = std.sync.Channel.new<Option<sdk.CallOutcome>>(1)
+        defer std.sync.Channel.release(move calls)
+        let readings = std.sync.Channel.new<bool>(2)
+        defer std.sync.Channel.release(move readings)
+        provide { Registry(readings), Mapping, Stop, OrderedInbox(base, cmd, call, commands, calls), OrderedPost(base), OrderedPeer(base) } {
+            run(Settings { origin: "http://local", token: "fixture" })?
+        }
+        assert readings.try_recv() is .Ok(false)
+        assert readings.try_recv() is .Ok(true)
+    }
+}
+
+test "library search is ordered and all or nothing" {
+    let s = Search { query: "Ocean", index: 0, result: Matches { matches: [] } }
+    assert library(s).method == "music/tracks/library_items"
+    assert collect(mut s, .Body(r#"[{"name":"Sea","media_type":"track","uri":"library://track/1"}]"#)).is_none()
+    assert library(s).method == "music/albums/library_items"
+    assert library(s).args.contains("\"limit\":9")
+    assert collect(mut s, .Uncertain) is .Some(.Failed("discovery_read_failed"))
+    assert collect(mut s, .Body("null")) is .Some(.Failed("invalid_response"))
+    assert collect(mut s, .Body(r#"[{"name":"Sea","media_type":"album","uri":"http://other"}]"#)) is .Some(.Failed("invalid_response"))
+    for collection in ["albums","artists","playlists","radios","audiobooks","podcasts"] {
+        assert library(s).method == "music/$collection/library_items"
+        let done = collect(mut s, .Body("[]"))
+        if collection == "podcasts" {
+            assert done is .Some(.Success(text)) && text.contains("library://track/1")
+        } else { assert done.is_none() }
+    }
+    assert list_players(.Body("null")) is .Failed("invalid_response")
+    assert list_players(.Body("[$SPEAKER]")) is .Success(text) && text.contains("\"grouped\":false")
+}
+
+test "mutation refusal is confined to definitive client statuses" {
+    let statuses: Vec<u64> = [200, 302, 400, 401, 408, 429, 500]
+    for status in statuses {
+        let response = transport.Response { status, body: std.bytes.of_str("null"), read_error: false, over_limit: false, retry_after: "" }
+        let reply = classify(response)
+        assert (reply is .Refused) == (status == 400 || status == 401 || status == 429)
+        assert (reply is .Body(_)) == (status == 200)
+    }
+}
+
+test "volume write occurs once and observation gates queue mutation" {
+    let .Some(t) = target(sdk.Object.parse(PLAY_ARGS.replace("30", "30.0"))?) else { assert false; return }
+    let low = PLAYING.replace("30", "12")
+    assert playback(.Inspect, t, .Body(low.clone())) is .Next(.Volume(n)) && n == 30
+    assert playback(.Volume(sdk.MediaVolume(30)), t, .Body("null")) is .Next(.CheckVolume)
+    assert playback(.CheckVolume, t, .Body(low.clone())) is .Retry(.CheckVolume)
+    assert playback(.CheckVolume, t, .Body(PLAYING)) is .Next(.Play)
+    assert playback(.CheckVolume, t, .Uncertain) is .Done(.Unknown("volume_unconfirmed"))
+    let follower = PLAYING.replace("\"active_group\":null", "\"synced_to\":\"leader\"")
+    assert playback(.Inspect, t, .Body(follower.clone())) is .Done(.NotExecuted("player_grouped_or_unsupported"))
+    assert playback(.CheckVolume, t, .Body(follower.clone())) is .Done(.Unknown("player_grouped_or_unsupported"))
+    assert playback(.Inspect, t, .Body(PLAYING.replace("[]", "null"))) is .Done(.NotExecuted("player_state_incomplete"))
+    assert playback(.Inspect, t, .Body(PLAYING.replace("false", "true"))) is .Done(.NotExecuted("player_muted"))
+    assert playback(.Verify, t, .Body("null")) is .Done(.NotExecuted("media_read_failed"))
+    assert playback(.Verify, t, .Body("false")) is .Done(.NotExecuted("media_unavailable"))
+    assert playback(.Play, t, .Uncertain) is .Done(.Unknown("mutation_unconfirmed"))
+    assert playback(.Play, t, .Refused) is .Done(.Failed("playback_rejected"))
+    for bad in [PLAY_ARGS.replace("30", "30.5"), PLAY_ARGS.replace("30", "101"),
+        PLAY_ARGS.replace("track/1", "track/1?"), PLAY_ARGS.replace("track", "album"),
+        PLAY_ARGS.replace("bedroom", " bedroom")] {
+        assert target(sdk.Object.parse(bad)?).is_none()
+    }
+}
+
+test "v0.46 anchor stays steady until a jump and is cleared at idle" {
+    let wire = r#"{"player_id":"bedroom-player","type":"player","available":true,"group_members":[],"volume_level":42,"volume_muted":false,"playback_state":"playing","active_source":"bedroom-player","current_media":{"uri":"library://track/7","title":"Nocturne in F-Sharp Minor","artist":"Nils Frahm","album":"All Melody","image_url":"http://192.168.1.5:8095/imageproxy/0f3c1d2e4b5a69788796a5b4c3d2e1f00f3c1d2e4b5a69788796a5b4c3d2e1f0?size=512&fmt=jpeg","duration":284,"elapsed_time":118,"elapsed_time_last_updated":1795378500.0}}"#
+    let heads: Map<str, Anchor> = Map.new()
+    let origin = "http://music.local:8095"
+    let p = std.json.decode<Player>(wire)?
+    let at = std.time.Timestamp { ns: 1795378502400000000 }
+    let later = std.time.Timestamp { ns: 1795378507400000000 }
+    let first = state(mut heads, origin, "bedroom-player", p, at)?
+    assert first.position() is .Some(a) && a.seconds() == 120 && a.anchor() == "2026-11-22T20:15:02Z"
+    assert first.artwork() is .Some(url) && url.starts_with("http://music.local:8095/imageproxy/") && url.ends_with("?fmt=jpeg&size=512")
+    let steady = state(mut heads, origin, "bedroom-player", p, later)?
+    assert steady.position() == first.position()
+    let jumped = state(mut heads, origin, "bedroom-player", std.json.decode<Player>(wire.replace("118", "129"))?, later)?
+    assert jumped.position() is .Some(anchor) && anchor.seconds() == 136
+    let idle = state(mut heads, origin, "bedroom-player", std.json.decode<Player>(wire.replace("playing","idle"))?, later)?
+    assert idle.position().is_none() && idle.artwork().is_none() && idle.title().is_none() && heads.len() == 0
+}
+
+test "dispatch has no evidence and three observed operations require exact values" {
+    let p = std.json.decode<Player>(r#"{"type":"player","available":true,"group_members":[],"active_source":"other","supported_features":["next_previous","seek","volume_set","volume_mute","pause"],"volume_level":12,"volume_muted":false,"playback_state":"paused","current_media":{"duration":100}}"#)?
+    let heads: Map<str, Anchor> = Map.new()
+    let observed = state(mut heads, "http://local", "one", p, std.time.Timestamp { ns: 0 })?
+    let operations: Vec<sdk.MediaOperation> = [.NextTrack, .PreviousTrack, .Seek(sdk.MediaSeconds(99)),
+        .SetPlayback(.Paused), .SetVolume(sdk.MediaVolume(12)), .SetMuted(false)]
+    for i in 0..operations.len() {
+        let op = operations[i]
+        assert control(p, "one", op).is_some()
+        assert (op.policy().outcome is .Dispatched) == (i < 3)
+        assert op.satisfies(observed) == (i >= 3)
+    }
+    let wrong: sdk.MediaOperation = .SetVolume(sdk.MediaVolume(13))
+    assert !wrong.satisfies(observed)
+}
+
+priv layer CancelAfter(base: u64): sdk.Turn needs { std.sys.Clock } {
+    fn cancelled() -> bool { std.sys.Clock.now() > base }
+    fn schedule(next: Option<sdk.Deadline>) { assert next.is_none() }
+}
+
+priv layer Pending: transport.Https needs { transport.Https, std.sys.Clock } {
+    fn start(mut handle: transport.Handle, method: transport.Method, url: str, bearer: str, json: [u8],
+        max_bytes: u64, timeout_ms: u64) fails { transport.StartError } { fail transport.StartError {} }
+    fn poll(mut handle: transport.Handle, max_wait_ms: u64) -> Option<transport.Response> {
+        assert max_wait_ms == 0
+        std.sys.Clock.sleep(std.time.nanos(1))
+        .None
+    }
+    fn close(move handle: transport.Handle) {
+        transport.cancel(move handle)
+        std.sys.Clock.sleep(std.time.nanos(10))
+    }
+}
+
+test "cancellation during a pending inventory closes its handle without reporting stale evidence" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, providerid.Native, transport.Live } {
+        let base = std.sys.Clock.now()
+        let readings = std.sync.Channel.new<bool>(1)
+        defer std.sync.Channel.release(move readings)
+        provide { Registry(readings), Mapping, CancelAfter(base), Closed, Post, Pending } {
+            run(Settings { origin: "http://local", token: "fixture" })?
+        }
+        assert std.sys.Clock.now() == base + 11
+        assert readings.try_recv().is_err()
+    }
+}
+
+test "discovery exposes only bounded account summaries" {
+    let group = r#"{"player_id":"office","name":"Office","type":"player","available":false,"synced_to":"hidden-id"}"#
+    let rows: Vec<str> = Vec.filled(30, group)
+    rows.push(SPEAKER.clone())
+    let text = std.text.join(rows, ",")
+    let .Success(output) = list_players(.Body("[$text]")) else { assert false; return }
+    assert !output.contains("hidden-id") && !output.contains("Room")
+    let result = std.json.decode<List>(output)?
+    assert result.truncated && result.players.len() == 30 && result.players[0].grouped && !result.players[0].available
+}
+
+priv layer RefreshCore(calls: view Shared<Atomic<u64>>): sdk.CorePort {
+    fn register(move site: sdk.Binding, until: sdk.Deadline) -> sdk.Registration fails { sdk.RegistrationError } {
+        let count = calls.with { a => a.fetch_add(1, .AcqRel) }
+        if count > 0 { fail .Storage }
+        let key = site.entities()[0].key().to_owned()
+        let entities: Map<sdk.EntityKey, sdk.Registered> = Map.new()
+        let entity = sdk.EntityId.parse(ENTITY) ?? fail .InvalidMapping
+        entities.insert(move key, sdk.Registered { id: move entity, enabled: false })
+        let device = sdk.DeviceId.parse("dev_01912345-6789-7abc-8def-0123456789ab") ?? fail .InvalidMapping
+        sdk.Registration { device, entities: move entities }
+    }
+    fn report(move reading: sdk.Observation, until: sdk.Deadline) -> sdk.Receipt fails { sdk.ReportError } {
+        fail .Closed
+    }
+    fn availability(revision: sdk.HealthRevision, move update: sdk.Availability, until: sdk.Deadline)
+    -> sdk.AvailabilityReceipt fails { sdk.AvailabilityError } { fail .Closed }
+    fn event(move event: sdk.EntityEvent, until: sdk.Deadline) -> sdk.EventReceipt fails { sdk.EventError } {
+        fail .Closed
+    }
+    fn catalog(move catalog: sdk.Catalog, until: sdk.Deadline) -> sdk.Revision fails { sdk.CatalogError } {
+        fail .Closed
+    }
+    fn health(move status: sdk.Health, until: sdk.Deadline) -> sdk.HealthRevision fails { sdk.HealthError } {
+        assert status.status is .Healthy
+        sdk.HealthRevision.new(1) ?? fail .Storage
+    }
+    fn destinations(move entries: sdk.Destinations, until: sdk.Deadline)
+    -> sdk.DestinationMap fails { sdk.DestinationError } { fail .Closed }
+}
+
+test "failed inventory refresh preserves existing routes until every player registers" {
+    let calls: Shared<Atomic<u64>> = Shared.new_atomic(0)
+    defer Shared.release_atomic(move calls)
+    let old = sdk.EntityId.parse(ENTITY)?
+    let routes: Map<sdk.EntityId, str> = Map.new()
+    routes.insert(old.clone(), "old")
+    let a = Account { known: Map.new(), routes: move routes, heads: Map.new() }
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, providerid.Native, Stop, RefreshCore(calls) } {
+        let body = r#"[{"player_id":"one","name":"Room","available":false,"type":"player","group_members":[]},{"player_id":"two","name":"Bedroom","available":false,"type":"player","group_members":[]}]"#
+        let result = try refresh(mut a, "http://local", .Body(body), deadline(10_000_000_000))
+        assert result is .Err(.Registration(.Storage))
+        let .Some(route) = a.routes.lookup(old) else { assert false; return }
+        assert route == "old"
+    }
+}
+
+priv layer ClosedAvailability: sdk.CorePort {
+    fn register(move site: sdk.Binding, until: sdk.Deadline) -> sdk.Registration fails { sdk.RegistrationError } {
+        assert site.key().as_str() == "ma-o2jmhljvic5yapacbm5o4zwnrcdremru5igg44kdycw5op7ughwq"
+        assert site.device().kind() == .Speaker && site.entities()[0].key().as_str() == "playback"
+        let device = sdk.DeviceId.parse("dev_01912345-6789-7abc-8def-0123456789ab") ?? fail .Storage
+        let entity = sdk.EntityId.parse(ENTITY) ?? fail .Storage
+        let entries: Map<sdk.EntityKey, sdk.Registered> = Map.new()
+        entries.insert(site.entities()[0].key().to_owned(), sdk.Registered { id: move entity, enabled: true })
+        sdk.Registration { device, entities: move entries }
+    }
+    fn report(move reading: sdk.Observation, until: sdk.Deadline) -> sdk.Receipt fails { sdk.ReportError } {
+        sdk.Receipt.observation(reading.id.clone(), .Applied)
+    }
+    fn availability(revision: sdk.HealthRevision, move update: sdk.Availability, until: sdk.Deadline)
+    -> sdk.AvailabilityReceipt fails { sdk.AvailabilityError } { fail .Closed }
+    fn event(move event: sdk.EntityEvent, until: sdk.Deadline) -> sdk.EventReceipt fails { sdk.EventError } {
+        fail .Closed
+    }
+    fn catalog(move catalog: sdk.Catalog, until: sdk.Deadline) -> sdk.Revision fails { sdk.CatalogError } {
+        assert catalog.entries().len() == 3
+        sdk.Revision.parse("afc_01912345-1234-7123-8123-123456789abc") ?? fail .Storage
+    }
+    fn health(move status: sdk.Health, until: sdk.Deadline) -> sdk.HealthRevision fails { sdk.HealthError } {
+        assert status.status is .Healthy
+        sdk.HealthRevision.new(1) ?? fail .Storage
+    }
+    fn destinations(move entries: sdk.Destinations, until: sdk.Deadline)
+    -> sdk.DestinationMap fails { sdk.DestinationError } { fail .Closed }
+}
+
+test "drained inventory Closed preserves active functions and commands until inbox closes" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, providerid.Native, transport.Live } {
+        let base = std.sys.Clock.now()
+        let until = deadline(10_000_000_000)
+        let cmd = sdk.Command.new(sdk.CommandId.parse("cmd_01912345-6789-7abc-8def-0123456789ab")?,
+            sdk.CorrelationId.parse("cor_01912345-6789-7abc-8def-0123456789ac")?, sdk.EntityId.parse(ENTITY)?,
+            .Media(.SetPlayback(.Idle)), 1, until, std.sys.Clock.wall())?
+        let catalog = functions()?
+        let spec = catalog.entries()[0]
+        let call = sdk.Call.new(sdk.InvocationId.parse("afi_01912345-1234-7123-8123-123456789abc")?,
+            sdk.Revision.parse("afc_01912345-1234-7123-8123-123456789abc")?, spec.clone(),
+            spec.input().check(sdk.Object.parse("{}")?)?, until)?
+        let commands = std.sync.Channel.new<Option<sdk.CommandAnswer>>(1)
+        defer std.sync.Channel.release(move commands)
+        let calls = std.sync.Channel.new<Option<sdk.CallOutcome>>(1)
+        defer std.sync.Channel.release(move calls)
+        provide { ClosedAvailability, Mapping, Stop, OrderedInbox(base, cmd, call, commands, calls),
+            OrderedPost(base), OrderedPeer(base) } {
+            run(Settings { origin: "http://local", token: "fixture" })?
+        }
+        assert commands.try_recv().is_err() && calls.try_recv().is_err()
+    }
+}
+
+test "invalid imageproxy sources and credentials cannot enter state" {
+    let id = "0f3c1d2e4b5a69788796a5b4c3d2e1f00f3c1d2e4b5a69788796a5b4c3d2e1f0"
+    for raw in ["https://user:pw@host/imageproxy/$id", "https://host/imageproxy/abc",
+        "http://host/imageproxy/$id/extra", "file:///imageproxy/$id", "https://host/image/$id"] {
+        assert artwork("http://local", raw).is_none()
+    }
+    assert artwork("http://local", "http://host/imageproxy/$id?fmt=../x&size=big&token=private") == .Some("http://local/imageproxy/$id")
+    assert artwork("http://local", "http://host/imageproxy/$id?size=%33&fmt=jpg") == .Some("http://local/imageproxy/$id?fmt=jpg&size=3")
+}

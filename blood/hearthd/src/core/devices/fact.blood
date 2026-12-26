@@ -1,0 +1,108 @@
+namespace hearthd.core.devices
+
+pub enum Previous { Absent, Present(HistoryValue) }
+
+@derive(Copy, Eq)
+pub enum AcceptedDisposition { Applied, Unchanged }
+
+@derive(Eq)
+pub struct FactId { priv text: str }
+
+pub fn FactId.as_str(id: FactId) -> view str { id.text }
+
+/// Immutable evidence of the first accepted observation, including the
+/// predecessor read by the same transaction. No state is fetched on delivery.
+pub struct Reading {
+    priv fact_id: FactId
+    priv observation: sdk.Observation
+    priv previous: Previous
+    priv disposition: AcceptedDisposition
+    priv adapter_id: str
+    priv runtime_id: str
+    priv receive_order: i64
+    priv observed_at: std.time.Timestamp
+    priv emitted_at: std.time.Timestamp
+}
+
+pub fn Reading.fact_id(r: Reading) -> view FactId { r.fact_id }
+pub fn Reading.id(r: Reading) -> view sdk.ObservationId { r.observation.id }
+pub fn Reading.entity(r: Reading) -> view sdk.EntityId { r.observation.entity }
+pub fn Reading.value(r: Reading) -> view sdk.StateValue { r.observation.value }
+pub fn Reading.previous(r: Reading) -> view Previous { r.previous }
+pub fn Reading.disposition(r: Reading) -> AcceptedDisposition { r.disposition }
+pub fn Reading.receive_order(r: Reading) -> i64 { r.receive_order }
+pub fn Reading.observed_at(r: Reading) -> std.time.Timestamp { r.observed_at }
+pub fn Reading.emitted_at(r: Reading) -> std.time.Timestamp { r.emitted_at }
+
+pub enum FactBody { Reading(Reading), Occurrence(Occurrence) }
+
+pub fn FactBody.receive_order(body: FactBody) -> i64 {
+    match body {
+        .Reading(r) => r.receive_order(),
+        .Occurrence(o) => o.receive_order(),
+    }
+}
+
+pub fn FactBody.fact_id(body: FactBody) -> FactId {
+    match body {
+        .Reading(r) => r.fact_id().to_owned(),
+        .Occurrence(o) => o.fact_id().to_owned(),
+    }
+}
+
+pub fn FactBody.entity(body: FactBody) -> sdk.EntityId {
+    match body {
+        .Reading(r) => r.entity().to_owned(),
+        .Occurrence(o) => o.entity().to_owned(),
+    }
+}
+
+pub fn FactBody.received_at(body: FactBody) -> std.time.Timestamp {
+    match body {
+        .Reading(r) => r.observed_at(),
+        .Occurrence(o) => o.recorded_at(),
+    }
+}
+
+/// Watchers may borrow the body. Only the owner can consume the handoff.
+pub linear struct DeviceFact { priv body: FactBody }
+
+pub fn DeviceFact.body(fact: DeviceFact) -> view FactBody { fact.body }
+
+pub fn DeviceFact.consume(move fact: DeviceFact) -> FactBody {
+    let DeviceFact { body } = move fact
+    move body
+}
+
+pub linear struct Projection {
+    pub receipt: sdk.Receipt
+    pub fact: Option<DeviceFact>
+}
+
+/// Called inside Devices after insertion assigned the receive order. The
+/// observation carries the normalized value used for the state write.
+priv fn accepted_projection(move normalized: sdk.Observation, move previous: Previous,
+    disposition: AcceptedDisposition, adapter_id: str, runtime_id: str, receive_order: i64,
+    observed_at: std.time.Timestamp, emitted_at: std.time.Timestamp)
+    -> Projection needs { std.sys.Random, std.sys.Clock } fails { std.os.Errno } {
+    let decision: sdk.Decision = match disposition {
+        .Applied => .Applied,
+        .Unchanged => .Unchanged,
+    }
+    let receipt = sdk.Receipt.observation(normalized.id.clone(), decision)
+    let reading = Reading {
+        fact_id: FactId { text: "fct_${std.Uuid.v7()?}" },
+        observation: move normalized, previous: move previous, disposition,
+        adapter_id: adapter_id.clone(), runtime_id: runtime_id.clone(),
+        receive_order, observed_at, emitted_at,
+    }
+    Projection { receipt: move receipt, fact: .Some(DeviceFact { body: .Reading(move reading) }) }
+}
+
+priv fn duplicate_projection(move id: sdk.ObservationId) -> Projection {
+    Projection { receipt: sdk.Receipt.observation(move id, .Duplicate), fact: .None }
+}
+
+priv fn rejected_projection(move id: sdk.ObservationId, code: sdk.RejectionCode) -> Projection {
+    Projection { receipt: sdk.Receipt.observation(move id, .Rejected(code)), fact: .None }
+}

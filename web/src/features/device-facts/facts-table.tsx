@@ -4,10 +4,6 @@ import { createGridFocus, definePrimitive } from "@ui-sdk/core";
 import type { GridCell } from "@ui-sdk/core";
 import { createParts } from "@ui-sdk/react/primitive";
 
-import type {
-  EntityEventFactData,
-  ObservationFactData,
-} from "../../api/device-facts.ts";
 import { EmptyRow } from "../../components/empty-row.tsx";
 import { StatusChip } from "../../components/status-chip.tsx";
 import {
@@ -18,76 +14,27 @@ import {
   TableHeader,
   TableRow,
 } from "../../components/table.tsx";
-import { cn } from "../../lib/utils.ts";
-import type { StatusTone } from "./fact-formatting.ts";
 import {
   clockTime,
-  deltaLabel,
   compactJson,
   renderObservationValue,
-  sourceTimeOf,
-  familyTone,
 } from "./fact-formatting.ts";
 import type { EntityEnrichment, FactRow } from "./fact-rows.ts";
-import type { SnapshotState } from "./use-fact-snapshot.ts";
-
-const originLabel = (row: FactRow): string => {
-  if (row.fromSnapshot && row.fromLive) {
-    return "snapshot + live";
-  }
-  return row.fromLive ? "live" : "snapshot";
-};
-
-const originTone = (row: FactRow): StatusTone =>
-  row.fromLive ? "success" : "default";
-
-const dispositionTone = (data: ObservationFactData): StatusTone =>
-  data.disposition === "applied" ? "success" : "default";
-
-const emptyFactsMessage = (
-  rowsLength: number,
-  snapshotState: SnapshotState
-): string => {
-  if (rowsLength > 0) {
-    return "No facts match the current filters.";
-  }
-  if (snapshotState === "reading") {
-    return "Reading the retained snapshot…";
-  }
-  return "No facts in view. Refresh the snapshot or enable live streaming.";
-};
 
 export const FactSummary = ({
   displayCount,
   filteredCount,
   rowCount,
-  duplicateCount,
-  malformedCount,
 }: {
   displayCount: number;
   filteredCount: number;
   rowCount: number;
-  duplicateCount: number;
-  malformedCount: number;
 }) => (
   <div className="text-muted-foreground text-label mt-2 flex flex-wrap items-baseline gap-x-3">
     <span id="device-facts-summary">
       Newest first · showing {displayCount} of {filteredCount} matching ·{" "}
-      {rowCount} in view (snapshot ∪ live)
+      {rowCount} in view
     </span>
-    {duplicateCount > 0 && (
-      <span
-        className="text-warning"
-        title="The same fct_ id arrived from both consumers; rows are keyed by fact id."
-      >
-        {duplicateCount} duplicate fct_ id collapsed
-      </span>
-    )}
-    {malformedCount > 0 && (
-      <span className="text-warning">
-        {malformedCount} malformed message(s) skipped in the last snapshot
-      </span>
-    )}
   </div>
 );
 
@@ -97,7 +44,7 @@ const gridState = ({
   display,
   selectedId,
 }: GridOptions): { active: GridCell | null } => {
-  const row = display.findIndex(({ fact }) => fact.id === selectedId);
+  const row = display.findIndex(({ id }) => id === selectedId);
   return { active: row === -1 ? null : { row, col: 0 } };
 };
 
@@ -116,7 +63,7 @@ const factGrid = definePrimitive({
       onMove: ({ row }) => {
         const target = rows()[row];
         if (target) {
-          select(target.fact.id);
+          select(target.id);
         }
       },
     });
@@ -124,7 +71,7 @@ const factGrid = definePrimitive({
       grid,
       select,
       items: () =>
-        rows().map(({ fact }) => ({ value: fact.id, label: fact.id })),
+        rows().map(({ fact, id }) => ({ value: id, label: fact.report_id })),
       keydown(event: KeyboardEvent, id: string) {
         if (event.key === "Enter" || event.key === " ") {
           event.preventDefault();
@@ -182,52 +129,49 @@ interface FactRowViewProps {
 
 const FactRowView = ({ row, index, enrichmentFor }: FactRowViewProps) => {
   const { fact } = row;
-  const enrichment = enrichmentFor(fact.entityId);
+  const enrichment = enrichmentFor(fact.entity_id);
   const value =
-    fact.family === "observation"
+    fact.body.kind === "reading"
       ? renderObservationValue(
-          (fact.data as ObservationFactData).value,
+          fact.body.value,
           enrichment?.type,
           enrichment?.unit
         )
       : "—";
-  const source = sourceTimeOf(fact);
   const valueTitle =
-    fact.family === "observation"
-      ? compactJson((fact.data as ObservationFactData).value)
+    fact.body.kind === "reading"
+      ? compactJson(fact.body.value)
       : "Entity Events carry no value";
   return (
     <GridRow
       render={<TableRow />}
       row={index}
       col={0}
-      value={fact.id}
-      className={cn(
-        "focus-visible:outline-ring cursor-pointer align-top focus-visible:outline-2",
-        row.fromLive && "border-s-success border-s-2"
-      )}
+      value={row.id}
+      className="focus-visible:outline-ring border-s-success cursor-pointer border-s-2 align-top focus-visible:outline-2"
     >
       <TableCell>
-        <StatusChip status={fact.family} tone={familyTone(fact.family)} />
+        <StatusChip
+          status={fact.body.kind}
+          tone={fact.body.kind === "event" ? "info" : "default"}
+        />
       </TableCell>
       <TableCell>
-        {fact.family === "observation" ? (
+        {fact.body.kind === "reading" ? (
           <StatusChip
-            status={(fact.data as ObservationFactData).disposition}
-            tone={dispositionTone(fact.data as ObservationFactData)}
+            status={fact.body.disposition}
+            tone={fact.body.disposition === "applied" ? "success" : "default"}
           />
         ) : (
-          <span className="font-medium">
-            {(fact.data as EntityEventFactData).name}
-          </span>
+          <span className="font-medium">{fact.body.name}</span>
         )}
       </TableCell>
       <TableCell className="whitespace-normal">
-        <span className="block truncate" title={fact.entityId}>
+        <span className="block truncate" title={fact.entity_id}>
           {enrichment?.name ?? "(unresolved entity)"}
         </span>
         <span className="text-muted-foreground text-label block truncate">
-          {enrichment?.deviceName || fact.entityId}
+          {enrichment?.deviceName || fact.entity_id}
         </span>
       </TableCell>
       <TableCell className="whitespace-normal">
@@ -236,36 +180,18 @@ const FactRowView = ({ row, index, enrichmentFor }: FactRowViewProps) => {
         </span>
       </TableCell>
       <TableCell>
-        <div className="flex flex-wrap items-center gap-1">
-          <StatusChip status={originLabel(row)} tone={originTone(row)} />
-          {fact.warnings.length > 0 && (
-            <span title={fact.warnings.join("\n")}>
-              <StatusChip
-                status={`${fact.warnings.length} mismatch`}
-                tone="warning"
-              />
-            </span>
-          )}
-        </div>
+        {row.segment} / {fact.sequence}
       </TableCell>
       <TableCell className="max-w-[13rem]">
         <span
           className="text-muted-foreground text-label block truncate font-mono"
-          title={fact.id}
+          title={fact.report_id}
         >
-          {fact.id}
+          {fact.report_id}
         </span>
       </TableCell>
       <TableCell className="text-muted-foreground text-label font-mono">
-        <span title={fact.envelope.emitted_at}>
-          {clockTime(fact.envelope.emitted_at)}
-        </span>
-      </TableCell>
-      <TableCell className="text-muted-foreground text-label font-mono">
-        <span title={source}>{clockTime(source)}</span>
-        <span className="ms-1">
-          {deltaLabel(source, fact.envelope.emitted_at)}
-        </span>
+        <span title={fact.received_at}>{clockTime(fact.received_at)}</span>
       </TableCell>
     </GridRow>
   );
@@ -275,7 +201,6 @@ interface FactsTableProps {
   display: FactRow[];
   rowsLength: number;
   selectedId: string | null;
-  snapshotState: SnapshotState;
   enrichmentFor: (entityId: string) => EntityEnrichment | null;
   onSelect: (factId: string) => void;
 }
@@ -284,12 +209,11 @@ export const FactsTable = ({
   display,
   rowsLength,
   selectedId,
-  snapshotState,
   enrichmentFor,
   onSelect,
 }: FactsTableProps) => (
   <FactGrid
-    className="mt-2"
+    className="mt-2 min-w-0 overflow-x-auto"
     aria-label="Fact selection"
     display={display}
     selectedId={selectedId}
@@ -306,22 +230,25 @@ export const FactsTable = ({
           <TableHead className="w-[7.5rem]">Outcome / event</TableHead>
           <TableHead>Entity / device</TableHead>
           <TableHead className="w-[12rem]">Value</TableHead>
-          <TableHead className="w-[7.5rem]">Origin</TableHead>
-          <TableHead className="w-[13rem]">Fact id</TableHead>
-          <TableHead className="w-[7.5rem]">Emitted (UTC)</TableHead>
-          <TableHead className="w-[7.5rem]">Source (UTC)</TableHead>
+          <TableHead className="w-[7.5rem]">Segment / seq.</TableHead>
+          <TableHead className="w-[13rem]">Report ID</TableHead>
+          <TableHead className="w-[7.5rem]">Received (UTC)</TableHead>
         </TableRow>
       </TableHeader>
       <TableBody>
         {display.length === 0 && (
           <EmptyRow
-            colSpan={8}
-            message={emptyFactsMessage(rowsLength, snapshotState)}
+            colSpan={7}
+            message={
+              rowsLength
+                ? "No facts match the current filters."
+                : "No live facts received yet."
+            }
           />
         )}
         {display.map((row, index) => (
           <FactRowView
-            key={row.fact.id}
+            key={row.id}
             row={row}
             index={index}
             enrichmentFor={enrichmentFor}

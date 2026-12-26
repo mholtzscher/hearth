@@ -1,0 +1,38 @@
+namespace hearthd.core.agent
+
+pub const FAILED_TOOL_OUTCOME: str = "error: agent tool call failed; effect outcome unknown. Do not automatically repeat this call. Inspect durable evidence before deciding what happened."
+priv const MISSING_OUTCOME: str = "Tool outcome is unknown: no result was retained. Do not repeat this call automatically. Inspect durable evidence before deciding what happened."
+priv const EVENT_RESULT_BYTES: u64 = 4000
+
+pub fn event_result(content: str) -> str {
+    if content.len() <= EVENT_RESULT_BYTES { return content.clone() }
+    let end = content.floor_char_boundary(EVENT_RESULT_BYTES)
+    "${content[0..end]}…[truncated]"
+}
+
+priv fn complete_batch(mut out: Vec<Message>, pending: Map<str, str>) {
+    for id in pending.keys_view() {
+        let .Some(name) = pending.get_view(id) else { continue }
+        out.push(.Tool { call_id: id.clone(), name: name.to_owned(), content: MISSING_OUTCOME, modeled_failure: false })
+    }
+}
+
+// Only for model replay. Never append these placeholders to the conversation.
+pub fn repair_history(messages: [Message]) -> Vec<Message> {
+    let out: Vec<Message> = []
+    let pending: Map<str, str> = Map.new()
+    for message in messages {
+        if message is .Tool { call_id, .. } {
+            if pending.shift_remove(call_id).is_some() { out.push(message.clone()) }
+            continue
+        }
+        complete_batch(mut out, pending)
+        pending = Map.new()
+        if message is .Assistant(response) {
+            for call in response.calls { pending.insert(call.id.clone(), call.name.clone()) }
+        }
+        out.push(message.clone())
+    }
+    complete_batch(mut out, pending)
+    move out
+}

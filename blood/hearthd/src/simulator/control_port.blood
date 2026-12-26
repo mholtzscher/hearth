@@ -1,0 +1,49 @@
+namespace hearthd.simulator
+
+/// One port per worker generation. Close before joining, drain after joining.
+pub linear struct Port {
+    priv queue: std.sync.Channel<Request>,
+    priv stopped: Shared<Atomic<bool>>,
+}
+
+pub linear struct Receiver { priv rx: std.sync.Receiver<Request> }
+
+pub fn Port.new() -> Port {
+    Port { queue: std.sync.Channel.new<Request>(16), stopped: Shared.new_atomic(false) }
+}
+
+pub fn Port.receiver(port: Port) -> Receiver {
+    port.queue.with_receiver { rx => Receiver { rx: rx.share() } }
+}
+
+pub fn Receiver.release(move receiver: Receiver) {
+    let Receiver { rx } = move receiver
+    std.sync.Receiver.release(move rx)
+}
+
+/// At most one dequeue per turn, even when the writer has abandoned work.
+pub fn Receiver.try_recv(receiver: Receiver) -> Option<Request> needs { std.sys.Clock } {
+    let next = receiver.rx.try_recv()
+    match move next {
+        .Err(_) => .None
+        .Ok(request) => {
+            if request.cancelled() {
+                Request.discard(move request)
+                return .None
+            }
+            .Some(move request)
+        }
+    }
+}
+
+pub fn Port.close(port: Port) {
+    port.stopped.with { flag => flag.store(true, .Release) }
+    port.queue.close()
+}
+
+pub fn Port.drain(move port: Port) {
+    Port.close(port)
+    let Port { queue, stopped } = move port
+    Shared.release_atomic(move stopped)
+    std.sync.Channel.close_drain(move queue) { move request => Request.discard(move request) }
+}

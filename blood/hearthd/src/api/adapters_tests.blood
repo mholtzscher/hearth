@@ -1,0 +1,59 @@
+namespace hearthd.api
+
+test "Adapter detail preserves activation and list follows the legacy cursor" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00.123456789Z")?
+        let run = hearthd.core.adapters.activate(mut db, "simulator", "clock", "1", at)?
+        let target = Target.parse("/v1/adapters/simulator")?
+        let _ = hearthd.core.adapters.activate(mut db, "two", "clock", "2", at)?
+        let detail = get_adapter(mut db, target)
+        assert detail.status == 200 && detail.body.contains(run)
+        assert detail.body.contains(r#""claimed_at":"2026-01-01T00:00:00.123456789Z""#)
+        assert !detail.body.contains("lease_expires_at") && !detail.body.contains("last_heartbeat_at")
+        assert detail.body.contains("hearth.awaiting_health")
+        let page = list_adapters(mut db, Target.parse("/v1/adapters?limit=1")?)
+        let token = "eyJ2IjoxLCJyZXNvdXJjZSI6ImFkYXB0ZXJzIiwiaWQiOiJzaW11bGF0b3IifQ"
+        assert page.body.contains(token)
+        let last = list_adapters(mut db, Target.parse("/v1/adapters?cursor=$token")?)
+        assert last.body.contains("two") && !last.body.contains("next_cursor")
+        assert get_adapter(mut db, Target.parse("/v1/adapters/Bad")?).status == 400
+        assert get_adapter(mut db, Target.parse("/v1/adapters/missing")?).status == 404
+        assert list_adapters(mut db, Target.parse("/v1/adapters?include_retired=no")?).status == 422
+        assert list_adapters(mut db, Target.parse("/v1/adapters?limit=201")?).status == 422
+    }
+}
+
+test "Adapter list validates include_retired boolean with first-value semantics and precedence" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+        defer db.close()?
+        for query in ["include_retired=", "include_retired=true", "include_retired=false",
+            "include_retired=1", "include_retired=0", "include_retired=TRUE",
+            "include_retired=true&include_retired=no"] {
+            let ok = list_adapters(mut db, Target.parse("/v1/adapters?$query")?)
+            assert ok.status == 200 && ok.body.contains("\"items\"")
+        }
+        let invalid = list_adapters(mut db, Target.parse("/v1/adapters?include_retired=no")?)
+        assert invalid.status == 422
+        assert invalid.body == r#"{"title":"Unprocessable Entity","status":422,"detail":"validation failed","errors":[{"message":"invalid boolean","location":"query.include_retired","value":"no"}]}"#
+        let repeated_invalid = list_adapters(mut db, Target.parse("/v1/adapters?include_retired=no&include_retired=true")?)
+        assert repeated_invalid.status == 422 && repeated_invalid.body == invalid.body
+        let combined = list_adapters(mut db, Target.parse("/v1/adapters?include_retired=no&limit=abc")?)
+        assert combined.status == 422
+        assert combined.body == r#"{"title":"Unprocessable Entity","status":422,"detail":"validation failed","errors":[{"message":"invalid integer","location":"query.limit","value":"abc"},{"message":"invalid boolean","location":"query.include_retired","value":"no"}]}"#
+        let invalid_first = list_adapters(mut db, Target.parse("/v1/adapters?limit=abc&limit=1")?)
+        assert invalid_first.status == 422
+        assert invalid_first.body == r#"{"title":"Unprocessable Entity","status":422,"detail":"validation failed","errors":[{"message":"invalid integer","location":"query.limit","value":"abc"}]}"#
+        let valid_first = list_adapters(mut db, Target.parse("/v1/adapters?limit=1&limit=abc")?)
+        assert valid_first.status == 200 && valid_first.body == "{\"items\":[]}"
+        let escaped = list_adapters(mut db, Target.parse("/v1/adapters?%69nclude_retired=no")?)
+        assert escaped.status == 422 && escaped.body == invalid.body
+        assert list_adapters(mut db, Target.parse("/v1/adapters?cursor=bad&cursor=bad")?).status == 400
+    }
+}

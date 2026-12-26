@@ -1,0 +1,60 @@
+namespace hearthd.simulator
+
+priv layer NoControls: Controls {
+    fn poll() -> Option<Request> { .None }
+}
+
+priv layer Queue(step: view Shared<Atomic<u64>>, answers: view std.sync.Channel<Option<sdk.CommandAnswer>>): sdk.Inbox
+needs { std.sys.Clock } {
+    fn receive(until: sdk.Deadline) -> sdk.AdapterWork fails { sdk.ReceiveError } {
+        let n = step.with { a => a.load(.Acquire) }
+        step.with { a => a.store(n + 1, .Release) }
+        let request = match n {
+            0 => command(LIGHT, .PowerSet(false), 7) ?? fail .Closed,
+            1 => command(DOOR, .CoverSet(sdk.CoverPosition(64)), 7) ?? fail .Closed,
+            2 => command(DOOR, .CoverStop, 7) ?? fail .Closed,
+            3 => command(DOOR, .PowerSet(true), 7) ?? fail .Closed,
+            4 => command(LIGHT, .PowerSet(true), 6) ?? fail .Closed,
+            5 => command(LIGHT, .PowerSet(true), 7) ?? fail .Closed,
+            _ => fail .Closed,
+        }
+        sdk.command(move request, answers.sink())
+    }
+}
+
+priv layer Cancel(step: view Shared<Atomic<u64>>): sdk.Turn {
+    fn cancelled() -> bool { step.with { a => a.load(.Acquire) } == 6 }
+    fn schedule(next: Option<sdk.Deadline>) { assert next.is_none() }
+}
+
+test "worker registers controls and observes set operations only; stale and cancelled work is discarded" {
+    let step: Shared<Atomic<u64>> = Shared.new_atomic(0)
+    defer Shared.release_atomic(move step)
+    let answers = std.sync.Channel.new<Option<sdk.CommandAnswer>>(8)
+    defer std.sync.Channel.release(move answers)
+    let keep = answers.sink()
+    defer std.sync.Sink.release(move keep)
+    let out = std.sync.Channel.new<sdk.Observation>(8)
+    defer std.sync.Channel.release(move out)
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, Reports(out), Queue(step, answers), Cancel(step), NoControls } {
+        run("sim", 7, Profile { devices: default_devices()?, notifications: .None, functions: .None })
+    }
+    assert step.with { a => a.load(.Acquire) } == 6
+    for i in 0..3 { assert answers.try_recv() is .Ok(.Some(.Accepted)) }
+    assert answers.try_recv() is .Ok(.Some(.Rejected(.EntityUnavailable)))
+    assert answers.try_recv() is .Ok(.None)
+    assert answers.try_recv() is .Ok(.None)
+    assert answers.try_recv().is_err()
+    for i in 0..4 {
+        let .Ok(reading) = out.try_recv() else { assert false; return }
+        if i == 0 || i == 2 {
+            assert reading.entity.as_str() == LIGHT && reading.value is .Power(on) && on == (i == 0)
+        } else {
+            assert reading.entity.as_str() == DOOR
+            assert reading.value is .Cover(c) && c.motion is .Idle && c.position == (if i == 1 { 0 } else { 64 })
+        }
+        if i < 2 { assert reading.evidence().is_none() }
+        else { assert reading.evidence() is .Some(p) && p.command().operation().satisfies(reading.value) }
+    }
+    assert out.try_recv().is_err()
+}

@@ -1,0 +1,174 @@
+namespace hearthd
+
+priv fn agent_stream_end(mut s: api.Server, fd: std.os.Fd) -> str
+    needs { api.Http, std.sys.Clock, std.sys.Net } fails { api.HttpError, std.sys.IoError, std.Malformed } {
+    std.sys.Net.set_nonblocking(fd, true)?
+    let buf = std.bytes.Bytes.new()
+    let until = std.sys.Clock.now() + 2000000000
+    while !buf.to_str()?.ends_with("\r\n0\r\n\r\n") {
+        assert std.sys.Clock.now() < until
+        s.step()?
+        let n = std.sys.Net.recv_upto(fd, mut buf, 8192) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => continue
+            std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path }
+        }
+        assert n > 0
+    }
+    buf.to_str()?
+}
+
+test "agent stream emits each SSE chunk once and ends after the terminal chunk drains" {
+    provide { std.sys.Host, std.sys.Threads.Live, api.Http } {
+        let s = api.Server.open("127.0.0.1", 0)?
+        defer s.close()
+        let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(s.bound_port()), .None)?
+        defer std.sys.Net.close_quiet(move fd)
+        std.sys.Net.send(fd, wire("POST", "/stream", "{}", "application/json"))?
+        let token = request(mut s)?.token
+        let l = AgentListeners.new()
+        l.attach(mut s, 1, token, true)?
+        assert agent_token_alive(s, token)
+        l.emit(mut s, 1, .Started)
+        l.emit(mut s, 1, .Failed(.Failed))
+        l.emit(mut s, 1, .Failed(.Deadline))
+        l.failure(mut s, 1, .Model)
+        drain(mut s, token)?
+        l.advance(mut s)
+        assert !s.drained(token)?
+        l.advance(mut s)
+        drain(mut s, token)?
+        l.advance(mut s)
+        assert !s.drained(token)?
+        assert l.clients.len() == 1
+        drain(mut s, token)?
+        l.advance(mut s)
+        assert l.clients.len() == 0
+        let text = agent_stream_end(mut s, fd)?
+        assert text.starts_with("HTTP/1.1 200") && text.contains("Content-Type: text/event-stream")
+        let first = "event: turn.started\ndata: {\"type\":\"turn.started\"}\n\n"
+        let last = "event: turn.failed\ndata: {\"type\":\"turn.failed\",\"error\":\"agent turn failed\"}\n\n"
+        assert text.ends_with("\r\n\r\n33\r\n$first\r\n4d\r\n$last\r\n0\r\n\r\n")
+    }
+}
+
+test "idle stream disconnect frees the slot and shutdown ends its replacement" {
+    provide { std.sys.Host, std.sys.Threads.Live, api.Http } {
+        let guard = std.sys.ignore_sigpipe_scoped()?
+        defer guard.restore()
+        let s = api.Server.open("127.0.0.1", 0)?
+        defer s.close()
+        let l = AgentListeners.new()
+        let addr = std.sys.SocketAddr.localhost(s.bound_port())
+        let old = {
+            let fd = std.sys.Net.connect(addr, .None)?
+            defer std.sys.Net.close_quiet(move fd)
+            std.sys.Net.send(fd, wire("POST", "/stream", "{}", "application/json"))?
+            let token = request(mut s)?.token
+            l.attach(mut s, 1, token, true)?
+            drain(mut s, token)?
+            l.advance(mut s)
+            token
+        }
+        let until = std.sys.Clock.now() + 2000000000
+        while l.clients.contains(1) {
+            assert std.sys.Clock.now() < until
+            s.step()?
+            l.advance(mut s)
+        }
+        let fd = std.sys.Net.connect(addr, .None)?
+        defer std.sys.Net.close_quiet(move fd)
+        std.sys.Net.send(fd, wire("POST", "/stream", "{}", "application/json"))?
+        let token = request(mut s)?.token
+        l.attach(mut s, 2, token, true)?
+        assert (try s.end(old)) is .Err(.Gone)
+        assert (try s.managed(token)) is .Err(.Gone)
+        l.emit(mut s, 1, .Failed(.Deadline))
+        assert agent_token_alive(s, token)
+        s.stop()
+        l.close(mut s)
+        assert l.clients.is_empty() && !agent_token_alive(s, token)
+        assert agent_stream_end(mut s, fd)?.ends_with("\r\n\r\n0\r\n\r\n")
+    }
+}
+
+test "ordinary agent response keeps HTTP failures and detaches lost callers" {
+    provide { std.sys.Host, std.sys.Threads.Live, api.Http } {
+        let guard = std.sys.ignore_sigpipe_scoped()?
+        defer guard.restore()
+        let s = api.Server.open("127.0.0.1", 0)?
+        defer s.close()
+        let l = AgentListeners.new()
+        let gone = disconnected(mut s)?.token
+        l.attach(mut s, 7, gone, false)?
+        let until = std.sys.Clock.now() + 2000000000
+        while l.clients.contains(7) {
+            assert std.sys.Clock.now() < until
+            s.step()?
+            l.advance(mut s)
+        }
+        assert !agent_token_alive(s, gone)
+        for ok in [true, false] {
+            let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(s.bound_port()), .None)?
+            defer std.sys.Net.close_quiet(move fd)
+            std.sys.Net.send(fd, wire("POST", "/messages", "{}", "application/json"))?
+            let token = request(mut s)?.token
+            l.attach(mut s, 8, token, false)?
+            assert !s.managed(token)?
+            l.success(mut s, 7, "lost", [], [])
+            if ok { l.success(mut s, 8, "yes", [], []) }
+            l.failure(mut s, 8, .Model)
+            let text = response(mut s, fd)?
+            if ok {
+                assert text.ends_with(r#"{"reply":"yes","tool_calls":null}"#)
+            } else {
+                assert text.starts_with("HTTP/1.1 502") && text.contains("agent model call failed")
+            }
+        }
+        l.close(mut s)
+    }
+}
+
+test "agent writer bounds queued bytes and frames" {
+    let w = AgentWriter { since: .None }
+    for i in 0..64 { assert enqueue_agent_frame(mut w, .Started, i) }
+    assert !enqueue_agent_frame(mut w, .Started, 64)
+    let other = AgentWriter { since: .None }
+    let data = "x"
+    for i in 0..21 { data = "$data$data" }
+    let event: core.agent.TurnEvent = .ToolFinished { call_id: "x", name: "read", result: data }
+    assert enqueue_agent_frame(mut other, event, 0)
+    assert other.bytes == api.agent_frame(event).len()
+    assert !enqueue_agent_frame(mut other, event, 1)
+}
+
+test "disconnected SSE writer detaches on output and elapsed budget spans the backlog" {
+    provide { std.sys.Host, std.sys.Threads.Live, api.Http } {
+        let guard = std.sys.ignore_sigpipe_scoped()?
+        defer guard.restore()
+        let s = api.Server.open("127.0.0.1", 0)?
+        defer s.close()
+        let l = AgentListeners.new()
+        let token = {
+            let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(s.bound_port()), .None)?
+            defer std.sys.Net.close_quiet(move fd)
+            std.sys.Net.send(fd, wire("POST", "/stream", "{}", "application/json"))?
+            let token = request(mut s)?.token
+            l.attach(mut s, 1, token, true)?
+            let w = AgentWriter { since: .Some(5) }
+            assert enqueue_agent_frame(mut w, .Started, 10)
+            assert poll_agent_writer(mut w, mut s, token, 10_000_000_004)?
+            assert w.bytes == 51
+            assert !poll_agent_writer(mut w, mut s, token, 10_000_000_005)?
+            token
+        }
+        let until = std.sys.Clock.now() + 2000000000
+        while l.clients.contains(1) {
+            assert std.sys.Clock.now() < until
+            s.step()?
+            if s.drained(token) ?? false { l.emit(mut s, 1, .Started) }
+            l.advance(mut s)
+        }
+        assert !agent_token_alive(s, token)
+        l.emit(mut s, 1, .Finished { reply: "done", tool_calls: [] })
+    }
+}

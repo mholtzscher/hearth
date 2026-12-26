@@ -1,0 +1,127 @@
+namespace hearthd.presentation
+
+priv fn points(mut w: std.json.Writer, cells: Map<sdk.SeriesKey, f64>, series: [sdk.Series], system: str,
+    mode: ReadingMode, index: u64, group: str) {
+    if mode != .Metadata {
+        w.key(group)
+        w.begin_object()
+    }
+    for key in cells.keys_view() {
+        let .Some(n) = cells.lookup(key) else { continue }
+        let name = key.as_str().to_owned()
+        let field = if mode == .Metadata { "/periods/$index/$group/$name" } else { name.clone() }
+        let found = false
+        for s in series {
+            if s.key().as_str() != name { continue }
+            if group == "values" {
+                reading(mut w, field, n, s.support().quantity(), s.support().scale(), system, mode)
+                found = true
+            } else if s.detail() is .Some(detail) {
+                reading(mut w, field, n, detail.quantity(), .None, system, mode)
+                found = true
+            }
+            break
+        }
+        // An older State may contain a series removed by a later registration.
+        if !found && mode != .Metadata { w.field(field, n) }
+    }
+    if mode != .Metadata { w.end_object() }
+}
+
+priv fn position_metadata(mut w: std.json.Writer) {
+    let zero: i64 = 0
+    let maximum: i64 = 100
+    w.field_str("label", "%")
+    w.field("fraction_digits", zero)
+    w.key("range")
+    w.begin_object()
+    w.field("minimum", zero)
+    w.field("maximum", maximum)
+    w.end_object()
+}
+
+priv fn write_control(mut w: std.json.Writer, key: str, value: hearthd.core.devices.ControlValue,
+    system: str, paired: bool) {
+    match value {
+        .Power(on) => w.field(key, on),
+        .Cover(c) => {
+            w.key(key)
+            w.begin_object()
+            let position: i64 = c.position
+            if paired {
+                w.key("position")
+                w.begin_object()
+                w.field("value", position)
+                w.field_str("unit", "%")
+                if system != "canonical" { position_metadata(mut w) }
+                w.end_object()
+            } else { w.field("position", position) }
+            w.field_str("motion", match c.motion {
+                .Idle => "idle", .Opening => "opening", .Closing => "closing",
+            })
+            w.end_object()
+        },
+    }
+}
+
+/// Write the requested field for a reported State. An absent State leaves the
+/// field omitted; a reported null writes an explicit JSON null.
+pub fn write_tree(mut w: std.json.Writer, key: str, item: hearthd.core.devices.EntityRead,
+    system: str, paired: bool) fails { std.json.Bad } {
+    if item.state is .Some(state) { write_value(mut w, key, item.support, state.value, system, paired)? }
+}
+
+priv fn write_value(mut w: std.json.Writer, key: str, support: sdk.Support, value: hearthd.core.devices.HistoryValue,
+    system: str, paired: bool) fails { std.json.Bad } {
+    if !paired && system == "canonical" {
+        retained_field(mut w, key, value)?
+        return
+    }
+    if grouped_state(value) is .Some(state) {
+        write_group(mut w, key, support, state, system, paired)?
+        return
+    }
+    let mode: ReadingMode = if paired { .Paired } else { .Plain }
+    if value is .Control(control) { write_control(mut w, key, control, system, paired) }
+    if support is .Numeric(sensor) && value is .Numeric(n) {
+        reading(mut w, key, n, sensor.quantity(), sensor.scale(), system, mode)
+    }
+    if support is .DailyOutlook(outlook) && value is .DailyOutlook(days) {
+        w.key(key)
+        w.begin_object()
+        w.key("periods")
+        w.begin_array()
+        for i in 0..days.len() {
+            w.begin_object()
+            w.field_str("date", days[i].date.as_str())
+            points(mut w, days[i].values, outlook.series(), system, mode, i, "values")
+            if days[i].details is .Some(details) { points(mut w, details, outlook.series(), system, mode, i, "details") }
+            w.end_object()
+        }
+        w.end_array()
+        w.end_object()
+    }
+}
+
+pub fn write_quantities(mut w: std.json.Writer, item: hearthd.core.devices.EntityRead, system: str) {
+    w.key("quantities")
+    w.begin_object()
+    write_group_metadata(mut w, item, system)
+    if item.support is .Cover(_) {
+        w.key("/position")
+        w.begin_object()
+        w.field_str("unit", "%")
+        position_metadata(mut w)
+        w.end_object()
+    }
+    if item.support is .Numeric(sensor) {
+        reading(mut w, "", 0.0, sensor.quantity(), sensor.scale(), system, .Metadata)
+    }
+    if item.support is .DailyOutlook(outlook) && item.state is .Some(state) && state.value is .DailyOutlook(days) {
+        for i in 0..days.len() {
+            points(mut w, days[i].values, outlook.series(), system, .Metadata, i, "values")
+            if days[i].details is .Some(details) { points(mut w, details, outlook.series(), system, .Metadata, i, "details") }
+        }
+    }
+    w.end_object()
+}

@@ -1,0 +1,63 @@
+namespace zigbee2mqtt
+
+priv struct Functions { catalog: sdk.Catalog, revision: sdk.Revision }
+
+priv fn refresh_catalog() -> sdk.Catalog fails { WorkerError } {
+    let input = r#"{"type":"object","additionalProperties":false,"required":["entity_id"],"properties":{"entity_id":{"type":"string","minLength":40,"maxLength":40}}}"#
+    let output = r#"{"type":"object","additionalProperties":false,"required":["entity_id","request_status"],"properties":{"entity_id":{"type":"string","minLength":40,"maxLength":40},"request_status":{"const":"published"}}}"#
+    let key = sdk.FunctionKey.parse("refresh_entity") ?? fail .InvalidConfig
+    let spec = sdk.FunctionSpec.new(move key,
+        "Request an Entity's readable upstream properties once. Success means MQTT PUBACK, not fresh Hearth State.",
+        sdk.ObjectSchema.parse(input) ?? fail .InvalidConfig,
+        sdk.ObjectSchema.parse(output) ?? fail .InvalidConfig, 10000) ?? fail .InvalidConfig
+    sdk.Catalog.new([move spec]) ?? fail .InvalidConfig
+}
+
+priv fn refuse_refresh(move reply: sdk.CallReply, code: str) needs { std.sys.Clock } {
+    if (try sdk.NoCall.parse(code)) is .Ok(reason_code) {
+        let _ = sdk.finish_call(move reply, .NotExecuted(move reason_code))
+    } else { let _ = sdk.discard_call(move reply) }
+}
+
+priv fn unknown_refresh(move reply: sdk.CallReply) needs { std.sys.Clock } {
+    if (try sdk.CallUncertainty.parse("refresh_outcome_unknown")) is .Ok(code) {
+        let _ = sdk.finish_call(move reply, .Unknown(move code))
+    } else { let _ = sdk.discard_call(move reply) }
+}
+
+priv fn refresh_id(call: sdk.Call) -> Option<sdk.EntityId> {
+    let value = call.arguments().object().lookup("entity_id") ?? return .None
+    parse_target(value)
+}
+
+priv fn parse_target(value: sdk.Value) -> Option<sdk.EntityId> {
+    let .Text(text) = value else { return .None }
+    (try sdk.EntityId.parse(text)).ok()
+}
+
+priv fn refresh_success(call: sdk.Call, move reply: sdk.CallReply) needs { std.sys.Clock } {
+    if refresh_id(call) is .Some(entity) {
+        let raw = "{\"entity_id\":\"${entity.as_str()}\",\"request_status\":\"published\"}"
+        if (try sdk.Object.parse(raw)) is .Ok(value) {
+            let _ = sdk.finish_call(move reply, call.result(move value))
+            return
+        }
+    }
+    unknown_refresh(move reply)
+}
+
+priv fn refresh_call(mut h: mqtt.BridgeHandle, mut d: Dispatch, mut replies: Vec<Waiter>, base: str,
+    routes: Routes, functions: Functions, move call: sdk.Call, move reply: sdk.CallReply)
+needs { mqtt.Bridge, std.sys.Clock } {
+    if !call.compatible(functions.revision, functions.catalog) {
+        refuse_refresh(move reply, if functions.catalog.lookup(call.key()).is_none() { "function_unavailable" } else { "catalog_changed" })
+        return
+    }
+    let .Some(id) = refresh_id(call) else { refuse_refresh(move reply, "invalid_entity_id"); return }
+    let .Some(item) = lookup_route(routes, id) else { refuse_refresh(move reply, "entity_unavailable"); return }
+    if !item.plan.refresh { refuse_refresh(move reply, "refresh_unsupported"); return }
+    if std.sys.Clock.now() >= call.until().monotonic_ns { refuse_refresh(move reply, "deadline_expired"); return }
+    d.serial += 1
+    if !request_get(mut h, mut d.outstanding, d.serial, "$base/${item.friendly}", item.plan.property) { refuse_refresh(move reply, "adapter_unavailable"); return }
+    replies.push_linear(.Refresh { token: d.serial, call, reply })
+}

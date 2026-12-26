@@ -1,0 +1,52 @@
+namespace homekit
+
+@derive(Copy)
+priv struct ColorWrite { hue: Option<i64> = .None, saturation: Option<i64> = .None }
+
+priv fn color_channel(hs: HueSaturation, offset: f64) -> f64 {
+    let sector = offset + hs.hue / 60.0
+    if sector >= 6.0 { sector -= 6.0 }
+    let dip = std.num.clamp(std.num.min(sector, 4.0 - sector), 0.0, 1.0)
+    1.0 - hs.saturation / 100.0 * dip
+}
+
+priv fn srgb_decode(n: f64) -> f64 {
+    if n <= 0.04045 { return n / 12.92 }
+    std.f64.pow((n + 0.055) / 1.055, 2.4)
+}
+
+priv fn scaled_channel(n: f64, scale: f64) -> i64 { std.f64.round(n * scale).to_i64() }
+
+priv fn xy_write(red: f64, green: f64, blue: f64) -> sdk.ColorXy fails { hap.Status } {
+    let r = srgb_decode(red)
+    let g = srgb_decode(green)
+    let b = srgb_decode(blue)
+    let x = 0.4124564 * r + 0.3575761 * g + 0.1804375 * b
+    let y = 0.2126729 * r + 0.7151522 * g + 0.0721750 * b
+    let z = 0.0193339 * r + 0.1191920 * g + 0.9503041 * b
+    let sum = x + y + z
+    sdk.ColorXy.new(scaled_channel(x / sum, 10000.0), scaled_channel(y / sum, 10000.0)) ?? fail .Invalid
+}
+
+priv fn complete_color(part: ColorWrite, entity: sdk.BridgeEntity) -> sdk.Operation fails { hap.Status } {
+    let hs = HueSaturation { hue: 0.0, saturation: 0.0 }
+    if part.hue.is_none() || part.saturation.is_none() {
+        let .Some(s) = entity.state else { fail .Communication }
+        let .Light(light) = s.value else { fail .Communication }
+        hs = current_color(light)?
+    }
+    if part.hue is .Some(h) { hs.hue = h.to_f64() }
+    if part.saturation is .Some(s) { hs.saturation = s.to_f64() }
+    if entity.support is .Light(.Hs) {
+        let color = sdk.ColorHs.new(hs.hue.to_i64(), hs.saturation.to_i64()) ?? fail .Invalid
+        return .Light(.Hs(color))
+    }
+    let r = color_channel(hs, 5.0)
+    let g = color_channel(hs, 3.0)
+    let b = color_channel(hs, 1.0)
+    if entity.support is .Light(.Xy) { return .Light(.Xy(xy_write(r, g, b)?)) }
+    if !(entity.support is .Light(.Rgb)) { fail .Invalid }
+    let rgb = sdk.ColorRgb.new(scaled_channel(r, 255.0), scaled_channel(g, 255.0),
+        scaled_channel(b, 255.0)) ?? fail .Invalid
+    .Light(.Rgb(rgb))
+}

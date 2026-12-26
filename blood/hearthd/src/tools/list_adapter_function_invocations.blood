@@ -1,0 +1,42 @@
+namespace hearthd.tools
+
+pub fn list_adapter_function_invocations(mut db: hearthd.storage.Database, p: Parameters) -> ToolResult
+    needs { hearthd.storage.SQLite } {
+    p.only(["adapter_id", "function_key", "limit", "cursor"]) catch { e => return invalid_parameters(e) }
+    let adapter = p.text("adapter_id") catch { e => return invalid_parameters(e) }
+    let filter = p.optional_text("function_key") catch { e => return invalid_parameters(e) }
+    let page = p.page() catch { e => return invalid_parameters(e) }
+    let raw = filter ?? ""
+    let key: Option<sdk.FunctionKey> = .None
+    if !raw.is_empty() { key = .Some(sdk.FunctionKey.parse(raw) ?? return invalid_function_input()) }
+    let before: Option<hearthd.core.adapters.InvocationCursor> = .None
+    if page.cursor is .Some(token) {
+        let c = position(token, adapter, "invocations") ?? return invalid_function_input()
+        let at = std.time.parse_rfc3339(c.time) ?? return invalid_function_input()
+        if !c.revision.is_empty() || c.key != raw || hearthd.core.storage_time(at) != c.time {
+            return invalid_function_input()
+        }
+        let id = sdk.InvocationId.parse(c.id) ?? return invalid_function_input()
+        before = .Some(hearthd.core.adapters.InvocationCursor { adapter_id: adapter.clone(),
+            function_key: key.clone(), started_at: at, id })
+    }
+    let history = hearthd.core.adapters.list_invocations(mut db, adapter, key, before, page.limit) catch {
+        hearthd.core.adapters.InvocationError.AdapterNotFound => return discovery_failure(.AdapterNotFound),
+        hearthd.core.adapters.InvocationError.InvalidFilter => return invalid_function_input(),
+        hearthd.core.adapters.InvocationError.InvalidArguments | hearthd.core.adapters.InvocationError.CatalogChanged |
+        hearthd.core.adapters.InvocationError.AdapterUnavailable | hearthd.core.adapters.InvocationError.DeadlineExpired |
+        hearthd.core.adapters.InvocationError.IdConflict | hearthd.core.adapters.InvocationError.NotFound |
+        hearthd.core.adapters.InvocationError.Indeterminate | hearthd.storage.StorageError.Create(_) |
+        hearthd.storage.StorageError.InvalidInput | hearthd.storage.StorageError.SQLiteCode(_) |
+        hearthd.storage.StorageError.Parameters | hearthd.storage.StorageError.InvalidColumn |
+        hearthd.storage.StorageError.Configuration => return internal_error(),
+    }
+    let items: Vec<str> = []
+    for item in history.items { items.push(history_document(item, false)) }
+    let next: Option<FunctionPosition> = .None
+    if history.next is .Some(c) {
+        next = .Some(FunctionPosition { version: 1, kind: "invocations", adapter_id: adapter.clone(),
+            key: raw.clone(), time: hearthd.core.storage_time(c.started_at), id: c.id.as_str().to_owned() })
+    }
+    function_page(items, next)
+}

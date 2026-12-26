@@ -1,0 +1,120 @@
+namespace hearthd.core.automations
+
+@derive(Copy)
+pub enum HistoryError { InvalidPosition, NotFound }
+@derive(Copy)
+pub enum HistoryFilter { All, Problems, Completed, Skipped, Running }
+pub struct HistoryPosition { pub recorded_at: std.time.Timestamp, pub id: str }
+@derive(Copy)
+pub struct ActivityCounts { pub all: i64, pub problems: i64, pub completed: i64, pub skipped: i64, pub running: i64 }
+pub struct HistoryPage { pub items: Vec<HistorySummary>, pub counts: Option<ActivityCounts>, pub more: bool }
+
+@derive(Copy, Eq)
+pub enum RunStatus { Running, Succeeded, Failed, Interrupted }
+@derive(Copy)
+pub enum SkipReason { Busy, Stale, ConditionsFalse, ConditionsUnknown }
+@derive(Copy)
+pub enum HistoryKind { Run(RunStatus), Skip(SkipReason) }
+pub struct HistorySummary {
+    pub id: str, pub automation_id: str, pub automation_name: str, pub revision: i64,
+    pub recorded_at: std.time.Timestamp, pub source: HistorySource, pub conditions: HistoryConditions, pub kind: HistoryKind,
+    pub started_at: Option<std.time.Timestamp>, pub completed_at: Option<std.time.Timestamp>, pub failure_code: Option<str>,
+}
+
+pub struct RunDetail {
+    pub snapshot: Definition, pub matched_trigger_ids: Vec<str>,
+    pub initialization: RunInitialization, pub executions: Vec<StepDetail>,
+}
+pub enum HistoryDetail { Run(RunDetail), Skip(Vec<Trigger>) }
+pub struct HistoryEntry { pub summary: HistorySummary, pub decision: AdmissionDecision, pub detail: HistoryDetail }
+
+priv fn summary_columns() -> str {
+    """
+    h.id,h.automation_id,h.automation_name,h.revision,h.recorded_at,h.kind,h.run_status,h.skip_reason,
+    h.fact_id,h.fact_family,h.fact_entity_id,h.fact_variant,h.fact_causation_id,h.fact_value_json,
+    h.fact_previous_value_json,h.fact_emitted_at,h.condition_mode,h.condition_bypassed,h.condition_result,
+    h.run_started_at,h.run_completed_at,h.run_failure_code,coalesce(h.run_source,h.skip_source),
+    h.parent_automation_id,h.parent_run_id,h.parent_step_id,h.sequence_evidence_json
+    """
+}
+
+pub fn list_history(mut db: hearthd.storage.Database, automation_id: str, filter: Option<HistoryFilter>,
+    before: Option<HistoryPosition>, limit: u64) -> HistoryPage
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, HistoryError } {
+    if limit == 0 || limit > 200 || !automation_id_valid(automation_id) { fail .InvalidPosition }
+    let selection = match filter {
+        .None => "1",
+        .Some(f) => match f {
+            .All => "1", .Problems => "(run_status IN ('failed','interrupted') OR skip_reason IN ('automation_busy','stale_fact','conditions_unknown'))",
+            .Completed => "run_status='succeeded'", .Skipped => "kind='skip'", .Running => "run_status='running'",
+        },
+    }
+    let time = match before { .None => "", .Some(p) => hearthd.core.storage_time(p.recorded_at) }
+    let id = match before { .None => "", .Some(p) => p.id.clone() }
+    if before.is_some() && !history_id_valid(id) { fail .InvalidPosition }
+    db.begin()?
+    let committed = false
+    defer { if !committed { db.rollback()? } }
+    let items: Vec<HistorySummary> = []
+    let more = false
+    db.query("""
+        SELECT ${summary_columns()} FROM automation_history h
+        WHERE automation_id=?1 AND $selection AND (?2='' OR (recorded_at,id)<(?2,?3))
+        ORDER BY recorded_at DESC,id DESC LIMIT ?4
+        """, [.Text(automation_id.clone()), .Text(time), .Text(id), .Integer(limit.to_i64() + 1)]) { row =>
+        if items.len() == limit { more = true }
+        else {
+            let .Ok(item) = try history_summary_from_row(row, filter.is_some()) else { return .Err(.InvalidColumn) }
+            items.push(move item)
+        }
+        .Ok(())
+    }?
+    let counts: Option<ActivityCounts> = .None
+    if filter.is_some() && before.is_none() {
+        db.query("""
+            SELECT count(*),count(*) FILTER (WHERE run_status IN ('failed','interrupted')
+                OR skip_reason IN ('automation_busy','stale_fact','conditions_unknown')),
+                count(*) FILTER (WHERE run_status='succeeded'),count(*) FILTER (WHERE kind='skip'),
+                count(*) FILTER (WHERE run_status='running')
+            FROM automation_history WHERE automation_id=?
+            """, [.Text(automation_id.clone())]) { row =>
+            let .Ok(value) = try counts_from_row(row) else { return .Err(.InvalidColumn) }
+            counts = .Some(move value)
+            .Ok(())
+        }?
+    }
+    db.commit()?
+    committed = true
+    HistoryPage { items: move items, counts: move counts, more }
+}
+
+pub fn get_history(mut db: hearthd.storage.Database, automation_id: str, entry_id: str) -> HistoryEntry
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, HistoryError } {
+    if !automation_id_valid(automation_id) || !history_id_valid(entry_id) { fail .InvalidPosition }
+    db.begin()?
+    let committed = false
+    defer { if !committed { db.rollback()? } }
+    let found: Option<HistoryEntry> = .None
+    db.query("""
+        SELECT ${summary_columns()},h.condition_decision_json,h.run_matched_trigger_ids_json,
+            h.skip_matched_triggers_json,h.data_evidence,h.value_initialization_json,d.definition_json
+        FROM automation_history h LEFT JOIN automation_definition_revisions d
+          ON d.automation_id=h.automation_id AND d.revision=h.definition_revision
+        WHERE h.automation_id=? AND h.id=?
+        """, [.Text(automation_id.clone()), .Text(entry_id.clone())]) { row =>
+        let .Ok(value) = try history_from_row(row) else { return .Err(.InvalidColumn) }
+        found = .Some(move value)
+        .Ok(())
+    }?
+    let .Some(entry) = found else { fail .NotFound }
+    if entry.summary.kind is .Run(status) {
+        let .Run(run) = move entry.detail else { fail .InvalidColumn }
+        let id = RunId.parse(entry_id) ?? fail .InvalidColumn
+        run.executions = read_run_steps(mut db, id, run.snapshot, run.matched_trigger_ids.view_of(),
+            status, entry.summary.failure_code, run.initialization)?
+        entry.detail = .Run(move run)
+    }
+    db.commit()?
+    committed = true
+    move entry
+}

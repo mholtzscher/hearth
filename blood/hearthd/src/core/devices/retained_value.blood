@@ -1,0 +1,43 @@
+namespace hearthd.core.devices
+
+// Current bounds and series membership can change after an Observation is
+// retained. Decode the persisted State shape without re-admitting a report.
+pub struct HistoryDay {
+    pub date: sdk.Date
+    pub values: Map<sdk.SeriesKey, f64>
+    pub details: Option<Map<sdk.SeriesKey, f64>>
+}
+
+pub enum HistoryValue {
+    Null, Control(ControlValue), Numeric(f64), DailyOutlook(Vec<HistoryDay>),
+    Light(sdk.LightState), Climate(sdk.ClimateState), Media(sdk.MediaState),
+    Setting(sdk.SettingState), Sensor(sdk.SensorState), Forecast(sdk.ForecastState), EnumEvent,
+}
+
+priv fn retained_value(support: sdk.Support, json: str) -> HistoryValue fails { hearthd.storage.StorageError } {
+    if json.trim() == "null" { return .Null }
+    match support {
+        .Light(s) => .Light(decode_light_state(s, json) ?? fail .InvalidColumn),
+        .Climate(s) => .Climate(decode_climate_state(s, json) ?? fail .InvalidColumn),
+        .Media(s) => .Media(decode_media_state(s, json) ?? fail .InvalidColumn),
+        .Setting(s) => .Setting(decode_setting_state(s, json) ?? fail .InvalidColumn),
+        .Sensor(s) => .Sensor(decode_sensor_state(s, json) ?? fail .InvalidColumn),
+        .Forecast(s) => .Forecast(decode_forecast_state(s, json) ?? fail .InvalidColumn),
+        .EnumEvent(_) => {
+            decode_event_state(json) ?? fail .InvalidColumn
+            .EnumEvent
+        },
+        .Power => .Control(control_value(support, json)?),
+        .Cover(_) => .Control(control_value(support, json)?),
+        .Numeric(_) => .Numeric(std.json.decode<f64>(json) ?? fail .InvalidColumn),
+        .DailyOutlook(_) => {
+            let days = read_days(json) ?? fail .InvalidColumn
+            let periods: Vec<HistoryDay> = []
+            for day in days {
+                let details: Option<Map<sdk.SeriesKey, f64>> = if day.has_details { .Some(day.details.clone()) } else { .None }
+                periods.push(HistoryDay { date: day.date.clone(), values: day.values.clone(), details: move details })
+            }
+            .DailyOutlook(move periods)
+        },
+    }
+}

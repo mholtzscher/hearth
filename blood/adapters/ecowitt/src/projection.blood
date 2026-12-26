@@ -1,0 +1,47 @@
+namespace ecowitt
+
+pub struct Measurement {
+    pub index: u64,
+    pub entity: sdk.EntityId,
+    pub value: sdk.StateValue,
+    pub received: std.time.Timestamp,
+    pub source: Option<std.time.Timestamp>,
+}
+
+pub fn Measurement.observation(move m: Measurement, move id: sdk.ObservationId) -> sdk.Observation {
+    sdk.Observation.new(move id, m.entity, m.value, m.received, m.source)
+}
+
+pub fn Route.availability(route: Route, move status: sdk.AvailabilityStatus, at: std.time.Timestamp) -> sdk.AvailabilityEntry {
+    sdk.AvailabilityEntry { entity: route.entity_id.clone(), status: move status, source_observed_at: at }
+}
+
+pub struct Projection {
+    pub measurements: Vec<Measurement>,
+    pub invalid: u64,
+}
+
+priv fn reading(q: Quantity, raw: str) -> sdk.StateValue fails { sdk.MeasurementError } {
+    match q.kind {
+        .Sensor(.Temperature) => .Sensor(sdk.SensorState.temperature(temperature(q, raw) ?? { fail .OutOfRange })?),
+        .Sensor(kind) => .Sensor(sdk.SensorState.number(kind, converted_number(q, raw) ?? { fail .OutOfRange })?),
+        .Numeric(kind, unit) => .Numeric(numeric(kind, unit, q.maximum)?.measure(converted_number(q, raw) ?? { fail .OutOfRange })?),
+    }
+}
+
+pub fn project(routes: [Route], report: Report, received: std.time.Timestamp) -> Projection {
+    let measurements: Vec<Measurement> = []
+    let invalid: u64 = 0
+    for route in routes {
+        let .Some(raw) = report.fields.get_view(route.sensor.field) else { continue }
+        let value = reading(route.sensor.quantity, raw) ?? {
+            invalid += 1
+            continue
+        }
+        measurements.push(Measurement {
+            index: route.index, entity: route.entity_id.clone(), value: move value,
+            received, source: report.source_at,
+        })
+    }
+    Projection { measurements, invalid }
+}

@@ -1,0 +1,46 @@
+namespace hearthd.presentation
+
+priv fn group_reading(mut w: std.json.Writer, key: str, support: sdk.Support,
+    field: hearthd.core.devices.QuantityLeaf, system: str, mode: ReadingMode) {
+    let fmt = presentation(field.unit ?? "1", field.kind, system)
+    let minimum = 0.0
+    let maximum = 0.0
+    if support is .Light(light) {
+        if system == "canonical" || !(light is .Xy) { fmt.digits = 0 }
+        if light is .Temperature(t) {
+            minimum = t.minimum().to_f64()
+            maximum = t.maximum().to_f64()
+        }
+        if light is .Brightness || field.path == "/saturation" { maximum = 100.0 }
+    }
+    if support is .Setting(.Numeric(setting)) {
+        minimum = setting.minimum()
+        maximum = setting.maximum()
+    }
+    if support is .Sensor(.RelativeHumidity) { maximum = 100.0 }
+    if support is .Media(_) || (fmt.unit == "mCel" && !(support is .Setting(_))) { fmt.digits = 0 }
+    if support is .Forecast(_) && (field.kind == .Some(.Temperature) || field.kind == .Some(.PrecipitationProbability)) {
+        fmt.digits = 0
+    }
+    if mode == .Plain {
+        if field.sample is .Number(n) { projected(mut w, key, n, fmt) }
+        return
+    }
+    w.key(key)
+    w.begin_object()
+    if mode == .Paired && field.sample is .Number(n) { projected(mut w, "value", n, fmt) }
+    w.field_str("unit", fmt.unit)
+    if mode == .Metadata || system != "canonical" { metadata(mut w, minimum, maximum, .None, fmt) }
+    w.end_object()
+}
+
+priv fn write_group_metadata(mut w: std.json.Writer, item: hearthd.core.devices.EntityRead, system: str) {
+    if item.support is .Numeric(_) || item.support is .Cover(_) { return }
+    let fields = hearthd.core.devices.numeric_fields(item.support)
+    if item.state is .Some(state) && state.value is .Forecast(f) {
+        fields = hearthd.core.devices.quantities(item.support, .Forecast(f.clone()))
+    }
+    for field in fields {
+        group_reading(mut w, field.path, item.support, field, system, .Metadata)
+    }
+}

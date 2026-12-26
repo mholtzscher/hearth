@@ -1,0 +1,66 @@
+namespace hearthd
+
+/// Disconnects affect only response delivery. Commands owns every admitted attempt.
+pub struct CommandClients { priv waiters: Map<str, hearthd.api.Token> }
+
+pub fn CommandClients.new() -> CommandClients { CommandClients { waiters: Map.new() } }
+
+priv fn submit_command(mut clients: CommandClients, mut commands: Commands,
+    mut db: storage.Database, mut supervisor: Supervisor, request: api.Request, media: Option<str>, ready: bool)
+    -> Option<api.Response> needs { telemetry.Completion, storage.SQLite, std.sys.Clock, std.sys.Random } {
+    if !ready { return .Some(api.command_problem(.Closed)) }
+    let input = api.parse_command(mut db, request, media) catch {
+        reason => return .Some(api.command_problem(reason))
+    }
+    let key = core.devices.reserve_command_identity() catch {
+        sdk.IdentityError.InvalidId
+        | sdk.IdentityError.InvalidKey
+        | std.os.Errno { .. } => return .Some(api.command_problem(.Internal))
+    }
+    let id = key.id.as_str().to_owned()
+    telemetry.Completion.correlate(id, request.token.context())
+    let _ = commands.start_reserved(mut db, mut supervisor, key, input.entity, input.operation) catch {
+        CommandAdmissionError.Unavailable => {
+            telemetry.Completion.correlate(id, .None)
+            return .Some(api.command_problem(.Closed))
+        }
+        core.devices.CommandError.EntityNotFound => {
+            telemetry.Completion.correlate(id, .None)
+            return .Some(api.command_problem(.MissingEntity))
+        }
+        core.devices.CommandError.UnsupportedOperation => {
+            telemetry.Completion.correlate(id, .None)
+            return .Some(api.command_problem(.Invalid))
+        }
+        CommandAdmissionError.TransactionOpen
+        | core.devices.CommandError.CommandIdConflict
+        | core.devices.CommandError.CommandNotFound
+        | core.devices.CommandError.InvalidTransition
+        | storage.StorageError.Create(_)
+        | storage.StorageError.InvalidInput
+        | storage.StorageError.SQLiteCode(_)
+        | storage.StorageError.Parameters
+        | storage.StorageError.InvalidColumn
+        | storage.StorageError.Configuration => {
+            telemetry.Completion.correlate(id, .None)
+            return .Some(api.command_problem(.Internal))
+        }
+    }
+    clients.waiters.insert(move id, request.token)
+    .None
+}
+
+pub fn respond_command(mut server: hearthd.api.Server, mut db: hearthd.storage.Database,
+    mut clients: CommandClients, result: CommandResult)
+    needs { hearthd.api.Http, hearthd.storage.SQLite } fails { hearthd.api.HttpError } {
+    let waiter = match result {
+        .Committed(item) => clients.waiters.remove(item.identity.id.as_str())
+        .PersistenceFailed { id, .. } => clients.waiters.remove(id.as_str())
+    }
+    let .Some(token) = waiter else { return }
+    let response = match result {
+        .Committed(item) => api.command_result(mut db, item)
+        .PersistenceFailed { .. } => api.command_problem(.Internal)
+    }
+    server.respond(token, move response)?
+}

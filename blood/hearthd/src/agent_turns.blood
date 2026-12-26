@@ -1,0 +1,97 @@
+namespace hearthd
+
+pub struct AgentBridge { pub turn: u64, pub call_id: str, pub call: tools.Call }
+
+priv struct QueuedTurn {
+    priv id: core.agent.ConversationId
+    priv input: core.agent.TurnInput
+    priv submitted: u64
+    priv deadline: sdk.Deadline
+}
+
+priv struct TurnOwner {
+    priv handle: u64
+    priv key: str
+    priv prompt: str
+    priv started: std.time.Timestamp
+}
+
+priv linear struct ActiveTurn { priv owner: TurnOwner, priv actor: AgentTurn }
+
+pub linear struct AgentTurns {
+    priv listeners: AgentListeners
+    priv pending: Map<u64, QueuedTurn>
+    priv busy: Set<str>
+    priv active: Vec<ActiveTurn>
+    priv states: Map<str, api.AgentTurnState>
+    priv next: u64 = 0
+    priv stopped: bool = false
+}
+
+pub fn AgentTurns.new() -> AgentTurns {
+    AgentTurns { listeners: AgentListeners.new(), pending: Map.new(), busy: Set.new(),
+        active: Vec.new_linear<ActiveTurn>(), states: Map.new() }
+}
+
+pub fn AgentTurns.state(q: AgentTurns, id: core.agent.ConversationId) -> Option<api.AgentTurnState> {
+    q.states.lookup(id.as_str().to_owned())
+}
+
+priv fn can_submit_turn(q: AgentTurns) -> bool {
+    !q.stopped && q.pending.len() + q.busy.len() < 128
+}
+
+// Called immediately after preflight, before the queue can change.
+priv fn enqueue_turn(mut q: AgentTurns, mut server: api.Server, id: core.agent.ConversationId,
+    move input: core.agent.TurnInput, token: api.Token, stream: bool, settings: config.Agent)
+    needs { api.Http, std.sys.Clock } {
+    let submitted = std.sys.Clock.now()
+    let deadline = core.agent.turn_deadline(settings, submitted, sdk.Deadline { monotonic_ns: std.u64.MAX })
+    q.next += 1
+    q.pending.insert(q.next, QueuedTurn { id: id.clone(), input: move input, submitted, deadline })
+    // Admission survives a lost client, even during the initial stream write.
+    q.listeners.attach(mut server, q.next, token, stream) ?? return
+}
+
+pub fn AgentTurns.stop(mut q: AgentTurns, mut server: api.Server)
+    needs { api.Http, std.sys.Clock, transport.ModelIO, telemetry.Completion } {
+    q.stopped = true
+    for handle in q.pending.keys_view() {
+        if q.pending.get_view(handle) is .Some(item) {
+            publish_agent_cancelled(item.id.as_str(), .None, 0, 0)
+        }
+        q.listeners.emit(mut server, handle, .Failed(.Cancelled))
+        q.listeners.failure(mut server, handle, .Canceled)
+    }
+    q.pending = Map.new()
+    let old = std.mem.replace(mut q.active, Vec.new_linear<ActiveTurn>())
+    Vec.drain_with(move old) { move item =>
+        let ActiveTurn { owner, actor } = move item
+        let events: Vec<core.agent.TurnEvent> = []
+        let step = actor.stop(mut events)
+        for event in events { q.listeners.emit(mut server, owner.handle, event) }
+        q.listeners.failure(mut server, owner.handle, .Canceled)
+        if step is .Failed(_) {
+            publish_agent_cancelled(owner.key, .Some(owner.started), actor.input_tokens, actor.output_tokens)
+        }
+        actor.close()
+    }
+    q.busy = Set.new()
+    let running: Vec<str> = []
+    for key in q.states.keys_view() {
+        if q.states.get_view(key) is .Some(.Running(_)) { running.push(key.clone()) }
+    }
+    for key in running { let _ = q.states.remove(key) }
+    q.listeners.advance(mut server)
+}
+
+pub fn AgentTurns.close(move q: AgentTurns, mut server: api.Server)
+    needs { api.Http, std.sys.Clock, transport.ModelIO, telemetry.Completion } {
+    q.stop(mut server)
+    let AgentTurns { active, listeners, .. } = move q
+    Vec.drain_with(move active) { move item =>
+        let ActiveTurn { actor, .. } = move item
+        actor.close()
+    }
+    listeners.close(mut server)
+}

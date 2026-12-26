@@ -1,0 +1,33 @@
+namespace hearthd.mcp
+
+priv fn raw_field(document: str, key: str) -> Option<str> {
+    let field = std.json.Cursor.new(document).field(key) ?? { return .None }
+    let value = field.raw() ?? { return .None }
+    .Some(std.text.from_utf8_slice(value) ?? { return .None })
+}
+
+priv fn string_field(document: str, key: str) -> str {
+    let field = std.json.Cursor.new(document).field(key) ?? { return "" }
+    field.as_str() ?? ""
+}
+
+priv fn listed(catalog: str, name: str) -> bool {
+    let tools = std.json.Cursor.new(catalog)
+    loop {
+        let .Some(tool) = tools.next_elem() ?? .None else { return false }
+        let key = tool.field("name") ?? { return false }
+        if (key.as_str() ?? "") == name { return true }
+    }
+}
+
+priv fn call(id: jsonrpc.Id, params: str, modern: bool, catalog: str) -> Action {
+    let name = string_field(params, "name")
+    let request = Request {
+        id: id.clone(), name: name.clone(), arguments: raw_field(params, "arguments") ?? "{}",
+        cancel_on_disconnect: modern,
+    }
+    if !listed(catalog, name) {
+        return .Immediate(invalid_params(request, "unknown tool ${quoted_label(name)}"))
+    }
+    .Call(move request)
+}

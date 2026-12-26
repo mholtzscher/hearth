@@ -1,0 +1,79 @@
+namespace esphome
+
+pub enum RuntimeError {
+    Lookup(sdk.MappingError), Health(sdk.HealthError), Availability(sdk.AvailabilityError),
+    Registration(sdk.RegistrationError), Report(sdk.ReportError), Rejected(sdk.RejectionCode),
+    Discovery(hap.Error), Identity, Receipt, Mapping, Stopped,
+}
+
+pub fn run(move settings: Settings)
+    needs { NativeApi, hap.Dns, providerid.Native, sdk.CorePort, sdk.OwnedMappings, sdk.Inbox, sdk.Turn,
+        std.sys.Clock, std.sys.Random } fails { RuntimeError } {
+    if sdk.Turn.cancelled() { return }
+    let desired = fixed_devices(settings)
+    let account = boot(settings, desired) catch {
+        RuntimeError.Stopped => return,
+        err => fail move err,
+    }
+    if sdk.Turn.cancelled() { return }
+    let browser = if settings.discovery == .Disabled { hap.Browser.new() }
+        else { hap.browse([]) catch { err => fail .Discovery(err) } }
+    let workers = Vec.new_linear<Worker>()
+    reconcile(mut workers, desired)
+    let result = try serve(settings, mut desired, mut workers, mut account, mut browser)
+    sdk.Turn.schedule(.None)
+    Vec.drain_with(move workers) { move item => close_worker(move item) }
+    let closed = try hap.Dns.close(move browser)
+    if sdk.Turn.cancelled() { return }
+    if result is .Err(error) { fail error.clone() }
+    if closed is .Err(error) { fail .Discovery(error) }
+}
+
+priv fn serve(settings: Settings, mut desired: Vec<Endpoint>, mut workers: Vec<Worker>,
+    mut account: Account, mut browser: hap.Browser)
+    needs { NativeApi, hap.Dns, providerid.Native, sdk.CorePort, sdk.Inbox, sdk.Turn,
+        std.sys.Clock, std.sys.Random } fails { RuntimeError } {
+    while !sdk.Turn.cancelled() {
+        sdk.Turn.schedule(.None)
+        if settings.discovery != .Disabled {
+            let event = hap.Dns.read(mut browser) catch { err => fail .Discovery(err) }
+            if !(event is .Idle) {
+                refresh(settings, mut desired, mut account, move event)?
+                reconcile(mut workers, desired)
+            }
+        }
+        for w in mut workers {
+            if sdk.Turn.cancelled() { return }
+            step(mut w, settings, mut account) catch {
+                Offline.Unreachable => recover(mut w, mut account, .Unreachable)?,
+                Offline.KeyRejected => recover(mut w, mut account, .KeyRejected)?,
+                Offline.Plaintext => recover(mut w, mut account, .Plaintext)?,
+                Offline.Identity => recover(mut w, mut account, .Identity)?,
+                Offline.Incompatible => recover(mut w, mut account, .Incompatible)?,
+                Offline.DeepSleep => recover(mut w, mut account, .DeepSleep)?,
+                Offline.Planning => recover(mut w, mut account, .Planning)?,
+                Offline.Missing => recover(mut w, mut account, .Missing)?,
+                Offline.Unconfigured => recover(mut w, mut account, .Unconfigured)?,
+                Offline.Blocked => recover(mut w, mut account, .Blocked)?,
+                Offline.Pending => recover(mut w, mut account, .Pending)?,
+                Offline.KeyRequired => recover(mut w, mut account, .KeyRequired)?,
+                err => fail move err,
+            }
+        }
+        if sdk.Turn.cancelled() { return }
+        let now = std.sys.Clock.now()
+        let due = now.saturating_add(50_000_000)
+        for w in workers {
+            if w.session.phase == .Waiting { due = std.num.min(due, w.session.until) }
+            else { due = std.num.min(due, now.saturating_add(2_000_000)) }
+            for item in w.queue { due = std.num.min(due, item.until) }
+        }
+        let wake = sdk.Deadline { monotonic_ns: std.num.max(now.saturating_add(1), due) }
+        sdk.Turn.schedule(.Some(wake))
+        let work = sdk.Inbox.receive(wake) catch {
+            sdk.ReceiveError.Timeout => continue,
+            sdk.ReceiveError.Closed => return,
+        }
+        admit(mut workers, mut account, move work)
+    }
+}

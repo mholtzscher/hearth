@@ -1,0 +1,149 @@
+namespace hearthd
+
+priv fn diagnostic(error: config.Error) -> str {
+    match error {
+        .InvalidFlag => "invalid flag or environment override",
+        .FileUnavailable => "cannot read configuration file",
+        .InvalidYaml => "invalid configuration file",
+        .InvalidHousehold => "check household settings and SQLite path",
+        .InvalidDuration => "invalid duration",
+        .InvalidAgent => "invalid Agent settings",
+        .InvalidAdapter => "invalid adapter settings",
+        .SecretUnavailable => "check selected Agent key and adapter credentials",
+        .InvalidWebhook => "invalid webhook settings",
+    }
+}
+
+priv fn cli_usage() -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("hearthd: invalid migrate arguments")
+    std.sys.Stdio.eprintln("usage: hearthd migrate --from SOURCE --to TARGET")
+    1
+}
+
+priv fn migrate_command(move paths: upgrade.Paths) -> u8
+    needs { storage.SQLite, core.Digest, std.sys.Clock, std.sys.Stdio } {
+    let result = try upgrade.migrate(paths.source, paths.target, std.sys.Clock.wall())
+    match move result {
+        .Ok(_) => 0,
+        .Err(_) => reject("migration refused; target was not published"),
+    }
+}
+
+priv fn boot(move cfg: config.Config, watcher: std.sys.SignalWatcher, listen: str -> Result<api.Server, api.HttpError>) -> u8
+needs { telemetry.Completion, telemetry.Traffic, telemetry.Vitals, std.sys.Fs, storage.SQLite, storage.AdmissionCommit, api.Http, api.Assets, core.Digest, transport.Https, transport.ModelIO, ecowitt.Identity, mqtt.Subscriber, mqtt.Bridge,
+    transport.ProviderHttp, transport.WebSocket, providerid.Native, levoit.ClientIdentity, hap.Hap, hap.Dns, homekit.PrivateFiles, esphome.NativeApi,
+    std.sys.Threads, std.sys.Random, std.sys.Clock, std.sys.Signals, std.sys.Stdio } {
+    let mode: storage.BootMode = if cfg.create { .Create } else { .Existing }
+    let db = storage.Database.boot(cfg.sqlite_path, mode) ?? {
+        if cfg.create { return reject("cannot create database; check for an unused writable path") }
+        return reject("cannot open database; check path and schema or use --create for a new database")
+    }
+    let status = match move listen(cfg.http_addr) {
+        .Err(_) => reject("HTTP listener failed"),
+        .Ok(server) => {
+            defer server.close()
+            run(mut db, mut server, watcher, move cfg)
+        },
+    }
+    db.close() ?? { return reject("database shutdown failed") }
+    status
+}
+
+priv fn boot_with_metrics(move cfg: config.Config, watcher: std.sys.SignalWatcher,
+    counts: Shared<Mutex<telemetry.Counts>>, requests: Shared<Mutex<telemetry.Requests>>,
+    metrics: bool, listen: str -> Result<api.Server, api.HttpError>) -> u8
+needs { std.sys.Fs, storage.SQLite, storage.AdmissionCommit, api.Http, api.Assets, core.Digest,
+    transport.Https, transport.ModelIO, ecowitt.Identity, mqtt.Subscriber, mqtt.Bridge,
+    transport.ProviderHttp, transport.WebSocket, providerid.Native, levoit.ClientIdentity, hap.Hap, hap.Dns, homekit.PrivateFiles, esphome.NativeApi,
+    std.sys.Threads, std.sys.Random, std.sys.Clock, std.sys.Signals, std.sys.Stdio } {
+    provide { telemetry.Completion.Live(counts), telemetry.Traffic.Live(counts, requests), telemetry.Vitals.Live(counts, metrics) } {
+        boot(move cfg, watcher, listen)
+    }
+}
+
+priv fn startup_with(args: Vec<str>, listen: str -> Result<api.Server, api.HttpError>) -> u8
+needs { telemetry.Collector, std.sys.Env, std.sys.Fs, storage.SQLite, storage.AdmissionCommit, api.Http, api.Assets, core.Digest,
+    transport.Https, transport.ModelIO, ecowitt.Identity, mqtt.Subscriber, mqtt.Bridge,
+    transport.ProviderHttp, transport.WebSocket, providerid.Native, levoit.ClientIdentity, hap.Hap, hap.Dns, homekit.PrivateFiles, esphome.NativeApi, std.sys.Threads, std.sys.Random, std.sys.Clock, std.sys.Signals, std.sys.Stdio } {
+    let loaded = try config.load(args)
+    let cfg = match move loaded {
+        .Err(error) => { return reject(diagnostic(error)) },
+        .Ok(value) => move value,
+    }
+    let configured = try telemetry.configuration(PROVIDER_VERSION)
+    let settings = match move configured {
+        .Err(_) => { return reject("invalid telemetry configuration") },
+        .Ok(value) => move value,
+    }
+    // Open before spawning workers so Linux workers inherit the writer's signal mask.
+    let watcher = std.sys.Signals.open([.Int, .Term]) ?? { return reject("cannot watch shutdown signals") }
+    let counts = telemetry.counters()
+    defer { Shared.release_mutex(move counts) }
+    let requests = Shared.new_mutex(telemetry.Requests.new())
+    defer { Shared.release_mutex(move requests) }
+    match move settings {
+        .None => {
+            let status = boot_with_metrics(move cfg, watcher, counts, requests, false, listen)
+            watcher.close() ?? { return reject("signal watcher shutdown failed") }
+            status
+        }
+        .Some(export_settings) => {
+            let metrics = export_settings.metrics_endpoint().is_some()
+            let started = try telemetry.Exporter.start(counts, move export_settings)
+            match move started {
+                .Err(_) => {
+                    watcher.close() ?? { return reject("signal watcher shutdown failed") }
+                    return reject("cannot start telemetry exporter")
+                }
+                .Ok(exporter) => {
+                    let status = boot_with_metrics(move cfg, watcher, counts, requests, metrics, listen)
+                    telemetry.Exporter.close(move exporter)
+                    watcher.close() ?? { return reject("signal watcher shutdown failed") }
+                    status
+                }
+            }
+        }
+    }
+}
+
+priv fn startup(listen: str -> Result<api.Server, api.HttpError>) -> u8
+needs { telemetry.Collector, std.sys.Env, std.sys.Fs, storage.SQLite, storage.AdmissionCommit, api.Http, api.Assets, core.Digest,
+    transport.Https, transport.ModelIO, ecowitt.Identity, mqtt.Subscriber, mqtt.Bridge,
+    transport.ProviderHttp, transport.WebSocket, providerid.Native, levoit.ClientIdentity, hap.Hap, hap.Dns, homekit.PrivateFiles, esphome.NativeApi, std.sys.Threads, std.sys.Random, std.sys.Clock, std.sys.Signals, std.sys.Stdio } {
+    startup_with(std.os.args(), listen)
+}
+
+priv enum Action {
+    Invalid,
+    Migrate(upgrade.Paths),
+    Serve(Vec<str>),
+}
+
+priv fn classify(move args: Vec<str>) -> Action {
+    let parsed = try upgrade.command(args.view_of())
+    match move parsed {
+        .Err(_) => .Invalid,
+        .Ok(.Some(paths)) => .Migrate(move paths),
+        .Ok(.None) => .Serve(move args),
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        match classify(std.os.args()) {
+            .Invalid => cli_usage(),
+            .Migrate(paths) => {
+                provide { storage.SQLite, core.Digest } {
+                    migrate_command(move paths)
+                }
+            },
+            .Serve(args) => {
+                provide { std.sys.Threads.Live, storage.SQLite, storage.AdmissionCommit.Live, api.Http, api.Assets, core.Digest, ProviderLive, telemetry.ExportLive } {
+                    let guard = std.sys.ignore_sigpipe_scoped() ?? { return reject("cannot ignore SIGPIPE") }
+                    defer guard.restore()
+                    startup_with(args) { address => try api.Server.listen(address) }
+                }
+            },
+        }
+    }
+}

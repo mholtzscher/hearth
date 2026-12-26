@@ -1,0 +1,35 @@
+namespace pirateweather
+
+priv fn stopped(until: sdk.Deadline) -> bool needs { sdk.Turn, std.sys.Clock } {
+    sdk.Turn.cancelled() || std.sys.Clock.now() >= until.monotonic_ns
+}
+
+priv fn publish(evidence: Vec<Evidence>, received: std.time.Timestamp, until: sdk.Deadline)
+needs { sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random } fails { WorkerError } {
+    let entries: Vec<sdk.AvailabilityEntry> = []
+    for e in evidence { entries.push(e.availability.clone()) }
+    let uuid = std.Uuid.v7() ?? fail .InvalidEvidence
+    let id = sdk.AvailabilityId.parse("avl_$uuid") ?? fail .InvalidEvidence
+    let update = sdk.Availability.new(id.clone(), move entries) ?? fail .InvalidEvidence
+    if stopped(until) { return }
+    let health = sdk.Health { status: .Healthy, source_observed_at: received }
+    let revision = sdk.CorePort.health(move health, until) catch { e => fail .Health(e) }
+    if stopped(until) { return }
+    let ack = sdk.CorePort.availability(revision, move update, until) catch { e => fail .Availability(move e) }
+    if ack.id() != id || ack.count() != evidence.len() { fail .WrongReceipt }
+    for e in evidence {
+        if stopped(until) { return }
+        if e.value.is_none() { continue }
+        let token = std.Uuid.v7() ?? fail .InvalidEvidence
+        let obs = sdk.ObservationId.parse("obs_$token") ?? fail .InvalidEvidence
+        let .Some(reading) = evidence_observation(e, obs.clone()) else { fail .InvalidEvidence }
+        let receipt = sdk.CorePort.report(move reading, until) catch { e => fail .Report(move e) }
+        if receipt.id() != obs { fail .WrongReceipt }
+        match receipt.decision() {
+            .Applied | .Unchanged => {}
+            .Duplicate => fail .WrongReceipt
+            .Rejected(.Disabled) => {}
+            .Rejected(code) => fail .Rejected(code)
+        }
+    }
+}

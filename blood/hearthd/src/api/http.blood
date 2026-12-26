@@ -1,0 +1,244 @@
+namespace hearthd.api
+
+@repr(transparent)
+@derive(Copy)
+pub struct HttpHandle { priv bits: u64 }
+
+// Workers may use the stateless bindings. Each event base has one linear Server
+// owner; startup transfers it back by joining before writer dispatch.
+pub shareable extern service Http {
+    fn open(host: std.ffi.CStr, port: u16, mut out: u64) -> i32 = "hearth_http_open";
+    fn stop(s: HttpHandle) -> () = "hearth_http_stop";
+    fn close(s: HttpHandle) -> () = "hearth_http_close";
+    fn idle(s: HttpHandle) -> i32 = "hearth_http_idle";
+    fn step(s: HttpHandle) -> i32 = "hearth_http_step";
+    fn next(s: HttpHandle) -> u64 = "hearth_http_next";
+    fn read_probe(s: HttpHandle, id: u64) -> hearthd.storage.ReadProbe = "hearth_http_read_probe";
+    fn method(s: HttpHandle, id: u64) -> i32 = "hearth_http_method";
+    fn read(s: HttpHandle, id: u64, field: i32, mut out: [u8]) -> i32 = "hearth_http_read";
+    fn header(s: HttpHandle, id: u64, key: std.ffi.CStr, value: std.ffi.CStr) -> i32 = "hearth_http_header";
+    fn reply(s: HttpHandle, id: u64, status: i32, stream: i32, body: [u8]) -> i32 = "hearth_http_reply";
+    fn managed(s: HttpHandle, id: u64) -> i32 = "hearth_http_managed";
+    fn drained(s: HttpHandle, id: u64) -> i32 = "hearth_http_drained";
+    fn chunk(s: HttpHandle, id: u64, body: [u8]) -> i32 = "hearth_http_chunk";
+    fn end(s: HttpHandle, id: u64) -> i32 = "hearth_http_end";
+}
+
+/// The caller must hold std.sys.ignore_sigpipe_scoped() from before worker
+/// startup until all workers join. A peer can disconnect during any write.
+pub linear struct Server { priv raw: HttpHandle, priv port: u16, priv responses: Vec<PendingResponse> }
+@derive(Copy, Eq)
+pub struct Token { priv id: u64, priv operation: Option<Operation> = .None, priv context: Option<hearthd.telemetry.Context> = .None }
+@derive(Copy, Eq)
+pub enum Method { Get, Post, Head, Put, Delete, Options, Patch }
+@derive(Copy, Eq)
+pub enum RequestHeader {
+    ContentType, Accept, McpProtocolVersion, McpSessionId, Host, Origin, IfNoneMatch, LastEventId, AcceptEncoding, McpMethod, McpName, Traceparent
+}
+pub struct Request { token: Token, method: Method, target: str, body: Vec<u8>, chunked: bool = false }
+@derive(Copy, Eq)
+pub enum HttpError { Bind, Dispatch, Invalid, Gone, Backpressure }
+
+priv fn check(code: i32) fails { HttpError } {
+    if code == -1 { fail .Gone }
+    if code == -3 { fail .Backpressure }
+    if code < 0 { fail .Invalid }
+}
+
+priv fn c_string(text: str) -> std.ffi.CStr needs { std.mem.Arena } fails { HttpError } {
+    std.ffi.CStr.from_str(text) catch { std.Malformed { .. } => fail .Invalid }
+}
+
+pub fn Server.open(host: str, port: u16) -> Server needs { Http } fails { HttpError } {
+    let bits: u64 = 0
+    provide { std.mem.Arena } {
+        let bound = Http.open(c_string(host)?, port, mut bits)
+        if bound <= 0 || bits == 0 { fail .Bind }
+        Server { raw: HttpHandle { bits }, port: bound.to_u16(), responses: [] }
+    }
+}
+
+pub fn Server.listen(address: str) -> Server needs { Http } fails { HttpError } {
+    let parts = address.split(":")
+    if parts.len() < 2 { fail .Invalid }
+    let port = parts[parts.len() - 1]
+    for i in 0..port.len() {
+        if !std.text.is_ascii_digit(port.byte(i)) { fail .Invalid }
+    }
+    let number = std.num.parse_u64(port) ?? { fail .Invalid }
+    if number == 0 || number > 65535 { fail .Invalid }
+    let host = address[0..address.len() - port.len() - 1].clone()
+    if host.is_empty() { return Server.open("0.0.0.0", number.to_u16())? }
+    if host.contains(":") {
+        if !host.starts_with("[") || !host.ends_with("]") { fail .Invalid }
+        let ip = host[1..host.len() - 1].clone()
+        for i in 0..ip.len() {
+            let c = ip.byte(i)
+            if !std.text.is_ascii_hexdigit(c) && c != ':' && c != '.' { fail .Invalid }
+        }
+        return Server.open(ip, number.to_u16())?
+    }
+    for label in host.split(".") {
+        if label.is_empty() || label.len() > 63 || label.starts_with("-") || label.ends_with("-") { fail .Invalid }
+        for i in 0..label.len() {
+            let c = label.byte(i)
+            if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z') && !std.text.is_ascii_digit(c) && c != '-' { fail .Invalid }
+        }
+    }
+    Server.open(host, number.to_u16())?
+}
+
+pub fn Server.stop(mut s: Server) needs { Http } { Http.stop(s.raw) }
+pub fn Server.close(move s: Server) needs { Http } {
+    let Server { raw, port: _, responses: _ } = move s
+    Http.close(raw)
+}
+
+pub fn Server.step(mut s: Server) needs { Http } fails { HttpError } {
+    if Http.step(s.raw) < 0 { fail .Dispatch }
+}
+
+pub fn Server.idle(mut s: Server) needs { Http } fails { HttpError } {
+    if Http.idle(s.raw) < 0 { fail .Dispatch }
+}
+
+pub fn Server.content_type(s: Server, token: Token) -> Option<str> needs { Http } fails { HttpError } {
+    s.request_header(token, .ContentType)?
+}
+
+/// Read the first matching field case-insensitively while the request is attached.
+pub fn Server.request_header(s: Server, token: Token, header: RequestHeader) -> Option<str> needs { Http } fails { HttpError } {
+    let field: i32 = match header {
+        .ContentType => 2,
+        .Accept => 3,
+        .McpProtocolVersion => 4,
+        .McpSessionId => 5,
+        .Host => 6,
+        .Origin => 7,
+        .IfNoneMatch => 8,
+        .LastEventId => 9,
+        .AcceptEncoding => 10,
+        .McpMethod => 11,
+        .McpName => 12,
+        .Traceparent => 15
+    }
+    let .Some(bytes) = read_bytes(s.raw, token.id, field)? else { return .None }
+    let value = std.text.from_utf8(bytes) catch { std.Malformed { .. } => fail .Invalid }
+    .Some(value)
+}
+
+pub fn Server.local_loopback(s: Server, token: Token) -> bool needs { Http } fails { HttpError } {
+    let empty: Vec<u8> = []
+    let code = Http.read(s.raw, token.id, 13, mut empty.slice_mut(0, 0))
+    check(code)?
+    code == 1
+}
+
+priv fn read_bytes(raw: HttpHandle, id: u64, field: i32) -> Option<Vec<u8>> needs { Http } fails { HttpError } {
+    let empty: Vec<u8> = []
+    let count = Http.read(raw, id, field, mut empty.slice_mut(0, 0))
+    if count == -4 { return .None }
+    check(count)?
+    let n = count.to_u64()
+    let bytes = Vec.filled<u8>(n, 0)
+    if n > 0 && Http.read(raw, id, field, mut bytes.slice_mut(0, n)) != count { fail .Invalid }
+    .Some(bytes)
+}
+
+pub fn Server.next(mut s: Server) -> Option<Request> needs { Http } fails { HttpError } {
+    let id = Http.next(s.raw)
+    if id == 0 { return .None }
+    let method: Method = match Http.method(s.raw, id) {
+        1 => .Get,
+        2 => .Post,
+        4 => .Head,
+        8 => .Put,
+        16 => .Delete,
+        32 => .Options,
+        256 => .Patch,
+        _ => fail .Invalid
+    }
+    let .Some(uri) = read_bytes(s.raw, id, 0)? else { fail .Invalid }
+    let target = std.text.from_utf8(uri) catch {
+        std.Malformed { .. } => {
+            check(Http.reply(s.raw, id, 400, 0, ""))?
+            return .None
+        }
+    }
+    let .Some(body) = read_bytes(s.raw, id, 1)? else { fail .Invalid }
+    let empty: Vec<u8> = []
+    let framing = Http.read(s.raw, id, 14, mut empty.slice_mut(0, 0))
+    check(framing)?
+    .Some(Request { token: Token { id }, method, target, body, chunked: framing == 1 })
+}
+
+pub fn Server.header(mut s: Server, token: Token, key: str, value: str) needs { Http } fails { HttpError } {
+    provide { std.mem.Arena } {
+        check(Http.header(s.raw, token.id, c_string(key)?, c_string(value)?))?
+    }
+}
+
+pub fn Server.reply(mut s: Server, token: Token, status: i32, content_type: str, body: [u8]) needs { Http } fails { HttpError } {
+    if !content_type.is_empty() {
+        s.header(token, "Content-Type", content_type) catch {
+            error => {
+                record_response(mut s, token, 0)
+                fail error
+            }
+        }
+    }
+    let code = Http.reply(s.raw, token.id, status, 0, body)
+    if code == 0 {
+        record_response(mut s, token, status)
+    } else {
+        record_response(mut s, token, 0)
+        check(code)?
+    }
+}
+
+pub fn Server.begin(mut s: Server, token: Token, status: i32, content_type: str) needs { Http } fails { HttpError } {
+    s.header(token, "Content-Type", content_type) catch {
+        error => {
+            record_response(mut s, token, 0)
+            fail error
+        }
+    }
+    let code = Http.reply(s.raw, token.id, status, 1, "")
+    if code == 0 {
+        record_response(mut s, token, status)
+    } else {
+        record_response(mut s, token, 0)
+        check(code)?
+    }
+}
+
+/// Only for admitted replies with an owner deadline. True on first transfer.
+pub fn Server.managed(mut s: Server, token: Token) -> bool needs { Http } fails { HttpError } {
+    let code = Http.managed(s.raw, token.id)
+    check(code)?
+    code == 1
+}
+
+pub fn Server.drained(s: Server, token: Token) -> bool needs { Http } fails { HttpError } {
+    let code = Http.drained(s.raw, token.id)
+    check(code)?
+    code == 1
+}
+
+pub fn Server.chunk(mut s: Server, token: Token, bytes: [u8]) needs { Http } fails { HttpError } {
+    check(Http.chunk(s.raw, token.id, bytes))?
+}
+
+pub fn Server.end(mut s: Server, token: Token) needs { Http } fails { HttpError } {
+    check(Http.end(s.raw, token.id))?
+}
+
+
+/// Keep the event loop stopped and the held peer alive until the handler is gone.
+pub fn Server.state_read<T>(mut s: Server, token: Token, mut db: hearthd.storage.Database,
+    read: (mut hearthd.storage.Database) -> T) -> T needs { Http, hearthd.storage.SQLite } fails { HttpError } {
+    db.with_read_probe(Http.read_probe(s.raw, token.id), read) catch {
+        hearthd.storage.StorageError.InvalidInput => fail .Gone,
+        _ => fail .Dispatch,
+    }
+}

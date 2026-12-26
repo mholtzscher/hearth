@@ -1,0 +1,112 @@
+namespace homekit
+
+priv struct HapTarget {
+    aid: u64,
+    iid: u64,
+    assignment: RoleAssignment,
+    kind: str,
+    characteristic: Characteristic,
+    writable: bool,
+    display: Display,
+    cached: hap.Value = .Null,
+}
+
+// Only successful State projections replace the cache. Never replay a press
+// or use the cache to satisfy a read from an unreachable entity.
+priv fn hap_refresh(mut t: HapTarget, entity: sdk.BridgeEntity) -> hap.Value fails { hap.Status } {
+    let value = hap_read(t, entity)?
+    if !(value is .Null) { t.cached = value.clone() }
+    value
+}
+
+@derive(Copy, Eq, Hash)
+priv struct HapAddress { aid: u64, iid: u64 }
+
+priv struct HapPlan {
+    index: Map<HapAddress, u64>,
+    accessories: Vec<hap.Accessory> = [],
+    targets: Vec<HapTarget> = [],
+}
+
+priv fn hap_target(plan: HapPlan, aid: u64, iid: u64) -> Option<HapTarget> {
+    let .Some(i) = plan.index.lookup(HapAddress { aid, iid }) else { return .None }
+    plan.targets.get_cloned(i)
+}
+
+priv fn hap_find(inv: sdk.BridgeInventory, a: RoleAssignment) -> Option<view sdk.BridgeEntity> {
+    for i in 0..inv.entities.len() {
+        if inv.entities[i].id.as_str() == a.entity_id { return inv.entities.get_view(i) }
+    }
+    .None
+}
+
+priv fn hap_entity(inv: sdk.BridgeInventory, a: RoleAssignment) -> view sdk.BridgeEntity fails { hap.Status } {
+    let .Some(entity) = hap_find(inv, a) else { fail .Missing }
+    entity
+}
+
+priv fn hap_slot(e: Exposure, a: RoleAssignment) -> u64 fails { hap.Status } {
+    let slot = e.slots.get("${a.role}/${a.entity_id}") ?? fail .Missing
+    if slot == 0 || slot >= 65535 { fail .Invalid }
+    slot
+}
+
+priv fn hap_assignment(e: Exposure, role: str) -> Option<RoleAssignment> {
+    for a in e.entities {
+        if a.role == role { return .Some(a.clone()) }
+    }
+    .None
+}
+
+priv fn hap_service(e: Exposure, a: RoleAssignment, move code: str, primary: bool) -> hap.Service fails { hap.Status } {
+    hap.Service { iid: hap_slot(e, a)? * 100, code, primary, properties: [] }
+}
+
+priv fn hap_bind(mut plan: HapPlan, mut svc: hap.Service, e: Exposure, inv: sdk.BridgeInventory,
+    a: RoleAssignment, display: Display, fields: Vec<Characteristic>, absent_write: bool) {
+    for c in fields {
+        let found = hap_find(inv, a)
+        let writable = if found is .Some(entity) { hap_writable(c, entity.support) }
+            else { hap_absent_writable(c, absent_write) }
+        let p = hap_property(svc.iid, c, writable)
+        let target = HapTarget { aid: e.aid, iid: p.iid, assignment: a.clone(), kind: e.kind.clone(),
+            characteristic: c, writable, display }
+        if found is .Some(entity) {
+            configure_hap(mut p, c, entity.support)
+            if (try hap_refresh(mut target, entity)) is .Ok(value) { p.initial = hap_initial(p, value) }
+        } else {
+            configure_absent(mut p, c, absent_write)
+        }
+        plan.index.insert(HapAddress { aid: e.aid, iid: p.iid }, plan.targets.len())
+        plan.targets.push(move target)
+        svc.properties.push(move p)
+    }
+}
+
+// Legacy HAP clamps the published value to the descriptor bounds. Direct
+// reads still report the retained observation, even after bounds change.
+priv fn hap_initial(p: hap.Property, value: hap.Value) -> hap.Value {
+    if value is .Float(n) && p.min is .Float(lo) && p.max is .Float(hi) {
+        return .Float(std.num.clamp(n, lo, hi))
+    }
+    if value is .UInt(n) && p.min is .UInt(lo) && p.max is .UInt(hi) {
+        return .UInt(std.num.clamp(n, lo, hi))
+    }
+    value.clone()
+}
+
+// Unbound information, protocol and button labels read directly from the plan.
+priv fn hap_static(plan: HapPlan, aid: u64, iid: u64) -> hap.Value fails { hap.Status } {
+    if plan.index.contains(HapAddress { aid, iid }) { fail .Missing }
+    for accessory in plan.accessories {
+        if accessory.aid != aid { continue }
+        for svc in accessory.services {
+            for p in svc.properties {
+                if p.iid != iid { continue }
+                if !p.permissions.read { fail .Invalid }
+                return p.initial.clone()
+            }
+        }
+    }
+    fail .Missing
+}

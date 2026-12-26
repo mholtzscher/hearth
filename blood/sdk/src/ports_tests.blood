@@ -1,0 +1,172 @@
+namespace sdk
+
+priv layer CorePort.Test: CorePort {
+    fn register(move site: Binding, until: Deadline) -> Registration fails { RegistrationError } {
+        assert until.monotonic_ns == 42
+        let item = site.entities()[0]
+        let key = item.key().to_owned()
+        let device = DeviceId.parse("dev_01912345-6789-7abc-8def-0123456789ab") catch {
+            IdentityError.InvalidId | IdentityError.InvalidKey => fail .InvalidMapping
+        }
+        let id = EntityId.parse("ent_01912345-6789-7abc-8def-0123456789ab") catch {
+            IdentityError.InvalidId | IdentityError.InvalidKey => fail .InvalidMapping
+        }
+        let entities: Map<EntityKey, Registered> = Map.new()
+        entities.insert(move key, Registered { id: move id, enabled: !item.initially_enabled() })
+        Registration { device: move device, entities: move entities }
+    }
+
+    fn report(move reading: Observation, until: Deadline) -> Receipt fails { ReportError } {
+        if until.monotonic_ns == 0 { fail .Closed }
+        assert reading.entity.as_str() == "ent_01912345-6789-7abc-8def-0123456789ab"
+        assert reading.adapter_received_at.ns == 1777687200000000000
+        if reading.source_updated_at is .Some(at) { assert at.ns == 1777687199000000000 } else { assert false }
+        if reading.value is .Numeric(m) { assert m.value() == 4.0 } else { assert false }
+        if reading.id.as_str() == "obs_01912345-6789-7abc-8def-0123456789ac" {
+            return Receipt.observation(move reading.id, .Duplicate)
+        }
+        if until.monotonic_ns == 1 { fail .Indeterminate(move reading.id) }
+        Receipt.observation(move reading.id, .Applied)
+    }
+
+    fn event(move event: EntityEvent, until: Deadline) -> EventReceipt fails { EventError } {
+        assert until.monotonic_ns == 42
+        event.receipt(.Recorded)
+    }
+
+    fn catalog(move catalog: Catalog, until: Deadline) -> Revision fails { CatalogError } {
+        assert until.monotonic_ns == 42 && catalog.entries().len() == 1
+        let .Ok(revision) = try Revision.parse("afc_01912345-1234-7123-8123-123456789abc") else { fail .Storage }
+        move revision
+    }
+
+    fn health(move status: Health, until: Deadline) -> HealthRevision fails { HealthError } {
+        assert until.monotonic_ns == 42 && status.status is .Healthy
+        let .Ok(revision) = try HealthRevision.new(9) else { fail .Storage }
+        revision
+    }
+
+    fn availability(revision: HealthRevision, move update: Availability, until: Deadline) -> AvailabilityReceipt fails { AvailabilityError } {
+        assert until.monotonic_ns == 42
+        if revision.value() != 9 { fail .StaleRevision }
+        update.receipt(std.time.Timestamp { ns: 1777687201000000000 })
+    }
+
+    fn destinations(move entries: Destinations, until: Deadline) -> DestinationMap fails { DestinationError } {
+        assert until.monotonic_ns == 42
+        let .Ok(id) = try DestinationId.parse("ndst_01950000-0000-7000-8000-000000000002") else { fail .InvalidMapping }
+        let key = entries.entries()[0].key().to_owned()
+        let .Ok(mapping) = try entries.mapping([DestinationMapping { key: move key, id: move id }]) else { fail .InvalidMapping }
+        mapping
+    }
+}
+
+test "provider uses the health revision and receives checked availability and destination identities" {
+    provide { CorePort.Test } {
+        let until = Deadline { monotonic_ns: 42 }
+        let at = std.time.Timestamp { ns: 1777687200000000000 }
+        let revision = CorePort.health(Health { status: .Healthy, source_observed_at: at }, until)?
+        let id = "avl_01950000-0000-7000-8000-000000000001"
+        let update = Availability.new(AvailabilityId.parse(id)?, [AvailabilityEntry {
+            entity: EntityId.parse("ent_01912345-6789-7abc-8def-0123456789ab")?,
+            status: .Available, source_observed_at: at,
+        }])?
+        let stale = HealthRevision.new(8)?
+        assert (try CorePort.availability(stale, update.clone(), until)) is .Err(.StaleRevision)
+        let receipt = CorePort.availability(revision, move update, until)?
+        assert receipt.id().as_str() == id && receipt.count() == 1
+        let spec = DestinationSpec.new(DestinationKey.parse("household")?, "Household alerts")?
+        let mapping = CorePort.destinations(Destinations.new([move spec])?, until)?
+        assert mapping.entries()[0].key.as_str() == "household"
+        assert mapping.entries()[0].id.as_str() == "ndst_01950000-0000-7000-8000-000000000002"
+    }
+}
+
+test "provider uses returned policy and receives the committed observation identity" {
+    provide { CorePort.Test } {
+        let until = Deadline { monotonic_ns: 42 }
+        let support = Category.new(1, 5)?
+        for initial in [true, false] {
+            let key = EntityKey.parse("tree-pollen-level")?
+            let item = EntitySpec.new(move key, "location/tree-pollen-level", "Tree Pollen Level", .Numeric(support.numeric(.None)?), .Some(initial))?
+            let site = binding(BindingKey.parse("location")?, DeviceSpec.new("Weather", .None)?, [move item])?
+            let registered = CorePort.register(move site, until)?
+            let actual = registered.entities.get(EntityKey.parse("tree-pollen-level")?)?
+            assert actual.enabled != initial
+            if actual.enabled {
+                let id = ObservationId.parse("obs_01912345-6789-7abc-8def-0123456789ab")?
+                let reading = Observation.new(
+                    move id, move actual.id,
+                    .Numeric(support.numeric(.None)?.measure(4.0)?),
+                    std.time.Timestamp { ns: 1777687200000000000 },
+                    .Some(std.time.Timestamp { ns: 1777687199000000000 }),
+                )
+                let receipt = CorePort.report(move reading, until)?
+                assert receipt.decision() is .Applied
+                assert receipt.id().as_str() == "obs_01912345-6789-7abc-8def-0123456789ab"
+            }
+        }
+    }
+}
+
+test "a retained observation ID returns a duplicate receipt" {
+    provide { CorePort.Test } {
+        let retained = "obs_01912345-6789-7abc-8def-0123456789ac"
+        let reading = Observation.new(
+            ObservationId.parse(retained)?, EntityId.parse("ent_01912345-6789-7abc-8def-0123456789ab")?,
+            .Numeric(Category.new(1, 5)?.numeric(.None)?.measure(4.0)?),
+            std.time.Timestamp { ns: 1777687200000000000 },
+            .Some(std.time.Timestamp { ns: 1777687199000000000 }),
+        )
+        let receipt = CorePort.report(move reading, Deadline { monotonic_ns: 42 })?
+        assert receipt.decision() is .Duplicate
+        assert receipt.id().as_str() == retained
+    }
+}
+
+test "a lost acknowledgement preserves the indeterminate observation ID" {
+    provide { CorePort.Test } {
+        let original = "obs_01912345-6789-7abc-8def-0123456789ab"
+        let reading = Observation.new(
+            ObservationId.parse(original)?, EntityId.parse("ent_01912345-6789-7abc-8def-0123456789ab")?,
+            .Numeric(Category.new(1, 5)?.numeric(.None)?.measure(4.0)?),
+            std.time.Timestamp { ns: 1777687200000000000 },
+            .Some(std.time.Timestamp { ns: 1777687199000000000 }),
+        )
+        let result = try CorePort.report(move reading, Deadline { monotonic_ns: 1 })
+        if result is .Err(.Indeterminate(id)) {
+            assert id.as_str() == original
+        } else {
+            assert false
+        }
+    }
+}
+
+test "report admission failure is distinct from a receipt" {
+    provide { CorePort.Test } {
+        let reading = Observation.new(
+            ObservationId.parse("obs_01912345-6789-7abc-8def-0123456789ab")?, EntityId.parse("ent_01912345-6789-7abc-8def-0123456789ab")?,
+            .Numeric(Category.new(1, 5)?.numeric(.None)?.measure(4.0)?),
+            std.time.Timestamp { ns: 1777687200000000000 },
+            .Some(std.time.Timestamp { ns: 1777687199000000000 }),
+        )
+        assert (try CorePort.report(move reading, Deadline { monotonic_ns: 0 })) is .Err(.Closed)
+    }
+}
+
+test "event and catalog carry the caller deadline and return their own identities" {
+    provide { CorePort.Test } {
+        let until = Deadline { monotonic_ns: 42 }
+        let name = EventName.parse("press")?
+        let support = EventSupport.new([name.clone()])?
+        let uuid = "01912345-6789-7abc-8def-0123456789ab"
+        let event = support.event(EventId.parse("evt_$uuid")?, EntityId.parse("ent_$uuid")?, move name,
+            std.time.Timestamp { ns: 1777687200000000001 }, CorrelationId.parse("cor_$uuid")?)?
+        let receipt = CorePort.event(move event, until)?
+        assert receipt.id().as_str() == "evt_$uuid" && receipt.decision() is .Recorded
+        let schema = ObjectSchema.parse(r#"{"type":"object"}"#)?
+        let spec = FunctionSpec.new(FunctionKey.parse("refresh")?, "Refresh", schema.clone(), move schema, 1000)?
+        let revision = CorePort.catalog(Catalog.new([move spec])?, until)?
+        assert revision.as_str() == "afc_01912345-1234-7123-8123-123456789abc"
+    }
+}

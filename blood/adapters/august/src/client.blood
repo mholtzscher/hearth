@@ -1,0 +1,84 @@
+namespace august
+
+@derive(Copy, Eq)
+priv enum Failure { Auth, Validation, Expired, Throttled, Rejected, Invalid, Unavailable, Model, Overflow }
+
+priv fn code(f: Failure) -> str {
+    match f {
+        .Auth => "auth_rejected",
+        .Validation => "validation_required",
+        .Expired => "session_expired",
+        .Throttled => "throttled",
+        .Rejected => "upstream_rejected",
+        .Invalid => "invalid_response",
+        .Unavailable => "provider_unavailable",
+        .Model => "unsupported_model",
+        .Overflow => "ingress_overflow",
+    }
+}
+
+priv fn check(r: transport.Response, login: bool) fails { Failure } {
+    if r.over_limit { fail .Invalid }
+    if r.read_error || r.timed_out { fail .Unavailable }
+    if r.status >= 200 && r.status < 300 { return }
+    if r.status == 429 { fail .Throttled }
+    if r.status == 401 && !login { fail .Expired }
+    if r.status == 401 || r.status == 403 { fail .Auth }
+    if r.status >= 400 && r.status < 500 { fail .Rejected }
+    fail .Unavailable
+}
+
+priv fn retry_ns(value: str, wall: std.time.Timestamp, fallback: u64) -> u64 {
+    let raw = value.trim()
+    let seconds: Option<u64> = try std.num.parse_u64(raw)
+    if seconds is .Some(n) {
+        if n == 0 { return fallback }
+        return std.num.min(n, 3600) * 1000000000
+    }
+    let .Some(at) = transport.http_date(raw) else { return fallback }
+    if at <= wall { return fallback }
+    std.num.min(std.time.between(wall, at).ns.to_u64(), 3600000000000)
+}
+
+priv struct Session {
+    priv token: str = "",
+    priv expires: std.time.Timestamp = std.time.Timestamp { ns: 0 },
+    priv blocked: Option<Failure> = .None,
+    priv cooldown: u64 = 0,
+    priv next_login: u64 = 0,
+}
+
+priv fn valid_token(token: str) -> bool {
+    !token.is_empty() && token.len() <= 4096 && !token.contains("\r") && !token.contains("\n") && !token.contains("\0")
+}
+
+priv fn login(mut session: Session, r: transport.Response, now: std.time.Timestamp) fails { Failure } {
+    let doc = document(r.body)?
+    let password = doc.field("vPassword") ?? fail .Invalid
+    let paired = doc.field("vInstallId") ?? fail .Invalid
+    let valid = paired.as_bool() ?? fail .Invalid
+    if !(password.as_bool() ?? fail .Invalid) { fail .Auth }
+    let expires = std.time.parse_rfc3339(text(doc, "expiresAt")) ?? fail .Invalid
+    if expires <= now || !valid_token(r.august_access_token) { fail .Invalid }
+    if !valid { fail .Validation }
+    session.token = r.august_access_token.clone()
+    session.expires = expires
+}
+
+priv fn headers(token: str) -> transport.AugustHeaders {
+    transport.AugustHeaders {
+        application_id: "79fd0eb6-381d-4adf-95a0-47721289d1d9", branding: "august",
+        country: "US", version: "0.0.1", token: token.clone(),
+        user_agent: "August/Luna-22.17.0 (Android; SDK 31; gphone64_arm64)",
+    }
+}
+
+priv fn credentials(s: Settings) -> Vec<u8> {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("installId", s.installation_id)
+    w.field_str("identifier", "email:${s.email}")
+    w.field_str("password", s.password)
+    w.end_object()
+    std.bytes.of_str(w.finish())
+}

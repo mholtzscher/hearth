@@ -1,0 +1,28 @@
+namespace hearthd.tools
+
+priv fn device_parameter_error(reason: ParameterError) -> ToolResult {
+    match reason {
+        .TypeMismatch(key) => {
+            if key == "limit" || key == "entity_limit" { return device_limit_error() }
+            if key == "device_id" { return bad_device_id() }
+            if key == "entity_id" { return bad_entity_id() }
+        },
+        .ConstraintViolation(key) => {
+            if key == "limit" || key == "entity_limit" { return device_limit_error() }
+        },
+        _ => (),
+    }
+    invalid_parameters(reason)
+}
+
+priv fn device_limit_error() -> ToolResult {
+    failure("invalid_limit", "limit must be an integer between 1 and 200", "{}")
+}
+
+priv fn bad_device_id() -> ToolResult {
+    failure("invalid_device_id", "device_id must be a canonical Hearth Device ID", "{}")
+}
+
+priv fn bad_entity_id() -> ToolResult {
+    failure("invalid_entity_id", "entity_id must be a canonical Hearth Entity ID", "{}")
+}

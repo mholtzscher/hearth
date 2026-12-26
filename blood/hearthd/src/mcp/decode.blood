@@ -1,0 +1,79 @@
+namespace hearthd.mcp
+
+priv fn invalid_message() -> Reply {
+    plain(400, "malformed payload: invalid request")
+}
+
+// Mirror jsonrpc.validate_json_value_bytes while retaining the parser's EOF
+// token, which jsonrpc otherwise reduces to a byte offset.
+priv fn payload_error(body: [u8]) -> Option<Reply> {
+    let pull = std.json.Pull.with_surrogates(body, .Reject)
+    try {
+        pull.skip_value()?
+    } catch {
+        std.json.Bad { found, .. } => {
+            if found is .End {
+                return .Some(plain(400, "malformed payload: unmarshaling jsonrpc message: unexpected EOF"))
+            }
+            return .Some(invalid_message())
+        }
+    }
+    if !pull.at_end() { return .Some(invalid_message()) }
+    .None
+}
+
+// The fallback must not reinterpret duplicate envelope fields rejected by jsonrpc.
+priv fn unique_envelope(text: str) -> bool {
+    let cursor = std.json.Cursor.new(text)
+    let seen: Vec<str> = []
+    loop {
+        let .Some(field) = cursor.next_field() ?? { return false } else { return true }
+        let key = field.key_str() ?? { return false }
+        match key {
+            "id" | "method" | "jsonrpc" | "params" | "result" | "error" => {
+                if seen.contains(key) { return false }
+                seen.push(move key)
+            }
+            _ => ()
+        }
+    }
+}
+
+priv fn decode_element(body: [u8]) -> Result<jsonrpc.Message, Reply> {
+    if body.len() > MAX_BODY { return .Err(plain(413, "request body exceeds $MAX_BODY bytes")) }
+    let options = jsonrpc.Options.default().with_max_payload_bytes(MAX_BODY)
+    if (try jsonrpc.parse_message_bytes_with(body, options)) is .Ok(message) {
+        return .Ok(move message)
+    }
+    let text = std.text.from_utf8_slice(body) ?? { return .Err(plain(400, "malformed payload: invalid UTF-8")) }
+    if payload_error(body) is .Some(reply) { return .Err(move reply) }
+    if text.trim() == "null" { return .Err(plain(400, "malformed payload: empty batch")) }
+    if !unique_envelope(text) { return .Err(invalid_message()) }
+    let tag = string_field(text, "jsonrpc")
+    if tag != "2.0" {
+        if !nullable_string(text, "jsonrpc") {
+            return .Err(plain(400, "malformed payload: jsonrpc must be a string"))
+        }
+        return .Err(plain(400, "malformed payload: invalid message version tag ${quoted_label(tag)}; expected \"2.0\""))
+    }
+    let id = match message_id(raw_field(text, "id") ?? "null") {
+        .Ok(value) => move value
+        .Err(reply) => { return .Err(move reply) }
+    }
+    if raw_field(text, "result").is_some() || raw_field(text, "error").is_some() {
+        return .Err(invalid_message())
+    }
+    let params = raw_field(text, "params")
+    if raw_field(text, "method").is_none() {
+        if id.is_null() || params.is_some() { return .Err(invalid_message()) }
+        // Stateless clients can acknowledge with only an ID.
+        return .Ok(.Response(jsonrpc.Response { id, outcome: .Result("null") }))
+    }
+    if !nullable_string(text, "method") {
+        return .Err(plain(400, "malformed payload: method must be a string"))
+    }
+    let method = string_field(text, "method")
+    if id.is_null() { return .Ok(.Notification(jsonrpc.Notification.new(move method))) }
+    // Keep raw params local to MCP until route checks metadata and parameter types.
+    .Ok(.Request(jsonrpc.Request { id, method, params }))
+}

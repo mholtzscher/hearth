@@ -1,0 +1,49 @@
+#!/usr/bin/env python3
+"""Regenerate THIRD-PARTY-NOTICES offline with Python 3.11+ and a full Cargo cache."""
+
+import hashlib
+import os
+import sys
+import tarfile
+import tomllib
+from collections import defaultdict
+from pathlib import Path
+
+native = Path(__file__).resolve().parents[1] / "blood/hap/native"
+cache = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo")) / "registry/cache"
+lock = (native / "Cargo.lock").read_bytes()
+texts = defaultdict(list)
+# Windows-only import libraries contain no license files and do not ship on Linux or macOS.
+excluded = {"winapi-i686-pc-windows-gnu-0.4.0", "winapi-x86_64-pc-windows-gnu-0.4.0"}
+for package in tomllib.loads(lock.decode())["package"]:
+    crate = f"{package['name']}-{package['version']}"
+    if "source" not in package:
+        if package["name"] not in {"hearth_hap", "edgelink-hap", "mdns-sd"}:
+            sys.exit(f"Review local dependency: {crate}")
+        continue
+    archive = next(cache.glob(f"*/{crate}.crate"), None)
+    if not archive or hashlib.sha256(archive.read_bytes()).hexdigest() != package["checksum"]:
+        sys.exit(f"Missing or mismatched archive: {crate}")
+    if crate in excluded:
+        continue
+    with tarfile.open(archive) as tar:
+        found = False
+        for member in tar:
+            name = Path(member.name).name.lower()
+            if member.isfile() and name.startswith(("license", "copyright", "copying", "notice", "unlicense")):
+                text = tar.extractfile(member).read().decode().strip()
+                if text:
+                    text = "\n".join(line.rstrip() for line in text.splitlines())
+                    texts[text].append(member.name)
+                    found |= name.startswith("license")
+        if not found:
+            sys.exit(f"Missing license: {crate}")
+
+print("Hearth HAP Rust dependencies (includes build and target-specific crates)")
+print("Cargo.lock SHA-256:", hashlib.sha256(lock).hexdigest())
+for text, paths in sorted(texts.items(), key=lambda item: min(item[1])):
+    print()
+    for path in sorted(paths):
+        print("==", path)
+    print()
+    print(text)

@@ -1,0 +1,32 @@
+namespace hearthd.core.devices
+
+// The writer binds generation to a live runtime. Only that runtime can
+// present the dispatch proof for an active, pinned observed operation.
+priv fn linked_command(mut db: hearthd.storage.Database, adapter_id: str, run: str, generation: u64,
+    reading: sdk.Observation, received: std.time.Timestamp) -> Option<CommandRecord>
+    needs { hearthd.storage.SQLite, std.sys.Clock } fails { hearthd.storage.StorageError } {
+    let .Some(proof) = reading.evidence() else { return .None }
+    let request = proof.command()
+    if request.generation() != generation || request.entity() != reading.entity
+        || request.dispatched_at().ns > reading.adapter_received_at.ns
+        || reading.adapter_received_at.ns > received.ns
+        || std.sys.Clock.now() >= request.until().monotonic_ns { return .None }
+    let .Some(item) = command_if_present(mut db, request.id())? else { return .None }
+    if !(item.state is .Requested || item.state is .Accepted)
+        || item.identity.correlation != request.correlation() || item.entity != reading.entity
+        || item.adapter_id != adapter_id || item.runtime_id != .Some(run.clone())
+        || item.requested_at.ns > request.dispatched_at().ns || received.ns > item.deadline.ns
+        || item.operation != request.operation() || item.operation.policy().outcome != .Observed { return .None }
+    .Some(move item)
+}
+
+priv fn command_if_present(mut db: hearthd.storage.Database, id: sdk.CommandId) -> Option<CommandRecord>
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let item = get_command(mut db, id) catch {
+        CommandError.CommandNotFound => return .None,
+        CommandError.EntityNotFound | CommandError.UnsupportedOperation | CommandError.CommandIdConflict
+        | CommandError.InvalidTransition => fail .InvalidInput,
+        _ => ?,
+    }
+    .Some(move item)
+}

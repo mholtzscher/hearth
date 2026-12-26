@@ -1,0 +1,11 @@
+namespace hearthd.api
+
+pub fn delete_label(mut db: hearthd.storage.Database, target: Target) -> Response needs { hearthd.storage.SQLite } {
+    if target.segments.len() != 3 { return problem(404, "not found") }
+    let id = target.segments[2]
+    if !hearthd.core.devices.valid_label_id(id) { return invalid_label_id() }
+    match try hearthd.core.devices.delete_label(mut db, id) {
+        .Ok(_) => Response { status: 204, content_type: "", body: "" },
+        .Err(error) => metadata_error(error),
+    }
+}

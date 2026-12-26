@@ -1,0 +1,33 @@
+namespace hearthd
+
+priv fn mapping_worker(move ctx: runtime.WorkerContext<config.Adapter>) needs { std.sys.Clock } {
+    defer runtime.WorkerContext.release(move ctx)
+    provide { runtime.CoreSender.Mappings(ctx.sender) } {
+        let empty = try sdk.OwnedMappings.page(.None, until_limit())
+        assert empty is .Ok(page) && page.items.is_empty() && page.next.is_none()
+        assert (try sdk.OwnedMappings.page(.None, until_limit())) is .Err(.Closed)
+        assert (try sdk.OwnedMappings.page(.None, until_limit())) is .Err(.StaleGeneration)
+    }
+}
+
+test "mapping replies distinguish exhaustion, shutdown and a fenced worker" {
+    provide { telemetry.Completion.Discard, std.sys.Host, std.sys.Threads.Live, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("read.db")?, .Create)?
+        defer db.close()?
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let _ = s.start(mut db, settings("one"), "weather", "1", std.sys.Clock.wall()) { move ctx =>
+            provide { std.sys.Clock.Live } { mapping_worker(move ctx) }
+        }?
+        without_fact(write(mut db, s, take_write(s), true))
+        without_fact(write(mut db, s, take_write(s), false))
+        let held = take_write(s)
+        let stopped: Option<()> = try s.stop(mut db, std.sys.Clock.wall())
+        assert stopped.is_some()
+        without_fact(write(mut db, s, move held, false))
+        let limit = until_limit()
+        while !s.reap() { assert std.sys.Clock.now() < limit.monotonic_ns }
+    }
+}

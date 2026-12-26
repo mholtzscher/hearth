@@ -1,0 +1,72 @@
+namespace hearthd.simulator
+
+priv fn earlier(a: Option<sdk.Deadline>, b: Option<sdk.Deadline>) -> Option<sdk.Deadline> {
+    let .Some(x) = a else { return b }
+    let .Some(y) = b else { return a }
+    if x.monotonic_ns <= y.monotonic_ns { a } else { b }
+}
+
+priv fn worker_advance(mut w: ScriptedWorker) -> Option<sdk.Deadline>
+needs { std.sys.Clock, sdk.Turn } {
+    let next = w.devices.next_deadline()
+    let notices = std.mem.replace(mut w.notices, .None)
+    match move notices {
+        .None => {}
+        .Some(n) => {
+            let deadline = n.next_deadline()
+            if deadline is .Some(at) && at.monotonic_ns <= std.sys.Clock.now() {
+                n.advance()
+                deadline = n.next_deadline()
+            }
+            next = earlier(next, deadline)
+            cut_notices(std.mem.replace(mut w.notices, .Some(move n)))
+        }
+    }
+    let calls = std.mem.replace(mut w.calls, .None)
+    match move calls {
+        .None => {}
+        .Some(f) => {
+            let deadline = f.next_deadline()
+            if deadline is .Some(at) && at.monotonic_ns <= std.sys.Clock.now() {
+                f.expire()
+                deadline = f.next_deadline()
+            }
+            next = earlier(next, deadline)
+            stop_calls(std.mem.replace(mut w.calls, .Some(move f)))
+        }
+    }
+    next
+}
+
+priv fn worker_serve(mut w: ScriptedWorker)
+needs { Controls, sdk.CorePort, sdk.Inbox, sdk.Turn, std.sys.Clock, std.sys.Random } {
+    while !sdk.Turn.cancelled() {
+        let active = false
+        let pending = Controls.poll()
+        match move pending {
+            .Some(request) => {
+                if !dispatch_control(mut w.devices, mut w.notices, mut w.calls, move request) { return }
+                active = true
+            }
+            .None => {}
+        }
+        let updated = w.devices.update() ?? return
+        let next = worker_advance(mut w)
+        sdk.Turn.schedule(next)
+        if sdk.Turn.cancelled() { return }
+        // receive checks its deadline before dequeuing. Give even overdue turns
+        // a positive SDK window, and bound the idle wait for separate controls.
+        let now = std.sys.Clock.now()
+        let wait: u64 = if active || updated { 100_000 } else { 8_000_000 }
+        let until = now + wait
+        if next is .Some(d) && d.monotonic_ns < until {
+            until = if d.monotonic_ns <= now { now + 100_000 } else { d.monotonic_ns }
+        }
+        let result = try sdk.Inbox.receive(sdk.Deadline { monotonic_ns: until })
+        match move result {
+            .Err(.Closed) => return,
+            .Err(.Timeout) => {}
+            .Ok(work) => { if !worker_handle(mut w, move work) { return } }
+        }
+    }
+}

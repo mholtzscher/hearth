@@ -1,0 +1,57 @@
+namespace hearthd.core.expr
+
+test "split respects rune and separator boundaries" {
+    let b = Budget.new()
+    let a: Vec<Value> = [.Text("é猫a"), .Text(""), .Integer(2)]
+    let .Array(xs) = text_builtin("split", a, mut b)? else { fail EvalError.Runtime }
+    assert join_text(xs, "/", mut b)? is .Text("é/猫a")
+    let c: Vec<Value> = [.Text("a,b,"), .Text(",")]
+    let .Array(ys) = text_builtin("splitAfter", c, mut b)? else { fail EvalError.Runtime }
+    assert join_text(ys, "/", mut b)? is .Text("a,/b,/")
+}
+
+test "UTF8 cut sets case and byte positions" {
+    let b = Budget.new()
+    let a: Vec<Value> = [.Text("éβé"), .Text("é")]
+    assert text_builtin("trim", a, mut b)? is .Text("β")
+    assert text_builtin("lastIndexOf", a, mut b)? is .Integer(4)
+    let c: Vec<Value> = [.Text("éλ")]
+    assert text_builtin("upper", c, mut b)? is .Text("ÉΛ")
+}
+
+test "repeat and replacement reject growth at the budget" {
+    let b = Budget.new()
+    assert replace_text("é", "", "-", -1, mut b)? is .Text("-é-")
+    b.charge(131066)?
+    let a: Vec<Value> = [.Text("aa"), .Integer(2)]
+    assert (try text_builtin("repeat", a, mut b)) is .Err(.Limit)
+    assert (try replace_text("aa", "a", "abc", -1, mut b)) is .Err(.Limit)
+}
+
+test "simple case mapping and empty search" {
+    let b = Budget.new()
+    let a: Vec<Value> = [.Text("straßeı")]
+    assert text_builtin("upper", a, mut b)? is .Text("STRAßEI")
+    let c: Vec<Value> = [.Text("İ")]
+    assert text_builtin("lower", c, mut b)? is .Text("i")
+    let d: Vec<Value> = [.Text("é"), .Text("")]
+    assert text_builtin("lastIndexOf", d, mut b)? is .Integer(2)
+}
+
+test "default trims remove one space and explicit cut sets use scalars" {
+    let b = Budget.new()
+    let a: Vec<Value> = [.Text("  a  ")]
+    assert text_builtin("trimPrefix", a, mut b)? is .Text(" a  ")
+    assert text_builtin("trimSuffix", a, mut b)? is .Text("  a ")
+    let c: Vec<Value> = [.Text(" a　")]
+    assert text_builtin("trim", c, mut b)? is .Text("a")
+}
+
+test "join charges growth beyond the largest element" {
+    let b = Budget.new()
+    b.charge(131069)?
+    let xs: Vec<Value> = [.Text("a"), .Text("long")]
+    let a: Vec<Value> = [.Array(move xs), .Text("/")]
+    assert text_builtin("join", a, mut b)? is .Text("a/long")
+    assert (try b.charge(1)) is .Err(.Limit)
+}

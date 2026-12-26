@@ -1,0 +1,58 @@
+namespace hearthd
+
+test "public methods return Echo Allow and no default MIME for OPTIONS" {
+    provide { std.sys.Host, std.sys.Threads.Live, api.Http } {
+        let s = api.Server.open("127.0.0.1", 0)?
+        defer s.close()
+        for method in ["OPTIONS", "PUT"] {
+            let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(s.bound_port()), .None)?
+            defer std.sys.Net.close_quiet(move fd)
+            std.sys.Net.send(fd, wire(method, "/v1/adapter-function-invocations/missing", "", ""))?
+            let r = request(mut s)?
+            let target = api.Target.parse(r.target)?
+            assert !s.check_route(mut r, target)?
+            let reply = response(mut s, fd)?
+            assert reply.contains("\r\nAllow: OPTIONS, GET\r\n")
+            if method == "OPTIONS" {
+                assert reply.starts_with("HTTP/1.1 204") && reply.ends_with("\r\n\r\n")
+                assert !reply.contains("Content-Type:")
+            } else {
+                assert reply.starts_with("HTTP/1.1 405") && reply.contains("Content-Type: application/json\r\n")
+                assert reply.ends_with("{\"message\":\"Method Not Allowed\"}\n")
+            }
+        }
+    }
+}
+
+test "copied request token preserves schema links and original Host through a later response" {
+    provide { std.sys.Host, std.sys.Threads.Live, api.Http } {
+        let s = api.Server.open("127.0.0.1", 0)?
+        defer s.close()
+        for schema in ["AdapterCollectionBody", "ErrorModel", "custom"] {
+            let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(s.bound_port()), .None)?
+            defer std.sys.Net.close_quiet(move fd)
+            std.sys.Net.send(fd, "GET /v1/adapters HTTP/1.1\r\nHost: localhost:9876\r\n\r\n")?
+            let token = {
+                let r = request(mut s)?
+                let target = api.Target.parse(r.target)?
+                assert s.check_route(mut r, target)?
+                r.token
+            }
+            s.step()?
+            let result = match schema {
+                "custom" => api.Response { status: 422, content_type: "application/problem+json", body: "{\"code\":\"invalid_input\"}" },
+                "ErrorModel" => api.problem(400, "invalid request"),
+                _ => api.json(200, "{\"items\":[]}")
+            }
+            s.respond(token, move result)?
+            let reply = response(mut s, fd)?
+            if schema == "custom" {
+                assert !reply.contains("Link:") && !reply.contains(r"$schema")
+            } else {
+                assert reply.contains("Link: </schemas/$schema.json>; rel=\"describedBy\"\r\n")
+                assert reply.contains(r#"{"$schema":"#)
+                assert reply.contains("http://localhost:9876/schemas/$schema.json\"")
+            }
+        }
+    }
+}

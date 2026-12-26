@@ -1,0 +1,18 @@
+namespace hearthd.storage
+
+@repr(transparent)
+@derive(Copy)
+pub struct ReadProbe { priv bits: u64 }
+
+/// The probe owner must remain borrowed throughout the synchronous read.
+pub fn Database.with_read_probe<T>(mut db: Database, probe: ReadProbe, read: (mut Database) -> T)
+    -> T needs { SQLite } fails { StorageError } {
+    if db.reading || db.budget != 0 || db.transaction_open() { fail .Configuration }
+    if SQLite.watch(db.raw, probe) == 0 { fail .InvalidInput }
+    db.reading = true
+    defer {
+        SQLite.disarm(db.raw, 0)
+        db.reading = false
+    }
+    read(mut db)
+}

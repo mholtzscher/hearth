@@ -1,0 +1,57 @@
+namespace hearthd.mcp
+
+test "only POST, both media ranges, JSON payload and bounded body are accepted" {
+    for method in ["GET", "DELETE", "PUT", "OPTIONS"] {
+        let .Immediate(r) = receive(method, legacy(), "", TOOLS) else {
+            assert false
+            return
+        }
+        assert r.status == 405 && r.allow == "POST" && r.nosniff
+    }
+    let h = legacy()
+    h.accept = "application/json"
+    assert response(h, "").body == "Accept must contain both 'application/json' and 'text/event-stream'\n"
+    h.accept = "text/*, APPLICATION/JSON; q=1"
+    h.content_type = "text/plain"
+    assert response(h, "").status == 415
+    h.content_type = "application/json; charset=utf-8"
+    let body = Vec.filled<u8>(MAX_BODY + 1, 32)
+    let .Immediate(large) = receive("POST", h, body, TOOLS) else {
+        assert false
+        return
+    }
+    assert large.status == 413
+    assert response(h, "{").body == "malformed payload: unmarshaling jsonrpc message: unexpected EOF\n"
+}
+
+test "loopback rejects nonlocal Host before processing" {
+    let h = legacy()
+    h.host = "127.0.0.1.example.org:8080"
+    assert response(h, "{").status == 403
+    h.local_loopback = false
+    assert response(h, "{").status == 400
+    h.local_loopback = true
+    for host in ["LOCALHOST:8080", "[::1]:8080", "127.1.2.3"] {
+        h.host = host.clone()
+        assert response(h, "{").status == 400
+    }
+}
+
+test "modern requests require metadata and matching headers before cancellable handoff" {
+    let h = legacy()
+    h.version = "2099-01-01"
+    let bad = response(h, r#"{"jsonrpc":"2.0","id":3,"method":"ping"}"#)
+    assert bad.status == 400 && bad.content_type == "application/json"
+    assert bad.body == r#"{"jsonrpc":"2.0","id":3,"error":{"code":-32602,"message":"missing or invalid _meta field \"io.modelcontextprotocol/protocolVersion\""}}"#
+    h.version = "2026-07-28"
+    h.mcp_method = "tools/call"
+    let body = r#"{"jsonrpc":"2.0","id":"abc","method":"tools/call","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}},"name":"get_entity","arguments":{"id":"test"}}}"#
+    assert response(h, body).status == 400
+    h.mcp_name = .Some("get_entity")
+    let .Call(request) = receive("POST", h, body, TOOLS) else {
+        assert false
+        return
+    }
+    assert request.cancel_on_disconnect && request.arguments == r#"{"id":"test"}"#
+    assert tool_reply(request, "{}", false).body.contains("\"resultType\":\"complete\"")
+}

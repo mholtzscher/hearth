@@ -1,0 +1,125 @@
+namespace accuweather
+
+@derive(Copy, std.Eq)
+priv enum Error { InvalidResponse, NoAllergyData }
+
+@derive(std.Json)
+priv struct Location { Key: str }
+
+priv fn location_key(body: str) -> str fails { Error } {
+    let location = std.json.decode<Location>(body) ?? fail .InvalidResponse
+    let key = location.Key
+    if key.is_empty() || key.len() > 64 { fail .InvalidResponse }
+    for c in key.chars() {
+        if (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45 || c == 95 {
+            continue
+        }
+        fail .InvalidResponse
+    }
+    key.clone()
+}
+
+@derive(std.Json)
+priv struct Entry {
+    Name: Option<str>,
+    Category: Option<str>,
+    CategoryValue: Option<f64>,
+    Value: Option<f64>,
+}
+
+@derive(std.Json)
+priv struct WireDay {
+    Date: str,
+    AirAndPollen: Option<Vec<Option<Entry>>>,
+}
+
+@derive(std.Json)
+priv struct Response { DailyForecasts: Vec<WireDay> }
+
+priv struct Day {
+    date: str,
+    values: Map<str, u64>,
+    details: Map<str, u64>,
+}
+
+priv fn whole(number: Option<f64>, maximum: u64) -> Option<u64> {
+    let .Some(n) = number else { return .None }
+    if n < 0.0 || n > maximum.to_f64() { return .None }
+    let value = n.to_u64()
+    if value.to_f64() == n { .Some(value) } else { .None }
+}
+
+priv fn valid_category(category: str) -> bool {
+    let length: u64 = 0
+    for _ in category.chars() {
+        length += 1
+        if length > 128 { return false }
+    }
+    length > 0
+}
+
+priv fn decode_day(date: str, wire: WireDay, catalog: Vec<Item>) -> Day {
+    let day = Day { date: date.clone(), values: Map.new(), details: Map.new() }
+    let .Some(entries) = wire.AirAndPollen else { return day }
+    for entry in entries {
+        let .Some(e) = entry else { continue }
+        let .Some(name) = e.Name else { continue }
+        let .Some(category) = e.Category else { continue }
+        if !valid_category(category) { continue }
+        for item in catalog {
+            if item.provider != name { continue }
+            let .Some(level) = whole(e.CategoryValue, maximum(item)) else { break }
+            if level == 0 { break }
+            day.values.insert(item.field.clone(), level)
+            if item.counted {
+                if whole(e.Value, MAX_COUNT) is .Some(count) {
+                    day.details.insert(item.field.clone(), count)
+                } else {
+                    let _ = day.details.remove(item.field)
+                }
+            }
+            break
+        }
+    }
+    day
+}
+
+// Use the offset on each forecast day, including across a DST change.
+priv fn local_today(date: str, received: std.time.Timestamp) -> str fails { Error } {
+    let _ = std.time.parse_rfc3339(date) ?? fail .InvalidResponse
+    if date[10..11] != "T" || date.ends_with("z") || date[17..19] == "60" { fail .InvalidResponse }
+    let offset: i64 = 0
+    if !date.ends_with("Z") {
+        let start = date.len() - 6
+        let hours = std.num.parse_i64(date[start + 1..start + 3]) ?? fail .InvalidResponse
+        let minutes = std.num.parse_i64(date[start + 4..date.len()]) ?? fail .InvalidResponse
+        offset = (hours * 60 + minutes) * 60
+        if date[start..start + 1] == "-" { offset = -offset }
+    }
+    std.time.format_date(std.time.at_offset(received, offset).date)
+}
+
+/// Decode one five-day response into registration order. No data is distinct
+/// from an invalid response so callers can identify a plan without details.
+priv fn snapshots(body: str, received: std.time.Timestamp) -> Vec<Snapshot> fails { Error } {
+    let response = std.json.decode<Response>(body) ?? fail .InvalidResponse
+    let catalog = items()
+    let days: Vec<Day> = []
+    let previous = ""
+    let starts_today = false
+    let reported = false
+    for wire in response.DailyForecasts {
+        let today = local_today(wire.Date, received)?
+        let date = wire.Date[0..10].clone()
+        if date <= previous { fail .InvalidResponse }
+        previous = date.clone()
+        if date < today || days.len() == 5 { continue }
+        if days.is_empty() { starts_today = date == today }
+        let day = decode_day(date, wire, catalog)
+        if day.values.len() > 0 { reported = true }
+        days.push(move day)
+    }
+    if days.is_empty() { fail .InvalidResponse }
+    if !reported { fail .NoAllergyData }
+    observations(catalog, days, starts_today) ?? fail .InvalidResponse
+}

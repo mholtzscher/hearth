@@ -1,0 +1,132 @@
+namespace homekit
+
+@derive(Copy)
+pub enum RuntimeError { Store(StoreError), Hap(hap.Error), Close, Core, Facts, Catalog, Function, Health }
+
+priv const HAP_FAILED: str = "adapter.hearth-adapter-homekit.hap_server_failed"
+priv const CORE_FAILED: str = "adapter.hearth-adapter-homekit.core_unreachable"
+priv const FACTS_FAILED: str = "adapter.hearth-adapter-homekit.facts_unavailable"
+
+priv fn deadline() -> sdk.Deadline needs { std.sys.Clock } {
+    sdk.Deadline { monotonic_ns: std.sys.Clock.now().saturating_add(1_000_000_000) }
+}
+
+priv fn report(reason: str) needs { sdk.CorePort, std.sys.Clock } fails { RuntimeError } {
+    let status: sdk.HealthStatus = if reason.is_empty() { .Healthy }
+        else { .Unhealthy(sdk.HealthReason.parse(reason) ?? fail .Health) }
+    let _ = sdk.CorePort.health(sdk.Health { status, source_observed_at: std.sys.Clock.wall() }, deadline()) ?? fail .Health
+}
+
+priv fn health_reason(b: Bridge, now: u64) -> str {
+    if !b.active { return HAP_FAILED }
+    if b.stale { return CORE_FAILED }
+    if b.lost is .Some(at) && now >= at.saturating_add(b.watch.interval) { return FACTS_FAILED }
+    ""
+}
+
+priv fn initial(mut watch: Watch) -> Option<sdk.BridgeInventory>
+    needs { sdk.BridgePort, sdk.Turn, std.sys.Clock } fails { RuntimeError } {
+    let until = deadline()
+    while !sdk.Turn.cancelled() {
+        let now = std.sys.Clock.now()
+        let batch = watch_advance(mut watch, now, std.sys.Clock.wall()) ?? fail .Facts
+        if batch.inventory.is_some() && !batch.stale { return batch.inventory }
+        if watch.retry > now || now >= until.monotonic_ns || batch.inventory.is_some() { fail .Core }
+        sdk.Turn.schedule(.Some(sdk.Deadline { monotonic_ns: now.saturating_add(5_000_000) }))
+        std.sys.Clock.sleep(std.time.nanos(5_000_000))
+    }
+    .None
+}
+
+priv fn advance(mut server: hap.Server, mut b: Bridge, mut pending: Vec<Waiting>) -> sdk.Deadline
+    needs { hap.Hap, sdk.BridgePort, sdk.CorePort, std.sys.Clock } fails { RuntimeError } {
+    let now = std.sys.Clock.now()
+    let batch = watch_advance(mut b.watch, now, std.sys.Clock.wall()) ?? fail .Facts
+    let wake = std.num.min(batch.wake.monotonic_ns, now.saturating_add(10_000_000))
+    update_inventory(mut b, move batch, now)
+    if b.reload is .Some(at) && now >= at { reload_now(mut server, mut b, mut pending)? }
+    if b.active {
+        b.active = hap.Hap.active(mut server) ?? false
+        if !b.active { schedule_reload(mut b, now) }
+    }
+    if b.active && b.reload.is_none() && !b.watch.recovering {
+        if (try service_bridge(mut server, mut b, now)) is .Err(e) && !(e is .Busy) {
+            b.active = false
+            schedule_reload(mut b, now)
+        }
+        if b.writes.closed && b.reload.is_none() { fail .Facts }
+    }
+    let reason = health_reason(b, now)
+    if !(b.health is .Some(last) && last == reason) {
+        report(reason)?
+        b.health = .Some(move reason)
+    }
+    wake = std.num.min(wake, b.reload ?? wake)
+    if !b.watch.recovering && b.events.results.is_empty() { wake = std.num.min(wake, next_write_wake(b.writes) ?? wake) }
+    sdk.Deadline { monotonic_ns: wake }
+}
+
+priv fn serve(mut server: hap.Server, mut b: Bridge, mut pending: Vec<Waiting>)
+    needs { PrivateFiles, hap.Hap, sdk.BridgePort, sdk.CorePort, sdk.Inbox, sdk.Turn, std.sys.Clock, std.sys.Random }
+    fails { RuntimeError } {
+    if (try start_server(mut server, mut b)) is .Err(e) { fail .Hap(e) }
+    if sdk.Turn.cancelled() { return }
+    if (try b.store.clean_retired()) is .Err(e) { fail .Store(e) }
+    let catalog = functions() ?? fail .Catalog
+    let revision = sdk.CorePort.catalog(catalog.clone(), deadline()) ?? fail .Catalog
+    let registry = Registry { catalog, revision }
+    while !sdk.Turn.cancelled() {
+        let wake = advance(mut server, mut b, mut pending)?
+        if sdk.Turn.cancelled() { return }
+        sdk.Turn.schedule(.Some(wake))
+        let work = sdk.Inbox.receive(wake) catch {
+            sdk.ReceiveError.Timeout => { continue }
+            sdk.ReceiveError.Closed => { return }
+        }
+        match move work {
+            .Notification { request: _, reply } => { let _ = sdk.discard_send(move reply) }
+            .Command { request: _, reply } => { let _ = sdk.discard_command(move reply) }
+            .Function { request, reply } => manage(mut server, mut b, registry, mut pending, move request, move reply)?
+        }
+    }
+}
+
+pub fn run(move settings: Settings)
+    needs { PrivateFiles, hap.Hap, sdk.BridgePort, sdk.CorePort, sdk.Inbox, sdk.Turn, std.sys.Clock, std.sys.Random }
+    fails { RuntimeError } {
+    defer sdk.Turn.schedule(.None)
+    if sdk.Turn.cancelled() { return }
+    let store = match try Store.open(settings) {
+        .Ok(s) => s,
+        .Err(e) => {
+            report(HAP_FAILED)?
+            fail .Store(e)
+        },
+    }
+    let watch = new_watch(settings)
+    let first = try initial(mut watch)
+    if sdk.Turn.cancelled() { return }
+    let inventory = match move first {
+        .Ok(.Some(inv)) => inv,
+        .Ok(.None) => return,
+        .Err(e) => {
+            report(if e is .Facts { FACTS_FAILED } else { CORE_FAILED })?
+            fail e
+        },
+    }
+    let b = Bridge { settings, store, watch, inventory, plan: HapPlan { index: Map.new() },
+        writes: new_writes(), pending: Set.new() }
+    let pending = Vec.new_linear<Waiting>()
+    let server = hap.Server.new()
+    let result = try serve(mut server, mut b, mut pending)
+    let _ = abandon_writes(mut b.writes)
+    resolve(move pending, .Some(.Interrupted))
+    hap.Hap.close(move server) ?? fail .Close
+    if result is .Err(e) {
+        if !sdk.Turn.cancelled() {
+            if e is .Facts { report(FACTS_FAILED)? }
+            if e is .Hap(_) || e is .Store(_) || e is .Close { report(HAP_FAILED)? }
+        }
+        fail e
+    }
+}

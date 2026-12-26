@@ -1,0 +1,128 @@
+namespace hearthd
+
+priv fn empty_stream_post(path: str, framing: str) -> str {
+    "POST $path HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n$framing"
+}
+
+priv fn assert_empty_stream(reply: str, detail: str) {
+    assert reply.starts_with("HTTP/1.1 400")
+    assert reply.split("\r\n\r\n")[1] == "{\"error\":\"$detail\"}\n"
+}
+
+test "Echo rejects methods and bad submissions before SSE headers or admission" {
+    provide { telemetry.Completion.Discard, std.sys.Host, std.sys.Threads.Live, api.Http, storage.SQLite, transport.Live, StarterModel(false, false) } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("route.db")?, .Create)?
+        defer db.close()?
+        let s = api.Server.open("127.0.0.1", 0)?
+        defer s.close()
+        let cfg = cycle_settings()?
+        cfg.starter_questions = true
+        let q = AgentTurns.new()
+        defer q.close(mut s)
+        let c = StarterClients.new(cfg)
+        defer c.close()
+        let path = "/v1/agent/conversations/missing/messages"
+        let stream = "$path/stream"
+        let body = r#"{"text":"hello"}"#
+        let media = "application/json"
+        for framing in ["\r\n", "Content-Length: 0\r\n\r\n"] {
+            let raw = empty_stream_post(stream, framing)
+            assert_empty_stream(agent_exchange(mut q, mut c, mut s, mut db, cfg, raw, true)?, "agent message text is required")
+        }
+        let chunked = empty_stream_post(stream, "Transfer-Encoding: chunked\r\n\r\n0\r\n\r\n")
+        assert_empty_stream(agent_exchange(mut q, mut c, mut s, mut db, cfg, chunked, true)?, "invalid JSON body")
+        let options = agent_exchange(mut q, mut c, mut s, mut db, cfg, wire("OPTIONS", stream, "", ""), true)?
+        assert options.starts_with("HTTP/1.1 204") && options.contains("Allow: OPTIONS, POST")
+        let method = agent_exchange(mut q, mut c, mut s, mut db, cfg, wire("GET", stream, "", ""), true)?
+        assert method.starts_with("HTTP/1.1 405") && method.contains("Method Not Allowed")
+        let bad = agent_exchange(mut q, mut c, mut s, mut db, cfg, wire("POST", stream, "{", media), false)?
+        assert bad.ends_with("{\"error\":\"invalid JSON body\"}\n")
+        let closed = agent_exchange(mut q, mut c, mut s, mut db, cfg, wire("POST", stream, body, media), false)?
+        assert closed.starts_with("HTTP/1.1 503") && closed.contains("agent admission is unavailable")
+        for id in ["missing", "aconv_0123456789abcdef0123456789abcdef"] {
+            let uri = "/v1/agent/conversations/$id/messages/stream"
+            let missing = agent_exchange(mut q, mut c, mut s, mut db, cfg, wire("POST", uri, body, media), true)?
+            assert missing.starts_with("HTTP/1.1 404") && !missing.contains("text/event-stream")
+            assert missing.ends_with("{\"error\":\"agent conversation not found\"}\n")
+        }
+        let ordinary = agent_exchange(mut q, mut c, mut s, mut db, cfg, wire("POST", path, "{}", media), true)?
+        assert ordinary.starts_with("HTTP/1.1 422") && ordinary.contains("ErrorModel.json")
+        let unknown = agent_exchange(mut q, mut c, mut s, mut db, cfg, wire("GET", path, "", ""), true)?
+        assert unknown.starts_with("HTTP/1.1 404") && unknown.contains("ErrorModel.json")
+        let empty = agent_exchange(mut q, mut c, mut s, mut db, cfg, wire("POST", path, "", media), true)?
+        assert empty.starts_with("HTTP/1.1 400") && empty.contains("request body is required")
+        q.stop(mut s)
+        let stopped = agent_exchange(mut q, mut c, mut s, mut db, cfg, wire("POST", path, body, media), true)?
+        assert stopped.starts_with("HTTP/1.1 503") && stopped.contains("agent admission is unavailable")
+        assert q.pending.is_empty()
+        assert stream_input(.Some(media), Vec.filled<u8>(1048577, 32), false) is .Err(limit) && limit.status == 413
+    }
+}
+
+test "Saturated admission refuses valid conversation sends before streaming queueing or persistence" {
+    provide { telemetry.Completion.Discard, std.sys.Host, std.sys.Threads.Live, api.Http, storage.SQLite, transport.Live, StarterModel(false, false) } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("saturation.db")?, .Create)?
+        defer db.close()?
+        let s = api.Server.open("127.0.0.1", 0)?
+        defer s.close()
+        let cfg = cycle_settings()?
+        cfg.starter_questions = true
+        let q = AgentTurns.new()
+        defer q.close(mut s)
+        let c = StarterClients.new(cfg)
+        defer c.close()
+        let media = "application/json"
+        let conversation = core.agent.create_conversation(mut db, std.sys.Clock.wall())?
+        let valid = "/v1/agent/conversations/${conversation.id}/messages"
+        let valid_stream = "$valid/stream"
+        let saturated_body = r#"{"text":"while saturated"}"#
+        let waiting_fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(s.bound_port()), .None)?
+        defer std.sys.Net.close_quiet(move waiting_fd)
+        assert agent_dispatch(mut q, mut c, mut s, mut db, cfg, waiting_fd,
+            wire("POST", valid, r#"{"text":"waiting"}"#, media), true)?
+        assert q.pending.len() == 1 && q.busy.is_empty()
+        for i in 0..127 { let _ = q.busy.insert("busy-$i") }
+        assert q.pending.len() + q.busy.len() == 128
+        let full = agent_exchange(mut q, mut c, mut s, mut db, cfg, wire("POST", valid, saturated_body, media), true)?
+        assert full.starts_with("HTTP/1.1 503")
+        assert full.contains("Content-Type: application/problem+json\r\n")
+        assert full.contains("Link: </schemas/ErrorModel.json>; rel=\"describedBy\"\r\n")
+        assert full.split("\r\n\r\n")[1] == "{\"$$schema\":\"http://localhost/schemas/ErrorModel.json\",\"title\":\"Service Unavailable\",\"status\":503,\"detail\":\"agent admission is unavailable\"}\n"
+        assert !full.contains("text/event-stream")
+        let full_stream = agent_exchange(mut q, mut c, mut s, mut db, cfg, wire("POST", valid_stream, saturated_body, media), true)?
+        assert full_stream.starts_with("HTTP/1.1 503")
+        assert full_stream.contains("Content-Type: application/json\r\n")
+        assert !full_stream.contains("text/event-stream") && !full_stream.contains("Transfer-Encoding: chunked")
+        assert full_stream.split("\r\n\r\n")[1] == "{\"error\":\"agent admission is unavailable\"}\n"
+        let refused_missing = agent_exchange(mut q, mut c, mut s, mut db, cfg,
+            wire("POST", "/v1/agent/conversations/missing/messages/stream", saturated_body, media), true)?
+        assert refused_missing.starts_with("HTTP/1.1 503") && !refused_missing.contains("text/event-stream")
+        assert refused_missing.split("\r\n\r\n")[1] == "{\"error\":\"agent admission is unavailable\"}\n"
+        assert q.pending.len() == 1 && q.busy.len() == 127 && q.listeners.clients.len() == 1
+        let .Some(queued) = q.pending.get_view(1) else { fail NotFound {} }
+        assert queued.id.as_str() == conversation.id && queued.input.prompt() == "waiting"
+        assert core.agent.list_messages(mut db, conversation.id)?.is_empty()
+        assert q.busy.remove("busy-126")
+        let boundary_fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(s.bound_port()), .None)?
+        defer std.sys.Net.close_quiet(move boundary_fd)
+        assert agent_dispatch(mut q, mut c, mut s, mut db, cfg, boundary_fd,
+            wire("POST", valid, r#"{"text":"boundary"}"#, media), true)?
+        assert q.pending.len() == 2 && q.busy.len() == 126
+        let .Some(original) = q.pending.get_view(1) else { fail NotFound {} }
+        assert original.id.as_str() == conversation.id && original.input.prompt() == "waiting"
+        let .Some(accepted) = q.pending.get_view(2) else { fail NotFound {} }
+        assert accepted.id.as_str() == conversation.id && accepted.input.prompt() == "boundary"
+        q.busy = Set.new()
+        q.stop(mut s)
+        let canceled = response(mut s, waiting_fd)?
+        assert canceled.starts_with("HTTP/1.1 503") && canceled.contains("agent turn canceled")
+        let boundary_canceled = response(mut s, boundary_fd)?
+        assert boundary_canceled.starts_with("HTTP/1.1 503") && boundary_canceled.contains("agent turn canceled")
+        assert q.pending.is_empty()
+        assert core.agent.list_messages(mut db, conversation.id)?.is_empty()
+    }
+}

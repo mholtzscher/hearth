@@ -1,0 +1,63 @@
+namespace hearthd.api
+
+test "ascending pages include disabled triggerless rules once each" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("rules.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let root = Target.parse("/v1/automations")?
+        let raw = r#"{"variables":{"n":9007199254740993},"name":"Reusable","enabled":false,"triggers":[],"steps":[{"id":"wait","kind":"delay","duration_ms":1}]}"#
+        assert list_automations(mut db, root).body == "{\"items\":[]}"
+        let a = create_automation(mut db, root, raw, at)
+        let b = create_automation(mut db, root, raw, at)
+        assert a.status == 201 && b.status == 201
+        let first = list_automations(mut db, Target.parse("/v1/automations?limit=1")?)
+        assert first.status == 200 && first.body.contains(raw)
+        let token = std.json.Cursor.new(std.bytes.of_str(first.body)).field("next_cursor")?.as_str()?
+        let last = list_automations(mut db, Target.parse("/v1/automations?cursor=$token")?)
+        assert last.status == 200 && !last.body.contains("next_cursor")
+        let lower = if a.body < b.body { a.body.clone() } else { b.body.clone() }
+        let upper = if a.body < b.body { b.body } else { a.body }
+        assert first.body.contains(lower) && last.body == "{\"items\":[$upper]}"
+    }
+}
+
+test "automation list validates limit errors and first repeated value" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("rules.db")?, .Create)?
+        defer db.close()?
+        let invalid = list_automations(mut db, Target.parse("/v1/automations?limit=201")?)
+        assert invalid.status == 422
+        assert invalid.body == r#"{"title":"Unprocessable Entity","status":422,"detail":"validation failed","errors":[{"message":"expected number <= 200","location":"query.limit","value":201}]}"#
+        let empty = list_automations(mut db, Target.parse("/v1/automations?limit=")?)
+        assert empty.status == 200 && empty.body == "{\"items\":[]}"
+        let repeated = list_automations(mut db, Target.parse("/v1/automations?limit=1&limit=0")?)
+        assert repeated.status == 200 && repeated.body == "{\"items\":[]}"
+        let escaped = list_automations(mut db, Target.parse("/v1/automations?limit=1&%6cimit=201")?)
+        assert escaped.status == 200 && escaped.body == "{\"items\":[]}"
+        let plus = list_automations(mut db, Target.parse("/v1/automations?limit=%2B1")?)
+        assert plus.status == 200 && plus.body == "{\"items\":[]}"
+    }
+}
+
+test "list rejects a history continuation and invalid page sizes" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("rules.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let root = Target.parse("/v1/automations")?
+        let raw = r#"{"variables":{"n":9007199254740993},"name":"Reusable","enabled":false,"triggers":[],"steps":[{"id":"wait","kind":"delay","duration_ms":1}]}"#
+        let saved = create_automation(mut db, root, raw, at)
+        assert saved.status == 201
+        let token = encode_cursor(r#"{"v":1,"resource":"automation_history","id":"aut_01980000-0000-7000-8000-000000000001"}"#)?
+        let bad = list_automations(mut db, Target.parse("/v1/automations?cursor=$token")?)
+        assert bad.status == 400 && bad.body.contains("invalid_cursor")
+        assert list_automations(mut db, Target.parse("/v1/automations?limit=201")?).status == 422
+    }
+}

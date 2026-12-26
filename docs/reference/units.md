@@ -16,9 +16,11 @@ These operations return household-unit readings by default:
 - `PATCH /v1/entities/{entity_id}`, for the returned Entity.
 
 Add `?units=canonical` to select the original canonical numbers instead. MCP
-reading tools accept the equivalent optional `units: "canonical"` argument.
-Omit the option for household units; there is no display opt-in flag or per-read
-choice of metric versus US. An unknown option is invalid.
+Entity and history reads (`get_entity`, `list_entities`, `get_device`, and
+`query_entity_state_history`) accept the equivalent optional
+`units: "canonical"` argument. Omit the option for household units; there is no
+display opt-in flag or per-read choice of metric versus US. An unknown `units`
+value is invalid.
 
 Both modes retain the full response envelope, evidence, and pagination, and
 return only one set of readings. Cache entries must distinguish the requested
@@ -48,23 +50,25 @@ describing `mCel`. Integer milli-Celsius schemas describe canonical State, not
 the display representation. Support remains canonical and must not be used to
 interpret converted values or bounds; use the response metadata.
 
-The metadata remains available when `state` is null. Optional numeric fields in
-choice-valued settings remain absent. Non-numeric fields are unchanged.
-Declared `range` bounds use the same unit as their reading. `fraction_digits`
-is formatting advice, not measurement accuracy or numeric rounding in the API.
-State validation limits alone do not declare a presentation range. For example,
-the fixed temperature schema has validation limits but no declared range.
-These pointer-keyed quantities apply to collection, embedded Device, and PATCH
-responses. Entity-detail and aggregate-history responses use the inline paired
-shape below. Null metrics remain gaps, never zero.
+The metadata remains available when `state` is null. A numeric setting that
+holds a choice omits its numeric value from the State tree and reports the mode
+and choice; where pointer metadata is returned, it still describes `/value`.
+Non-numeric fields are unchanged. Declared `range` bounds use the same unit as
+their reading. `fraction_digits` is formatting advice, not measurement accuracy
+or numeric rounding in the API. State validation limits alone do not declare a
+presentation range. For example, the fixed temperature schema has validation
+limits but no declared range. These pointer-keyed quantities apply to collection,
+embedded Device, and PATCH responses. Entity-detail and aggregate-history
+responses use the inline paired shape below. Null metrics remain gaps, never
+zero.
 
-A numeric field whose Entity declares a [scale](../../sdk/entitytypes/README.md#scales)
+A numeric field whose Entity declares a [scale](../../blood/sdk/entitytypes/state-field-annotations.schema.json)
 also carries `scale`, already resolved: a standard is expanded to its bands, and
 each band's `from` uses the same unit as the reading, like `range`:
 
 ```json
 {
-  "unit": "index", "label": "", "fraction_digits": 0,
+  "unit": "index", "label": "index", "fraction_digits": 1,
   "range": {"minimum": 0, "maximum": 500},
   "scale": {
     "kind": "continuous", "standard": "us_aqi",
@@ -86,8 +90,8 @@ top-level `quantities` with two trees inside the same State evidence envelope:
 {
   "state": {
     "observed_at": "2026-11-14T21:02:40Z",
-    "canonical": {"value": 4.4704, "unit": "m/s"},
-    "display": {"value": 10, "unit": "[mi_i]/h", "label": "mi/h", "fraction_digits": 1}
+    "canonical": {"value": 20000, "unit": "mCel"},
+    "display": {"value": 68, "unit": "[degF]", "label": "°F", "fraction_digits": 1}
   }
 }
 ```
@@ -152,9 +156,10 @@ For example, a US detail read returns `display.periods[0].temperature` as
 `{value: 36.5, unit: "[degF]", label: "°F", fraction_digits: 0}` alongside
 `canonical.periods[0].temperature` as `{value: 2.5, unit: "Cel"}` inside State.
 Collection and embedded Device reads retain pointer-keyed quantities and the
-`units=canonical` selector. Canonical reads preserve stored numeric tokens. SDK ingestion
-and retained State use these same neutral names and canonical units. Forecast
-Function results also use neutral names, but remain canonical and are not projected.
+`units=canonical` selector. Canonical reads keep canonical units and values
+without household projection. SDK ingestion and retained State use these same
+neutral names and canonical units. Forecast Function results also use neutral
+names, but remain canonical and are not projected.
 
 Forecast canonical temperatures use `Cel`, unlike current-condition temperature
 Entities' `mCel`. Both use the shared affine engine and household policy. Forecast
@@ -207,7 +212,7 @@ describes meaning rather than just dimension: precipitation rate displays in
 inches/hour while speed displays in miles/hour for US households.
 
 Hearth validates the bounded kind vocabulary and compatible canonical unit codes
-against the [quantity-kind catalog](../../sdk/entitytypes/quantitykind/quantitykind.go).
+against the [SDK quantity kinds and unit rules](../../blood/sdk/src/numeric.blood).
 Kinds describe meaning rather than identifying a particular field: particle
 size or chromaticity axis, for example, is identified by the Entity name or field
 pointer. Unknown generic measurements may remain unclassified; Core does not
@@ -221,12 +226,13 @@ or new metadata database column is required.
 
 ## Conversion boundary
 
-The backend uses a small supported conversion table behind a positive-affine
-interface (`y = scale*x + offset`). Scale must be positive and finite, and offset
-and results must be finite. Household unit selection, labels, and precision are
-separate from this mathematical engine. It can be replaced without changing
-display policy. Display conversions do not alter Adapter ingestion constants or
-source-specific rounding and rejection rules.
+The backend applies positive-affine transforms (`display = canonical * scale + offset`)
+from a small supported table for temperature, speed, pressure, precipitation
+depth and rate, and `10*-4` chromaticity coordinates. Scale is positive and
+finite; converted results must be finite, and threshold authoring rejects a
+non-finite inverse result. Household unit selection, labels, and precision are
+separate formatting policy. Display conversions do not alter Adapter ingestion
+constants or source-specific rounding and rejection rules.
 
 Core aggregates history canonically before conversion. Positive-affine conversion
 preserves min/max ordering and arithmetic sample means. A sample mean for hue or
@@ -241,52 +247,46 @@ values from the same response. The frontend does not convert units, and the
 cards show no feels-like or dew-point temperatures.
 See [weather cards](dashboards.md).
 
-## PM2.5 unit migration
+## PM2.5 unit handling
 
-Migration 33 rewrites numeric sensors registered under the `pm25` Entity key
-with unit `ug/m3` and no quantity kind to `µg/m³` and `particulate_matter`.
-This allows re-registration despite unit immutability; other keys, including
-`voc`, are untouched. Stored Observation and rollup values do not change: only
-the displayed unit label changes. Down refuses because it cannot distinguish
-migrated rows from sensors originally registered with the canonical unit. Back
-up before upgrading and upgrade Core before the Levoit Adapter. Custom scripted
-`pm25` descriptors using the old spelling must also be updated after migration.
+The Goose 36 schema already includes migration 33, which rewrote numeric sensors
+registered under the `pm25` Entity key with unit `ug/m3` and no quantity kind to
+`µg/m³` and `particulate_matter`. Other keys, including `voc`, are untouched.
+Stored Observation and rollup values do not change: only the displayed unit label
+changes. `hearthd migrate` copies those retained rows unchanged. Current Levoit,
+ESPHome, and HomeKit registrations use `µg/m³` and `particulate_matter`; custom
+scripted `pm25` descriptors using the old spelling must be updated to that pair
+because the converter does not rewrite them.
 
 ## Deployment and rollback
 
 This is a breaking default-read contract change. Canonical and household reads
-use identical field paths, including forecasts. Deploy matching Core, Adapters,
-SDK consumers, and web together, and update
-external numeric consumers to use the paired detail/history trees, or returned
-metadata and `units=canonical` on collection/Device reads.
+use identical field paths, including forecasts. Run matching `hearthd` and web
+releases and update external numeric consumers to use the paired detail/history
+trees, or returned metadata and `units=canonical` on collection/Device reads.
 Older clients that still perform household conversion can convert twice.
 
-Forecast contracts correct the initial unit-suffixed names in place. Stop old
-forecast producers and let their Observation queue drain before the coordinated
-cutover; old suffixed payloads are not accepted aliases. Migration 32 renames keys
-in current forecast State, its backing Observation, and pending Device Facts
-linked to forecast Entities and their source Observations. Numeric tokens, IDs,
-timestamps, period order, and saved dashboards are preserved. Older audit rows,
-Automation evidence, and pinned Function results are not rewritten and may retain
-the old names. New Function invocations use the corrected descriptor and result
-shape. Review any saved Automation expressions or external consumers that
-reference the old keys. The migration does not rewrite their definitions.
+Forecast contracts use unit-neutral names and canonical units; old suffixed
+names are not accepted aliases. The Goose 36 schema already contains migration
+32's rename in current forecast State and its backing Observation. Older audit
+rows, Automation evidence, and pinned Function results were not rewritten and
+may retain the old names. New Function invocations use the corrected descriptor
+and result shape. Review saved Automation expressions and external consumers
+that reference the old keys; conversion does not rewrite their definitions.
+Offline conversion drops transport outboxes and Fact receipts, and it does not
+infer an Entity contract from orphaned JSON field names.
 
-An orphaned pending fact has no retained Entity type to establish its contract.
-The migration leaves such records untouched rather than infer a type from their
-JSON field names.
+Back up SQLite before upgrading. `hearthd migrate --from SOURCE --to TARGET`
+accepts only a stopped Goose 36 original and writes a new marked file without
+modifying the source or replacing an existing target. Keep the untouched source
+for rollback and never run both stacks against one household. To downgrade the
+whole contract, restore a pre-upgrade backup with matching Core, Adapters, and
+web versions, or use an explicitly reviewed migration. There is no automatic
+kind erasure or support merging to make old metadata valid.
 
-Back up SQLite before upgrading. Migration 32 refuses automatic downgrade;
-restore the pre-upgrade backup with matching Core, Adapters, and web binaries.
-
-Upgrade Core before Adapters send the optional kind declaration: older Core
-support schemas reject that property. Generic retained rows remain unclassified
-until the Adapter re-registers explicitly. Fixed types derive their kinds from
-the new schema catalog without rewriting retained support or State.
-
-After a generic field acquires a kind, rolling its Adapter back to a version
-that omits the kind fails registration. Preserve the declaration in the rollback
-binary. To downgrade Core and the whole contract, restore a pre-upgrade backup
-with matching Core, Adapters, and web versions, or use an explicitly reviewed
-migration. There is no automatic kind erasure or support merging to make old
-binaries accept the new metadata.
+Generic retained rows from Goose 36 remain unclassified until the Adapter
+re-registers explicitly. Fixed types derive their kinds from the current schema
+catalog without rewriting retained support or State. After a generic field
+acquires a kind, a later registration that omits or changes the kind fails.
+Preserve the declaration in a rollback binary, or restore a pre-upgrade backup
+with matching versions.

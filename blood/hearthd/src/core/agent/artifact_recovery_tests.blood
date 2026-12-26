@@ -1,0 +1,20 @@
+namespace hearthd.core.agent
+
+test "legacy presentation recovers only view envelope fields and keeps the full tool content" {
+    let raw = r#"{"kind":"hearth.view","artifact_id":"view_01950000-0000-7000-8000-000000000001","private":true,"definition":{"schema_version":0,"catalog_version":"old","title":"Weather","spec":{"legacy":true}}}"#
+    let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+    for name in ["present_view", "compose_view"] {
+        let m: Message = .Tool { call_id: "c", name: name.clone(), content: raw.clone(), modeled_failure: false }
+        let row = transcript_row(StoredMessage { id: 3, created_at: at, message: decode_message("tool", encode_message(m)?)? })
+        assert row.body is .Tool { content, artifact: .Some(.View { definition, .. }), .. } &&
+            content == raw && !std.json.encode(definition).contains("private")
+        assert accepted_artifact(3, m).is_none()
+    }
+}
+
+test "broken retained view context is omitted without losing user text" {
+    let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+    let message = decode_message("user", r#"{"role":"user","content":"hello","extra":{"hearth_view_context_v1":{"definition":null}}}"#)?
+    let row = transcript_row(StoredMessage { id: 1, created_at: at, message: move message })
+    assert row.body is .User { content, context: .None, .. } && content == "hello"
+}

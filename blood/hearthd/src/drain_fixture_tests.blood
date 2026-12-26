@@ -1,0 +1,55 @@
+namespace hearthd
+
+// Keep transport watchdogs live while the writer samples deterministic UTC instants.
+priv layer DrainClock(second: i64): std.sys.Clock needs { std.sys.Clock } {
+    fn now() -> u64 { std.sys.Clock.now() }
+    fn wall() -> std.time.Timestamp { turn_time(second) }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 { 0 }
+    fn sleep(_d: std.time.Duration) { assert false }
+}
+
+priv fn drain_reading(suffix: str, position: sdk.CoverPosition, second: i64) -> sdk.Observation
+fails { sdk.IdentityError } {
+    sdk.Observation.new(sdk.ObservationId.parse("obs_01950000-0000-7000-8000-00000000000$suffix")?,
+        sdk.EntityId.parse("ent_01950000-0000-7000-8000-000000000001")?,
+        .Cover(sdk.CoverState { position, motion: .Idle }), turn_time(second), .None)
+}
+
+priv fn arm_holds() needs { std.sys.Clock, sdk.CorePort } fails { sdk.IdentityError, sdk.ReportError } {
+    assert sdk.CorePort.report(drain_reading("1", sdk.CoverPosition(45), 58)?, until_limit())?.decision() is .Applied
+    assert sdk.CorePort.report(drain_reading("2", sdk.CoverPosition(30), 61)?, until_limit())?.decision() is .Applied
+}
+
+priv fn finish_observation(proof: sdk.Evidence) needs { std.sys.Clock, sdk.CorePort }
+fails { sdk.IdentityError, sdk.LinkError, sdk.ReportError } {
+    let ordinary = drain_reading("3", sdk.CoverPosition(48), 120)?
+    assert (try sdk.CorePort.report(move ordinary, until_limit())) is .Err(.Closed)
+    let linked = sdk.linked(proof, drain_reading("4", sdk.CoverPosition(50), 120)?)?
+    assert sdk.CorePort.report(move linked, until_limit())?.decision() is .Applied
+}
+
+priv fn drain_worker(move ctx: runtime.WorkerContext<config.Adapter>) needs { std.sys.Clock } {
+    provide { runtime.CoreSender.Bound(ctx.sender) } {
+        let sent: Option<()> = try arm_holds()
+        assert sent.is_some()
+    }
+    let next = try runtime.receive(ctx.inbox, until_limit())
+    match move next {
+        .Err(_) => { assert false }
+        .Ok(job) => match move job {
+            .Function { request: _, reply } => { let _ = sdk.discard_call(move reply); assert false }
+            .Notification { request: _, reply } => { let _ = sdk.discard_send(move reply); assert false }
+            .Command { request: _, reply } => {
+                let answer = try sdk.answer(move reply, .Accepted)
+                let .Ok(.Observe(proof)) = answer else { assert false; return runtime.WorkerContext.release(move ctx) }
+                ctx.control.serviced()
+                provide { runtime.CoreSender.Bound(ctx.sender) } {
+                    let sent: Option<()> = try finish_observation(proof)
+                    assert sent.is_some()
+                }
+            }
+        }
+    }
+    parked_delivery_worker(move ctx)
+}
+

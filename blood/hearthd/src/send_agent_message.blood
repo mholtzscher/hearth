@@ -1,0 +1,54 @@
+namespace hearthd
+
+priv fn send_agent_message(mut turns: AgentTurns, mut server: api.Server, mut db: storage.Database,
+    request: api.Request, key: str, settings: config.Agent, accepting: bool, stream: bool)
+    needs { storage.SQLite, api.Http, std.sys.Clock } fails { api.HttpError } {
+    let open = accepting && can_submit_turn(turns)
+    let prepared = prepare_agent_message(mut server, mut db, request, key, open, stream)?
+    match move prepared {
+        .None => return,
+        .Some(message) => {
+            let PreparedMessage { id, input } = move message
+            enqueue_turn(mut turns, mut server, id, move input, request.token, stream, settings)
+        },
+    }
+}
+
+priv struct PreparedMessage {
+    id: core.agent.ConversationId,
+    input: core.agent.TurnInput,
+}
+
+priv fn prepare_agent_message(mut server: api.Server, mut db: storage.Database,
+    request: api.Request, key: str, open: bool, stream: bool) -> Option<PreparedMessage>
+    needs { storage.SQLite, api.Http } fails { api.HttpError } {
+    if stream && request.method != .Post {
+        server.header(request.token, "Allow", "OPTIONS, POST")?
+        if request.method == .Options { server.reply(request.token, 204, "", "")? }
+        else { server.reply(request.token, 405, "application/json", "{\"message\":\"Method Not Allowed\"}\n")? }
+        return .None
+    }
+    let token = request.token
+    if !stream && request.body.is_empty() {
+        server.respond(token, api.problem(400, "request body is required"))?
+        return .None
+    }
+    let media = server.content_type(token) catch {
+        api.HttpError.Invalid => {
+            server.respond(token, if stream { stream_problem(400, "invalid JSON body") }
+                else { api.problem(415, "unsupported media type") })?
+            return .None
+        },
+        _ => ?,
+    }
+    let checked = if stream { stream_input(media, request.body, request.chunked) }
+        else { api.check_agent_message(media, request.body) }
+    let input = match move checked {
+        .Err(reply) => { server.respond(token, move reply)?; return .None },
+        .Ok(value) => move value,
+    }
+    match move agent_preflight(mut db, key, open, stream) {
+        .Err(reply) => { server.respond(token, move reply)?; .None },
+        .Ok(id) => .Some(PreparedMessage { id: move id, input: move input }),
+    }
+}

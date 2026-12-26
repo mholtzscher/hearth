@@ -1,0 +1,72 @@
+namespace hearthd
+
+priv fn conversation_counts(mut db: storage.Database, expected: i64)
+needs { storage.SQLite } fails { storage.StorageError } {
+    assert !db.transaction_open()
+    db.query("SELECT count(*) FROM agent_conversations", []) { row =>
+        assert row == [.Integer(expected)]
+        .Ok(())
+    }?
+}
+
+test "Agent startup yields after fifty, honors drain and uses the sweep instant until the next hour" {
+    provide { std.sys.Host, storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("agent.db")?, .Create)?
+        defer db.close()?
+        let old = std.time.parse_rfc3339("2025-01-01T00:00:00Z")?
+        let at = std.time.parse_rfc3339("2026-01-02T00:00:00Z")?
+        let later = std.time.Timestamp { ns: at.ns + 1 }
+        let c = core.agent.create_conversation(mut db, old)?
+        let user = core.agent.user_message("current", .None, .None, .OpenAI)?
+        let activity = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let _ = core.agent.append_message(mut db, c.id, user, activity)?
+        db.batch("""
+            WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<51)
+            INSERT INTO agent_conversations SELECT 'aconv_'||i,'2025-12-31T23:59:59.999999999Z' FROM n;
+            """)?
+        let sweep: Sweep = .Startup
+        assert turn(mut sweep, mut db, 0, at, true) == .Worked
+        assert turn(mut sweep, mut db, 1, later, true) == .Worked
+        conversation_counts(mut db, 2)?
+        assert turn(mut sweep, mut db, 2, later, false) == .Idle
+        conversation_counts(mut db, 2)?
+        assert turn(mut sweep, mut db, 3, later, true) == .Worked
+        conversation_counts(mut db, 1)?
+        assert core.agent.list_messages(mut db, c.id)?.len() == 1
+        assert turn(mut sweep, mut db, 3_600_000_000_002, later, true) == .Idle
+        assert turn(mut sweep, mut db, 3_600_000_000_003, later, true) == .Worked
+        assert turn(mut sweep, mut db, 3_600_000_000_004, later, true) == .Worked
+        conversation_counts(mut db, 0)?
+    }
+}
+
+test "Agent delete failure logs once, lets Devices finish and retries next hour" {
+    provide { std.sys.Host, storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("agent-fault.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-11T00:00:00Z")?
+        seed_sweep(mut db)?
+        db.batch("""
+            INSERT INTO agent_conversations VALUES ('aconv_1','2025-01-01T00:00:00.000000000Z');
+            CREATE TRIGGER block BEFORE DELETE ON agent_conversations BEGIN SELECT RAISE(ABORT,'private'); END;
+            """)?
+        provide { std.sys.Stdio.Capture } {
+            let sweep: Sweep = .Startup
+            assert turn(mut sweep, mut db, 0, at, true) == .Worked
+            assert turn(mut sweep, mut db, 1, at, true) == .Worked
+            db.batch("DROP TRIGGER block")?
+            assert turn(mut sweep, mut db, 2, at, true) == .Worked
+            evidence(mut db, 1, 0)?
+            conversation_counts(mut db, 1)?
+            assert turn(mut sweep, mut db, 3, at, true) == .Idle
+            assert std.sys.Stdio.Capture.stderr_bytes() == std.bytes.of_str("hearthd: event=core.history_prune_failed error_code=history_prune_failed module=agent\n")
+            assert turn(mut sweep, mut db, 3_600_000_000_002, at, true) == .Worked
+            assert turn(mut sweep, mut db, 3_600_000_000_003, at, true) == .Worked
+            conversation_counts(mut db, 0)?
+        }
+    }
+}

@@ -1,0 +1,370 @@
+namespace hearthd
+
+priv fn take_write(s: Supervisor) -> hearthd.runtime.CoreWork needs { std.sys.Clock } {
+    let limit = until_limit()
+    loop {
+        assert std.sys.Clock.now() < limit.monotonic_ns
+        let next = s.try_recv()
+        match move next {
+            .None => continue
+            .Some(work) => break move work
+        }
+    }
+}
+
+priv fn without_fact(move fact: Option<hearthd.core.devices.DeviceFact>) {
+    match move fact {
+        .None => {}
+        .Some(item) => {
+            let _ = hearthd.core.devices.DeviceFact.consume(move item)
+            assert false
+        }
+    }
+}
+
+priv fn writer_reading() -> sdk.Observation needs { std.sys.Clock, sdk.CorePort }
+    fails { sdk.MeasurementError, sdk.IdentityError, sdk.BindingError, sdk.RegistrationError, NotFound } {
+    let support = sdk.Category.new(1, 5)?.numeric(.None)?
+    let key = sdk.EntityKey.parse("tree-pollen-level")?
+    let item = sdk.EntitySpec.new(key.clone(), "location/tree", "Tree Pollen Level", .Numeric(support.clone()), .None)?
+    let site = sdk.binding(sdk.BindingKey.parse("location")?, sdk.DeviceSpec.new("Weather", .None)?, [move item])?
+    let result = sdk.CorePort.register(move site, until_limit())?
+    let actual = result.entities.get(key)?
+    assert actual.enabled
+    sdk.Observation.new(
+        sdk.ObservationId.parse("obs_01950000-0000-7000-8000-000000000001")?,
+        move actual.id, .Numeric(support.measure(4.0)?),
+        std.sys.Clock.wall(), .None)
+}
+
+priv fn publish_reading() needs { std.sys.Clock, sdk.CorePort }
+    fails { sdk.MeasurementError, sdk.IdentityError, sdk.BindingError, sdk.RegistrationError, NotFound,
+            sdk.HealthError, sdk.AvailabilityValueError, sdk.AvailabilityError, sdk.DestinationValueError,
+            sdk.DestinationError, sdk.ReportError } {
+    let reading = writer_reading()?
+    let at = reading.adapter_received_at
+    let revision = sdk.CorePort.health(sdk.Health { status: .Healthy, source_observed_at: at }, until_limit())?
+    let id = sdk.AvailabilityId.parse("avl_01950000-0000-7000-8000-000000000001")?
+    let batch = sdk.Availability.new(id.clone(), [sdk.AvailabilityEntry {
+        entity: reading.entity.clone(), status: .Available, source_observed_at: at,
+    }])?
+    let receipt = sdk.CorePort.availability(revision, move batch, until_limit())?
+    assert receipt.id().as_str() == id.as_str() && receipt.count() == 1
+    let room = sdk.DestinationSpec.new(sdk.DestinationKey.parse("household")?, "Household alerts")?
+    let map = sdk.CorePort.destinations(sdk.Destinations.new([move room])?, until_limit())?
+    assert map.entries()[0].key.as_str() == "household"
+    let accepted = sdk.CorePort.report(reading.clone(), until_limit())?
+    assert accepted.decision() is .Applied && accepted.id().as_str() == reading.id.as_str()
+    // Arrival of this duplicate proves the worker already received the first receipt.
+    let duplicate = sdk.CorePort.report(move reading, until_limit())?
+    assert duplicate.decision() is .Duplicate
+}
+
+/// A dedicated test binary can start an adapter with this same entry shape.
+priv fn writer_worker(move ctx: hearthd.runtime.WorkerContext<hearthd.config.Adapter>) needs { std.sys.Clock } {
+    defer hearthd.runtime.WorkerContext.release(move ctx)
+    provide { hearthd.runtime.CoreSender.Bound(ctx.sender) } {
+        let result: Option<()> = try publish_reading()
+        assert result.is_some()
+    }
+}
+
+priv fn finish_writer(mut s: Supervisor, mut db: hearthd.storage.Database)
+    needs { std.sys.Clock, hearthd.storage.SQLite }
+    fails { hearthd.storage.StorageError, hearthd.core.adapters.HealthError } {
+    s.stop(mut db, std.sys.Clock.wall())?
+    let until = until_limit()
+    while !s.reap() { assert std.sys.Clock.now() < until.monotonic_ns }
+}
+
+test "native worker receives the report receipt before the only committed Fact is consumed" {
+    provide { telemetry.Completion.Discard, std.sys.Host, std.sys.Threads.Live, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("writer.db")?, .Create)?
+        defer db.close()?
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let generation = s.start(mut db, settings("one"), "weather", "1", std.sys.Clock.wall()) { move ctx =>
+            provide { std.sys.Clock.Live } { writer_worker(move ctx) }
+        }?
+        let run = s.active_run("one", generation) ?? ""
+        for _ in 0..4 { without_fact(write(mut db, s, take_write(s), true)) }
+        let fact = write(mut db, s, take_write(s), true)
+        let duplicate = take_write(s)
+        match move fact {
+            .None => { assert false }
+            .Some(item) => {
+                let body = hearthd.core.devices.DeviceFact.consume(move item)
+                if body is .Reading(r) {
+                    assert r.adapter_id() == "one" && r.runtime_id() == run
+                    assert r.id().as_str() == "obs_01950000-0000-7000-8000-000000000001"
+                    assert r.disposition() is .Applied && r.previous() is .Absent
+                } else { assert false }
+            }
+        }
+        without_fact(write(mut db, s, move duplicate, true))
+        assert hearthd.core.adapters.read_health(mut db, "one")?.status is .Healthy
+        let rooms = hearthd.core.notifications.list_destinations(mut db, .None, 10)?
+        assert rooms.len() == 1 && rooms[0].available && rooms[0].name == "Household alerts"
+        let rows: u64 = 0
+        db.query("""
+            SELECT o.runtime_id,o.observation_id,s.value_json,a.status,
+                (SELECT count(*) FROM entity_availability_receipts),(SELECT count(*) FROM observations)
+            FROM observations o JOIN entity_states s ON s.observation_id=o.observation_id
+            JOIN entity_availability_current a ON a.entity_id=o.entity_id
+            """, []) { row =>
+            assert row[0] == .Text(run.clone())
+            assert row[1] == .Text("obs_01950000-0000-7000-8000-000000000001")
+            assert row[2] == .Text("4") && row[3] == .Text("available")
+            assert row[4] == .Integer(1) && row[5] == .Integer(1)
+            rows += 1
+            .Ok(())
+        }?
+        assert rows == 1
+        finish_writer(mut s, mut db)?
+    }
+}
+
+priv fn fenced_writer_worker(move ctx: hearthd.runtime.WorkerContext<hearthd.config.Adapter>) needs { std.sys.Clock } {
+    defer hearthd.runtime.WorkerContext.release(move ctx)
+    provide { hearthd.runtime.CoreSender.Bound(ctx.sender) } {
+        let sample: Option<sdk.Observation> = try observation()
+        let .Some(reading) = sample else { assert false; return }
+        assert (try sdk.CorePort.report(reading.clone(), until_limit())) is .Err(.Closed)
+        let late = try sdk.CorePort.report(move reading, until_limit())
+        assert late is .Err(.Indeterminate(_))
+        let status = sdk.Health { status: .Healthy, source_observed_at: std.sys.Clock.wall() }
+        assert (try sdk.CorePort.health(move status, until_limit())) is .Err(.StaleGeneration)
+    }
+}
+
+test "drain and expiration leave no report receipt and a fenced generation wins over drain" {
+    provide { telemetry.Completion.Discard, std.sys.Host, std.sys.Threads.Live, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("fenced.db")?, .Create)?
+        defer db.close()?
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let generation = s.start(mut db, settings("one"), "weather", "1", std.sys.Clock.wall()) { move ctx =>
+            provide { std.sys.Clock.Live } { fenced_writer_worker(move ctx) }
+        }?
+        without_fact(write(mut db, s, take_write(s), false))
+        let late = take_write(s)
+        let beyond = std.sys.Clock.now() + 20000000000
+        provide { std.sys.Clock.Test } {
+            std.sys.Clock.Test.advance(std.time.nanos(beyond))
+            without_fact(write(mut db, s, move late, true))
+        }
+        let held = take_write(s)
+        let stopped: Option<()> = try s.stop(mut db, std.sys.Clock.wall())
+        assert stopped.is_some()
+        assert s.active_run("one", generation).is_none()
+        without_fact(write(mut db, s, move held, false))
+        let limit = until_limit()
+        while !s.reap() { assert std.sys.Clock.now() < limit.monotonic_ns }
+        let health = hearthd.core.adapters.read_health(mut db, "one")?
+        assert health.status is .Unhealthy("hearth.stopped")
+        let checked = false
+        db.query("SELECT (SELECT count(*) FROM observations),(SELECT count(*) FROM entity_states)", []) { row =>
+            assert row[0] == .Integer(0) && row[1] == .Integer(0)
+            checked = true
+            .Ok(())
+        }?
+        assert checked
+    }
+}
+
+priv fn lost_writer_worker(move ctx: hearthd.runtime.WorkerContext<hearthd.config.Adapter>) needs { std.sys.Clock } {
+    defer hearthd.runtime.WorkerContext.release(move ctx)
+    let sample: Option<sdk.Observation> = provide { hearthd.runtime.CoreSender.Bound(ctx.sender) } {
+        try writer_reading()
+    }
+    let .Some(reading) = sample else { assert false; return }
+    provide { std.sys.Clock.Test } {
+        provide { hearthd.runtime.CoreSender.Bound(ctx.sender) } {
+            let until = sdk.Deadline { monotonic_ns: std.sys.Clock.now() + 1000000 }
+            let lost = try sdk.CorePort.report(reading.clone(), until)
+            if lost is .Err(.Indeterminate(id)) {
+                assert id.as_str() == reading.id.as_str()
+            } else { assert false }
+        }
+    }
+    provide { hearthd.runtime.CoreSender.Bound(ctx.sender) } {
+        let status = sdk.Health { status: .Healthy, source_observed_at: std.sys.Clock.wall() }
+        assert (try sdk.CorePort.health(move status, until_limit())).is_ok()
+    }
+}
+
+test "a closed reply cell cannot revoke a committed Fact" {
+    provide { telemetry.Completion.Discard, std.sys.Host, std.sys.Threads.Live, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("lost.db")?, .Create)?
+        defer db.close()?
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let _ = s.start(mut db, settings("one"), "weather", "1", std.sys.Clock.wall()) { move ctx =>
+            provide { std.sys.Clock.Live } { lost_writer_worker(move ctx) }
+        }?
+        without_fact(write(mut db, s, take_write(s), true))
+        let report = take_write(s)
+        // The next call proves the receiver released its cell. Freeze the writer
+        // inside the admission budget to isolate reply loss from writer expiry.
+        let health = take_write(s)
+        provide { std.sys.Clock.Test } {
+            let fact = write(mut db, s, move report, true)
+            match move fact {
+                .None => { assert false }
+                .Some(item) => {
+                    let body = hearthd.core.devices.DeviceFact.consume(move item)
+                    if body is .Reading(r) {
+                        assert r.id().as_str() == "obs_01950000-0000-7000-8000-000000000001"
+                        assert r.disposition() is .Applied
+                    } else { assert false }
+                }
+            }
+        }
+        without_fact(write(mut db, s, move health, true))
+        let seen = false
+        db.query("SELECT count(*) FROM observations WHERE disposition='applied'", []) { row =>
+            assert row[0] == .Integer(1)
+            seen = true
+            .Ok(())
+        }?
+        assert seen
+        finish_writer(mut s, mut db)?
+    }
+}
+
+priv fn stale_report_worker(move ctx: hearthd.runtime.WorkerContext<hearthd.config.Adapter>) needs { std.sys.Clock } {
+    defer hearthd.runtime.WorkerContext.release(move ctx)
+    provide { hearthd.runtime.CoreSender.Bound(ctx.sender) } {
+        let sample: Option<sdk.Observation> = try observation()
+        let .Some(item) = sample else { assert false; return }
+        assert (try sdk.CorePort.report(move item, until_limit())) is .Err(.Closed)
+    }
+}
+
+test "a report dequeued before shutdown cannot create a stale rejection receipt" {
+    provide { telemetry.Completion.Discard, std.sys.Host, std.sys.Threads.Live, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("stale.db")?, .Create)?
+        defer db.close()?
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let _ = s.start(mut db, settings("one"), "weather", "1", std.sys.Clock.wall()) { move ctx =>
+            provide { std.sys.Clock.Live } { stale_report_worker(move ctx) }
+        }?
+        let report = take_write(s)
+        let stopped: Option<()> = try s.stop(mut db, std.sys.Clock.wall())
+        assert stopped.is_some()
+        without_fact(write(mut db, s, move report, true))
+        let limit = until_limit()
+        while !s.reap() { assert std.sys.Clock.now() < limit.monotonic_ns }
+        let empty = false
+        db.query("SELECT count(*) FROM observations", []) { row =>
+            empty = row[0] == .Integer(0)
+            .Ok(())
+        }?
+        assert empty
+    }
+}
+
+namespace hearthd.runtime
+
+priv fn drain_report() needs { std.sys.Clock, sdk.CorePort, sdk.Inbox }
+    fails { sdk.IdentityError, sdk.BindingError, sdk.RegistrationError, sdk.ReceiveError, sdk.AnswerError,
+        sdk.LinkError, sdk.ReportError, NotFound } {
+    let key = sdk.EntityKey.parse("switch")?
+    let item = sdk.EntitySpec.new(key.clone(), "office/switch", "Power", .Power, .None)?
+    let site = sdk.binding(sdk.BindingKey.parse("office")?, sdk.DeviceSpec.new("Office", .None)?, [move item])?
+    let registration = sdk.CorePort.register(move site, sdk.Deadline { monotonic_ns: std.sys.Clock.now() + 10000000000 })?
+    let entity = registration.entities.get(key)?
+    let work = sdk.Inbox.receive(sdk.Deadline { monotonic_ns: std.sys.Clock.now() + 10000000000 })?
+    match move work {
+        .Function { request: _, reply } => { let _ = sdk.discard_call(move reply); assert false }
+        .Notification { request: _, reply } => { let _ = sdk.discard_send(move reply); assert false }
+        .Command { request, reply } => {
+            let .Observe(proof) = sdk.answer(move reply, .Accepted)? else { fail NotFound {} }
+            let reading = sdk.Observation.new(sdk.ObservationId.parse("obs_01950000-0000-7000-8000-000000000001")?,
+                move entity.id, .Power(true), std.sys.Clock.wall(), .None)
+            let wrong = reading.clone()
+            wrong.value = .Power(false)
+            let unmatched = sdk.linked(proof, move wrong)?
+            assert (try sdk.CorePort.report(move unmatched, request.until())) is .Err(.Closed)
+            let receipt = sdk.CorePort.report(sdk.linked(proof, move reading)?, request.until())?
+            assert receipt.decision() is .Applied
+        }
+    }
+}
+
+pub fn drain_worker(move ctx: hearthd.runtime.WorkerContext<hearthd.config.Adapter>) needs { std.sys.Clock } {
+    let hearthd.runtime.WorkerContext { settings: _, sender, inbox, control } = move ctx
+    provide { hearthd.runtime.WorkerInbox.Bound(move inbox, control), hearthd.runtime.CoreSender.Bound(sender) } {
+        let result: Option<()> = try drain_report()
+        assert result.is_some()
+    }
+    let limit = sdk.Deadline { monotonic_ns: std.sys.Clock.now() + 10000000000 }
+    while !control.cancelled() && std.sys.Clock.now() < limit.monotonic_ns {}
+    assert control.cancelled()
+    hearthd.runtime.CoreSender.release(move sender)
+    hearthd.runtime.WorkerControl.release(move control)
+}
+
+namespace hearthd
+
+test "drain commits only matching reserved evidence and returns its Fact before collecting acceptance" {
+    provide { telemetry.Completion.Discard, std.sys.Host, std.sys.Threads.Live, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("drain.db")?, .Create)?
+        defer db.close()?
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let generation = s.start(mut db, settings("one"), "controls", "1", std.sys.Clock.wall()) { move ctx =>
+            provide { std.sys.Clock.Live } { hearthd.runtime.drain_worker(move ctx) }
+        }?
+        without_fact(write(mut db, s, take_write(s), true))
+        let id = ""
+        db.query("SELECT id FROM entities", []) { row =>
+            let .Text(text) = row[0] else { return .Err(.InvalidColumn) }
+            id = text.clone()
+            .Ok(())
+        }?
+        let entity = sdk.EntityId.parse(id)?
+        let key = hearthd.core.devices.reserve_command_identity()?
+        let at = std.sys.Clock.wall()
+        let item = hearthd.core.devices.start_command(mut db, key, entity, .PowerSet(true), s.active_run("one", generation), at)?
+        let request = sdk.Command.new(key.id.clone(), key.correlation.clone(), move entity, item.operation,
+            generation, until_limit(), at)?
+        let result = s.enqueue_command(mut db, "one", generation, move request, at)?
+        match move result {
+            .Ended(_) | .Refused(_) => { assert false }
+            .Accepted(pending) => {
+                without_fact(write(mut db, s, take_write(s), false))
+                let fact = write(mut db, s, take_write(s), false)
+                match move fact {
+                    .None => { assert false }
+                    .Some(value) => {
+                        let body = hearthd.core.devices.DeviceFact.consume(move value)
+                        if body is .Reading(reading) {
+                            assert reading.disposition() is .Applied
+                        } else { assert false }
+                    }
+                }
+                let answer = s.collect("one", generation, move pending)
+                match move answer {
+                    .Answer(value) => { assert value is .Accepted }
+                    .Waiting(left) => { hearthd.runtime.cancel(move left); assert false }
+                    .Fenced | .Stopped | .Discarded | .Expired | .Unavailable | .UnstartedExpired => { assert false }
+                }
+            }
+        }
+        let winner = hearthd.core.devices.accept_command(mut db, key.id, std.sys.Clock.wall())?
+        assert winner.state is .Satisfied(_) && winner.accepted_at.is_none()
+        finish_writer(mut s, mut db)?
+    }
+}

@@ -1,0 +1,151 @@
+namespace hearthd.api
+
+priv fn duplicate_object_keys(value: std.json.Value) -> bool {
+    match value {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                if i + 1 < keys.len() {
+                    for j in (i + 1)..keys.len() {
+                        if keys[i] == keys[j] { return true }
+                    }
+                }
+                if duplicate_object_keys(values[i].clone()) { return true }
+            }
+        },
+        .List { items } => {
+            for i in 0..items.len() {
+                if duplicate_object_keys(items[i].clone()) { return true }
+            }
+        },
+        _ => (),
+    }
+    false
+}
+
+priv fn safe_validation_value(value: std.json.Value) -> bool {
+    match value {
+        .Null => false,
+        .Bool { .. } | .Number { .. } | .Str { .. } => true,
+        .List { items } => {
+            for i in 0..items.len() {
+                if !safe_validation_value(items[i].clone()) { return false }
+            }
+            true
+        },
+        .Object { .. } => false,
+    }
+}
+
+priv fn trailing_input_position(text: str, from: u64) -> u64 {
+    let pos = from
+    while pos < text.len() && std.text.is_ascii_space(text.byte(pos)) { pos += 1 }
+    pos
+}
+
+priv fn trailing_input_failure(trimmed: str, consumed: u64) -> Option<Response> {
+    if consumed >= trimmed.len() { return .None }
+    let pos = trailing_input_position(trimmed, consumed)
+    if pos >= trimmed.len() { return .None }
+    let c = trimmed.byte(pos)
+    let character = if c >= 32 && c < 127 { trimmed[pos..pos + 1].clone() } else { "?" }
+    .Some(validation_failure_at(400, "body", "invalid character '$character' after top-level value"))
+}
+
+priv fn manual_input(body: Vec<u8>) -> Result<bool, Response> {
+    let text = std.text.from_utf8(body) ?? return .Err(validation_failure_at(400, "body", "invalid JSON"))
+    let trimmed = text.trim()
+    let parsed = std.json.Value.parse(text) catch {
+        std.json.Bad { at, .. } => {
+            let raw = std.json.Cursor.new(trimmed).raw() ?? {
+                let message = if at >= text.len() { "unexpected end of JSON input" } else { "invalid JSON" }
+                return .Err(validation_failure_at(400, "body", message))
+            }
+            match trailing_input_failure(trimmed, raw.len()) {
+                .Some(failure) => return .Err(failure),
+                .None => (),
+            }
+            let message = if at >= text.len() { "unexpected end of JSON input" } else { "invalid JSON" }
+            return .Err(validation_failure_at(400, "body", message))
+        },
+    }
+    let raw = std.json.Cursor.new(trimmed).raw() ?? return .Err(validation_failure_at(400, "body", "invalid JSON"))
+    if raw.len() != trimmed.len() {
+        match trailing_input_failure(trimmed, raw.len()) {
+            .Some(failure) => return .Err(failure),
+            .None => return .Err(validation_failure_at(400, "body", "invalid JSON")),
+        }
+    }
+    if duplicate_object_keys(parsed) {
+        return .Err(validation_failure_at(400, "body", "duplicate object key"))
+    }
+    let .Object { keys, values } = parsed.clone() else {
+        if parsed is .Null { return .Err(validation_failure_at(422, "body", "expected object")) }
+        if safe_validation_value(parsed) {
+            return .Err(validation_problem(422, [ValidationDetail {
+                message: "expected object", location: "body", value: parsed,
+            }]))
+        }
+        return .Err(validation_failure_at(422, "body", "expected object"))
+    }
+
+    for i in 0..keys.len() {
+        let key = keys[i]
+        if std.text.eq_ignore_ascii_case(key, "bypass_conditions") {
+            let value = values[i].clone()
+            if value is .Null { continue }
+            if !(value is .Bool { .. }) {
+                if safe_validation_value(value) {
+                    return .Err(validation_problem(422, [ValidationDetail {
+                        message: "expected boolean", location: "body.bypass_conditions", value,
+                    }]))
+                }
+                return .Err(validation_failure_at(422, "body.bypass_conditions", "expected boolean"))
+            }
+        }
+    }
+    for i in 0..keys.len() {
+        let key = keys[i]
+        if !std.text.eq_ignore_ascii_case(key, "bypass_conditions") {
+            return .Err(validation_failure_at(422, "body.$key", "unexpected property"))
+        }
+    }
+    for i in 0..keys.len() {
+        if keys[i] != "bypass_conditions" {
+            return .Err(validation_failure_at(422, "body", "manual run body has an unknown member"))
+        }
+    }
+    let bypass = false
+    if keys.len() > 0 {
+        let .Bool { value: flag } = values[0] else {
+            return .Err(validation_failure_at(422, "body", "bypass_conditions must be a JSON boolean"))
+        }
+        bypass = flag
+    }
+    .Ok(bypass)
+}
+
+pub fn run_automation(mut db: hearthd.storage.Database, request: Request, open: bool, at: std.time.Timestamp)
+    -> ManualOutcome needs { hearthd.telemetry.Completion, hearthd.storage.SQLite, hearthd.storage.AdmissionCommit, std.sys.Clock, std.sys.Random } {
+    let target = Target.parse(request.target) ?? return no_launch(problem(400, "invalid target"))
+    let path = target.segments
+    if path.len() != 4 || path[0] != "v1" || path[1] != "automations" || path[2].is_empty() || path[3] != "runs" {
+        return no_launch(problem(404, "not found"))
+    }
+    if request.method != .Post { return no_launch(problem(405, "method not allowed")) }
+    if request.body.len() > 1024 { return no_launch(problem(413, "request body is too large limit=1024 bytes")) }
+    let bypass = false
+    if !request.body.is_empty() {
+        bypass = match manual_input(request.body) {
+            .Ok(value) => value,
+            .Err(response) => return no_launch(response),
+        }
+    }
+    if !hearthd.core.automations.automation_id_valid(path[2]) {
+        return no_launch(automation_problem(400, "invalid_automation_id", "automation_id is not canonical"))
+    }
+    if !open {
+        return no_launch(automation_problem(503, "admission_unavailable", "automation admission is unavailable"))
+    }
+    let result = hearthd.core.automations.admit_manual(mut db, path[2], bypass, at) ?? return no_launch(automation_failure())
+    manual_outcome(mut db, path[2], move result)
+}

@@ -1,0 +1,42 @@
+namespace hearthd.simulator
+
+priv fn sample(key: str, args: str, id: str, revision: str) -> sdk.Call needs { std.sys.Clock }
+fails { sdk.IdentityError, sdk.SchemaError, sdk.CatalogError, sdk.ObjectError, sdk.CallError } {
+    let catalog = function_catalog()?
+    let .Some(spec) = catalog.lookup(sdk.FunctionKey.parse(key)?) else { fail .InvalidInput }
+    let checked = spec.input().check(sdk.Object.parse(args)?)?
+    sdk.Call.new(sdk.InvocationId.parse(id)?, sdk.Revision.parse(revision)?, spec.to_owned(), move checked, limit())?
+}
+
+priv fn deliver(mut f: Functions, call: sdk.Call, cell: std.sync.Channel<Option<sdk.CallOutcome>>)
+needs { std.sys.Clock, sdk.Turn } {
+    let work = sdk.call(call.clone(), cell.sink())
+    match move work {
+        .Function { request, reply } => f.invoke(request, move reply),
+        .Command { request: _, reply } => { let _ = sdk.discard_command(move reply); assert false }
+        .Notification { request: _, reply } => { let _ = sdk.discard_send(move reply); assert false }
+    }
+}
+
+test "scripted calls preserve exact arguments and distinguish terminal outcomes" {
+    provide { std.sys.Clock.Test, CatalogPort, FunctionTurn(false) } {
+        let cell = std.sync.Channel.new<Option<sdk.CallOutcome>>(1)
+        defer std.sync.Channel.release(move cell)
+        let anchor = cell.sink()
+        defer std.sync.Sink.release(move anchor)
+        let f = register_functions(limit(), FunctionLimit(4))?
+        defer Functions.stop(move f)
+        let args = r#"{"n":9007199254740993,"x":1.2300e-5}"#
+        deliver(mut f, sample("inspect", args, FIRST, REV)?, cell)
+        assert cell.try_recv() is .Ok(.Some(.Succeeded(v))) && v.object().normalized() == args
+        deliver(mut f, sample("fail", "{}", FIRST, REV)?, cell)
+        assert cell.try_recv() is .Ok(.Some(.Failed(r))) && r.as_str() == "simulated_failure"
+        deliver(mut f, sample("not-executed", "{}", FIRST, REV)?, cell)
+        assert cell.try_recv() is .Ok(.Some(.NotExecuted(r))) && r.as_str() == "simulated_unavailable"
+        deliver(mut f, sample("unknown", "{}", FIRST, REV)?, cell)
+        assert cell.try_recv() is .Ok(.Some(.Unknown(r))) && r.as_str() == "simulated_unknown"
+        assert f.count == 4 && f.entries.len() == 4
+        assert f.entries.keys_view()[0] == 1
+        assert f.entries.get(1)?.arguments.object().normalized() == args
+    }
+}

@@ -1,0 +1,121 @@
+namespace hearthd.core.adapters
+
+// Go marshals struct fields in declaration order. Both schemas already carry
+// sorted keys, HTML escaping and the original JSON number spellings.
+priv fn descriptor_document(spec: sdk.FunctionSpec, description: bool) -> str {
+    let out = "{\"key\":\"${spec.key().as_str()}\""
+    if description {
+        let quoted = std.json.encode(spec.description()).replace("<", r"\u003c")
+            .replace(">", r"\u003e").replace("&", r"\u0026")
+            .replace(" ", r"\u2028").replace(" ", r"\u2029")
+        out.push(",\"description\":$quoted")
+    }
+    out.push(",\"input_schema\":${spec.input().document().normalized()}")
+    out.push(",\"output_schema\":${spec.output().document().normalized()}")
+    out.push(",\"timeout_ms\":${spec.timeout_ms()}}")
+    out
+}
+
+pub fn encode_descriptor(spec: sdk.FunctionSpec) -> str { descriptor_document(spec, true) }
+
+priv fn encode_catalog(catalog: sdk.Catalog) -> str {
+    let out = "["
+    for entry in catalog.entries() {
+        if out.len() > 1 { out.push(",") }
+        out.push(encode_descriptor(entry))
+    }
+    out.push("]")
+    out
+}
+
+pub fn decode_descriptor(text: str) -> sdk.FunctionSpec fails { hearthd.storage.StorageError } {
+    let cursor = std.json.Cursor.new(text)
+    let seen: Vec<str> = []
+    let key = ""
+    let description = ""
+    let input = ""
+    let output = ""
+    let timeout: u64 = 0
+    loop {
+        let start = cursor.offset()
+        let .Some(field) = cursor.next_field() ?? fail .InvalidColumn else { break }
+        let name = field.key_str() ?? fail .InvalidColumn
+        if seen.contains(name) { fail .InvalidColumn }
+        match name {
+            "key" => key = field.value.as_str() ?? fail .InvalidColumn
+            "description" => description = field.value.as_str() ?? fail .InvalidColumn
+            "input_schema" => input = object_slice(text, start, cursor.offset())?.to_owned()
+            "output_schema" => output = object_slice(text, start, cursor.offset())?.to_owned()
+            "timeout_ms" => timeout = field.value.as_u64() ?? fail .InvalidColumn
+            _ => fail .InvalidColumn
+        }
+        seen.push(move name)
+    }
+    if !cursor.at_end() || seen.len() != 5 { fail .InvalidColumn }
+    let id = sdk.FunctionKey.parse(key) ?? fail .InvalidColumn
+    let args = sdk.ObjectSchema.parse(input) ?? fail .InvalidColumn
+    let result = sdk.ObjectSchema.parse(output) ?? fail .InvalidColumn
+    sdk.FunctionSpec.new(move id, description, move args, move result, timeout) ?? fail .InvalidColumn
+}
+
+// next_field and next_elem advance past one complete value. Only accepted
+// field names (none containing '{') can precede an object in this span.
+priv fn object_slice(text: str, start: u64, end: u64) -> view str fails { hearthd.storage.StorageError } {
+    let span = text[start..end]
+    let pos = span.find("{") ?? fail .InvalidColumn
+    if !span.ends_with("}") { fail .InvalidColumn }
+    text[start + pos..end]
+}
+
+priv fn decode_catalog(text: str) -> sdk.Catalog fails { hearthd.storage.StorageError } {
+    let cursor = std.json.Cursor.new(text)
+    let entries: Vec<sdk.FunctionSpec> = []
+    loop {
+        let start = cursor.offset()
+        let .Some(_) = cursor.next_elem() ?? fail .InvalidColumn else { break }
+        if entries.len() == 64 { fail .InvalidColumn }
+        entries.push(decode_descriptor(object_slice(text, start, cursor.offset())?)?)
+    }
+    if !cursor.at_end() { fail .InvalidColumn }
+    sdk.Catalog.new(move entries) ?? fail .InvalidColumn
+}
+
+priv struct Retained {
+    priv revision: sdk.Revision
+    priv runtime_id: str
+    priv catalog: sdk.Catalog
+}
+
+priv fn valid_runtime(run: str) -> bool {
+    // SDK identifiers share the four-byte prefix and canonical UUIDv7 format.
+    run.starts_with("run_") && (try sdk.Revision.parse("afc_${run[4..run.len()]}")).is_ok()
+}
+
+priv fn check_registered(text: str) fails { hearthd.storage.StorageError } {
+    if !(text.ends_with("Z") || text.ends_with("+00:00") || text.ends_with("-00:00")) { fail .InvalidColumn }
+    // Only validity is needed here. Timestamp's signed nanoseconds cannot
+    // represent the entire Go year range, so parse with the same leap status.
+    if text.len() < 20 || !text.is_char_boundary(4) { fail .InvalidColumn }
+    let year = std.num.parse_u64(text[0..4]) ?? fail .InvalidColumn
+    if year == 0 { fail .InvalidColumn }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+    let sample = if leap { "2000" } else { "2001" }
+    sample.push(text[4..text.len()])
+    let at = std.time.parse_rfc3339(sample) ?? fail .InvalidColumn
+    if year == 1 && at == (std.time.parse_rfc3339("2001-01-01T00:00:00Z") ?? fail .InvalidColumn) {
+        fail .InvalidColumn
+    }
+}
+
+// SQL guarantees a unique revision and JSON syntax. Check identity, UTC
+// RFC3339Nano time and the complete descriptor set before discovery or retry.
+priv fn catalog_from_row(row: Vec<hearthd.storage.Value>) -> Retained fails { hearthd.storage.StorageError } {
+    let .Text(id) = row[0] else { fail .InvalidColumn }
+    let .Text(run) = row[1] else { fail .InvalidColumn }
+    let .Text(time) = row[2] else { fail .InvalidColumn }
+    let .Text(body) = row[3] else { fail .InvalidColumn }
+    let revision = sdk.Revision.parse(id) ?? fail .InvalidColumn
+    if !valid_runtime(run) { fail .InvalidColumn }
+    check_registered(time)?
+    Retained { revision: move revision, runtime_id: run.clone(), catalog: decode_catalog(body)? }
+}

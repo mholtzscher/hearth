@@ -1,0 +1,56 @@
+namespace hearthd.core.automations
+
+test "event names and identifiers reject malformed or ambiguous documents" {
+    let json = "{\"id\":\"press\",\"kind\":\"entity_event\",\"entity_id\":\"ent_01950000-0000-7000-8000-000000000001\",\"event_name\":\"double_press\"}"
+    let t = decode_trigger(json)?
+    assert t.id == "press" && encode_trigger(t) == json
+    let .EntityEvent(e) = t.body else { fail DefinitionError.Invalid }
+    assert e.event_name.as_str() == "double_press"
+    for bad in ["{}", "$json{}", json.replace("double_press", "bad.name"), json.replace("ent_", "dev_"),
+        json.replace("press", "Bad"), json.replace("entity_event", "unknown"),
+        json.replace("{", "{\"id\":\"other\","), json.replace("{", "{\"stages\":[],"),
+        "{\"id\":\"time\",\"kind\":\"cron\",\"expression\":\"60 * * * *\"}",
+        "{\"id\":\"time\",\"kind\":\"cron\",\"expression\":\"* * * * *\",\"entity_id\":null}"] {
+        assert (try decode_trigger(bad)) is .Err(.Invalid)
+    }
+}
+
+test "observation snapshots preserve previous and current scalar spelling and escaped pointers" {
+    let json = "{\"id\":\"cross\",\"kind\":\"observation\",\"entity_id\":\"ent_01950000-0000-7000-8000-000000000001\",\"dispositions\":[\"unchanged\",\"applied\"],\"previous_comparisons\":[{\"value_pointer\":\"/a~1b/~0\",\"operator\":\"lt\",\"operand\":4.00}],\"comparisons\":[{\"value_pointer\":\"\",\"operator\":\"gte\",\"operand\":4E+0}]}"
+    let t = decode_trigger(json)?
+    assert encode_trigger(t) == json.replace("\"unchanged\",\"applied\"", "\"applied\",\"unchanged\"")
+    let .Observation(r) = t.body else { fail DefinitionError.Invalid }
+    assert r.dispositions()[0] is .Applied
+    assert r.previous_comparisons()[0].value_pointer() == "/a~1b/~0"
+    assert r.comparisons()[0].compare(decode_scalar("4")?) == .Some(true)
+    for bad in [json.replace("unchanged", "applied"), json.replace("applied", "ignored"),
+        json.replace("\"unchanged\",\"applied\"", ""), json.replace("~1", "~2"), json.replace("~0", "~"),
+        json.replace("4E+0", "true"), json.replace("4.00", "{}"), json.replace("4.00", "1,\"extra\":true")] {
+        assert (try decode_trigger(bad)) is .Err(.Invalid)
+    }
+}
+
+test "sequence wire requires stage predicates and an optional multi-stage window" {
+    let c = "{\"value_pointer\":\"\",\"operator\":\"eq\",\"operand\":1.0}"
+    let stage = "{\"entity_id\":\"ent_01950000-0000-7000-8000-000000000001\",\"comparisons\":[$c],\"for_seconds\":2592000}"
+    let json = "{\"id\":\"hold\",\"kind\":\"sequence\",\"stages\":[$stage,$stage],\"within_seconds\":1}"
+    let t = decode_trigger(json)?
+    assert encode_trigger(t) == json
+    let .Sequence(r) = t.body else { fail DefinitionError.Invalid }
+    assert r.stages()[0].for_seconds() == 2592000 && r.within_seconds() == .Some(1)
+    assert r.stages()[1].comparisons()[0].operator() is .Eq
+    for bad in [json.replace("$stage,$stage", stage), json.replace(c, ""), json.replace("2592000", "0"),
+        json.replace("2592000", "1.5"), json.replace("2592000", "1,\"id\":\"s\""),
+        json.replace("seconds\":1}", "seconds\":null}"), json.replace("seconds\":1}", "seconds\":2592001}")] {
+        assert (try decode_trigger(bad)) is .Err(.Invalid)
+    }
+}
+
+test "omitted observation predicates encode as an empty current list" {
+    let json = "{\"id\":\"any\",\"kind\":\"observation\",\"entity_id\":\"ent_01950000-0000-7000-8000-000000000001\",\"dispositions\":[\"applied\"]}"
+    assert encode_trigger(decode_trigger(json)?) == json.replace("}", ",\"comparisons\":[]}")
+    for value in ["null", "{}", "false", "\"\""] {
+        assert (try decode_trigger(json.replace("}", ",\"comparisons\":$value}"))) is .Err(.Invalid)
+        assert (try decode_trigger(json.replace("[\"applied\"]", value))) is .Err(.Invalid)
+    }
+}

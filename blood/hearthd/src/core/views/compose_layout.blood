@@ -1,0 +1,53 @@
+namespace hearthd.core.views
+
+// Traverse the authoring tree before constructing SDK objects. Eight nested
+// layouts plus arrays and card rows can exceed the SDK object depth limit.
+priv fn add_node(mut c: Compiler, entities: [ComposeEntity], layout: std.json.Value, path: str, depth: u64) -> str fails { ComposeError } {
+    if depth > 8 || c.count >= 32 {
+        fail argument(path, "a view has at most 32 elements and 8 levels")
+    }
+    let .Object { keys, values } = layout else { fail argument(path, "a layout or card is required") }
+    c.count += 1
+    let key = "node-${c.count}"
+    let kind = ""
+    let children: Option<u64> = .None
+    for i in 0..keys.len() {
+        if keys[i] == "type" {
+            let .Str(name) = values[i] else { fail .Definition(.Schema) }
+            kind = name.clone()
+        }
+        if keys[i] == "children" { children = .Some(i) }
+    }
+    let node: Map<str, sdk.Value> = Map.new()
+    let p: Map<str, sdk.Value> = Map.new()
+    if kind == "Stack" || kind == "Grid" {
+        let gap = "medium"
+        for i in 0..keys.len() {
+            if kind == "Stack" && keys[i] == "gap" {
+                let .Str(s) = values[i] else { fail .Definition(.Schema) }
+                if !s.is_empty() { gap = s.clone() }
+            }
+            if kind == "Grid" && keys[i] == "columns" {
+                let .Number(n) = values[i] else { fail .Definition(.Schema) }
+                p.insert("columns", .Number(sdk.NumberLiteral.parse(n.text) ?? fail .Definition(.Schema)))
+            }
+        }
+        if kind == "Stack" { p.insert("gap", .Text(move gap)) }
+        let reason = "a layout has 1 to 16 children"
+        let .Some(index) = children else { fail argument("$path/children", reason.clone()) }
+        let .List(list) = values[index] else { fail .Definition(.Schema) }
+        if list.len() < 1 || list.len() > 16 { fail argument("$path/children", reason.clone()) }
+        let ids: Vec<sdk.Value> = []
+        for i in 0..list.len() {
+            ids.push(.Text(add_node(mut c, entities, list[i], "$path/children/$i", depth + 1)?))
+        }
+        node.insert("children", .Items(move ids))
+    } else {
+        let card = sdk.Object.parse(std.json.encode(layout)) ?? fail .Definition(.Schema)
+        compile_card(mut c, entities, card, kind, path, mut p)?
+    }
+    node.insert("type", .Text(move kind))
+    node.insert("props", packed(p)?)
+    c.nodes.insert(key.clone(), packed(node)?)
+    key
+}

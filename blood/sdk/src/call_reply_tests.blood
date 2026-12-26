@@ -1,0 +1,60 @@
+namespace sdk
+
+priv fn take_call_reply(move request: Call, cell: std.sync.Channel<Option<CallOutcome>>) -> CallReply
+    needs { std.sys.Clock } fails { ReceiveError } {
+    let until = request.until()
+    let work = call(move request, cell.sink())
+    match move work {
+        .Function { request: received, reply } => {
+            assert received.until().monotonic_ns == until.monotonic_ns
+            move reply
+        }
+        .Command { request: _, reply } => {
+            let _ = discard_command(move reply)
+            fail .Closed
+        }
+        .Notification { request: _, reply } => {
+            let _ = discard_send(move reply)
+            fail .Closed
+        }
+    }
+}
+
+test "function publication checks the original output contract after replacement" {
+    provide { std.sys.Clock.Test } {
+        let id = InvocationId.parse("afi_01912345-1234-7123-8123-123456789abc")?
+        let rev = Revision.parse("afc_01912345-1234-7123-8123-123456789abc")?
+        let schema = ObjectSchema.parse(r#"{"type":"object","properties":{"x":{"const":1}}}"#)?
+        let other = ObjectSchema.parse(r#"{"type":"object","properties":{"x":{"const":1.0}}}"#)?
+        let key = FunctionKey.parse("refresh")?
+        let spec = FunctionSpec.new(key.clone(), "Refresh", schema.clone(), schema.clone(), 1000)?
+        let until = Deadline { monotonic_ns: std.sys.Clock.now() + 10 }
+        let args = schema.check(Object.parse("{}")?)?
+        let original = Call.new(move id, rev.clone(), move spec, move args, until)?
+        let cell = std.sync.Channel.new<Option<CallOutcome>>(1)
+        defer std.sync.Channel.release(move cell)
+        let anchor = cell.sink()
+        defer std.sync.Sink.release(move anchor)
+        let replacement = Catalog.new([FunctionSpec.new(move key, "Refresh", schema.clone(), other.clone(), 1000)?])?
+        assert !original.compatible(rev, replacement)
+        let valid = original.result(Object.parse(r#"{"x":1}"#)?)
+        let reply = take_call_reply(original.clone(), cell)?
+        assert finish_call(move reply, move valid) is .Submitted
+        assert cell.try_recv() is .Ok(.Some(.Succeeded(value))) && value.object().normalized() == r#"{"x":1}"#
+        let wrong = replacement.entries()[0].output().check(Object.parse(r#"{"x":1}"#)?)?
+        let second = take_call_reply(original.clone(), cell)?
+        assert finish_call(move second, .Succeeded(move wrong)) is .Submitted
+        assert cell.try_recv() is .Ok(.Some(.Unknown(reason))) && reason.as_str() == "invalid_response"
+        let cancelled = take_call_reply(original.clone(), cell)?
+        assert discard_call(move cancelled) is .Submitted
+        assert cell.try_recv() is .Ok(.None)
+        let outcome = original.result(Object.parse("{}")?)
+        let stopped = take_call_reply(original.clone(), cell)?
+        cell.close()
+        assert finish_call(move stopped, outcome.clone()) is .Stopped
+        let late = take_call_reply(move original, cell)?
+        std.sys.Clock.Test.advance(std.time.nanos(10))
+        assert finish_call(move late, move outcome) is .Late
+        assert cell.len() == 0
+    }
+}

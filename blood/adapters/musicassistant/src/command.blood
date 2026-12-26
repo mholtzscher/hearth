@@ -1,0 +1,76 @@
+namespace musicassistant
+
+priv struct Rpc { method: str, args: str }
+
+priv fn body(rpc: Rpc, id: str) -> str {
+    let msg = std.json.encode(id)
+    let cmd = std.json.encode(rpc.method)
+    "{\"message_id\":$msg,\"command\":$cmd,\"args\":${rpc.args}}"
+}
+
+priv fn player_call(method: str, id: str, extra: str = "") -> Rpc {
+    let encoded = std.json.encode(id)
+    Rpc { method: method.clone(), args: "{\"player_id\":$encoded$extra}" }
+}
+
+priv fn inventory() -> Rpc {
+    Rpc { method: "players/all", args: r#"{"return_unavailable":true}"# }
+}
+
+priv enum Response { Body(str), Refused, Uncertain }
+
+priv fn classify(response: transport.Response) -> Response {
+    let code = response.status
+    if code >= 400 && code < 500 && code != 408 { return .Refused }
+    if code != 200 || response.read_error || response.over_limit { return .Uncertain }
+    let text = std.text.from_utf8(response.body) ?? return .Uncertain
+    .Body(move text)
+}
+
+// A mutation can return any single JSON value, including null. Check the
+// enclosing object has exactly one field to reject trailing values.
+priv fn acknowledged(body: str) -> bool {
+    let wrapped = "{\"reply\":$body}"
+    let reader = std.json.Cursor.new(wrapped)
+    let first = reader.next_field() ?? return false
+    if first.is_none() { return false }
+    let more = reader.next_field() ?? return false
+    more.is_none() && reader.at_end()
+}
+
+priv fn read_player(response: Response, id: str) -> Option<Player> {
+    let .Body(body) = response else { return .None }
+    let p = std.json.decode<Player>(body) ?? return .None
+    if p.player_id != .Some(id.clone()) { return .None }
+    .Some(move p)
+}
+
+priv fn control(p: Player, id: str, op: sdk.MediaOperation) -> Option<Rpc> {
+    let support = support(p) ?? return .None
+    if p.available != .Some(true) || p.r#type != .Some("player") || grouping(p) != .Standalone || !support.supports(op) { return .None }
+    let own_queue = p.active_source == .Some(id.clone())
+    match op {
+        .SetPlayback(target) => {
+            let method = match target {
+                .Idle => "players/cmd/stop"
+                .Paused => "players/cmd/pause"
+                .Playing => "players/cmd/play"
+            }
+            .Some(player_call(method, id))
+        }
+        .SetVolume(n) => .Some(player_call("players/cmd/volume_set", id, ",\"volume_level\":${n + 0}"))
+        .SetMuted(muted) => .Some(player_call("players/cmd/volume_mute", id, ",\"muted\":$muted"))
+        .NextTrack | .PreviousTrack => {
+            if !own_queue && !feature(p, "next_previous") { return .None }
+            let method = if op is .NextTrack { "players/cmd/next" } else { "players/cmd/previous" }
+            .Some(player_call(method, id))
+        }
+        .Seek(n) => {
+            if !own_queue && !feature(p, "seek") { return .None }
+            let .Some(m) = p.current_media else { return .None }
+            let .Some(seconds) = m.duration else { return .None }
+            if length(m).is_none() || n.to_f64() > seconds { return .None }
+            .Some(player_call("players/cmd/seek", id, ",\"position\":${n + 0}"))
+        }
+    }
+}

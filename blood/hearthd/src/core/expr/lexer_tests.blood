@@ -1,0 +1,8 @@
+namespace hearthd.core.expr
+
+test "range, raw string and optional lookup retain UTF-8 byte offsets" {
+    let tokens = lex("`é``a` 1..3?.x")?
+    assert tokens[1].start == 8
+    assert tokens[2].text == ".."
+    assert tokens[4].text == "?."
+}

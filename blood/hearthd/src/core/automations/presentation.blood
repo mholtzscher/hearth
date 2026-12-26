@@ -1,0 +1,59 @@
+namespace hearthd.core.automations
+
+pub enum Presentation {
+    Reference(str),
+    Create(str),
+    Replace { automation_id: str, expected_revision: i64, definition_json: str },
+}
+
+pub enum PresentationError {
+    InvalidArguments,
+    NotFound,
+    InvalidDefinition(DefinitionIssues),
+}
+
+// Preserve the submitted JSON and revision for review. Only the writer
+// checks that the expected revision still matches the current head.
+pub fn present_automation(mut db: hearthd.storage.Database, input: Presentation) -> Presentation
+    needs { hearthd.storage.SQLite, hearthd.core.Digest }
+    fails { hearthd.storage.StorageError, PresentationError } {
+    db.begin()?
+    let committed = false
+    defer { if !committed { db.rollback()? } }
+    match input {
+        .Reference(id) => require_target(mut db, id)?,
+        .Create(text) => check_proposal(mut db, text)?,
+        .Replace { automation_id, expected_revision, definition_json } => {
+            if expected_revision < 1 { fail .InvalidArguments }
+            require_target(mut db, automation_id)?
+            check_proposal(mut db, definition_json)?
+        },
+    }
+    db.commit()?
+    committed = true
+    input.clone()
+}
+
+priv fn require_target(mut db: hearthd.storage.Database, id: str)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, PresentationError } {
+    if !automation_id_valid(id) { fail .InvalidArguments }
+    if read_head(mut db, id)?.is_none() { fail .NotFound }
+}
+
+// For callers already holding a snapshot or writer transaction.
+pub fn validate_proposal(mut db: hearthd.storage.Database, text: str) -> Definition
+    needs { hearthd.storage.SQLite, hearthd.core.Digest }
+    fails { hearthd.storage.StorageError, DefinitionFailure } {
+    let d = parse_proposal(text)?
+    check_references(mut db, d)?
+    move d
+}
+
+priv fn check_proposal(mut db: hearthd.storage.Database, text: str)
+    needs { hearthd.storage.SQLite, hearthd.core.Digest }
+    fails { hearthd.storage.StorageError, PresentationError } {
+    let _ = validate_proposal(mut db, text) catch {
+        DefinitionFailure.Invalid(issues) => fail .InvalidDefinition(move issues),
+        _ => ?,
+    }
+}

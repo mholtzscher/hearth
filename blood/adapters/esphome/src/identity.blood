@@ -1,0 +1,48 @@
+namespace esphome
+
+priv fn normalize_mac(raw: str) -> Option<str> {
+    let text = raw.trim().replace("-", ":")
+    if text.len() != 12 { return canonical_mac(text) }
+    for i in 0..12 {
+        if !std.text.is_ascii_hexdigit(text.byte(i)) { return .None }
+    }
+    let parts: Vec<str> = []
+    for i in 0..6 { parts.push(text[i * 2..i * 2 + 2].clone()) }
+    canonical_mac(std.text.join(parts, ":"))
+}
+
+priv fn display_name(name: str) -> str {
+    let count: u64 = 0
+    for i in 0..name.len() {
+        if name.is_char_boundary(i) {
+            if count == 128 { return name[0..i].clone() }
+            count += 1
+        }
+    }
+    name.clone()
+}
+
+priv fn entity_slug(name: str) -> str {
+    // These two non-ASCII code points have ASCII simple lowercase mappings.
+    let text = std.text.ascii_lower_str(name.replace("K", "k").replace("İ", "i"))
+    let slug = ""
+    let dash = false
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') {
+            if dash {
+                if slug.len() >= 39 { break }
+                slug.push("-")
+            }
+            slug.push(text[i..i + 1])
+            if slug.len() == 40 { break }
+            dash = false
+        } else { dash = !slug.is_empty() }
+    }
+    if slug.is_empty() { "entity" } else { slug }
+}
+
+priv fn planned_key(name: str, identity: str) -> sdk.EntityKey needs { providerid.Native } fails { PlanError } {
+    let hash = providerid.hex(identity) ?? fail .Digest
+    sdk.EntityKey.parse("${entity_slug(name)}-${hash[0..8]}") ?? fail .Invalid
+}

@@ -1,0 +1,68 @@
+namespace sdk
+
+test "power requires exact boolean evidence" {
+    let power: Support = .Power
+    let on: Operation = .PowerSet(true)
+    assert power.supports(on)
+    assert !power.supports(.CoverStop)
+    assert on.policy() == OperationPolicy { outcome: .Observed, deadline_ms: 10000 }
+    assert on.satisfies(.Power(true))
+    assert !on.satisfies(.Power(false))
+    assert !on.satisfies(.Null)
+    let off: Operation = .PowerSet(false)
+    assert off.satisfies(.Power(false))
+    assert !off.satisfies(.Cover(CoverState { position: CoverPosition(0), motion: .Idle }))
+}
+
+test "cover set and stop are independent including monitoring only" {
+    let flags: Vec<bool> = [false, true]
+    for set in flags {
+        for stop in flags {
+            let cover: Support = .Cover(CoverSupport { set, stop })
+            assert cover.supports(.CoverSet(CoverPosition(50))) == set
+            assert cover.supports(.CoverStop) == stop
+            assert !cover.supports(.PowerSet(true))
+        }
+    }
+    let travel: Operation = .CoverSet(CoverPosition(50))
+    let halt: Operation = .CoverStop
+    assert travel.policy() == OperationPolicy { outcome: .Observed, deadline_ms: 60000 }
+    assert halt.policy() == OperationPolicy { outcome: .Dispatched, deadline_ms: 10000 }
+    assert !halt.satisfies(.Cover(CoverState { position: CoverPosition(50), motion: .Idle }))
+}
+
+test "cover position rejects out of range and includes one percent either way" {
+    assert CoverPosition.check(-1).is_none()
+    assert CoverPosition.check(101).is_none()
+    let targets: Vec<i64> = [0, 50, 100]
+    let deltas: Vec<i64> = [-2, -1, 0, 1, 2]
+    for raw in targets {
+        let .Some(target) = CoverPosition.check(raw) else {
+            assert false
+            return
+         }
+        let op: Operation = .CoverSet(target)
+        assert !op.satisfies(.Power(true))
+        assert !op.satisfies(.Null)
+        for delta in deltas {
+            let .Some(position) = CoverPosition.check(raw + delta) else { continue }
+            let motion: CoverMotion = if delta == -1 { .Closing } else if delta == 1 { .Opening } else { .Idle }
+            assert op.satisfies(.Cover(CoverState { position, motion })) == (delta >= -1 && delta <= 1)
+        }
+    }
+}
+
+test "operation equality compares exact normalized targets within a variant" {
+    let humidity: Operation = .Climate(.Humidity(ClimateHumidity(45.5)))
+    assert humidity == .Climate(.Humidity(ClimateHumidity(45.5)))
+    assert humidity != .Climate(.Humidity(ClimateHumidity(45.51)))
+    let fan: Operation = .Climate(.FanMode(ClimateFanMode.new("Auto")?))
+    assert fan == fan.clone()
+    assert fan != .Climate(.FanMode(ClimateFanMode.new("auto")?))
+    let value: Operation = .Setting(.Value(SettingNumber.new(0.0)?))
+    assert value == .Setting(.Value(SettingNumber.new(-0.0)?))
+    assert value != .Setting(.Value(SettingNumber.new(0.01)?))
+    let choice: Operation = .Setting(.Choice(SettingLabel.new("Auto")?))
+    assert choice != .Setting(.Enumeration(SettingLabel.new("Auto")?))
+    assert choice != .Setting(.Choice(SettingLabel.new("auto")?))
+}

@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+unset BLOOD_DB
+if (( $# )); then
+  cd blood
+  exec blood test --engine native "$@"
+fi
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+verify() (
+  cd "$1"
+  result="$tmp/result.json"
+  blood --json test --engine native > "$result" || {
+    status=$?
+    echo "$2: blood test exited $status" >&2
+    cat "$result" >&2
+    exit "$status"
+  }
+  if ! jq -er --arg suite "$2" '
+    select(.ok == true and (.passed | type == "number") and .passed > 0
+      and .failed == 0 and .refused == 0 and .omitted == 0 and .skipped == 0)
+    | "\($suite): \(.passed) passed (\(.executed) executed, \(.cached) cached)"
+  ' "$result"; then
+    echo "$2: expected passing tests with no failures, refusals, omissions or skips" >&2
+    cat "$result" >&2
+    exit 1
+  fi
+  blood check
+  blood lint
+)
+
+# Keep workspace members, local stores and cached artifacts out of SDK resolution.
+mkdir "$tmp/sdk"
+tar -C blood/sdk --exclude=.blood --exclude=cache -cf - . | tar -C "$tmp/sdk" -xf -
+manifest=$(tr -d '[:space:]' < "$tmp/sdk/package.blood")
+if [[ $manifest != 'Package{name:"sdk",caps:[]}' && $manifest != 'Package{name:"sdk",caps:[],}' ]]; then
+  echo "The standalone SDK must declare empty caps and no dependencies or FFI" >&2
+  exit 1
+fi
+
+verify "$tmp/sdk" "Standalone SDK"
+verify blood "Blood workspace"
+mise run --skip-tools blood-lifecycle

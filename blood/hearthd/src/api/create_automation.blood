@@ -1,0 +1,27 @@
+namespace hearthd.api
+
+pub fn create_automation(mut db: hearthd.storage.Database, target: Target, body: str, at: std.time.Timestamp)
+    -> Response needs { hearthd.storage.SQLite, hearthd.core.Digest, std.sys.Clock, std.sys.Random } {
+    if target.segments != ["v1","automations"] { return problem(404, "Not Found") }
+    if body.len() > 196608 { return problem(413, "request body is too large limit=196608 bytes") }
+    if body.is_empty() { return problem(400, "request body is required") }
+    match json_syntax_failure(body) {
+        .Some(problem) => return move problem,
+        .None => (),
+    }
+    let saved = try {
+        let definition = hearthd.core.automations.parse_proposal(body)?
+        hearthd.core.automations.create(mut db, move definition, at)?
+    } catch {
+        hearthd.core.automations.DefinitionFailure.Invalid(issues) => return definition_issue_problem(issues, ""),
+        std.os.Errno { .. } |
+            hearthd.storage.StorageError.Create(_) | hearthd.storage.StorageError.InvalidInput |
+            hearthd.storage.StorageError.SQLiteCode(_) | hearthd.storage.StorageError.Parameters |
+            hearthd.storage.StorageError.InvalidColumn | hearthd.storage.StorageError.Configuration => return automation_failure(),
+    }
+    let timestamp = std.time.format_rfc3339(at)
+    let definition = hearthd.core.automations.encode_definition(saved.definition)
+    let response = json(201, "{\"id\":\"${saved.id}\",\"revision\":${saved.revision},\"created_at\":\"$timestamp\",\"updated_at\":\"$timestamp\",\"definition\":$definition}")
+    response.location = .Some("/v1/automations/${saved.id}")
+    move response
+}

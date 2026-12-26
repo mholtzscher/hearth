@@ -1,0 +1,168 @@
+namespace hearthd
+
+priv fn report_after_cut(proof: sdk.Evidence) needs { std.sys.Clock, sdk.CorePort }
+fails { sdk.IdentityError, sdk.LinkError, sdk.ReportError } {
+    let reading = sdk.Observation.new(sdk.ObservationId.parse("obs_01950000-0000-7000-8000-000000000001")?,
+        proof.command().entity().to_owned(), .Cover(sdk.CoverState { position: sdk.CoverPosition(50), motion: .Idle }),
+        std.sys.Clock.wall(), .None)
+    assert (try sdk.CorePort.report(reading.clone(), until_limit())) is .Err(.Closed)
+    let linked = sdk.linked(proof, move reading)?
+    assert sdk.CorePort.report(move linked, until_limit())?.decision() is .Applied
+}
+
+priv fn evidence_worker(move ctx: runtime.WorkerContext<config.Adapter>) needs { std.sys.Clock } {
+    let next = try runtime.receive(ctx.inbox, until_limit())
+    match move next {
+        .Err(_) => { assert false }
+        .Ok(job) => match move job {
+            .Function { request: _, reply } => { let _ = sdk.discard_call(move reply); assert false }
+            .Notification { request: _, reply } => { let _ = sdk.discard_send(move reply); assert false }
+            .Command { request: _, reply } => {
+                let answer = try sdk.answer(move reply, .Accepted)
+                let .Ok(.Observe(proof)) = answer else { assert false; return runtime.WorkerContext.release(move ctx) }
+                ctx.control.serviced()
+                provide { runtime.CoreSender.Bound(ctx.sender) } {
+                    let sent: Option<()> = try report_after_cut(proof)
+                    assert sent.is_some()
+                }
+            }
+        }
+    }
+    parked_delivery_worker(move ctx)
+}
+
+test "after cut a disconnected command still commits linked evidence without admitting a Run" {
+    provide { telemetry.Completion.Discard, std.sys.Host, std.sys.Threads.Live, api.Http, storage.SQLite, storage.AdmissionCommit.Live, core.Digest } {
+        let guard = std.sys.ignore_sigpipe_scoped()?
+        defer guard.restore()
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("linked.db")?, .Create)?
+        defer db.close()?
+        let server = api.Server.open("127.0.0.1", 0)?
+        defer server.close()
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let deliveries = Deliveries.new()
+        defer finish_deliveries(move deliveries)
+        let commands = Commands.new()
+        defer release_commands(move commands)
+        let invocations = Invocations.new()
+        defer release_invocations(move invocations)
+        let app = new_application(boot_timers(mut db, "UTC")?)
+        let _ = s.start(mut db, settings("one"), "controls", "1", std.sys.Clock.wall()) { move ctx =>
+            provide { std.sys.Clock.Live } { evidence_worker(move ctx) }
+        }?
+        let entity = command_entity(mut db)?
+        let limit = until_limit()
+        {
+            let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(server.bound_port()), .None)?
+            defer std.sys.Net.close_quiet(move fd)
+            std.sys.Net.send(fd, wire("POST", "/v1/entities/${entity.as_str()}/commands",
+                r#"{"operation":"set","parameters":{"position":50}}"#, ""))?
+            while !serve_client(mut app, mut server, mut db, mut s, mut deliveries, mut commands, mut invocations, "metric") {
+                assert std.sys.Clock.now() < limit.monotonic_ns
+                server.idle()?
+            }
+        }
+        assert app.clients.waiters.len() == 1
+        let token = app.clients.waiters.get(app.clients.waiters.keys_view()[0])?
+        while (try server.content_type(token)).is_ok() {
+            assert std.sys.Clock.now() < limit.monotonic_ns
+            server.step()?
+        }
+        assert (try server.content_type(token)) is .Err(.Gone)
+        app.accepting = false
+        assert !close_if_drained(app, commands, deliveries, invocations, mut s)
+        next_handoff(mut app, mut db, s)
+        assert app.suppressed == 0
+        completions(mut app, mut server, mut db, mut s, mut deliveries, mut commands, mut invocations)
+        assert !close_if_drained(app, commands, deliveries, invocations, mut s)
+        provide { std.sys.Stdio.Capture } {
+            next_handoff(mut app, mut db, s)
+            assert std.text.from_utf8_slice(std.sys.Stdio.Capture.stderr_bytes())?.contains("count=1")
+        }
+        completions(mut app, mut server, mut db, mut s, mut deliveries, mut commands, mut invocations)
+        assert app.clients.waiters.len() == 0 && app.suppressed == 1
+        assert close_if_drained(app, commands, deliveries, invocations, mut s)
+        finish_writer(mut s, mut db)?
+        check_rows(mut db, "SELECT count(*) FROM commands WHERE status='satisfied'", 1)?
+        check_rows(mut db, "SELECT count(*) FROM observations", 1)?
+        check_rows(mut db, "SELECT count(*) FROM automation_history", 0)?
+    }
+}
+
+test "boot interrupts outstanding commands before serving work" {
+    provide { telemetry.Completion.Discard, telemetry.Traffic.Discard, telemetry.Vitals.Discard, std.sys.Host, std.sys.Threads.Live, storage.SQLite, storage.AdmissionCommit.Live, core.Digest, api.Http, api.Assets, ProviderLive } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let path = dir.join("recover.db")?
+        let db = storage.Database.boot(path, .Create)?
+        defer db.close()?
+        let server = api.Server.open("127.0.0.1", 0)?
+        defer server.close()
+        let runtime_id = core.adapters.activate(mut db, "one", "controls", "1", std.sys.Clock.wall())?
+        let entity = command_entity(mut db)?
+        let key = core.devices.reserve_command_identity()?
+        let item = core.devices.start_command(mut db, key, entity, .CoverStop, .Some(runtime_id), std.sys.Clock.wall())?
+        assert item.state is .Requested
+        provide { std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Signals.Test } {
+            std.sys.Env.Test.set("HEARTH_OPENAI_API_KEY", "synthetic")
+            std.sys.Env.Test.set("HEARTHD_SQLITE_PATH", path)
+            std.sys.Env.Test.set("HEARTHD_HOUSEHOLD_TIMEZONE", "UTC")
+            let cfg = config.load(std.os.args())?
+            let watcher = std.sys.Signals.open([.Int, .Term])?
+            defer watcher.close()?
+            std.sys.Signals.Test.inject(.Term)
+            assert run(mut db, mut server, watcher, move cfg) == 0
+        }
+        assert core.devices.get_command(mut db, key.id)?.state is .Interrupted
+    }
+}
+
+test "a full worker rejects HTTP before insertion and emergency shutdown leaves pending rows for recovery" {
+    provide { telemetry.Completion.Discard, std.sys.Host, std.sys.Threads.Live, api.Http, storage.SQLite, storage.AdmissionCommit.Live, core.Digest } {
+        let guard = std.sys.ignore_sigpipe_scoped()?
+        defer guard.restore()
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("full.db")?, .Create)?
+        defer db.close()?
+        let server = api.Server.open("127.0.0.1", 0)?
+        defer server.close()
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let deliveries = Deliveries.new()
+        defer finish_deliveries(move deliveries)
+        let commands = Commands.new()
+        defer release_commands(move commands)
+        let invocations = Invocations.new()
+        defer release_invocations(move invocations)
+        let app = new_application(boot_timers(mut db, "UTC")?)
+        let _ = s.start(mut db, settings("one"), "controls", "1", std.sys.Clock.wall()) { move ctx =>
+            provide { std.sys.Clock.Live } { parked_delivery_worker(move ctx) }
+        }?
+        let entity = command_entity(mut db)?
+        for _ in 0..16 { let _ = commands.start(mut db, mut s, entity, .CoverStop)? }
+        let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(server.bound_port()), .None)?
+        defer std.sys.Net.close_quiet(move fd)
+        std.sys.Net.send(fd, wire("POST", "/v1/entities/${entity.as_str()}/commands",
+            r#"{"operation":"stop","parameters":{}}"#, ""))?
+        let limit = until_limit()
+        while !serve_client(mut app, mut server, mut db, mut s, mut deliveries, mut commands, mut invocations, "metric") {
+            assert std.sys.Clock.now() < limit.monotonic_ns
+            server.idle()?
+        }
+        let reply = response(mut server, fd)?
+        assert reply.starts_with("HTTP/1.1 503") && reply.contains("command admission is unavailable")
+        assert app.clients.waiters.len() == 0
+        check_rows(mut db, "SELECT count(*) FROM commands", 16)?
+        db.begin()?
+        abandon_writer(mut s)
+        while !s.reap() { assert std.sys.Clock.now() < limit.monotonic_ns }
+        discard_commands(s, mut commands)
+        assert commands.is_empty() && db.transaction_open()
+        check_rows(mut db, "SELECT count(*) FROM commands WHERE status='requested'", 16)?
+        db.rollback()?
+    }
+}

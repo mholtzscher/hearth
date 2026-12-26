@@ -1,0 +1,60 @@
+namespace hearthd.tools
+
+priv fn invalid_invocation() -> ToolResult { failure("invalid_input", "invalid function input", "{}") }
+
+pub fn invoke_adapter_function(mut db: hearthd.storage.Database, mut supervisor: hearthd.Supervisor,
+    mut invocations: hearthd.Invocations, p: Parameters, accepting: bool) -> Result<str, ToolResult>
+    needs { hearthd.storage.SQLite, hearthd.core.Digest, std.sys.Clock, std.sys.Random } {
+    p.only(["adapter_id", "function_key", "catalog_revision", "arguments"]) catch { e => return .Err(invalid_parameters(e)) }
+    let adapter = p.text("adapter_id") catch { e => return .Err(invalid_parameters(e)) }
+    let name = p.text("function_key") catch { e => return .Err(invalid_parameters(e)) }
+    let catalog_id = p.text("catalog_revision") catch { e => return .Err(invalid_parameters(e)) }
+    let raw = p.required("arguments") catch { e => return .Err(invalid_parameters(e)) }
+    if !(raw is .Object { .. }) { return .Err(invalid_parameters(.TypeMismatch("arguments"))) }
+    if !accepting { return .Err(failure("admission_closed", "admission_closed", "{}")) }
+    let key = sdk.FunctionKey.parse(name) ?? return .Err(invalid_invocation())
+    let revision = sdk.Revision.parse(catalog_id) ?? return .Err(invalid_invocation())
+    let args = sdk.Object.parse(std.json.encode(raw)) ?? return .Err(invalid_invocation())
+    let function = hearthd.core.adapters.get_function(mut db, adapter, key) catch {
+        hearthd.core.adapters.DiscoveryError.AdapterNotFound => return .Err(failure("adapter_not_found", "adapter not found", "{}")),
+        hearthd.core.adapters.DiscoveryError.FunctionNotFound => return .Err(failure("function_not_found", "function not found", "{}")),
+        hearthd.core.adapters.DiscoveryError.InvalidAdapter => return .Err(invalid_invocation()),
+        hearthd.core.adapters.DiscoveryError.Storage => return .Err(internal_error()),
+    }
+    if function.revision != revision { return .Err(failure("catalog_changed", "catalog_changed", "{}")) }
+    let id = hearthd.core.adapters.reserve_invocation_id() ?? return .Err(internal_error())
+    invocations.start_reserved(mut db, mut supervisor, id, function, args) catch {
+        hearthd.core.adapters.InvocationError.InvalidArguments => return .Err(invalid_invocation()),
+        hearthd.core.adapters.InvocationError.CatalogChanged => return .Err(failure("catalog_changed", "catalog_changed", "{}")),
+        hearthd.core.adapters.InvocationError.AdapterUnavailable => {
+            let _ = function.descriptor.input().check(args.clone()) ?? return .Err(invalid_invocation())
+            return .Err(failure("adapter_unavailable", "adapter_unavailable", "{}"))
+        },
+        hearthd.core.adapters.InvocationError.Indeterminate => return .Err(invocation_fault(id)),
+        _ => return .Err(internal_error()),
+    }
+    .Ok(id.as_str().to_owned())
+}
+
+// The invocation identity is public even when terminal persistence fails.
+pub fn invocation_fault(id: sdk.InvocationId) -> ToolResult {
+    ToolResult { failed: true, content: "{\"failure_code\":\"internal_error\",\"invocation_id\":\"${id.as_str()}\",\"message\":\"internal error\"}" }
+}
+
+priv fn unsuccessful_invocation(identity: str, status: str, reason: str) -> ToolResult {
+    let details = "{\"invocation\":{$identity,\"status\":\"$status\",\"reason_code\":${std.json.encode(reason)}}}"
+    failure(status, "function invocation did not succeed", details)
+}
+
+pub fn invocation_receipt(item: hearthd.core.adapters.Invocation) -> ToolResult {
+    let .Some(done) = item.completion else { return internal_error() }
+    let identity = "\"invocation_id\":\"${item.id.as_str()}\",\"adapter_id\":${std.json.encode(item.adapter_id)}"
+    identity.push(",\"function_key\":\"${item.descriptor.key().as_str()}\",\"catalog_revision\":\"${item.revision.as_str()}\"")
+    match done.outcome {
+        .Succeeded(result) => success_json("{$identity,\"status\":\"succeeded\",\"result\":${result.object().normalized()}}"),
+        .Failed(reason) => unsuccessful_invocation(identity, "failed", reason.as_str()),
+        .NotExecuted(reason) => unsuccessful_invocation(identity, "not_executed", reason.as_str()),
+        .Unknown(reason) => unsuccessful_invocation(identity, "unknown", reason.as_str()),
+    }
+}
+

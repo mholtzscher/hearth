@@ -1,0 +1,35 @@
+namespace hearthd.core.automations
+
+pub struct AdmissionParent {
+    pub automation_id: str,
+    pub run: RunId,
+    pub step_id: str,
+}
+
+pub enum AdmissionSource {
+    DeviceFact(FactSource, Vec<str>),
+    Schedule(Vec<str>),
+    Sequence(SequenceCause),
+    Manual,
+    Invocation(AdmissionParent),
+}
+
+priv fn source_name(source: AdmissionSource) -> str {
+    match source {
+        .DeviceFact(_, _) => "device_fact",
+        .Schedule(_) => "schedule",
+        .Sequence(_) => "sequence",
+        .Manual => "manual",
+        .Invocation(_) => "invocation",
+    }
+}
+
+priv fn source_ids(source: AdmissionSource) -> Vec<str> {
+    match source {
+        .DeviceFact(_, ids) => ids.clone(),
+        .Schedule(ids) => ids.clone(),
+        .Sequence(cause) => [cause.trigger_id.clone()],
+        .Manual => [],
+        .Invocation(_) => [],
+    }
+}

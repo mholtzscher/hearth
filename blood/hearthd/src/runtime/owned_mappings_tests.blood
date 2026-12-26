@@ -1,0 +1,29 @@
+namespace hearthd.runtime
+
+test "mapping admission shares 128 slots and drain closes every reserved sink" {
+    provide { std.sys.Clock.Test } {
+        let site = sample_site()?
+        let q = Ingress.new()
+        let sender = q.bind("weather", 1)
+        let until = sdk.Deadline { monotonic_ns: std.sys.Clock.now() + 5000000000 }
+        let cells = Vec.new_linear<std.sync.Channel<Result<sdk.MappingPage, sdk.MappingError>>>()
+        for _ in 0..128 {
+            let cell = std.sync.Channel.new<Result<sdk.MappingPage, sdk.MappingError>>(1)
+            assert handoff(sender, until, .Mappings { after: .None, sink: cell.sink() }) is .Sent
+            cells.push_linear(move cell)
+        }
+        provide { CoreSender.Mappings(sender), CoreSender.Bound(sender) } {
+            assert (try sdk.OwnedMappings.page(.None, until)) is .Err(.Busy)
+            assert (try sdk.CorePort.register(move site, until)) is .Err(.Busy)
+            assert (try sdk.OwnedMappings.page(.None, sdk.Deadline { monotonic_ns: 0 })) is .Err(.Deadline)
+            q.close()
+            assert (try sdk.OwnedMappings.page(.None, until)) is .Err(.Closed)
+        }
+        CoreSender.release(move sender)
+        Ingress.drain(move q)
+        Vec.drain_with(move cells) { move cell =>
+            assert cell.is_closed() && cell.len() == 0
+            std.sync.Channel.release(move cell)
+        }
+    }
+}

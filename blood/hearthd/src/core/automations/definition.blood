@@ -1,0 +1,173 @@
+namespace hearthd.core.automations
+
+@derive(Copy)
+pub enum DefinitionError { Invalid, Entity, Destination, Missing }
+
+@derive(Copy, Eq)
+pub enum Operator { Eq, Ne, Lt, Lte, Gt, Gte }
+
+@derive(Copy, Eq)
+pub enum Disposition { Applied, Unchanged }
+
+pub struct Comparison {
+    pub value_pointer: str,
+    pub operator: Operator,
+    pub operand: f64,
+}
+
+pub struct ObservationTrigger {
+    pub id: str,
+    pub entity_id: sdk.EntityId,
+    pub dispositions: Vec<Disposition>,
+    pub previous_comparisons: Vec<Comparison>,
+    pub comparisons: Vec<Comparison>,
+}
+
+pub struct NotificationStep {
+    pub id: str,
+    pub destination_id: sdk.DestinationId,
+    pub title: str,
+    pub message: str,
+}
+
+pub struct Definition {
+    priv name: str,
+    priv enabled: bool,
+    priv triggers: Vec<Trigger>,
+    priv conditions: Option<ConditionPayload>,
+    priv variables: Option<VariableBindings>,
+    priv steps: Vec<Step>,
+}
+
+pub fn Definition.name(d: Definition) -> view str { d.name }
+pub fn Definition.enabled(d: Definition) -> bool { d.enabled }
+pub fn Definition.triggers(d: Definition) -> [Trigger] { d.triggers.view_of() }
+pub fn Definition.conditions(d: Definition) -> view Option<ConditionPayload> { d.conditions }
+pub fn Definition.variables(d: Definition) -> view Option<VariableBindings> { d.variables }
+pub fn Definition.steps(d: Definition) -> [Step] { d.steps.view_of() }
+
+@derive(std.Json)
+priv struct ComparisonInput { pub value_pointer: str, pub operator: str, pub operand: f64 }
+
+@derive(std.Json)
+priv struct TriggerInput {
+    pub id: str,
+    pub kind: str,
+    pub entity_id: str,
+    pub dispositions: Vec<str>,
+    pub previous_comparisons: Option<Vec<ComparisonInput>>,
+    pub comparisons: Option<Vec<ComparisonInput>>,
+}
+
+// Go's TrimSpace includes Unicode whitespace; str.trim() only strips ASCII.
+priv fn trimmed(text: str) -> str {
+    let start = text.len()
+    let end: u64 = 0
+    let offset: u64 = 0
+    for c in text.chars() {
+        let next = offset + 1
+        while !text.is_char_boundary(next) { next += 1 }
+        if !std.text.is_whitespace(c) {
+            if start == text.len() { start = offset }
+            end = next
+        }
+        offset = next
+    }
+    if start >= end { return "" }
+    text[start..end].clone()
+}
+
+priv fn fits(text: str, limit: u64) -> bool {
+    let n: u64 = 0
+    for _ in text.chars() {
+        n += 1
+        if n > limit { return false }
+    }
+    true
+}
+
+priv fn valid_pointer(text: str) -> bool {
+    if text.is_empty() { return true }
+    if text.len() > 256 || !text.starts_with("/") { return false }
+    let escape = false
+    for i in 1..text.len() {
+        let b = text.byte(i)
+        if escape && b != '0' && b != '1' { return false }
+        escape = b == '~'
+    }
+    !escape
+}
+
+priv fn comparisons(input: Option<Vec<ComparisonInput>>, mut fields: u64) -> Vec<Comparison> fails { DefinitionError } {
+    let .Some(items) = input else { return [] }
+    if items.len() > 8 { fail .Invalid }
+    fields += 1 + 3 * items.len()
+    let result: Vec<Comparison> = []
+    for item in items {
+        if !valid_pointer(item.value_pointer) || !item.operand.is_finite() { fail .Invalid }
+        let operator: Operator = match item.operator {
+            "eq" => .Eq, "ne" => .Ne, "lt" => .Lt,
+            "lte" => .Lte, "gt" => .Gt, "gte" => .Gte,
+            _ => fail .Invalid,
+        }
+        result.push(Comparison { value_pointer: item.value_pointer.clone(), operator, operand: item.operand })
+    }
+    move result
+}
+
+// Derived JSON rejects missing and duplicate known fields but skips unknown
+// members. Every member in valid JSON contributes one unquoted colon. Account
+// for all decoded members, including optional lists (null isn't a list).
+priv fn member_count(text: str) -> u64 {
+    let count: u64 = 0
+    let quoted = false
+    let escaped = false
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if escaped { escaped = false }
+        else if b == '\\' { escaped = true }
+        else if b == '"' { quoted = !quoted }
+        else if !quoted && b == ':' { count += 1 }
+    }
+    count
+}
+
+priv fn decode_definition(text: str, limit: u64) -> Definition fails { DefinitionError } {
+    if text.len() > limit { fail .Invalid }
+    check_steps_document(text)?
+    let doc = std.json.Cursor.new(text)
+    let keys = payload_fields(doc, ["variables", "variables_expr", "name", "enabled", "triggers", "conditions", "steps"]) ?? fail .Invalid
+    let raw_name = payload_text(doc, "name") ?? fail .Invalid
+    let name = trimmed(raw_name)
+    if !fits(raw_name, 200) || name.is_empty() { fail .Invalid }
+    let flag = doc.field("enabled") ?? fail .Invalid
+    let enabled = std.json.decode<bool>(raw_value(flag) ?? fail .Invalid) ?? fail .Invalid
+    let items = doc.field("triggers") ?? fail .Invalid
+    let triggers: Vec<Trigger> = []
+    let ids: Vec<str> = []
+    loop {
+        let .Some(item) = items.next_elem() ?? fail .Invalid else { break }
+        if triggers.len() >= 32 { fail .Invalid }
+        let trigger = decode_trigger(raw_value(item) ?? fail .Invalid)?
+        if ids.contains(trigger.id) { fail .Invalid }
+        ids.push(trigger.id.clone())
+        triggers.push(move trigger)
+    }
+    let conditions: Option<ConditionPayload> = if keys.contains("conditions") {
+        let node = doc.field("conditions") ?? fail .Invalid
+        .Some(decode_condition_payload(raw_value(node) ?? fail .Invalid) ?? fail .Invalid)
+    } else { .None }
+    let variables = decode_variable_bindings(step_map(doc, keys, "variables")?, step_map(doc, keys, "variables_expr")?, true) ?? fail .Invalid
+    let initial: Option<VariableBindings> = if variables.entries().is_empty() { .None } else { .Some(move variables) }
+    let actions = doc.field("steps") ?? fail .Invalid
+    let steps = decode_steps(step_raw(actions)?)?
+    let count = if conditions is .Some(payload) { payload.tree().node_count() } else { 0 }
+    check_definition_steps(steps, ids, mut count)?
+    let d = Definition { variables: move initial, name: move name, enabled, triggers: move triggers, conditions: move conditions, steps: move steps }
+    if encode_definition(d).len() > limit { fail .Invalid }
+    move d
+}
+
+pub fn parse_create(text: str) -> Definition fails { DefinitionError } {
+    decode_definition(text, 131072)?
+}

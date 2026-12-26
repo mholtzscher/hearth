@@ -1,0 +1,65 @@
+namespace hearthd.simulator
+
+priv linear struct HeldCall {
+    sequence: u64,
+    reply: sdk.CallReply,
+    outcome: sdk.CallOutcome,
+}
+
+pub linear struct Functions {
+    priv plan: FunctionPlan,
+    priv revision: sdk.Revision,
+    priv capacity: FunctionLimit,
+    priv count: u64,
+    priv evicted: u64,
+    priv entries: Map<u64, FunctionCapture>,
+    priv held: Vec<HeldCall>,
+}
+
+pub fn FunctionPlan.register(move plan: FunctionPlan, until: sdk.Deadline, capacity: FunctionLimit) -> Functions
+needs { sdk.CorePort } fails { sdk.CatalogError } {
+    let revision = sdk.CorePort.catalog(plan.catalog.clone(), until)?
+    Functions { plan: move plan, revision: move revision, capacity, count: 0, evicted: 0,
+        entries: Map.new(), held: Vec.new_linear<HeldCall>() }
+}
+
+priv fn refuse_call(move reply: sdk.CallReply, code: str) needs { std.sys.Clock } {
+    let .Ok(reason) = try sdk.NoCall.parse(code) else {
+        let _ = sdk.discard_call(move reply)
+        return
+    }
+    let _ = sdk.finish_call(move reply, .NotExecuted(move reason))
+}
+
+priv fn respond(move reply: sdk.CallReply, move outcome: sdk.CallOutcome) -> FunctionState needs { std.sys.Clock } {
+    if sdk.finish_call(move reply, outcome.clone()) is .Submitted { return .Answered(move outcome) }
+    .Discarded
+}
+
+pub fn Functions.invoke(mut f: Functions, request: sdk.Call, move reply: sdk.CallReply)
+needs { sdk.Turn, std.sys.Clock } {
+    f.expire()
+    if sdk.Turn.cancelled() || std.sys.Clock.now() >= request.until().monotonic_ns {
+        let _ = sdk.discard_call(move reply)
+        return
+    }
+    if !request.compatible(f.revision, f.plan.catalog) {
+        refuse_call(move reply, if f.plan.catalog.lookup(request.key()).is_none() { "function_unavailable" } else { "catalog_changed" })
+        return
+    }
+    if waiting(f, request.id()) || !reserve_function_capture(mut f) {
+        refuse_call(move reply, "adapter_busy")
+        return
+    }
+    let .Some(behavior) = f.plan.behaviors.get_view(request.key()) else {
+        refuse_call(move reply, "function_unavailable")
+        return
+    }
+    let outcome = scripted_result(behavior, request)
+    if behavior.hold {
+        capture(mut f, request, .Held)
+        f.held.push_linear(HeldCall { sequence: f.count, reply: move reply, outcome: move outcome })
+        return
+    }
+    capture(mut f, request, respond(move reply, move outcome))
+}

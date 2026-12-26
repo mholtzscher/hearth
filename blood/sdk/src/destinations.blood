@@ -1,0 +1,86 @@
+namespace sdk
+
+pub fn DestinationKey.parse(text: str) -> DestinationKey fails { IdentityError } {
+    check_key(text)?
+    DestinationKey { text: text.clone() }
+}
+
+pub fn DestinationKey.as_str(key: DestinationKey) -> view str { key.text }
+
+@derive(Eq)
+pub struct DestinationId { priv text: str }
+
+pub fn DestinationId.parse(text: str) -> DestinationId fails { IdentityError } {
+    if !text.starts_with("ndst_") { fail .InvalidId }
+    // check_id expects four prefix bytes before the canonical UUID.
+    check_id(text[1..text.len()], "dst_")?
+    DestinationId { text: text.clone() }
+}
+
+pub fn DestinationId.as_str(id: DestinationId) -> view str { id.text }
+
+@derive(Copy)
+pub enum DestinationValueError { InvalidName, EntryCount, DuplicateKey, DuplicateId, InvalidMapping }
+
+pub struct DestinationSpec { priv key: DestinationKey, priv name: str }
+
+pub fn DestinationSpec.new(move key: DestinationKey, name: str) -> DestinationSpec fails { DestinationValueError } {
+    // Match Go TrimSpace; str.trim() only removes ASCII whitespace.
+    let start = name.len()
+    let end: u64 = 0
+    let offset: u64 = 0
+    for c in name.chars() {
+        let next = offset + 1
+        while !name.is_char_boundary(next) { next += 1 }
+        if !std.text.is_whitespace(c) {
+            if start == name.len() { start = offset }
+            end = next
+        }
+        offset = next
+    }
+    if start >= end || !fits(name[start..end], 200) { fail .InvalidName }
+    DestinationSpec { key: move key, name: name[start..end].clone() }
+}
+
+pub fn DestinationSpec.key(spec: DestinationSpec) -> view DestinationKey { spec.key }
+pub fn DestinationSpec.name(spec: DestinationSpec) -> view str { spec.name }
+
+pub struct Destinations { priv entries: Vec<DestinationSpec> }
+
+pub fn Destinations.new(move entries: Vec<DestinationSpec>) -> Destinations fails { DestinationValueError } {
+    if entries.is_empty() || entries.len() > 64 { fail .EntryCount }
+    entries.sort_by { a, b => a.key.text.cmp(b.key.text) }
+    for i in 1..entries.len() {
+        if entries[i - 1].key.text == entries[i].key.text { fail .DuplicateKey }
+    }
+    Destinations { entries: move entries }
+}
+
+pub fn Destinations.entries(batch: Destinations) -> [DestinationSpec] { batch.entries.view_of() }
+
+pub struct DestinationMapping { pub key: DestinationKey, pub id: DestinationId }
+pub struct DestinationMap { priv entries: Vec<DestinationMapping> }
+
+pub fn Destinations.mapping(batch: Destinations, move entries: Vec<DestinationMapping>)
+    -> DestinationMap fails { DestinationValueError } {
+    if entries.len() != batch.entries.len() { fail .InvalidMapping }
+    entries.sort_by { a, b => a.key.text.cmp(b.key.text) }
+    let seen: Set<str> = Set.new()
+    for i in 0..entries.len() {
+        if entries[i].key.text != batch.entries[i].key.text { fail .InvalidMapping }
+        if !seen.insert(entries[i].id.text.clone()) { fail .DuplicateId }
+    }
+    DestinationMap { entries: move entries }
+}
+
+pub fn DestinationMap.entries(mapping: DestinationMap) -> [DestinationMapping] { mapping.entries.view_of() }
+
+pub fn DestinationMap.lookup(mapping: DestinationMap, key: DestinationKey) -> Option<view DestinationId> {
+    for i in 0..mapping.entries.len() {
+        if mapping.entries[i].key.text == key.text { return .Some(mapping.entries[i].id) }
+    }
+    .None
+}
+
+@derive(Copy)
+pub enum DestinationError { Busy, Closed, StaleGeneration, InvalidMapping, Storage, Indeterminate }

@@ -1,0 +1,37 @@
+namespace hearthd.core.automations
+
+pub fn schedule_watermark(mut db: hearthd.storage.Database) -> Option<ScheduleMinute>
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let mark: Option<ScheduleMinute> = .None
+    db.query("SELECT highwater_at FROM automation_schedule_watermarks WHERE id='global'", []) { row =>
+        let .Ok(at) = try timer_time(row[0]) else { return .Err(.InvalidColumn) }
+        let .Ok(minute) = try ScheduleMinute.parse(at) else { return .Err(.InvalidColumn) }
+        mark = .Some(minute)
+        .Ok(())
+    }?
+    mark
+}
+
+priv fn write_watermark(mut db: hearthd.storage.Database, minute: ScheduleMinute)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    db.execute("""
+        INSERT INTO automation_schedule_watermarks(id,highwater_at) VALUES('global',?)
+        ON CONFLICT(id) DO UPDATE SET highwater_at=excluded.highwater_at WHERE excluded.highwater_at>highwater_at
+        """, [.Text(hearthd.core.storage_time(minute.at()))])?
+}
+
+pub fn activate_schedule_in_transaction(mut db: hearthd.storage.Database, at: std.time.Timestamp)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let previous = schedule_watermark(mut db)?
+    let minute = ScheduleMinute.activate(previous, at) ?? fail .InvalidInput
+    write_watermark(mut db, minute)?
+}
+
+/// Evaluate only the returned minute. Commit its outcomes in this same transaction.
+pub fn advance_schedule_in_transaction(mut db: hearthd.storage.Database, at: std.time.Timestamp) -> Option<ScheduleMinute>
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let .Some(last) = schedule_watermark(mut db)? else { fail .Configuration }
+    let next = last.due(at) ?? fail .InvalidInput
+    if next is .Some(minute) { write_watermark(mut db, minute)? }
+    next
+}

@@ -1,0 +1,45 @@
+namespace hearthd.api
+
+priv const MAX_PENDING_RESPONSES: u64 = 64
+
+/// One completed traced HTTP response, with status 0 for a failed write.
+@derive(Copy, Eq)
+pub struct ResponseMark {
+    pub context: hearthd.telemetry.Context,
+    pub status: i32,
+}
+
+@derive(Copy)
+priv struct PendingResponse {
+    token: u64,
+    mark: ResponseMark,
+}
+
+/// Trace identity attached to this request token, if any.
+pub fn Token.context(token: Token) -> Option<hearthd.telemetry.Context> {
+    token.context
+}
+
+/// Attach trace identity to a request before dispatch.
+pub fn Request.trace(mut request: Request, context: hearthd.telemetry.Context) {
+    request.token.context = .Some(context)
+}
+
+/// Take completed traced response marks for the current turn.
+pub fn Server.take_responses(mut server: Server) -> Vec<ResponseMark> {
+    let pending = std.mem.replace(mut server.responses, [])
+    let marks: Vec<ResponseMark> = []
+    for item in move pending {
+        marks.push(item.mark)
+    }
+    marks
+}
+
+priv fn record_response(mut s: Server, token: Token, status: i32) {
+    let .Some(context) = token.context else { return }
+    for i in 0..s.responses.len() {
+        if s.responses[i].token == token.id { return }
+    }
+    if s.responses.len() >= MAX_PENDING_RESPONSES { return }
+    s.responses.push(PendingResponse { token: token.id, mark: ResponseMark { context, status } })
+}

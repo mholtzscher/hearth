@@ -1,0 +1,101 @@
+namespace homekit
+
+@derive(Copy)
+priv struct RangeWrite {
+    low: Option<sdk.MilliCelsius> = .None,
+    high: Option<sdk.MilliCelsius> = .None,
+}
+
+priv enum WriteIntent {
+    Direct(sdk.Operation),
+    Immediate(sdk.Operation),
+    Power(bool),
+    Brightness(sdk.Brightness),
+    Temperature(sdk.Mired),
+    Color(ColorWrite),
+    Range(RangeWrite),
+}
+
+priv fn write_number(value: hap.Value, low: f64, high: f64, integral: bool) -> f64 fails { hap.Status } {
+    let n = match value {
+        .UInt(v) => v.to_f64(),
+        .Int(v) => v.to_f64(),
+        .Float(v) => v,
+        _ => fail .Invalid,
+    }
+    if !n.is_finite() || n < low || n > high || (integral && std.f64.floor(n) != n) { fail .Invalid }
+    n
+}
+
+priv fn write_bit(value: hap.Value) -> bool fails { hap.Status } {
+    write_number(value, 0.0, 1.0, true)? == 1.0
+}
+
+priv fn purifier_write(c: Characteristic, value: hap.Value, support: sdk.Support) -> Option<WriteIntent> fails { hap.Status } {
+    let .Setting(.Enumeration(choices)) = support else { fail .Invalid }
+    let values = choices.values()
+    let index: u64 = 0
+    if c is .RotationSpeed {
+        let percent = write_number(value, 0.0, 100.0, false)?
+        if percent == 0.0 { return .None }
+        while index < values.len() && percent > speed_percent(index, values.len()) { index += 1 }
+    } else {
+        let auto = write_bit(value)?
+        let manual = values.contains("manual")
+        while index < values.len() {
+            if auto && values[index] == "auto" { break }
+            if !auto && values[index] != "auto" && (!manual || values[index] == "manual") { break }
+            index += 1
+        }
+    }
+    if index >= values.len() { fail .Invalid }
+    let label = sdk.SettingLabel.new(values[index]) ?? fail .Invalid
+    .Some(.Direct(.Setting(.Enumeration(label))))
+}
+
+priv fn write_intent(t: HapTarget, value: hap.Value, support: sdk.Support) -> Option<WriteIntent> fails { hap.Status } {
+    if !t.writable || !hap_writable(t.characteristic, support) { fail .Invalid }
+    match t.characteristic {
+        .On => {
+            let .Bool(on) = value else { fail .Invalid }
+            if t.kind == "lightbulb" { return .Some(.Power(on)) }
+            .Some(.Direct(.PowerSet(on)))
+        },
+        .Active | .LockPhysicalControls => .Some(.Direct(.PowerSet(write_bit(value)?))),
+        .TargetAirPurifierState | .RotationSpeed => purifier_write(t.characteristic, value, support)?,
+        .LockTargetState => {
+            let target: sdk.LockTarget = if write_bit(value)? { .Locked } else { .Unlocked }
+            .Some(.Direct(.Setting(.Lock(target))))
+        },
+        .TargetPosition => {
+            let n = write_number(value, 0.0, 100.0, true)?.to_i64()
+            .Some(.Immediate(.CoverSet(sdk.CoverPosition.check(n) ?? fail .Invalid)))
+        },
+        .HoldPosition => {
+            let .Bool(hold) = value else { fail .Invalid }
+            if !hold { return .None }
+            .Some(.Immediate(.CoverStop))
+        },
+        .Brightness => {
+            let n = write_number(value, 0.0, 100.0, true)?.to_i64()
+            .Some(.Brightness(sdk.Brightness.check(n) ?? fail .Invalid))
+        },
+        .ColorTemperature => {
+            let .Light(.Temperature(s)) = support else { fail .Invalid }
+            let n = write_number(value, s.minimum().to_f64(), s.maximum().to_f64(), true)?.to_i64()
+            .Some(.Temperature(sdk.Mired.check(n) ?? fail .Invalid))
+        },
+        .Hue => {
+            let n = write_number(value, 0.0, 360.0, true)?.to_i64()
+            .Some(.Color(ColorWrite { hue: .Some(std.num.min(n, 359)) }))
+        },
+        .Saturation => {
+            let n = write_number(value, 0.0, 100.0, true)?.to_i64()
+            .Some(.Color(ColorWrite { saturation: .Some(n) }))
+        },
+        .TargetHeatingCoolingState | .TargetTemperature | .TargetRelativeHumidity |
+        .HeatingThresholdTemperature | .CoolingThresholdTemperature =>
+            .Some(thermostat_write(t.characteristic, value, support)?),
+        _ => fail .Invalid,
+    }
+}

@@ -1,0 +1,60 @@
+namespace sdk
+
+@derive(Copy, Eq)
+pub enum StandardScale { USAQI, EPAPM25, WHOUVIndex }
+
+pub fn StandardScale.parse(name: str) -> StandardScale fails { MeasurementError } {
+    match name {
+        "us_aqi" => .USAQI,
+        "epa_pm25_2024" => .EPAPM25,
+        "who_uv" => .WHOUVIndex,
+        _ => fail .InvalidScale,
+    }
+}
+
+pub fn StandardScale.as_str(s: StandardScale) -> str {
+    match s {
+        .USAQI => "us_aqi",
+        .EPAPM25 => "epa_pm25_2024",
+        .WHOUVIndex => "who_uv",
+    }
+}
+
+pub fn StandardScale.unit(s: StandardScale) -> str {
+    match s {
+        .USAQI => "index",
+        .EPAPM25 => "µg/m³",
+        .WHOUVIndex => "index",
+    }
+}
+
+/// EPA AQI categories and 2024 24-hour PM2.5 breakpoints share labels.
+priv fn air_bands(moderate: f64, sensitive: f64, unhealthy: f64, very: f64, hazardous: f64)
+    -> Vec<Band> fails { MeasurementError } {
+    [
+        Band.new(0.0, "Good", .Normal)?,
+        Band.new(moderate, "Moderate", .Elevated)?,
+        Band.new(sensitive, "Unhealthy for sensitive groups", .Elevated)?,
+        Band.new(unhealthy, "Unhealthy", .High)?,
+        Band.new(very, "Very unhealthy", .High)?,
+        Band.new(hazardous, "Hazardous", .High)?,
+    ]
+}
+
+pub fn StandardScale.resolve(s: StandardScale, unit: str) -> Scale fails { MeasurementError } {
+    if unit != s.unit() { fail .InvalidUnit }
+    let bands: Vec<Band> = match s {
+        .USAQI => air_bands(51.0, 101.0, 151.0, 201.0, 301.0)?,
+        .EPAPM25 => air_bands(9.1, 35.5, 55.5, 125.5, 225.5)?,
+        .WHOUVIndex => [
+            Band.new(0.0, "Low", .Normal)?,
+            Band.new(3.0, "Moderate", .Elevated)?,
+            Band.new(6.0, "High", .Elevated)?,
+            Band.new(8.0, "Very high", .High)?,
+            Band.new(11.0, "Extreme", .High)?,
+        ],
+    }
+    let scale = Scale.new(.Continuous, move bands)?
+    scale.standard = .Some(s)
+    scale
+}

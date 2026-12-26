@@ -1,0 +1,67 @@
+namespace hearthd.core.devices
+
+@derive(std.Json)
+priv struct CatalogInput {
+    id: str,
+    support: str,
+    state: str,
+    operation: str,
+    parameters: str,
+}
+
+// Empty strings mark absent inputs. JSON null and the empty JSON string
+// remain distinct payloads. Keep the failing decoder visible to the oracle.
+priv fn observe_example(row: CatalogInput) -> Vec<str> fails { MappingError } {
+    let support = decode_support(row.id, row.support)?
+    if row.operation.is_empty() {
+        if row.state.is_empty() { return [type_id(support), encode_support(support)] }
+        let value = decode_state(support, row.state)?
+        match try normalize_state(support, value) {
+            .Ok(normalized) => return [encode_state(value), encode_state(normalized)],
+            .Err(error) => return ["error", "normalize_state", mapping_failure(error)],
+        }
+    }
+    let op = decode_operation(support, row.operation, row.parameters)?
+    let policy = op.policy()
+    let outcome = match policy.outcome {
+        .Observed => "observed",
+        .Dispatched => "dispatched",
+    }
+    let result: Vec<str> = [
+        operation_name(op), encode_parameters(op), outcome, std.json.encode(policy.deadline_ms),
+    ]
+    if !row.state.is_empty() {
+        let value = normalize_state(support, decode_state(support, row.state)?)?
+        result.push(std.json.encode(op.satisfies(value)))
+    }
+    result
+}
+
+priv fn mapping_failure(error: MappingError) -> str {
+    match error {
+        .UnknownType => "UnknownType",
+        .InvalidSupport => "InvalidSupport",
+        .UnsupportedScale => "UnsupportedScale",
+        .InvalidState => "InvalidState",
+        .IncompatibleSupport => "IncompatibleSupport",
+        .UnsupportedOperation => "UnsupportedOperation",
+        .InvalidParameters => "InvalidParameters",
+    }
+}
+
+test "SDK catalog examples exercise production device mappings" {
+    provide { std.sys.Host } {
+        let path = std.os.env("HEARTH_CATALOG_INPUT")?
+        let rows = std.json.decode<Vec<CatalogInput>>(std.sys.Fs.read_text(path)?)?
+        assert !rows.is_empty()
+        let results: Vec<Vec<str>> = []
+        for row in rows {
+            match try observe_example(row) {
+                .Ok(values) => results.push(move values),
+                .Err(error) => results.push(["error", mapping_failure(error)]),
+            }
+        }
+        assert results.len() == rows.len()
+        std.sys.write_text("$path.results", std.json.encode(results))?
+    }
+}

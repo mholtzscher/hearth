@@ -1,0 +1,409 @@
+namespace homekit
+
+priv layer WritePort: sdk.BridgePort {
+    fn next_change() -> Option<sdk.BridgeChange> fails { sdk.BridgeClosed } { .None }
+    fn snapshot(until: sdk.Deadline) fails { sdk.BridgeAdmissionError } { fail .Closed }
+    fn next_snapshot() -> Option<sdk.BridgeInventory> fails { sdk.BridgeSnapshotError } { .None }
+    fn execute(move entity: sdk.EntityId, move operation: sdk.Operation, until: sdk.Deadline)
+        -> sdk.BridgeTicket fails { sdk.BridgeAdmissionError } {
+        assert until.monotonic_ns > 0
+        sdk.BridgeTicket { sequence: until.monotonic_ns }
+    }
+    fn next_completion() -> Option<sdk.BridgeCompletion> fails { sdk.BridgeClosed } { .None }
+}
+
+priv fn write_inv(e: sdk.BridgeEntity) -> sdk.BridgeInventory {
+    sdk.BridgeInventory { devices: [], entities: [e.clone()], read_at: std.time.Timestamp { ns: 1 } }
+}
+
+priv fn write_request(iid: u64, move value: hap.Value) -> hap.Request {
+    hap.Request { id: 1, aid: 8, iid, write: .Some(move value) }
+}
+
+test "lock pending target overrides state only while reachable and timeout forces reversal" {
+    let e = hap_fixture(.Setting(.Lock(true)), .Setting(.Lock(.Unlocked)))?
+    let plan = hap_example("lock", ["lock"], e)?
+    let inv = write_inv(e)
+    let q = new_writes()
+    assert submit_write(mut q, plan, inv, write_request(115, .UInt(1)), 10) is .Written
+    assert write_read(q, plan.targets[1], e)? is .UInt(1)
+    e.availability = .Unavailable
+    assert (try write_read(q, plan.targets[1], e)) is .Err(.Communication)
+    provide { WritePort } {
+        assert advance_writes(mut q, inv, 10).is_empty()
+        assert next_write_wake(q) is .Some(35000000010)
+        let done = advance_writes(mut q, inv, 35000000010)
+        assert done.len() == 1 && done[0].had_pending && done[0].failure is .Some(.Timeout)
+        assert write_read(q, plan.targets[1], inv.entities[0])? is .UInt(0)
+        assert next_write_wake(q).is_none()
+    }
+}
+
+priv layer ScriptedWrites(calls: view std.sync.Channel<sdk.Operation>,
+    replies: view std.sync.Channel<sdk.BridgeCompletion>, tickets: view std.sync.Channel<u64>): sdk.BridgePort {
+    fn next_change() -> Option<sdk.BridgeChange> fails { sdk.BridgeClosed } { .None }
+    fn snapshot(until: sdk.Deadline) fails { sdk.BridgeAdmissionError } { fail .Closed }
+    fn next_snapshot() -> Option<sdk.BridgeInventory> fails { sdk.BridgeSnapshotError } { .None }
+    fn execute(move entity: sdk.EntityId, move operation: sdk.Operation, until: sdk.Deadline)
+        -> sdk.BridgeTicket fails { sdk.BridgeAdmissionError } {
+        let .Ok(n) = tickets.try_recv() else { fail .Busy }
+        assert calls.try_send(move operation).is_ok()
+        sdk.BridgeTicket { sequence: n }
+    }
+    fn next_completion() -> Option<sdk.BridgeCompletion> fails { sdk.BridgeClosed } {
+        if replies.try_recv() is .Ok(reply) { return .Some(reply.clone()) }
+        .None
+    }
+}
+
+priv fn write_reply(ticket: u64, move outcome: sdk.BridgeOutcome) -> sdk.BridgeCompletion {
+    sdk.BridgeCompletion { ticket: sdk.BridgeTicket { sequence: ticket }, outcome }
+}
+
+priv fn successful_write() -> sdk.BridgeOutcome fails { sdk.IdentityError } {
+    .Dispatched(sdk.CommandId.parse("cmd_01912345-6789-7abc-8def-0123456789ab")?)
+}
+
+test "light batch dispatches power then latest brightness then merged color exactly once" {
+    let on = hap_fixture(.Power, .Power(false))?
+    let b = hap_fixture(.Light(.Brightness), .Light(.Brightness(sdk.Brightness(20))))?
+    let rgb = hap_fixture(.Light(.Rgb), .Light(.Rgb { active: true, color: sdk.ColorRgb.new(0, 0, 255)? }))?
+    let temp = hap_fixture(.Light(.Temperature(sdk.ColorTemperatureSupport.new(153, 454, 1)?)),
+        .Light(.Temperature { active: false, value: sdk.Mired(200) }))?
+    let plan = hap_group("lightbulb", ["on", "brightness", "color", "color_temperature"],
+        [on.clone(), b.clone(), rgb.clone(), temp.clone()])?
+    let inv = write_inv(on)
+    inv.entities.push(move b)
+    inv.entities.push(move rgb)
+    inv.entities.push(move temp)
+    for i in 1..4 { inv.entities[i].id = sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789a$i")? }
+    let q = new_writes()
+    enqueue_write(mut q, plan, inv, write_request(410, .Float(120.0)), 0)?
+    enqueue_write(mut q, plan, inv, write_request(409, .Int(20)), 1)?
+    enqueue_write(mut q, plan, inv, write_request(408, .Bool(true)), 2)?
+    enqueue_write(mut q, plan, inv, write_request(412, .UInt(180)), 3)?
+    enqueue_write(mut q, plan, inv, write_request(411, .Float(100.0)), 4)?
+    enqueue_write(mut q, plan, inv, write_request(409, .Int(40)), 24999999)?
+    assert next_write_wake(q) is .Some(25000000)
+    let calls = std.sync.Channel.new<sdk.Operation>(5)
+    let replies = std.sync.Channel.new<sdk.BridgeCompletion>(5)
+    let tickets = std.sync.Channel.new<u64>(5)
+    defer std.sync.Channel.release(move calls)
+    defer std.sync.Channel.release(move replies)
+    defer std.sync.Channel.release(move tickets)
+    for i in 1..=3 { assert tickets.try_send(i).is_ok() }
+    provide { ScriptedWrites(calls, replies, tickets) } {
+        assert advance_writes(mut q, inv, 24999999).is_empty()
+        assert calls.try_recv().is_err()
+        assert advance_writes(mut q, inv, 25000000).is_empty()
+        assert calls.try_recv() is .Ok(.PowerSet(true))
+        assert calls.try_recv().is_err()
+        assert replies.try_send(write_reply(1, successful_write()?)).is_ok()
+        assert advance_writes(mut q, inv, 25000001).is_empty()
+        assert calls.try_recv() is .Ok(.Light(.Brightness(n))) && n == 40
+        assert replies.try_send(write_reply(1, .Indeterminate(.None))).is_ok()
+        assert replies.try_send(write_reply(2, successful_write()?)).is_ok()
+        assert advance_writes(mut q, inv, 25000002).is_empty()
+        assert calls.try_recv() is .Ok(.Light(.Rgb(v))) && v.green() == 255 && v.red() == 0 && v.blue() == 0
+        assert replies.try_send(write_reply(3, successful_write()?)).is_ok()
+        let done = advance_writes(mut q, inv, 25000003)
+        assert done.len() == 5 && done[0].failure.is_none()
+        assert q.batches.is_empty() && calls.try_recv().is_err()
+    }
+}
+
+test "cover stop bypasses outstanding moves and older failures cannot reverse newer targets" {
+    let e = hap_fixture(.Cover(sdk.CoverSupport { set: true, stop: true }),
+        .Cover(sdk.CoverState { position: sdk.CoverPosition(20), motion: .Idle }))?
+    let inv = write_inv(e)
+    let plan = hap_example("window_covering", ["position"], e)?
+    let q = new_writes()
+    enqueue_write(mut q, plan, inv, write_request(119, .Bool(false)), 0)?
+    assert q.batches.is_empty()
+    enqueue_write(mut q, plan, inv, write_request(117, .UInt(70)), 0)?
+    provide { WritePort } {
+        assert advance_writes(mut q, inv, 0).is_empty()
+        enqueue_write(mut q, plan, inv, write_request(119, .Bool(true)), 1)?
+        enqueue_write(mut q, plan, inv, write_request(117, .Float(40.0)), 1)?
+        assert advance_writes(mut q, inv, 1).is_empty()
+        assert next_write_wake(q) is .Some(15000000001)
+        complete_write(mut q, write_reply(65000000000, .Indeterminate(.None)), 2)
+        assert advance_writes(mut q, inv, 2).is_empty()
+        assert write_pending(q, plan.targets[1]) is .Some(.UInt(40))
+        complete_write(mut q, write_reply(65000000001, successful_write()?), 3)
+        let done = advance_writes(mut q, inv, 3)
+        assert done.len() == 1 && done[0].had_pending && done[0].failure.is_none()
+        assert write_read(q, plan.targets[1], e)? is .UInt(20)
+        assert abandon_writes(mut q).len() == 1
+        assert abandon_writes(mut q).is_empty()
+        assert submit_write(mut q, plan, inv, write_request(117, .UInt(40)), 4) is .Failed(.Communication)
+    }
+}
+
+test "same-value switch requests serialize while another accessory progresses" {
+    let e = hap_fixture(.Power, .Power(false))?
+    let inv = write_inv(e)
+    let plan = hap_example("switch", ["on"], e)?
+    let q = new_writes()
+    enqueue_write(mut q, plan, inv, write_request(108, .Bool(false)), 0)?
+    enqueue_write(mut q, plan, inv, write_request(108, .Bool(false)), 1)?
+    let other = hap_example("outlet", ["on"], e)?
+    other.targets[0].aid = 9
+    other.index.insert(HapAddress { aid: 9, iid: 108 }, 0)
+    let r = write_request(108, .Bool(true))
+    r.aid = 9
+    enqueue_write(mut q, other, inv, r, 2)?
+    provide { WritePort } {
+        assert dispatch_writes(mut q, inv, 2).is_empty()
+        assert q.batches[0].flight.is_some() && q.batches[1].flight.is_none() && q.batches[2].flight.is_some()
+        assert next_write_wake(q) is .Some(15000000002)
+        let done = advance_writes(mut q, inv, 15000000002)
+        assert done.len() == 1 && done[0].address.aid == 9 && done[0].failure is .Some(.Timeout)
+        assert q.batches.len() == 1 && q.batches[0].flight.is_some()
+        complete_write(mut q, write_reply(15000000002, successful_write()?), 15000000003)
+        assert advance_writes(mut q, inv, 15000000003).is_empty()
+        assert abandon_writes(mut q).len() == 1
+    }
+}
+
+test "full groups reject the sixty-fifth write and direct requests stop at thirty-two batches" {
+    let e = hap_fixture(.Power, .Power(true))?
+    let inv = write_inv(e)
+    let plan = hap_example("lightbulb", ["on"], e)?
+    let q = new_writes()
+    for i in 0..64 { enqueue_write(mut q, plan, inv, write_request(108, .Bool(false)), i)? }
+    assert submit_write(mut q, plan, inv, write_request(108, .Bool(true)), 64) is .Failed(.Busy)
+    assert q.serial == 64 && q.batches.len() == 1
+    let direct = hap_example("outlet", ["on"], e)?
+    for i in 1..32 { enqueue_write(mut q, direct, inv, write_request(108, .Bool(true)), 100 + i)? }
+    assert submit_write(mut q, direct, inv, write_request(108, .Bool(true)), 200) is .Failed(.Busy)
+    assert abandon_writes(mut q).len() == 1
+}
+
+test "purifier maps all displayed speeds back to their original choice and zero does nothing" {
+    for count in 1..=64 {
+        let names: Vec<str> = []
+        for i in 0..count { names.push("fan$i") }
+        let s = sdk.SettingSupport.enumeration(names)?
+        let support: sdk.Support = .Setting(s)
+        for i in 0..count {
+            let value: hap.Value = .Float(speed_percent(i, count))
+            let selected = purifier_write(.RotationSpeed, value, support)?
+            assert selected is .Some(.Direct(.Setting(.Enumeration(label)))) && label.value() == "fan$i"
+        }
+        assert purifier_write(.RotationSpeed, .UInt(0), support)?.is_none()
+    }
+    let choices: sdk.Support = .Setting(sdk.SettingSupport.enumeration(["low", "manual", "auto", "high"])?)
+    let mode = purifier_write(.TargetAirPurifierState, .Int(0), choices)?
+    assert mode is .Some(.Direct(.Setting(.Enumeration(m)))) && m.value() == "manual"
+    let fast = purifier_write(.RotationSpeed, .Float(75.1), choices)?
+    assert fast is .Some(.Direct(.Setting(.Enumeration(f)))) && f.value() == "high"
+    let only: sdk.Support = .Setting(sdk.SettingSupport.enumeration(["quiet"])?)
+    assert (try purifier_write(.TargetAirPurifierState, .UInt(1), only)) is .Err(.Invalid)
+    let fallback = purifier_write(.TargetAirPurifierState, .UInt(0), only)?
+    assert fallback is .Some(.Direct(.Setting(.Enumeration(v)))) && v.value() == "quiet"
+    let power = hap_fixture(.Power, .Power(false))?
+    let plan = hap_example("air_purifier", ["active"], power)?
+    assert write_intent(plan.targets[0], .UInt(1), .Power)? is .Some(.Direct(.PowerSet(true)))
+    assert (try write_intent(plan.targets[2], .UInt(0), .Power)) is .Err(.Invalid)
+}
+
+priv fn climate_fixture() -> sdk.BridgeEntity fails { sdk.ClimateError, sdk.IdentityError } {
+    let bounds = sdk.ClimateRange.new(sdk.MilliCelsius(-10000), sdk.MilliCelsius(32000))?
+    let s = sdk.ClimateSupport.new([.Off, .Heat, .Auto, .HeatCool, .FanOnly], [], bounds,
+        sdk.ClimateHumidity(20.0), sdk.ClimateHumidity(80.0), [.Mode, .Target, .Humidity, .Range])?
+    let state = sdk.ClimateState { mode: .Heat, target_temperature_low: .Some(sdk.MilliCelsius(18000)),
+        target_temperature_high: .Some(sdk.MilliCelsius(25000)) }
+    hap_fixture(.Climate(s), .Climate(state))?
+}
+
+test "thermostat mode prefers heat cool, rejects unavailable cooling, enforces tenths and humidity bounds" {
+    let e = climate_fixture()?
+    let s = e.support
+    assert thermostat_write(.TargetHeatingCoolingState, .UInt(3), s)? is .Direct(.Climate(.Mode(.HeatCool)))
+    assert (try thermostat_write(.TargetHeatingCoolingState, .UInt(2), s)) is .Err(.Invalid)
+    assert (try thermostat_write(.TargetTemperature, .Float(21.55), s)) is .Err(.Invalid)
+    assert (try thermostat_write(.TargetTemperature, .Float(32.1), s)) is .Err(.Invalid)
+    assert thermostat_write(.TargetTemperature, .Float(-1.1), s)? is .Direct(.Climate(.Target(n))) && n == -1100
+    assert (try thermostat_write(.TargetRelativeHumidity, .Float(80.1), s)) is .Err(.Invalid)
+    assert thermostat_write(.TargetRelativeHumidity, .Float(61.5), s)? is .Direct(.Climate(.Humidity(h))) && h == 61.5
+}
+
+test "range uses latest fields and dispatch state; direct mode separates coalescing windows" {
+    let e = climate_fixture()?
+    let plan = hap_example("thermostat", ["thermostat"], e)?
+    let inv = write_inv(e)
+    let q = new_writes()
+    enqueue_write(mut q, plan, inv, write_request(125, .Float(20.0)), 0)?
+    enqueue_write(mut q, plan, inv, write_request(126, .Float(26.0)), 1)?
+    enqueue_write(mut q, plan, inv, write_request(125, .Float(20.5)), 2)?
+    enqueue_write(mut q, plan, inv, write_request(121, .UInt(1)), 3)?
+    enqueue_write(mut q, plan, inv, write_request(126, .Float(24.5)), 4)?
+    assert q.batches.len() == 3
+    collapse_writes(mut q.batches[0])
+    assert q.batches[0].steps.len() == 1
+    let first = write_operation(q.batches[0].steps[0].intent, e)?
+    assert first is .Climate(.Range(a)) && a.low() == 20500 && a.high() == 26000
+    let later = write_operation(q.batches[2].steps[0].intent, e)?
+    assert later is .Climate(.Range(b)) && b.low() == 18000 && b.high() == 24500
+    let reversed = RangeWrite { low: .Some(sdk.MilliCelsius(28000)) }
+    assert (try complete_range(reversed, e)) is .Err(.Invalid)
+    let missing = hap_fixture(e.support.clone(), .Climate(sdk.ClimateState { mode: .Heat }))?
+    assert (try complete_range(reversed, missing)) is .Err(.Communication)
+}
+
+test "partial color uses state and a full pair works even when chromaticity is undefined" {
+    let xy = hap_fixture(.Light(.Xy), .Light(.Xy { active: true, color: sdk.ColorXy.new(1, 0)? }))?
+    let pair = ColorWrite { hue: .Some(120), saturation: .Some(100) }
+    assert complete_color(pair, xy)? is .Light(.Xy(v)) && v.x() == 3000 && v.y() == 6000
+    let hue = ColorWrite { hue: .Some(120) }
+    assert (try complete_color(hue, xy)) is .Err(.Communication)
+    let hs = hap_fixture(.Light(.Hs), .Light(.Hs { active: false, color: sdk.ColorHs.new(30, 60)? }))?
+    assert complete_color(hue, hs)? is .Light(.Hs(c)) && c.hue() == 120 && c.saturation() == 60
+    let on = hap_fixture(.Power, .Power(false))?
+    let plan = hap_group("lightbulb", ["on", "color"], [on, hs.clone()])?
+    assert write_intent(plan.targets[1], .Float(360.0), hs.support)? is .Some(.Color(x)) && x.hue is .Some(359)
+    assert (try write_intent(plan.targets[1], .Float(1.5), hs.support)) is .Err(.Invalid)
+    assert (try write_intent(plan.targets[2], .UInt(101), hs.support)) is .Err(.Invalid)
+}
+
+test "unknown, static, read-only, absent and unreachable targets never occupy the queue" {
+    let e = hap_fixture(.Power, .Power(true))?
+    let plan = hap_example("outlet", ["on"], e)?
+    let inv = write_inv(e)
+    let q = new_writes()
+    assert submit_write(mut q, plan, inv, write_request(2, .Bool(true)), 0) is .Written
+    assert submit_write(mut q, plan, inv, write_request(999, .Bool(true)), 0) is .Failed(.Missing)
+    assert submit_write(mut q, plan, inv, write_request(3, .Text("x")), 0) is .Failed(.Invalid)
+    assert submit_write(mut q, plan, inv, write_request(113, .Bool(false)), 0) is .Failed(.Invalid)
+    assert submit_write(mut q, plan, inv, write_request(108, .UInt(1)), 0) is .Failed(.Invalid)
+    inv.entities[0].enabled = false
+    assert submit_write(mut q, plan, inv, write_request(108, .Bool(true)), 0) is .Failed(.Communication)
+    inv.entities.clear()
+    assert submit_write(mut q, plan, inv, write_request(108, .Bool(true)), 0) is .Failed(.Communication)
+    assert q.serial == 0 && q.batches.is_empty()
+}
+
+test "absent assignments refuse writes without commands while unmapped stays missing" {
+    let switch_plan = hap_build_missing(hap_missing_group("switch", ["on"]))?
+    let lock_plan = hap_build_missing(hap_missing_group("lock", ["lock"]))?
+    let inv = hap_empty_inventory()
+    let q = new_writes()
+    assert submit_write(mut q, switch_plan, inv, write_request(108, .Bool(true)), 0) is .Failed(.Communication)
+    assert submit_write(mut q, lock_plan, inv, write_request(115, .UInt(1)), 0) is .Failed(.Communication)
+    assert submit_write(mut q, switch_plan, inv, write_request(2, .Bool(true)), 0) is .Written
+    assert submit_write(mut q, switch_plan, inv, write_request(999, .Bool(true)), 0) is .Failed(.Missing)
+    assert q.serial == 0 && q.batches.is_empty()
+}
+
+test "off suppresses siblings and a failed first command stops the batch with current reversals" {
+    let on = hap_fixture(.Power, .Power(true))?
+    let level = hap_fixture(.Light(.Brightness), .Light(.Brightness(sdk.Brightness(20))))?
+    let plan = hap_group("lightbulb", ["on", "brightness"], [on.clone(), level.clone()])?
+    let inv = write_inv(on)
+    level.id = sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789a1")?
+    inv.entities.push(move level)
+    for enabled in [false, true] {
+        let q = new_writes()
+        enqueue_write(mut q, plan, inv, write_request(209, .Int(50)), 0)?
+        enqueue_write(mut q, plan, inv, write_request(208, .Bool(enabled)), 1)?
+        provide { WritePort } {
+            assert advance_writes(mut q, inv, 25000000).is_empty()
+            assert q.batches[0].steps.len() == (if enabled { 2 } else { 1 })
+            complete_write(mut q, write_reply(15025000000, .Refused(.UnsupportedOperation)), 25000001)
+            let done = advance_writes(mut q, inv, 25000001)
+            assert done.len() == 2 && done[0].failure is .Some(.Invalid) && done[1].failure is .Some(.Invalid)
+            assert q.batches.is_empty() && q.latest.len() == 0
+        }
+    }
+}
+
+test "outcomes preserve busy, missing, deadline and uncertain failures" {
+    assert write_admission(.Busy) is .Busy
+    assert write_admission(.Deadline) is .Timeout
+    assert write_admission(.StaleGeneration) is .Communication
+    assert write_outcome(.Refused(.MissingEntity)) is .Some(.Missing)
+    assert write_outcome(.Refused(.Deadline)) is .Some(.Timeout)
+    assert write_outcome(.Refused(.Storage)) is .Some(.Communication)
+    assert write_outcome(.Indeterminate(.None)) is .Some(.Communication)
+    let id = sdk.CommandId.parse("cmd_01912345-6789-7abc-8def-0123456789ab")?
+    assert write_outcome(.Failed { command: id.clone(), reason: .OutcomeTimeout }) is .Some(.Timeout)
+    assert write_outcome(.Failed { command: id.clone(), reason: .EntityDisabled }) is .Some(.Communication)
+    let obs = sdk.ObservationId.parse("obs_01912345-6789-7abc-8def-0123456789ab")?
+    assert write_outcome(.Satisfied { command: id, observation: obs }).is_none()
+}
+
+test "busy admission settles once, cancellation discards queued work and lost tickets never replay" {
+    let e = hap_fixture(.Power, .Power(false))?
+    let plan = hap_example("switch", ["on"], e)?
+    let inv = write_inv(e)
+    let q = new_writes()
+    let calls = std.sync.Channel.new<sdk.Operation>(3)
+    let replies = std.sync.Channel.new<sdk.BridgeCompletion>(3)
+    let tickets = std.sync.Channel.new<u64>(3)
+    defer std.sync.Channel.release(move calls)
+    defer std.sync.Channel.release(move replies)
+    defer std.sync.Channel.release(move tickets)
+    provide { ScriptedWrites(calls, replies, tickets) } {
+        enqueue_write(mut q, plan, inv, write_request(108, .Bool(true)), 0)?
+        let rejected = advance_writes(mut q, inv, 0)
+        assert rejected.len() == 1 && rejected[0].failure is .Some(.Busy)
+        assert tickets.try_send(1).is_ok()
+        assert advance_writes(mut q, inv, 1).is_empty() && calls.try_recv().is_err()
+        enqueue_write(mut q, plan, inv, write_request(108, .Bool(true)), 2)?
+        assert advance_writes(mut q, inv, 2).is_empty() && calls.try_recv() is .Ok(.PowerSet(true))
+        assert replies.try_send(write_reply(1, .Indeterminate(.None))).is_ok()
+        let lost = advance_writes(mut q, inv, 3)
+        assert lost.len() == 1 && lost[0].failure is .Some(.Communication)
+        assert tickets.try_send(2).is_ok()
+        assert advance_writes(mut q, inv, 4).is_empty() && calls.try_recv().is_err()
+        enqueue_write(mut q, plan, inv, write_request(108, .Bool(false)), 5)?
+        let cancelled = abandon_writes(mut q)
+        assert cancelled.len() == 1 && cancelled[0].failure is .Some(.Communication)
+        assert advance_writes(mut q, inv, 6).is_empty() && calls.try_recv().is_err()
+    }
+}
+
+test "dispatch rechecks inventory and support before a handoff" {
+    let e = hap_fixture(.Power, .Power(false))?
+    let plan = hap_example("lightbulb", ["on"], e)?
+    let inv = write_inv(e)
+    let q = new_writes()
+    enqueue_write(mut q, plan, inv, write_request(108, .Bool(true)), 0)?
+    enqueue_write(mut q, plan, inv, write_request(108, .Bool(true)), 25000000)?
+    assert q.batches.len() == 2
+    provide { WritePort } {
+        inv.entities[0].availability = .Unavailable
+        assert advance_writes(mut q, inv, 25000000).is_empty()
+        assert next_write_wake(q) is .Some(50000000)
+        inv.entities[0].availability = .Available
+        inv.entities[0].support = .Sensor(.Temperature)
+        let unsupported = advance_writes(mut q, inv, 50000000)
+        assert unsupported.len() == 1 && unsupported[0].failure is .Some(.Invalid)
+        inv.entities[0].support = .Power
+        enqueue_write(mut q, plan, inv, write_request(108, .Bool(true)), 50000000)?
+        inv.entities.clear()
+        let absent = advance_writes(mut q, inv, 75000000)
+        assert absent.len() == 1 && absent[0].failure is .Some(.Missing)
+    }
+}
+
+test "last mired write suppresses HSV; bounds and SDK step are checked separately" {
+    let power = hap_fixture(.Power, .Power(true))?
+    let color = hap_fixture(.Light(.Hs), .Light(.Hs { active: true, color: sdk.ColorHs.new(20, 60)? }))?
+    let temp = hap_fixture(.Light(.Temperature(sdk.ColorTemperatureSupport.new(150, 400, 5)?)),
+        .Light(.Temperature { active: true, value: sdk.Mired(200) }))?
+    let plan = hap_group("lightbulb", ["on", "color", "color_temperature"], [power.clone(), color.clone(), temp.clone()])?
+    let inv = write_inv(power)
+    color.id = sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789a1")?
+    temp.id = sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789a2")?
+    inv.entities.push(move color)
+    inv.entities.push(temp.clone())
+    let q = new_writes()
+    enqueue_write(mut q, plan, inv, write_request(310, .Float(120.0)), 0)?
+    assert submit_write(mut q, plan, inv, write_request(312, .UInt(401)), 1) is .Failed(.Invalid)
+    enqueue_write(mut q, plan, inv, write_request(312, .UInt(250)), 2)?
+    collapse_writes(mut q.batches[0])
+    assert q.batches[0].steps.len() == 1 && q.batches[0].steps[0].intent is .Temperature(n) && n == 250
+    assert (try write_operation(.Temperature(sdk.Mired(251)), temp)) is .Err(.Invalid)
+}

@@ -1,0 +1,114 @@
+namespace hearthd.core.agent
+
+pub struct StarterQuestion { pub title: str, pub prompt: str }
+pub struct StarterQuestions {
+    pub enabled: bool
+    pub generated_at: Option<std.time.Timestamp> = .None
+    pub questions: Vec<StarterQuestion> = []
+}
+pub struct StarterCache { priv current: StarterQuestions }
+@derive(Copy)
+pub struct StarterSettings {
+    pub enabled: bool
+    pub startup_delay_ns: u64 = 120000000000
+    pub pass_timeout_ns: u64 = 90000000000
+    // Restart after each pass completes, including failures.
+    pub interval_ns: u64
+}
+pub fn starter_settings(config: hearthd.config.Agent) -> StarterSettings {
+    StarterSettings { enabled: config.starter_questions, interval_ns: config.starter_question_refresh_interval_ns }
+}
+
+pub struct StarterPass {
+    pub at: std.time.Timestamp
+    pub conversation: str = "starter-questions"
+    pub system: str
+    pub history: Vec<Message>
+}
+
+@derive(Copy, Eq)
+pub enum StarterError { Disabled, DigestRead, ConversationRead, Model, Reply, Timeout, Cancelled }
+pub enum StarterResult { Reply(str), ModelFailure, Timeout, Cancelled }
+
+pub fn StarterCache.new(enabled: bool) -> StarterCache {
+    StarterCache { current: StarterQuestions { enabled } }
+}
+
+pub fn StarterCache.read(cache: StarterCache) -> view StarterQuestions { cache.current }
+
+pub fn StarterCache.prepare(cache: StarterCache, mut db: hearthd.storage.Database, at: std.time.Timestamp,
+    zone: hearthd.core.automations.ScheduleZone, units: str, provider: hearthd.config.Provider) -> StarterPass
+    needs { hearthd.storage.SQLite } fails { StarterError } {
+    if !cache.current.enabled { fail .Disabled }
+    let digest = household_digest(mut db, at, zone, units)?
+    let summaries = list_conversations(mut db) ?? fail .ConversationRead
+    let previews: Vec<str> = []
+    for item in summaries {
+        if !item.preview.is_empty() { previews.push(item.preview.clone()) }
+        if previews.len() == 8 { break }
+    }
+    let text = render_digest(digest, previews, cache.current.questions)
+    StarterPass { at, system: starter_instruction(), history: [.User { text: move text, context: .None, answer: .None, provider }] }
+}
+
+pub fn StarterCache.commit_after_result(mut cache: StarterCache, at: std.time.Timestamp, result: StarterResult)
+    fails { StarterError } {
+    if !cache.current.enabled { fail .Disabled }
+    let questions = match result {
+        .Reply(text) => parse_starters(text)?,
+        .ModelFailure => fail .Model,
+        .Timeout => fail .Timeout,
+        .Cancelled => fail .Cancelled,
+    }
+    cache.current = StarterQuestions { enabled: true, generated_at: .Some(at), questions: move questions }
+}
+
+@derive(std.Json)
+priv struct StarterCandidate { title: str = "", prompt: str = "" }
+@derive(std.Json)
+priv struct StarterReply { starter_questions: Vec<StarterCandidate> }
+
+priv fn parse_starters(content: str) -> Vec<StarterQuestion> fails { StarterError } {
+    let start = content.find("{") ?? fail .Reply
+    let end = content.len()
+    while end > start && content.byte(end - 1) != '}' { end -= 1 }
+    if end <= start { fail .Reply }
+    let reply = std.json.decode<StarterReply>(content[start..end]) ?? fail .Reply
+    let seen: Set<str> = Set.new()
+    let questions: Vec<StarterQuestion> = []
+    for item in reply.starter_questions {
+        let title = clean_text(item.title)
+        let prompt = clean_text(item.prompt)
+        if !starter_text(title, 60) || !starter_text(prompt, 240) { continue }
+        if !seen.insert(std.text.lower(title)) { continue }
+        questions.push(StarterQuestion { title: move title, prompt: move prompt })
+        if questions.len() == 4 { break }
+    }
+    if questions.len() < 3 { fail .Reply }
+    move questions
+}
+
+priv fn starter_text(text: str, limit: u64) -> bool {
+    if text.is_empty() || !within_limit(text, limit) { return false }
+    let start = text.len()
+    let end: u64 = 0
+    let pos: u64 = 0
+    for c in text.chars() {
+        if std.text.is_whitespace(c) { break }
+        let next = pos + 1
+        while !text.is_char_boundary(next) { next += 1 }
+        if std.text.is_alphabetic(c) {
+            if start == text.len() { start = pos }
+            end = next
+        }
+        pos = next
+    }
+    if start >= end { return true }
+    match std.text.lower(text[start..end]) {
+        "turn" | "switch" | "set" | "lock" | "unlock" | "open" | "close" | "start" |
+        "stop" | "play" | "pause" | "resume" | "skip" | "run" | "trigger" | "dim" |
+        "brighten" | "arm" | "disarm" | "enable" | "disable" | "raise" | "lower" | "toggle" |
+        "mute" | "unmute" | "activate" | "deactivate" | "change" | "adjust" | "increase" | "decrease" => false,
+        _ => true,
+    }
+}

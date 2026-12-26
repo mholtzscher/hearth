@@ -1,0 +1,77 @@
+namespace hearthd.core.agent
+
+pub struct Conversation {
+    pub id: str
+    pub created_at: std.time.Timestamp
+}
+
+pub struct ConversationSummary {
+    pub conversation: Conversation
+    pub message_count: i64
+    pub last_message_at: Option<std.time.Timestamp> = .None
+    pub preview: str = ""
+    pub automation: Option<ConversationAutomation> = .None
+}
+
+pub struct ConversationAutomation {
+    pub automation_id: Option<str>
+    pub name: str
+}
+
+@derive(Copy, Eq)
+pub enum DialogError { Missing, ProviderChanged, BudgetExceeded, Indeterminate(hearthd.storage.StorageError) }
+
+pub fn create_conversation(mut db: hearthd.storage.Database, at: std.time.Timestamp) -> Conversation
+needs { hearthd.storage.SQLite, std.sys.Random, std.sys.Clock } fails { hearthd.storage.StorageError, std.os.Errno, DialogError } {
+    let uuid = "${std.Uuid.v7()?}"
+    let id = "aconv_${uuid.replace("-", "")}"
+    db.begin()?
+    if (try db.execute("INSERT INTO agent_conversations(id,created_at) VALUES(?,?)",
+        [.Text(id.clone()), .Text(hearthd.core.storage_time(at))])) is .Err(e) {
+        db.rollback()?
+        fail e
+    }
+    finish_dialog(mut db)?
+    Conversation { id: move id, created_at: at }
+}
+
+priv fn finish_dialog(mut db: hearthd.storage.Database)
+needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, DialogError } {
+    match db.commit_write() {
+        .Committed => (),
+        .RolledBack(e) => fail e,
+        .Indeterminate(e) => fail .Indeterminate(e),
+    }
+}
+
+pub fn require_conversation(mut db: hearthd.storage.Database, id: str)
+needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, DialogError } {
+    let found = false
+    db.query("SELECT 1 FROM agent_conversations WHERE id=?", [.Text(id.clone())]) { _ =>
+        found = true
+        .Ok(())
+    }?
+    if !found { fail .Missing }
+}
+
+// v0.46 lists all rows. Break equal activity times by immutable ID.
+pub fn list_conversations(mut db: hearthd.storage.Database) -> Vec<ConversationSummary>
+needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let summaries: Vec<ConversationSummary> = []
+    db.query("""
+        SELECT c.id,c.created_at,
+          (SELECT count(*) FROM agent_messages WHERE conversation_id=c.id),
+          (SELECT max(created_at) FROM agent_messages WHERE conversation_id=c.id) AS last_at,
+          (SELECT message_json FROM agent_messages WHERE conversation_id=c.id AND role='user' ORDER BY id LIMIT 1),
+          (SELECT message_json FROM agent_messages WHERE conversation_id=c.id AND role='user' ORDER BY id DESC LIMIT 1)
+        FROM agent_conversations c ORDER BY coalesce(last_at,c.created_at) DESC,c.id DESC
+        """, []) { row =>
+        match try summary_from_row(row) {
+            .Ok(s) => summaries.push(move s),
+            .Err(e) => return .Err(e),
+        }
+        .Ok(())
+    }?
+    move summaries
+}
+

@@ -1,0 +1,52 @@
+namespace august
+
+pub struct Lock {
+    priv binding_key: sdk.BindingKey,
+    priv lock_id: str,
+    priv name: str,
+}
+
+pub fn Lock.new(move binding_key: sdk.BindingKey, lock_id: str, move name: str, commands_enabled: bool) -> Option<Lock> {
+    if commands_enabled || lock_id.len() != 32 || (!name.is_empty() && name.trim().is_empty()) { return .None }
+    for i in 0..32 {
+        if !std.text.is_ascii_hexdigit(lock_id.byte(i)) { return .None }
+    }
+    let count: u64 = 0
+    for _ in name.chars() { count += 1 }
+    if count > 128 { return .None }
+    .Some(Lock { binding_key, lock_id: std.text.ascii_upper_str(lock_id), name })
+}
+
+pub struct Settings {
+    priv email: str,
+    priv password: str,
+    priv installation_id: str,
+    priv locks: Vec<Lock>,
+    priv poll_interval_ns: u64,
+    priv inventory_interval_ns: u64,
+}
+
+/// Validate the monitoring plan before the shell opens the credentials file.
+pub fn valid_installation(installation_id: str, locks: Vec<Lock>, poll_interval_ns: u64, inventory_interval_ns: u64) -> bool {
+    if installation_id.len() != 36 || installation_id == "00000000-0000-0000-0000-000000000000" { return false }
+    for i in 0..36 {
+        if i == 8 || i == 13 || i == 18 || i == 23 {
+            if installation_id.byte(i) != '-' { return false }
+        } else if !std.text.is_ascii_hexdigit(installation_id.byte(i)) { return false }
+    }
+    if poll_interval_ns < 60000000000 || inventory_interval_ns < poll_interval_ns ||
+        inventory_interval_ns > 3600000000000 || locks.is_empty() || locks.len() > 64 { return false }
+    let keys = Set.new<str>()
+    let ids = Set.new<str>()
+    for lock in locks {
+        if !keys.insert(lock.binding_key.as_str().to_owned()) || !ids.insert(lock.lock_id.clone()) { return false }
+    }
+    true
+}
+
+pub fn Settings.new(move email: str, move password: str, move installation_id: str,
+    move locks: Vec<Lock>, poll_interval_ns: u64, inventory_interval_ns: u64) -> Option<Settings> {
+    if !email.contains("@") || password.is_empty() ||
+        !valid_installation(installation_id, locks, poll_interval_ns, inventory_interval_ns) { return .None }
+    .Some(Settings { email, password, installation_id, locks, poll_interval_ns, inventory_interval_ns })
+}

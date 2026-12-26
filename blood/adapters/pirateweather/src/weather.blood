@@ -1,0 +1,42 @@
+namespace pirateweather
+
+priv struct Weather {
+    summary: Option<str>
+    icon: Option<str>
+    precipitation_type: Option<str>
+    measurements: Map<sdk.ForecastMetric, f64>
+}
+
+priv fn weather(doc: std.json.Cursor) -> Weather {
+    let measurements: Map<sdk.ForecastMetric, f64> = Map.new()
+    for f in fields() {
+        if f.metric is .Some(metric) && field_read(f, doc) is .Some(n) {
+            measurements.insert(metric, n)
+        }
+    }
+    Weather {
+        summary: text(doc, "summary", 512),
+        icon: text(doc, "icon", 64),
+        precipitation_type: text(doc, "precipType", 32),
+        measurements: move measurements,
+    }
+}
+
+priv fn weather_forecast(w: Weather, move start: sdk.ForecastStart) -> sdk.ForecastWeather fails { sdk.ForecastError } {
+    let condition: Option<sdk.SkyCondition> = if w.icon is .Some(icon) {
+        (try sdk.SkyCondition.parse(icon)).ok()
+    } else { .None }
+    let summary: Option<str> = if w.summary is .Some(s) && !s.is_empty() { .Some(s.clone()) } else { .None }
+    sdk.ForecastWeather.new(move start, move condition, move summary, w.measurements.clone())?
+}
+
+priv fn weather_add_fields(w: Weather, mut result: Map<str, sdk.Value>) fails { sdk.NumberError } {
+    if w.summary is .Some(s) { result.insert("summary", .Text(s.clone())) }
+    if w.icon is .Some(s) { result.insert("icon", .Text(s.clone())) }
+    if w.precipitation_type is .Some(s) { result.insert("precipitation_type", .Text(s.clone())) }
+    for key in w.measurements.keys_view() {
+        if w.measurements.lookup(key) is .Some(n) {
+            result.insert(key.as_str(), .Number(sdk.NumberLiteral.parse(std.json.encode(n))?))
+        }
+    }
+}

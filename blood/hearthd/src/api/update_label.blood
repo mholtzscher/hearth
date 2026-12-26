@@ -1,0 +1,24 @@
+namespace hearthd.api
+
+pub fn update_label(mut db: hearthd.storage.Database, target: Target, content_type: Option<str>, body: [u8])
+    -> Response needs { hearthd.storage.SQLite, std.sys.Clock } {
+    if target.segments.len() != 3 { return problem(404, "not found") }
+    if !merge_patch_media(content_type) { return metadata_problem(.Media) }
+    let fields = public_strings(body, [StringField { key: "name", required: false }]) catch {
+        error => return error
+    }
+    let id = target.segments[2]
+    if fields.lookup("name") is .Some(name) {
+        if !hearthd.core.devices.valid_label_id(id) { return invalid_label_id() }
+        return match try hearthd.core.devices.rename_label(mut db, id, name, std.sys.Clock.wall()) {
+            .Ok(label) => json(200, std.json.encode(label_body(label))),
+            .Err(error) => metadata_error(error),
+        }
+    }
+    if !hearthd.core.devices.valid_label_id(id) { return invalid_label_id() }
+    let labels = hearthd.core.devices.list_labels(mut db) ?? return problem(500, "internal error")
+    for label in labels {
+        if label.id == id { return json(200, std.json.encode(label_body(label))) }
+    }
+    metadata_error(.LabelNotFound)
+}

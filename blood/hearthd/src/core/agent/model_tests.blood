@@ -1,0 +1,135 @@
+namespace hearthd.core.agent
+
+test "responses retain exact private items and announce before completion across byte boundaries" {
+    let s = ModelStream.new(.OpenAI)
+    let events: Vec<Preparing> = []
+    let added = r#"{"type":"response.output_item.added","item":{"type":"function_call","call_id":"a","name":"read"}}"#
+    s.feed("event: response.output_item.added\ndata: $added\n\n", mut events)?
+    assert events.len() == 1 && events[0].id == "a" && !s.done()
+    let output = r#"[{"type":"reasoning", "encrypted_content":"secret","opaque":1.00},{"type":"message","content":[{"type":"output_text","text":"界"},{"type":"refusal","refusal":"!"}]},{"type":"function_call","call_id":"a","name":"read","arguments":"{}"}]"#
+    let usage = r#"{"input_tokens":8,"input_tokens_details":{"cached_tokens":3,"cache_write_tokens":2}}"#
+    let data = ": ping\r\ndata: {\"type\":\"response.completed\",\r\ndata: \"response\":{\"status\":\"completed\",\"output\":$output,\"usage\":$usage}}\r\n\r\n"
+    for i in 0..data.len() {
+        let chunk: Vec<u8> = [data.byte(i)]
+        s.feed(chunk, mut events)?
+    }
+    assert s.done()
+    let response = ModelStream.finish(move s, false)?
+    assert response.text == "界!" && response.calls.len() == 1
+    assert response.continuation is .Some(.Responses(raw)) && raw == output
+    assert response.usage is .Some(u) && u.prompt_tokens == 8 && u.prompt_token_details.cache_write_tokens == 2
+}
+
+test "chat assembles interleaved calls and retains reasoning and trailing cache usage" {
+    let s = ModelStream.new(.OpenCodeGo)
+    let events: Vec<Preparing> = []
+    let first = r#"{"id":"q","choices":[{"index":0,"delta":{"reasoning_content":"pri","tool_calls":[{"index":0,"id":"a","type":"function","function":{"name":"re"}},{"index":1,"id":"b","type":"function","function":{"name":"echo","arguments":"{"}}]}}]}"#
+    let second = r#"{"id":"q","choices":[{"delta":{"reasoning_content":"vate","tool_calls":[{"index":1,"id":"b","type":"function","function":{"arguments":"}"}},{"index":0,"function":{"name":"ad","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}"#
+    let last = r#"{"id":"q","choices":[],"usage":{"prompt_tokens":12,"prompt_tokens_details":{"cached_tokens":5,"cache_write_tokens":null}}}"#
+    s.feed("data: $first\n\n", mut events)?
+    assert events.len() == 1 && events[0].id == "b"
+    s.feed("data: $second\n\n", mut events)?
+    assert events.len() == 2 && events[1].name == "read" && !s.done()
+    s.feed("data: $last\n\ndata: [DONE]\n\n", mut events)?
+    let result = ModelStream.finish(move s, false)?
+    assert result.text.is_empty() && result.calls.len() == 2 && result.calls[1].arguments == "{}"
+    assert result.continuation is .Some(.GoChat(raw)) && raw.contains("private") && raw.contains("read")
+    assert result.usage is .Some(u) && u.prompt_token_details.cached_tokens == 5
+}
+
+priv fn model_fixture(provider: hearthd.config.Provider, data: str, artifacts: bool) -> Response fails { ModelError } {
+    let s = ModelStream.new(provider)
+    let events: Vec<Preparing> = []
+    s.feed("data: $data\n\n", mut events)?
+    ModelStream.finish(move s, artifacts)?
+}
+
+test "failure takes precedence over empty output or partially formed calls" {
+    let empty = r#"{"type":"response.completed","response":{"status":"completed","output":[]}}"#
+    assert (try model_fixture(.OpenAI, empty, false)) is .Err(.EmptyResponse)
+    assert model_fixture(.OpenAI, empty, true)?.text == ""
+    assert (try model_fixture(.OpenAI, empty.replace("completed", "failed"), true)) is .Err(.ResponseIncomplete)
+    let partial = r#"{"choices":[{"delta":{"tool_calls":[{"index":0}]},"finish_reason":"length"}]}"#
+    assert (try model_fixture(.Fireworks, partial, false)) is .Err(.ResponseIncomplete)
+    assert (try model_fixture(.Fireworks, partial.replace("length", "stop"), false)) is .Err(.InconsistentToolCompletion)
+    assert (try model_fixture(.Fireworks, partial.replace("length", "tool_calls"), false)) is .Err(.InvalidFunctionCall)
+    let s = ModelStream.new(.OpenCodeGo)
+    let events: Vec<Preparing> = []
+    assert (try s.feed("data: $partial\n\ndata: {\"error\":{}}\n\n", mut events)) is .Err(.ProviderStreamError)
+    assert (try ModelStream.finish(move s, true)) is .Err(.ProviderStreamError)
+}
+
+test "requests replay native items and keep optional tool schema intact" {
+    provide { std.sys.MemFs(), std.sys.Env.Test } {
+        std.sys.Env.Test.set("HEARTH_OPENAI_API_KEY", "synthetic")
+        std.sys.Env.Test.set("HEARTHD_HOUSEHOLD_TIMEZONE", "UTC")
+        std.sys.Env.Test.set("HEARTHD_SQLITE_PATH", "env.db")
+        let settings = hearthd.config.load([])?.agent
+        let tools = [ModelTool { name: "read", description: "quote \"", input_schema: r#"{"type":"object","properties":{}}"# }]
+        let history: Vec<Message> = [
+            user_message("hello", .None, .None, .OpenAI)?,
+            .Assistant(Response { text: "", continuation: .Some(.Responses(r#"[{"type":"reasoning","encrypted_content":"secret"}]"#)) }),
+            .Tool { call_id: "a", name: "read", content: "tool", modeled_failure: false },
+        ]
+        let request = model_request(settings, "system", history, tools)?
+        assert request.url == "https://api.openai.com/v1/responses" && request.session_header.is_none()
+        let _ = std.json.Value.parse(request.body)?
+        assert request.body.contains("secret") && request.body.contains("function_call_output")
+        assert request.body.contains(r#""strict":false"#) && request.body.contains("reasoning.encrypted_content")
+        settings.provider = .Fireworks
+        settings.reasoning_effort = ""
+        assert (try model_request(settings, "system", history, tools)) is .Err(.InvalidHistory)
+        let chat = model_request(settings, "system", [], tools)?
+        assert chat.url == "https://api.fireworks.ai/inference/v1/chat/completions"
+        assert chat.session_header is .Some(header) && header == "X-Session-Affinity"
+        let _ = std.json.Value.parse(chat.body)?
+        assert !chat.body.contains("reasoning_effort") && chat.body.contains("include_usage")
+    }
+}
+
+test "chat rejects duplicate ids, invalid arguments and changes after stop" {
+    let duplicate = r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","type":"function","function":{"name":"x","arguments":"{}"}},{"index":1,"id":"a","type":"function","function":{"name":"y","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}"#
+    assert (try model_fixture(.Fireworks, duplicate, true)) is .Err(.InvalidFunctionCall)
+    assert (try model_fixture(.Fireworks, duplicate.replace("{}", "{"), false)) is .Err(.InvalidFunctionCall)
+    let stop = r#"{"id":"a","choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}"#
+    assert (try model_fixture(.OpenCodeGo, "$stop\n\ndata: $stop", false)) is .Err(.MalformedResponse)
+    let changed = r#"{"id":"b","choices":[]}"#
+    assert (try model_fixture(.OpenCodeGo, "$stop\n\ndata: $changed", false)) is .Err(.MalformedResponse)
+    let reasoning = r#"{"choices":[{"delta":{"reasoning_content":false},"finish_reason":"stop"}]}"#
+    assert (try model_fixture(.OpenCodeGo, reasoning, true)) is .Err(.MalformedResponse)
+}
+
+test "EOF does not promote a partial event or an unfinished choice" {
+    let s = ModelStream.new(.OpenAI)
+    let events: Vec<Preparing> = []
+    s.feed("data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[]}}\n", mut events)?
+    assert (try ModelStream.finish(move s, true)) is .Err(.ResponseIncomplete)
+    let unfinished = r#"{"choices":[{"delta":{"content":"ok"}}]}"#
+    assert (try model_fixture(.OpenCodeGo, unfinished, true)) is .Err(.ResponseIncomplete)
+    let malformed = r#"{"type":"response.completed","response":{"status":"completed","output":[{"type":"unknown"}]}}"#
+    assert (try model_fixture(.OpenAI, malformed, false)) is .Err(.MalformedResponse)
+}
+
+test "chat continuation survives storage with private reasoning and tool results in order" {
+    provide { std.sys.MemFs(), std.sys.Env.Test } {
+        std.sys.Env.Test.set("HEARTH_OPENCODE_GO_API_KEY", "synthetic")
+        std.sys.Env.Test.set("HEARTHD_AGENT_PROVIDER", "opencode-go")
+        std.sys.Env.Test.set("HEARTHD_HOUSEHOLD_TIMEZONE", "UTC")
+        std.sys.Env.Test.set("HEARTHD_SQLITE_PATH", "env.db")
+        let settings = hearthd.config.load([])?.agent
+        let chunk = r#"{"choices":[{"delta":{"reasoning_content":"private","tool_calls":[{"index":0,"id":"x","type":"function","function":{"name":"call","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}"#
+        let result = model_fixture(.OpenCodeGo, chunk, false)?
+        let row = encode_message(.Assistant(move result))?
+        let messages: Vec<Message> = [decode_message("assistant", row)?,
+            .Tool { call_id: "x", name: "call", content: "done", modeled_failure: false }]
+        let req = model_request(settings, "system", messages, [])?
+        assert req.url == "https://opencode.ai/inference/go/openai/v1/chat/completions"
+        assert req.session_header is .Some(header) && header == "X-Opencode-Session"
+        let rows = std.json.Cursor.new(req.body).field("messages")?
+        let _ = rows.next_elem()?
+        let assistant = rows.next_elem()?.unwrap_or(std.json.Cursor.new("null"))
+        assert assistant.field("reasoning_content")?.as_str()? == "private"
+        let tool = rows.next_elem()?.unwrap_or(std.json.Cursor.new("null"))
+        assert tool.field("tool_call_id")?.as_str()? == "x" && tool.field("content")?.as_str()? == "done"
+    }
+}

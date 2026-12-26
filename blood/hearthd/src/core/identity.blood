@@ -1,0 +1,23 @@
+namespace hearthd.core
+
+pub fn new_runtime_id() -> str needs { std.sys.Random, std.sys.Clock } fails { std.os.Errno } {
+    "run_${std.Uuid.v7()?}"
+}
+
+pub fn new_device_id() -> sdk.DeviceId needs { std.sys.Random, std.sys.Clock } fails { std.os.Errno, sdk.IdentityError } {
+    sdk.DeviceId.parse("dev_${std.Uuid.v7()?}")?
+}
+
+pub fn new_entity_id() -> sdk.EntityId needs { std.sys.Random, std.sys.Clock } fails { std.os.Errno, sdk.IdentityError } {
+    sdk.EntityId.parse("ent_${std.Uuid.v7()?}")?
+}
+
+/// Fixed nanosecond precision keeps SQLite TEXT ordering chronological.
+pub fn storage_time(at: std.time.Timestamp) -> str {
+    let text = std.time.format_rfc3339(at)
+    let result = text[0..text.len() - 1].clone()
+    if result.len() == 19 { result.push(".") }
+    while result.len() < 29 { result.push("0") }
+    result.push("Z")
+    result
+}

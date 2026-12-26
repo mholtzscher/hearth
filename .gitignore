@@ -14,7 +14,6 @@ devenv.local.yaml
 .secrets/
 configs/*.yaml
 !configs/*.example.yaml
-!configs/hearthd.simulator.yaml
 !configs/scripted.simulator.yaml
 
 # Web dashboard build/runtime artifacts

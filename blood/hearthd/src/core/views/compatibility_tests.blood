@@ -1,0 +1,62 @@
+namespace hearthd.core.views
+
+priv fn note_document(symbol: str, counts: Vec<u64>, suffix: str) -> str {
+    let keys: Vec<str> = []
+    let nodes: Vec<str> = []
+    for i in 0..counts.len() {
+        let k = std.json.encode("abcdefghi"[i..i+1].clone())
+        keys.push(k.clone())
+        let note = ""
+        for j in 0..counts[i] { note.push(symbol) }
+        if i + 1 == counts.len() { note.push(suffix) }
+        nodes.push("$k:{\"type\":\"Note\",\"props\":{\"text\":\"$note\"}}")
+    }
+    let children = std.text.join(keys, ",")
+    nodes.push("\"root\":{\"type\":\"Stack\",\"props\":{\"gap\":\"small\"},\"children\":[$children]}")
+    let elements = std.text.join(nodes, ",")
+    "{\"schema_version\":1,\"catalog_version\":\"hearth.dashboard/v1\",\"title\":\"Size\",\"spec\":{\"root\":\"root\",\"elements\":{$elements}}}"
+}
+
+test "portable size cases count UTF-8 bytes and note lengths count scalars" {
+    let counts: Vec<u64> = [480,480,480,480,480,480,480,480]
+    let short = note_document("🌡", counts, "")
+    assert short.len() == 15884
+    assert parse_definition(short)?.normalized().len() == 15884
+    counts.push(114)
+    let exact = note_document("🌡", counts, "")
+    assert exact.len() == 16384
+    assert parse_definition(exact)?.normalized().len() == 16384
+    let over = note_document("🌡", counts, "a")
+    assert over.len() == 16385
+    assert (try parse_definition(over)) is .Err(.Size)
+    assert (try read_definition(over)) is .Err(.Size)
+    counts[8] = 480
+    let large = note_document("🌡", counts, "")
+    assert large.len() == 17848
+    assert (try parse_definition(large)) is .Err(.Size)
+}
+
+test "normalized HTML escapes also count against the byte limit" {
+    let counts: Vec<u64> = [500,500,500,500,500,158]
+    let exact = note_document("&", counts, "")
+    assert parse_definition(exact)?.normalized().len() == 16384
+    let over = note_document("&", counts, "a")
+    assert over.len() < 16384
+    assert (try parse_definition(over)) is .Err(.Size)
+    assert read_definition(over)?.raw() == over
+}
+
+test "future envelope preserves raw bytes and never authorizes writes" {
+    let future = r#" {"schema_version":2,"catalog_version":"future","title":"Future","spec":[],"future":true} "#
+    let retained = read_definition(future)?
+    assert retained.raw() == future
+    assert retained.title() == "Future"
+    assert (try parse_definition(future)) is .Err(.Schema)
+    for bad in ["null", "false", "123", "{}"] {
+        assert (try read_definition(future.replace("\"Future\"", bad))) is .Err(.Schema)
+    }
+    assert (try read_definition(future.replace("[]", "null"))) is .Err(.Schema)
+    assert (try read_definition(future.replace(":2", ":2.0"))) is .Err(.Schema)
+    assert (try read_definition(future.replace("\"future\"", "1"))) is .Err(.Schema)
+    assert (try read_definition("$future{}")) is .Err(.Schema)
+}

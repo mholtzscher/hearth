@@ -1,0 +1,100 @@
+namespace sdk
+
+pub struct BridgeDevice { pub id: DeviceId, pub name: str, pub kind: DeviceKind }
+
+@derive(Copy, Eq)
+pub enum BridgeAvailability { Available, Unavailable, Unknown }
+
+/// Retained values can predate current bounds and series membership.
+pub struct BridgeDay {
+    pub date: Date
+    pub values: Map<SeriesKey, f64>
+    pub details: Option<Map<SeriesKey, f64>>
+}
+
+pub enum BridgeValue {
+    Numeric(f64), DailyOutlook(Vec<BridgeDay>), Power(bool), Cover(CoverState),
+    Light(LightState), Climate(ClimateState), Media(MediaState), Setting(SettingState),
+    Sensor(SensorState), Forecast(ForecastState),
+}
+
+pub struct BridgeReading {
+    pub observation_id: ObservationId
+    pub observed_at: std.time.Timestamp
+    pub receive_order: i64
+    pub value: BridgeValue
+}
+
+pub struct BridgeEntity {
+    pub id: EntityId
+    pub device_id: DeviceId
+    pub name: str
+    pub support: Support
+    pub enabled: bool
+    pub availability: BridgeAvailability
+    /// None for absent or cleared State and event-only sources.
+    pub state: Option<BridgeReading>
+}
+
+pub struct BridgeInventory {
+    pub devices: Vec<BridgeDevice>
+    pub entities: Vec<BridgeEntity>
+    pub read_at: std.time.Timestamp
+}
+
+pub struct BridgeOccurrence {
+    pub entity: EntityId
+    pub id: EventId
+    pub name: EventName
+    /// Original provider timestamp, never the time Core emitted the Fact.
+    pub emitted_at: std.time.Timestamp
+    pub receive_order: i64
+}
+
+pub enum BridgeChange { Gap, Refresh, Occurrence(BridgeOccurrence) }
+
+@derive(Copy, Eq)
+pub enum BridgeAdmissionError { Busy, Closed, StaleGeneration, Deadline }
+@derive(Copy, Eq)
+pub enum BridgeClosed { Closed }
+@derive(Copy, Eq)
+pub enum BridgeSnapshotError { Storage, Deadline, Closed }
+
+/// Generation-local sequence allocated by the sender. Carries no authority.
+@derive(Copy, Eq)
+pub struct BridgeTicket { pub sequence: u64 }
+
+@derive(Copy, Eq)
+pub enum BridgeRefusal { MissingEntity, UnsupportedOperation, Closed, Deadline, Storage }
+@derive(Copy, Eq)
+pub enum BridgeFailure {
+    Rejected, AdapterUnhealthy, EntityUnavailable, OutcomeTimeout, InternalFailure, EntityDisabled, Interrupted,
+}
+
+pub enum BridgeOutcome {
+    Refused(BridgeRefusal),
+    Dispatched(CommandId),
+    Satisfied { command: CommandId, observation: ObservationId },
+    Failed { command: CommandId, reason: BridgeFailure },
+    Indeterminate(Option<CommandId>),
+}
+
+pub struct BridgeCompletion { pub ticket: BridgeTicket, pub outcome: BridgeOutcome }
+
+/// Install the generation-local watch before provider entry. Start with Gap;
+/// coalesce refreshes, never occurrences. On 64-entry overflow discard the
+/// backlog, signal Gap and resume live. Gap requires a fresh snapshot.
+/// All next_* calls drain local cells without ingress or waiting. None means
+/// empty. Fencing closes the generation and releases outstanding reservations.
+pub service BridgePort {
+    fn next_change() -> Option<BridgeChange> fails { BridgeClosed };
+    /// Nonblocking admission. One snapshot outstanding until collected.
+    /// A refresh during the read requires a subsequent snapshot.
+    fn snapshot(until: Deadline) fails { BridgeAdmissionError };
+    fn next_snapshot() -> Option<BridgeInventory> fails { BridgeSnapshotError };
+    /// Reserve a completion before handoff. Success only confirms enqueue.
+    /// Complete independently by ticket, once per handoff. After possible
+    /// dispatch a lost reply is indeterminate; never retry or cancel the effect.
+    fn execute(move entity: EntityId, move operation: Operation, until: Deadline) -> BridgeTicket fails { BridgeAdmissionError };
+    fn next_completion() -> Option<BridgeCompletion> fails { BridgeClosed };
+}

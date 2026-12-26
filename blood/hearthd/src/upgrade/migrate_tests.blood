@@ -1,0 +1,214 @@
+namespace hearthd.upgrade
+
+priv fn migrate_test_fixture(name: str) -> str
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("tests/migration/$name.sql")?
+}
+
+// Build a stopped synthetic source whose committed rows live only in the WAL,
+// using the checked-in v0.46.0 schema and data fixtures.
+priv fn migrate_test_source(path: str, fixture: str, extra_sql: str)
+    needs { std.sys.Fs, hearthd.storage.SQLite }
+    fails { std.sys.IoError, std.Malformed, hearthd.storage.StorageError } {
+    let work = "$path-work.db"
+    hearthd.storage.create_exclusive(work)?
+    let db = hearthd.storage.Database.open(work, .ReadWrite)?
+    defer db.close()?
+    db.batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0")?
+    db.batch(migrate_test_fixture("goose36")?)?
+    if !fixture.is_empty() {
+        db.batch(migrate_test_fixture(fixture)?)?
+    }
+    if !extra_sql.is_empty() { db.batch(extra_sql)? }
+    let main = std.sys.Fs.read(work)?
+    let wal = std.sys.Fs.read("$work-wal")?
+    assert !wal.is_empty()
+    std.sys.Fs.write(path, main)?
+    std.sys.Fs.write("$path-wal", wal)?
+    assert !std.sys.Fs.exists("$path-shm")?
+}
+
+priv fn migrate_test_expect(mut db: hearthd.storage.Database, sql: str,
+    expected: Vec<hearthd.storage.Value>)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let found = false
+    db.query(sql, []) { row =>
+        assert !found && row == expected
+        found = true
+        .Ok(())
+    }?
+    assert found
+}
+
+priv fn migrate_test_constant(mut db: hearthd.storage.Database, sql: str, expected: i64)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    migrate_test_expect(mut db, sql, [.Integer(expected)])?
+}
+
+priv fn migrate_test_refusal(source: str, target: str, at: std.time.Timestamp,
+    entries: u64, parent: str)
+    needs { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest }
+    fails { std.sys.IoError } {
+    let before = std.sys.Fs.read(source)?
+    let wal_before = std.sys.Fs.read("$source-wal")?
+    assert (try migrate(source, target, at)) is .Err(.InvalidColumn)
+    assert std.sys.Fs.read(source)? == before
+    assert std.sys.Fs.read("$source-wal")? == wal_before
+    assert !std.sys.Fs.exists("$source-shm")?
+    assert !std.sys.Fs.exists("$source-journal")?
+    assert !std.sys.Fs.exists(target)?
+    assert !std.sys.Fs.exists("$target-wal")?
+    assert !std.sys.Fs.exists("$target-shm")?
+    assert !std.sys.Fs.exists("$target-journal")?
+    assert std.sys.Fs.list(parent)?.len() == entries
+}
+
+test "migrates stopped v046 sequences fixture through apostrophe path" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let lane = dir.join("o'brien's store")?
+        std.sys.Fs.make_dir_all(lane)?
+        let source = std.path.join(lane, "stopped.db")
+        let target = std.path.join(lane, "target.db")
+        migrate_test_source(source, "sequences", "")?
+        let main_before = std.sys.Fs.read(source)?
+        let wal_before = std.sys.Fs.read("$source-wal")?
+        let at = std.time.parse_rfc3339("2026-12-27T00:00:00Z")?
+
+        migrate(source, target, at)?
+
+        assert std.sys.Fs.read(source)? == main_before
+        assert std.sys.Fs.read("$source-wal")? == wal_before
+        assert !std.sys.Fs.exists("$source-shm")?
+        assert !std.sys.Fs.exists("$source-journal")?
+        assert std.sys.Fs.exists(target)?
+        assert !std.sys.Fs.exists("$target-wal")?
+        assert !std.sys.Fs.exists("$target-shm")?
+        assert !std.sys.Fs.exists("$target-journal")?
+
+        let db = hearthd.storage.Database.boot(target, .Existing)?
+        defer db.close()?
+        migrate_test_expect(mut db, "SELECT version, legacy_receive_order FROM hearth_schema", [.Integer(1), .Integer(5)])?
+        migrate_test_expect(mut db, "PRAGMA integrity_check", [.Text("ok")])?
+        migrate_test_constant(mut db, "SELECT count(*) FROM pragma_foreign_key_check", 0)?
+        migrate_test_constant(mut db, "SELECT count(*) FROM observations", 3)?
+        migrate_test_constant(mut db, "SELECT count(*) FROM health_transitions", 5)?
+        migrate_test_constant(mut db, "SELECT count(*) FROM automation_history", 2)?
+        migrate_test_expect(mut db, "SELECT end_reason FROM adapter_runtimes",
+            [.Text("stopped")])?
+        migrate_test_expect(mut db, "SELECT value_json FROM entity_states",
+            [.Text("false")])?
+        migrate_test_expect(mut db, "SELECT seq FROM sqlite_sequence WHERE name='health_transitions'",
+            [.Integer(5)])?
+        migrate_test_constant(mut db, """
+            SELECT count(*) FROM sqlite_schema WHERE name IN (
+                'adapter_health_heads', 'automation_fact_receipts',
+                'device_adapter_health_projection', 'entity_availability_effective',
+                'goose_db_version', 'adapter_runtimes_lease_expiry_idx')
+            """, 0)?
+        migrate_test_constant(mut db, """
+            SELECT count(*) FROM pragma_table_info('adapter_runtimes')
+            WHERE name IN ('last_heartbeat_at', 'lease_expires_at')
+            """, 0)?
+    }
+}
+
+test "migrates abandoned runtime at supplied timestamp with fixed legacy marker" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let source = dir.join("records.db")?
+        let target = dir.join("migrated.db")?
+        migrate_test_source(source, "records", "")?
+        let main_before = std.sys.Fs.read(source)?
+        let wal_before = std.sys.Fs.read("$source-wal")?
+        let at = std.time.parse_rfc3339("2026-12-27T01:02:03.000000000Z")?
+        let at_text = hearthd.core.storage_time(at)
+
+        migrate(source, target, at)?
+
+        assert std.sys.Fs.read(source)? == main_before
+        assert std.sys.Fs.read("$source-wal")? == wal_before
+        assert !std.sys.Fs.exists("$source-shm")?
+
+        let db = hearthd.storage.Database.boot(target, .Existing)?
+        defer db.close()?
+        migrate_test_expect(mut db, "SELECT version, legacy_receive_order FROM hearth_schema",
+            [.Integer(1), .Integer(1)])?
+        migrate_test_expect(mut db, """
+            SELECT ended_at, end_reason FROM adapter_runtimes
+            """, [.Text(at_text.clone()), .Text("hearth.core_restarted")])?
+        migrate_test_expect(mut db, """
+            SELECT active_runtime_id, health_status, health_reason_code,
+                   health_source, health_evidence_at, health_since, health_revision
+            FROM adapter_instances
+            """, [.Null, .Text("unhealthy"), .Text("hearth.core_restarted"),
+                .Text("core"), .Text(at_text.clone()), .Text(at_text.clone()), .Integer(2)])?
+        migrate_test_expect(mut db, """
+            SELECT receive_order, resource_kind, status, reason_code, source, observed_at,
+                   source_health_revision
+            FROM health_transitions ORDER BY receive_order DESC LIMIT 1
+            """, [.Integer(2), .Text("adapter"), .Text("unhealthy"),
+                .Text("hearth.core_restarted"), .Text("core"), .Text(at_text), .Integer(2)])?
+        migrate_test_constant(mut db, "SELECT count(*) FROM agent_messages", 4)?
+        migrate_test_constant(mut db, "SELECT count(*) FROM notification_attempts", 1)?
+        migrate_test_constant(mut db, "SELECT count(*) FROM dashboards", 1)?
+        migrate_test_expect(mut db, "PRAGMA integrity_check", [.Text("ok")])?
+        migrate_test_constant(mut db, "SELECT count(*) FROM pragma_foreign_key_check", 0)?
+    }
+}
+
+test "refuses existing target without modifying source or target" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let source = dir.join("source.db")?
+        let target = dir.join("existing.db")?
+        migrate_test_source(source, "", "")?
+        std.sys.write_text(target, "pre-existing target")?
+        let main_before = std.sys.Fs.read(source)?
+        let wal_before = std.sys.Fs.read("$source-wal")?
+        let entries = std.sys.Fs.list(dir.path())?.len()
+        let at = std.time.parse_rfc3339("2026-12-27T00:00:00Z")?
+
+        assert (try migrate(source, target, at)) is .Err(.Create(17))
+
+        assert std.sys.Fs.read_text(target)? == "pre-existing target"
+        assert std.sys.Fs.read(source)? == main_before
+        assert std.sys.Fs.read("$source-wal")? == wal_before
+        assert !std.sys.Fs.exists("$source-shm")?
+        assert std.sys.Fs.exists(target)?
+        assert !std.sys.Fs.exists("$target-wal")?
+        assert !std.sys.Fs.exists("$target-shm")?
+        assert std.sys.Fs.list(dir.path())?.len() == entries
+    }
+}
+
+test "rejects inconsistent retained functions and definitions without target" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let at = std.time.parse_rfc3339("2026-12-27T00:00:00Z")?
+        let mutations: Vec<str> = [
+            """
+            UPDATE adapter_function_invocations
+            SET deadline='2026-12-26T03:57:05.280508000Z'
+            """,
+            """
+            INSERT INTO automation_definition_revisions(automation_id,revision,definition_json)
+            VALUES ('aut_01a2b07e-b3ac-7b33-bdff-f9feb7517543', 2,
+              '{"name":"Bad pin","enabled":true,"triggers":[],"steps":[{"id":"inspect","kind":"function","adapter_id":"sim-functions","function_key":"inspect","contract_fingerprint":"sha256-v1:BAD","arguments":{"n":42}}]}')
+            """,
+        ]
+        let i: u64 = 0
+        for sql in mutations {
+            let source = dir.join("invalid-$i.db")?
+            let target = dir.join("invalid-target-$i.db")?
+            migrate_test_source(source, "functions", sql)?
+            let entries = std.sys.Fs.list(dir.path())?.len()
+            migrate_test_refusal(source, target, at, entries, dir.path())?
+            i += 1
+        }
+    }
+}

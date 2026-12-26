@@ -1,0 +1,33 @@
+namespace hearthd.core.devices
+
+pub fn owned_mappings(mut db: hearthd.storage.Database, adapter_id: str, run: str, after: Option<sdk.MappingCursor>)
+    -> sdk.MappingPage needs { hearthd.storage.SQLite } fails { sdk.MappingError } {
+    let active = registration_active(mut db, adapter_id, run) ?? fail .Storage
+    if !active { fail .StaleGeneration }
+    // Empty strings precede every checked key.
+    let binding = ""
+    let key = ""
+    if after is .Some(cursor) {
+        let (b, k) = cursor.position(adapter_id)?
+        binding = b.as_str().to_owned()
+        key = k.as_str().to_owned()
+    }
+    let items: Vec<sdk.OwnedMapping> = []
+    let next: Option<sdk.MappingCursor> = .None
+    db.query("""
+        SELECT m.binding_key,b.device_id,m.entity_key,m.entity_id
+        FROM adapter_entity_mappings m JOIN adapter_bindings b
+          ON b.adapter_id=m.adapter_id AND b.binding_key=m.binding_key
+        WHERE m.adapter_id=? AND (m.binding_key,m.entity_key)>(?,?)
+        ORDER BY m.binding_key,m.entity_key LIMIT 201
+        """, [.Text(adapter_id.clone()), .Text(move binding), .Text(move key)]) { row =>
+        if items.len() == 200 {
+            next = .Some(sdk.MappingCursor.after(adapter_id, items[199]))
+        } else {
+            let .Ok(item) = try owned_mapping_row(row) else { return .Err(.InvalidColumn) }
+            items.push(move item)
+        }
+        .Ok(())
+    } ?? fail .Storage
+    sdk.MappingPage { items: move items, next: move next }
+}

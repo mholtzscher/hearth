@@ -1,0 +1,88 @@
+namespace levoit
+
+priv struct Field { key: str, name: str, support: sdk.Support }
+priv fn fields() -> Vec<Field> fails { sdk.MeasurementError, sdk.SettingError } {
+    let scale = sdk.StandardScale.EPAPM25.resolve("µg/m³")?
+    [
+        Field { key: "power", name: "Power", support: .Power },
+        Field { key: "display", name: "Display", support: .Power },
+        Field { key: "child-lock", name: "Child lock", support: .Power },
+        Field { key: "mode", name: "Mode", support: .Setting(sdk.SettingSupport.enumeration(["manual", "auto", "sleep"])?) },
+        Field { key: "fan-level", name: "Manual fan level", support: .Setting(sdk.SettingSupport.enumeration(["1", "2", "3", "4"])?) },
+        Field { key: "pm25", name: "PM2.5", support: .Numeric(sdk.NumericSupport.sensor(.Some(.ParticulateMatter), "µg/m³", 0.0, 1000000.0, .Some(scale))?) },
+        Field { key: "filter-life", name: "Filter life", support: .Numeric(sdk.NumericSupport.sensor(.None, "%", 0.0, 100.0, .None)?) },
+    ]
+}
+
+priv fn descriptor(d: Device, plans: Vec<Field>) -> sdk.Binding fails { sdk.BindingError, sdk.IdentityError } {
+    let entities: Vec<sdk.EntitySpec> = []
+    for f in plans {
+        entities.push(sdk.EntitySpec.new(sdk.EntityKey.parse(f.key)?, "${d.cid}/${f.key}", f.name, f.support.clone(), .None)?)
+    }
+    sdk.binding(sdk.BindingKey.parse(d.binding)?, sdk.DeviceSpec.new(d.name, .Some(d.cid.clone()), .AirPurifier)?, move entities)?
+}
+
+priv fn boolean(doc: std.json.Cursor, key: str) -> Option<sdk.StateValue> {
+    let v = doc.field(key) ?? return .None
+    .Some(.Power(v.as_bool() ?? return .None))
+}
+
+priv fn choice(value: str) -> sdk.StateValue fails { sdk.SettingError } {
+    .Setting(.Enumeration(sdk.SettingLabel.new(value)?))
+}
+
+priv fn read(f: Field, doc: std.json.Cursor) -> Option<sdk.StateValue> {
+    match f.key {
+        "power" => boolean(doc, "enabled"),
+        "child-lock" => boolean(doc, "child_lock"),
+        "display" => boolean(doc.field("configuration") ?? return .None, "display"),
+        "mode" => {
+            let mode = text(doc, "mode") ?? ""
+            if mode != "manual" && mode != "auto" && mode != "sleep" { return .None }
+            try choice(mode)
+        }
+        "fan-level" => {
+            let raw = doc.field("levelNew") ?? {
+                if text(doc, "mode") != .Some("manual") { return .None }
+                doc.field("level") ?? return .None
+            }
+            let n = raw.as_i64() ?? return .None
+            if n < 1 || n > 4 { return .None }
+            try choice("$n")
+        }
+        _ => {
+            let .Numeric(sensor) = f.support else { return .None }
+            let key = if f.key == "pm25" { "air_quality_value" } else { "filter_life" }
+            let v = doc.field(key) ?? return .None
+            let n = v.as_f64() ?? return .None
+            .Some(.Numeric(sensor.measure(n) ?? return .None))
+        }
+    }
+}
+
+priv struct Mutation { method: str, data: str, predicted: Map<str, sdk.StateValue> }
+
+priv fn mutation(f: Field, op: sdk.Operation) -> Option<Mutation> {
+    if !f.support.supports(op) { return .None }
+    let predicted: Map<str, sdk.StateValue> = Map.new()
+    if op is .PowerSet(on) {
+        predicted.insert(f.key.clone(), .Power(on))
+        return match f.key {
+            "power" => .Some(Mutation { method: "setSwitch", data: "{\"enabled\":$on,\"id\":0}", predicted }),
+            "display" => .Some(Mutation { method: "setDisplay", data: "{\"state\":$on}", predicted }),
+            "child-lock" => .Some(Mutation { method: "setChildLock", data: "{\"child_lock\":$on}", predicted }),
+            _ => .None,
+        }
+    }
+    let .Setting(.Enumeration(label)) = op else { return .None }
+    let value = label.value().to_owned()
+    predicted.insert("power", .Power(true))
+    if f.key == "mode" && value != "manual" {
+        predicted.insert("mode", choice(value) ?? return .None)
+        return .Some(Mutation { method: "setPurifierMode", data: "{\"mode\":\"$value\"}", predicted })
+    }
+    let level = if f.key == "mode" { "1" } else { value.clone() }
+    predicted.insert("mode", choice("manual") ?? return .None)
+    predicted.insert("fan-level", choice(level) ?? return .None)
+    .Some(Mutation { method: "setLevel", data: "{\"id\":0,\"level\":$level,\"type\":\"wind\"}", predicted })
+}

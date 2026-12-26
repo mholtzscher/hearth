@@ -1,0 +1,35 @@
+namespace hearthd.tools
+
+test "collection and embedded entity pages use distinct keys and shared bounds" {
+    let empty = Parameters.parse("{}")?
+    assert empty.page()?.limit == 50
+    assert empty.entity_page()?.limit == 50
+    assert empty.page()?.cursor.is_none()
+    let p = Parameters.parse(r#"{"limit":1.0,"cursor":"","entity_limit":2e2,"entity_cursor":"e30"}"#)?
+    assert p.page()?.limit == 1
+    assert p.page()?.cursor.is_none()
+    assert p.entity_page()?.limit == 200
+    assert p.entity_page()?.cursor is .Some("e30")
+    assert (try p.only(["limit", "cursor"])) is .Err(.UnknownProperty(_))
+}
+
+test "invalid limits and explicit null cursors cannot request the default page" {
+    for token in ["0", "-1", "201", "null", "true", "1.0000000000000001", r#""50""#] {
+        let p = Parameters.parse("{\"limit\":$token,\"entity_limit\":$token}")?
+        assert (try p.page()).is_err()
+        assert (try p.entity_page()).is_err()
+    }
+    let p = Parameters.parse(r#"{"cursor":null,"entity_cursor":null}"#)?
+    assert (try p.page()) is .Err(.TypeMismatch("cursor"))
+    assert (try p.entity_page()) is .Err(.TypeMismatch("entity_cursor"))
+}
+
+test "cursor codec requires canonical raw URL base64 and one UTF8 JSON document" {
+    assert encode_cursor("{}")? == "e30"
+    assert decode_cursor("e30")? == "{}"
+    assert encode_cursor(r#""ÿ""#)? == "IsO_Ig"
+    assert (try encode_cursor("{}{}")).is_err()
+    for token in ["", "e30=", "e31", "e30\n", "_w", "e317fQ", "IsO/Ig"] {
+        assert (try decode_cursor(token)) is .Err(.ConstraintViolation("cursor"))
+    }
+}

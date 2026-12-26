@@ -1,0 +1,41 @@
+namespace hearthd.api
+
+@derive(std.Json)
+priv struct DestinationPage { items: Vec<DestinationBody>, next_cursor: Option<str> }
+
+// Core limits each read to 200. Probe beyond a full page in the same read snapshot.
+priv fn destination_page(mut db: hearthd.storage.Database, after: Option<sdk.DestinationId>, limit: u64)
+    -> DestinationPage needs { hearthd.storage.SQLite }
+    fails { hearthd.storage.StorageError, hearthd.core.notifications.Error, RequestError } {
+    db.begin()?
+    defer db.rollback()?
+    let rows = hearthd.core.notifications.list_destinations(mut db, after, limit.to_i64())?
+    let next: Option<str> = .None
+    if rows.len() == limit {
+        let last = rows[limit - 1].id.clone()
+        if !hearthd.core.notifications.list_destinations(mut db, .Some(last.clone()), 1)?.is_empty() {
+            let c = NotificationCursor { version: 1, kind: "destination", id: last.as_str().to_owned(), time: "", filter: "" }
+            next = .Some(encode_cursor(std.json.encode(c))?)
+        }
+    }
+    let items: Vec<DestinationBody> = []
+    for d in rows {
+        items.push(destination_body(d))
+    }
+    DestinationPage { items, next_cursor: next }
+}
+
+pub fn list_notification_destinations(mut db: hearthd.storage.Database, target: Target) -> Response needs { hearthd.storage.SQLite } {
+    let limit = page_limit_or_problem(target) catch { error => return error }
+    let .Ok(after) = try destination_after(target) else { return invalid_notification() }
+    let loaded: Option<DestinationPage> = try destination_page(mut db, after, limit)
+    let .Some(page) = loaded else { return problem(500, "internal error") }
+    json(200, std.json.encode(page))
+}
+
+priv fn destination_after(target: Target) -> Option<sdk.DestinationId> fails { RequestError } {
+    let .Some(c) = notification_cursor(target, "destination", "")? else { return .None }
+    if !c.time.is_empty() { fail .InvalidCursor }
+    let .Ok(id) = try sdk.DestinationId.parse(c.id) else { fail .InvalidCursor }
+    .Some(move id)
+}

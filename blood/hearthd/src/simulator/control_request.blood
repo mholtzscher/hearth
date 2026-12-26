@@ -1,0 +1,67 @@
+namespace hearthd.simulator
+
+pub struct EntityInfo {
+    pub binding: sdk.BindingKey,
+    pub key: sdk.EntityKey,
+    pub id: sdk.EntityId,
+    pub current: Option<ScriptedValue>,
+    pub support: sdk.Support,
+    pub paused: bool,
+}
+
+pub enum Input {
+    Entities,
+    Publish { entity: sdk.EntityId, value: Option<ScriptedValue> },
+    Pause(sdk.EntityId),
+    Resume(sdk.EntityId),
+    Destinations,
+    SetBehavior { destination: sdk.DestinationId, behavior: NotificationBehavior },
+    Requests { after_sequence: u64, limit: u64 },
+    ReleaseAttempt(sdk.AttemptId),
+    Invocations,
+    ReleaseInvocation(sdk.InvocationId),
+}
+
+pub enum ReportId { Observation(sdk.ObservationId), Event(sdk.EventId) }
+
+pub enum Output {
+    Entities(Vec<EntityInfo>),
+    Published { entity: EntityInfo, report: ReportId },
+    Entity(EntityInfo),
+    Destinations(Vec<NotificationDestination>),
+    Behavior(NotificationBehavior),
+    Requests(NotificationPage),
+    Invocations(Vec<sdk.InvocationId>),
+    Released,
+    NotFound,
+    Invalid,
+    Unavailable,
+    Indeterminate(ReportId),
+}
+
+pub linear struct Request {
+    pub input: Input,
+    pub until: sdk.Deadline,
+    priv sink: std.sync.Sink<Output>,
+    priv cancelled: Shared<Atomic<bool>>,
+    priv stopped: Shared<Atomic<bool>>,
+}
+
+pub fn Request.cancelled(request: Request) -> bool needs { std.sys.Clock } {
+    std.sys.Clock.now() >= request.until.monotonic_ns ||
+        request.cancelled.with { flag => flag.load(.Acquire) } ||
+        request.stopped.with { flag => flag.load(.Acquire) }
+}
+
+pub fn Request.discard(move request: Request) {
+    let Request { input: _, until: _, sink, cancelled, stopped } = move request
+    Shared.release_atomic(move cancelled)
+    Shared.release_atomic(move stopped)
+    std.sync.Sink.release(move sink)
+}
+
+pub fn Request.answer(move request: Request, move output: Output) -> bool needs { std.sys.Clock } {
+    let sent = !request.cancelled() && request.sink.try_send(move output).is_ok()
+    Request.discard(move request)
+    sent
+}

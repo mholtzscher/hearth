@@ -1,0 +1,82 @@
+namespace hearthd.core.adapters
+
+test "Retirement keeps original time and history until activation restores visibility" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let later = std.time.parse_rfc3339("2026-01-02T00:00:00Z")?
+        let run = activate(mut db, "one", "weather", "1", at)?
+        fence(mut db, "one", run, .Stopped, at)?
+        assert retire_adapter(mut db, "one", at)? == at
+        assert retire_adapter(mut db, "one", later)? == at
+        assert list_adapters(mut db, false, .None, 200)?.items.is_empty()
+        assert list_adapters(mut db, true, .None, 1)?.items[0].retired_at == .Some(at)
+        assert get_adapter(mut db, "one")?.retired_at == .Some(at)
+        assert list_adapter_health_history(mut db, "one", .None, 10)?.items.len() == 2
+        let fresh = activate(mut db, "one", "weather", "2", later)?
+        let item = list_adapters(mut db, false, .None, 1)?.items[0]
+        assert item.retired_at.is_none() && item.health.online
+        assert item.runtime is .Some(r) && r.id == fresh && r.software_version == "2"
+    }
+}
+
+test "Ownership precedes absence and active runtimes precede running Functions" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest, hearthd.telemetry.Completion.Discard } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        assert (try {
+            let _ = retire_adapter(mut db, "missing", at)?
+            false
+        } catch { InstanceError.NotFound => true, _ => ? })
+        db.batch("""
+            INSERT INTO devices(id,kind,name,created_at,updated_at) VALUES ('dev_one','meter','Meter','t','t');
+            INSERT INTO adapter_bindings(adapter_id,binding_key,device_id,created_at,updated_at)
+            VALUES ('bridge','meter','dev_one','t','t');
+            """)?
+        assert (try {
+            let _ = retire_adapter(mut db, "bridge", at)?
+            false
+        } catch { RetirementError.OwnsDevices => true, _ => ? })
+        let f = invocation_fixture(mut db, at)?
+        let args = sdk.Object.parse(r#"{"n":1}"#)?
+        let _ = start_invocation(mut db, reserve_invocation_id()?, f, args, at, std.sys.Clock.now())?
+        assert (try {
+            let _ = retire_adapter(mut db, "bridge", at)?
+            false
+        } catch { RetirementError.OwnsDevices => true, _ => ? })
+        db.batch("DELETE FROM adapter_bindings")?
+        assert (try {
+            let _ = retire_adapter(mut db, "bridge", at)?
+            false
+        } catch { RetirementError.Active => true, _ => ? })
+        fence(mut db, "bridge", f.runtime_id, .Stopped, at)?
+        assert (try {
+            let _ = retire_adapter(mut db, "bridge", at)?
+            false
+        } catch { RetirementError.FunctionRunning => true, _ => ? })
+        assert get_adapter(mut db, "bridge")?.retired_at.is_none()
+    }
+}
+
+test "An unended generation blocks retirement even without the active pointer" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let _ = activate(mut db, "one", "weather", "1", at)?
+        db.batch("UPDATE adapter_instances SET active_runtime_id=NULL")?
+        assert (try {
+            let _ = retire_adapter(mut db, "one", at)?
+            false
+        } catch { RetirementError.Active => true, _ => ? })
+        assert !db.transaction_open()
+    }
+}

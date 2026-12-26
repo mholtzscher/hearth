@@ -1,0 +1,55 @@
+namespace hearthd.api
+
+priv fn sim_publish(entity: hearthd.core.devices.EntityRead, bytes: Vec<u8>) -> Result<SimulatorPlan, Response> {
+    if bytes.len() > 65536 { return .Err(sim_error(400, "unreadable publish body")) }
+    let text = std.text.from_utf8(bytes) ?? return .Err(sim_error(400, "unreadable publish body"))
+    let bad = "invalid publish body: unexpected end of JSON input"
+    let _ = std.json.Value.parse(text) ?? return .Err(sim_error(400, bad))
+    let doc = std.json.Cursor.new(text)
+    let name = ""
+    let value: Option<str> = .None
+    if text.trim() != "null" {
+        loop {
+            let .Some(field) = doc.next_field() ?? return .Err(sim_error(400, bad)) else { break }
+            let key = field.key_str() ?? return .Err(sim_error(400, bad))
+            let raw = std.text.from_utf8_slice(field.value.raw() ?? return .Err(sim_error(400, bad))) ?? return .Err(sim_error(400, bad))
+            match std.text.ascii_lower_str(key) {
+                "value" => value = .Some(move raw),
+                "name" => {
+                    if raw != "null" {
+                        name = std.json.decode<str>(raw) ?? return .Err(sim_error(400, "invalid publish body: invalid name"))
+                    }
+                },
+                _ => (),
+            }
+        }
+    }
+    let reading: Option<hearthd.simulator.ScriptedValue> = if entity.support is .EnumEvent(_) {
+        if name.is_empty() { return .Err(sim_error(400, "event publish requires {\"name\": \"<event>\"}")) }
+        let quoted = std.json.encode(name)
+        .Some(hearthd.simulator.parse_value(entity.support, quoted) ?? return .Err(sim_error(400, "event name $quoted is not in the Entity support")))
+    } else if value is .Some(raw) {
+        .Some(hearthd.simulator.parse_value(entity.support, raw) ?? return .Err(sim_error(400, "invalid State: invalid value")))
+    } else { .None }
+    .Ok(SimulatorPlan { adapter_id: .Some(entity.adapter_id.clone()), input: .Publish { entity: entity.id.clone(), value: move reading } })
+}
+
+priv fn sim_entity(adapter: str, item: hearthd.simulator.EntityInfo, report: Option<hearthd.simulator.ReportId>) -> str {
+    let current = match item.current {
+        .Some(.State(value)) => hearthd.core.devices.encode_state(value),
+        .Some(.Event(name)) => std.json.encode(name.as_str()),
+        .None => "null",
+    }
+    let event = item.support is .EnumEvent(_)
+    let body = "{\"binding_key\":${std.json.encode(item.binding.as_str())},\"key\":${std.json.encode(item.key.as_str())}"
+    body.push(",\"entity_id\":\"${item.id.as_str()}\",\"entity_type\":\"${hearthd.core.devices.type_id(item.support)}\"")
+    body.push(",\"event_source\":$event,\"paused\":${item.paused},\"current\":$current")
+    match report {
+        .Some(.Observation(id)) => body.push(",\"observation_id\":\"${id.as_str()}\""),
+        .Some(.Event(id)) => body.push(",\"event_id\":\"${id.as_str()}\""),
+        .None => (),
+    }
+    if !adapter.is_empty() { body.push(",\"adapter_id\":${std.json.encode(adapter)}") }
+    body.push("}")
+    move body
+}

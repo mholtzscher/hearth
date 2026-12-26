@@ -1,0 +1,37 @@
+namespace hearthd.config
+
+pub fn schedule_zone(name: str) -> hearthd.core.automations.ScheduleZone
+needs { std.sys.Fs } fails { Error } {
+    if name == "UTC" { return hearthd.core.automations.ScheduleZone.utc() }
+    validate_zone(name)?
+    let data = std.sys.Fs.read("/usr/share/zoneinfo/$name") ?? fail .InvalidHousehold
+    hearthd.core.automations.ScheduleZone.parse(data) ?? fail .InvalidHousehold
+}
+
+namespace hearthd
+
+priv struct AutomationTimers {
+    zone: core.automations.ScheduleZone,
+    startup: std.time.Timestamp,
+    schedule_second: i64,
+    sequence_second: i64,
+    backlog: bool,
+    stopped: bool,
+}
+
+priv fn timer_second(at: std.time.Timestamp) -> i64 {
+    let second = at.ns / 1_000_000_000
+    if at.ns % 1_000_000_000 < 0 { second - 1 } else { second }
+}
+
+priv fn boot_timers(mut db: storage.Database, name: str) -> AutomationTimers
+needs { storage.SQLite, std.sys.Clock, std.sys.Fs } fails { storage.StorageError, config.Error } {
+    let startup = std.sys.Clock.wall()
+    let zone = config.schedule_zone(name)?
+    core.automations.recover_timers(mut db, startup)?
+    let second = timer_second(startup)
+    AutomationTimers {
+        zone: move zone, startup, schedule_second: second, sequence_second: second,
+        backlog: false, stopped: false,
+    }
+}

@@ -1,0 +1,116 @@
+namespace levoit
+
+priv linear struct Job {
+    reply: sdk.CommandReply, handle: transport.Handle,
+    request: sdk.Command, binding: str, field: str, action: Mutation,
+    cutoff: u64 = 0, token: str = "",
+}
+
+priv fn abandon(move job: Job) needs { transport.Https, std.sys.Clock } {
+    let Job { reply, handle, .. } = move job
+    transport.Https.close(move handle)
+    let _ = sdk.discard_command(move reply)
+}
+
+priv fn reject(move reply: sdk.CommandReply) needs { std.sys.Clock } {
+    let _ = sdk.answer(move reply, .Rejected(.EntityUnavailable)) catch {
+        sdk.AnswerError.Late | sdk.AnswerError.Stopped => return,
+    }
+}
+
+priv fn enqueue(w: Worker, mut jobs: Vec<Job>, request: sdk.Command, move reply: sdk.CommandReply)
+needs { std.sys.Clock } {
+    for key in w.sites.keys_view() {
+        let .Some(site) = w.sites.get_view(key) else { continue }
+        if site.device.is_none() { continue }
+        for f in w.plans {
+            let .Some(entry) = site.ids.get_view(f.key) else { continue }
+            if entry.id != request.entity() { continue }
+            let .Some(action) = mutation(f, request.operation()) else { break }
+            jobs.push_linear(Job { reply, handle: transport.Handle.new(200), request: request.clone(),
+                binding: key.clone(), field: f.key.clone(), action })
+            return
+        }
+    }
+    reject(move reply)
+}
+
+// A zero cutoff means the job has not submitted. Only that state may reach start.
+priv fn dispatch(mut w: Worker, mut job: Job) needs { transport.ProviderHttp, std.sys.Clock } fails { Fault } {
+    if w.busy.contains(job.binding) || w.polling == job.binding { return }
+    let site = w.sites.get(job.binding) ?? fail .Unavailable
+    let .Some(d) = site.device else { fail .Unavailable }
+    let entry = site.ids.get(job.field) ?? fail .Unavailable
+    if entry.id != job.request.entity() { fail .Unavailable }
+    ready(w.client)?
+    let .Some(session) = w.client.session else { fail .Expired }
+    let req = bypass(w.client, session, d, job.action.method, job.action.data)
+    let now = std.sys.Clock.now()
+    job.cutoff = std.num.min(job.request.until().monotonic_ns, now + 5000000000)
+    if now >= job.cutoff { fail .Unavailable }
+    start(mut job.handle, req, (job.cutoff - now + 999999) / 1000000)?
+    job.token = session.token.clone()
+    let _ = w.busy.insert(job.binding.clone())
+}
+
+priv fn complete(mut w: Worker, move job: Job, result: Result<Vec<u8>, Fault>)
+needs { sdk.CorePort, sdk.Turn, transport.Https, std.sys.Clock, std.sys.Random } {
+    let Job { reply, handle, binding, field, action, .. } = move job
+    transport.Https.close(move handle)
+    if sdk.Turn.cancelled() || result is .Err(.Unknown) || result is .Err(.Invalid) {
+        let _ = sdk.discard_command(move reply)
+        return
+    }
+    if result is .Err(_) { reject(move reply); return }
+    let answer = sdk.answer(move reply, .Accepted) ?? return
+    let .Observe(proof) = answer else { return }
+    publish(w, binding, action.predicted, field, .Some(proof)) catch {
+        // The mutation already succeeded. Let the next poll supply fresh evidence.
+        WorkerError.Retry => return,
+        WorkerError.Closed | WorkerError.Rejected | WorkerError.Identity | WorkerError.Mapping => { w.stopped = true }
+    }
+}
+
+priv fn advance(mut w: Worker, mut jobs: Vec<Job>)
+needs { sdk.CorePort, sdk.Turn, transport.ProviderHttp, transport.Https, std.sys.Clock, std.sys.Random } {
+    let batch = std.mem.replace(mut jobs, Vec.new_linear<Job>())
+    Vec.drain_with(move batch) { move job =>
+        if w.stopped || sdk.Turn.cancelled() || std.sys.Clock.now() >= job.request.until().monotonic_ns {
+            if job.cutoff != 0 { let _ = w.busy.remove(job.binding) }
+            abandon(move job)
+        } else if job.cutoff == 0 {
+            match try dispatch(mut w, mut job) {
+                .Err(f) => complete(mut w, move job, .Err(f)),
+                .Ok(_) => jobs.push_linear(move job),
+            }
+        } else if std.sys.Clock.now() >= job.cutoff {
+            let _ = w.busy.remove(job.binding)
+            abandon(move job)
+        } else if transport.Https.poll(mut job.handle, 0) is .Some(r) {
+            let _ = w.busy.remove(job.binding)
+            let result: Result<Vec<u8>, Fault> = try response(mut w.client, r, .Ack, job.token)
+            complete(mut w, move job, result)
+        } else {
+            jobs.push_linear(move job)
+        }
+    }
+}
+
+priv fn service(mut w: Worker, mut jobs: Vec<Job>, due: u64)
+needs { sdk.CorePort, sdk.Inbox, sdk.Turn, transport.ProviderHttp, transport.Https, std.sys.Clock, std.sys.Random } {
+    advance(mut w, mut jobs)
+    if w.stopped || sdk.Turn.cancelled() { return }
+    let next = if jobs.is_empty_linear() { due } else { std.num.min(due, deadline(2000000).monotonic_ns) }
+    let wake = sdk.Deadline { monotonic_ns: next }
+    sdk.Turn.schedule(.Some(wake))
+    defer sdk.Turn.schedule(.None)
+    let work = sdk.Inbox.receive(wake) catch {
+        sdk.ReceiveError.Timeout => return,
+        sdk.ReceiveError.Closed => { w.stopped = true; return },
+    }
+    match move work {
+        .Notification { request: _, reply } => { let _ = sdk.discard_send(move reply) }
+        .Function { request: _, reply } => { let _ = sdk.discard_call(move reply) }
+        .Command { request, reply } => enqueue(w, mut jobs, request, move reply)
+    }
+}

@@ -1,0 +1,82 @@
+namespace hearthd.core.notifications
+
+@derive(Copy)
+pub enum Error { InvalidInput, DestinationNotFound, AttemptNotFound, AttemptIdConflict, CompletionConflict }
+
+pub struct Destination { pub id: sdk.DestinationId, pub name: str, pub available: bool }
+
+pub fn register(mut db: hearthd.storage.Database, adapter: str, run: str, batch: sdk.Destinations)
+    -> sdk.DestinationMap needs { hearthd.storage.SQLite, std.sys.Random, std.sys.Clock }
+    fails { hearthd.storage.StorageError, sdk.DestinationError, std.os.Errno } {
+    db.begin()?
+    let writing = true
+    defer { if writing && db.transaction_open() { db.rollback()? } }
+    let active = false
+    db.query("""
+        SELECT r.runtime_id FROM adapter_instances i JOIN adapter_runtimes r ON r.runtime_id=i.active_runtime_id
+        WHERE i.adapter_id=? AND r.adapter_id=i.adapter_id AND r.runtime_id=? AND r.ended_at IS NULL
+          AND i.retired_at IS NULL AND i.health_runtime_id=r.runtime_id
+        """, [.Text(adapter.clone()), .Text(run.clone())]) { row =>
+        active = row.len() == 1
+        .Ok(())
+    }?
+    if !active { fail .StaleGeneration }
+    let mappings: Vec<sdk.DestinationMapping> = []
+    for spec in batch.entries() {
+        let candidate = "ndst_${std.Uuid.v7()?}"
+        db.query("""
+            INSERT INTO notification_destinations(id,adapter_id,local_key,runtime_id,name)
+            VALUES (?,?,?,?,?) ON CONFLICT(adapter_id,local_key)
+            DO UPDATE SET runtime_id=excluded.runtime_id,name=excluded.name RETURNING id
+            """, [.Text(candidate), .Text(adapter.clone()), .Text(spec.key().as_str().to_owned()),
+                  .Text(run.clone()), .Text(spec.name().to_owned())]) { row =>
+            let .Text(text) = row[0] else { return .Err(.InvalidColumn) }
+            let .Ok(id) = try sdk.DestinationId.parse(text) else { return .Err(.InvalidColumn) }
+            mappings.push(sdk.DestinationMapping { key: spec.key().to_owned(), id: move id })
+            .Ok(())
+        }?
+    }
+    let .Ok(result) = try batch.mapping(move mappings) else { fail .InvalidMapping }
+    writing = false
+    match db.commit_write() {
+        .Committed => move result
+        .RolledBack(error) => fail error
+        .Indeterminate(_) => fail .Indeterminate
+    }
+}
+
+priv fn destination_query() -> str {
+    """
+    SELECT d.id,d.name,CASE WHEN r.runtime_id IS NOT NULL AND r.ended_at IS NULL
+        AND i.health_status!='unhealthy' THEN 1 ELSE 0 END,
+        d.adapter_id,d.local_key,d.runtime_id
+    FROM notification_destinations d
+    LEFT JOIN adapter_instances i ON i.adapter_id=d.adapter_id AND i.active_runtime_id=d.runtime_id
+    LEFT JOIN adapter_runtimes r ON r.runtime_id=i.active_runtime_id AND r.adapter_id=d.adapter_id
+    """
+}
+
+pub fn list_destinations(mut db: hearthd.storage.Database, after: Option<sdk.DestinationId>, limit: i64)
+    -> Vec<Destination> needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, Error } {
+    if limit < 1 || limit > 200 { fail Error.InvalidInput }
+    let cursor = match after { .None => "", .Some(id) => id.as_str().to_owned() }
+    let result: Vec<Destination> = []
+    db.query("${destination_query()} WHERE d.id>? ORDER BY d.id LIMIT ?", [.Text(cursor), .Integer(limit)]) { row =>
+        let .Ok(item) = try destination_from_row(row) else { return .Err(.InvalidColumn) }
+        result.push(move item)
+        .Ok(())
+    }?
+    move result
+}
+
+pub fn get_destination(mut db: hearthd.storage.Database, id: sdk.DestinationId)
+    -> Destination needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, Error } {
+    let result: Option<Destination> = .None
+    db.query("${destination_query()} WHERE d.id=?", [.Text(id.as_str().to_owned())]) { row =>
+        let .Ok(item) = try destination_from_row(row) else { return .Err(.InvalidColumn) }
+        result = .Some(move item)
+        .Ok(())
+    }?
+    let .Some(destination) = result else { fail .DestinationNotFound }
+    move destination
+}

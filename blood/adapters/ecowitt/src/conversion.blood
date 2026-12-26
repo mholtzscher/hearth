@@ -1,0 +1,97 @@
+namespace ecowitt
+
+// Every binary64 rounding midpoint is an integer multiple of 2^-1075.
+// Keep those decimal places and one sticky digit for any nonzero tail.
+priv const FRACTION_LIMIT: u64 = 1075
+
+@derive(Copy)
+priv struct Decimal {
+    negative: bool,
+    whole: u64,
+    fraction_start: u64,
+}
+
+priv fn decimal(raw: str) -> Option<Decimal> {
+    let negative = raw.starts_with("-")
+    let start: u64 = if negative || raw.starts_with("+") { 1 } else { 0 }
+    let dot = raw.len()
+    let whole: u64 = 0
+    for i in start..raw.len() {
+        let b = raw.byte(i)
+        if b == 46 && dot == raw.len() {
+            dot = i
+        } else if b < 48 || b > 57 {
+            return .None
+        } else if i < dot {
+            whole = whole * 10 + (b - 48).to_u64()
+            // No accepted source unit can exceed the largest catalog maximum.
+            if whole > 10000000 { return .None }
+        }
+    }
+    if dot == start || dot + 1 == raw.len() { return .None }
+    let fraction_start = if dot == raw.len() { dot } else { dot + 1 }
+    .Some(Decimal { negative, whole, fraction_start })
+}
+
+// All half-milli-Celsius thresholds fall on the fourth Fahrenheit decimal.
+// A tail beyond that digit can break a tie towards or away from freezing.
+priv fn temperature(q: Quantity, raw: str) -> Option<i64> {
+    let .Some(d) = decimal(raw) else { return .None }
+    let fraction = raw[d.fraction_start..raw.len()]
+    let scaled = d.whole.to_i64()
+    for i in 0..4 {
+        scaled *= 10
+        if i < fraction.len() { scaled += (fraction.byte(i) - 48).to_i64() }
+    }
+    let delta = (if d.negative { -scaled } else { scaled }) - 320000
+    let magnitude = if delta < 0 { -delta } else { delta }
+    let rounded = (magnitude + 9) / 18
+    if magnitude % 18 == 9 && delta < 0 && !d.negative {
+        for i in 4..fraction.len() {
+            if fraction.byte(i) != 48 {
+                rounded -= 1
+                break
+            }
+        }
+    }
+    let value = if delta < 0 { -rounded } else { rounded }
+    if value < -273150 || value > q.maximum.to_i64() { return .None }
+    .Some(value)
+}
+
+priv fn converted_number(q: Quantity, raw: str) -> Option<f64> {
+    let .Some(d) = decimal(raw) else { return .None }
+    let fraction = raw[d.fraction_start..raw.len()]
+
+    // Multiply right to left so even discarded digits contribute their carry.
+    // The largest integer product is 10^7 * 338638866667, which fits u64.
+    let places = fraction.len() + q.places
+    let digits = Vec.filled<u8>(std.num.min(places, FRACTION_LIMIT), 48)
+    let tail = false
+    let carry: u64 = 0
+    for j in 0..fraction.len() {
+        let i = fraction.len() - 1 - j
+        let product = (fraction.byte(i) - 48).to_u64() * q.factor + carry
+        let pos = i + q.places
+        if pos < digits.len() {
+            digits[pos] = 48 + (product % 10).to_u8()
+        } else if product % 10 != 0 {
+            tail = true
+        }
+        carry = product / 10
+    }
+    let whole = d.whole * q.factor + carry
+    for j in 0..q.places {
+        digits[q.places - 1 - j] = 48 + (whole % 10).to_u8()
+        whole /= 10
+    }
+    if tail { digits.push(49) }
+    let end = digits.len()
+    while end > 0 && digits[end - 1] == 48 { end -= 1 }
+    if d.negative && (whole != 0 || end != 0) { return .None }
+    if whole > q.maximum || (whole == q.maximum && end != 0) { return .None }
+    if end == 0 { return .Some(whole.to_f64()) }
+    let converted = std.text.from_utf8_slice(digits[0..end]) catch { std.Malformed { .. } => return .None }
+    let value = std.num.parse_f64("$whole.$converted") catch { std.Malformed { .. } => return .None }
+    .Some(value)
+}

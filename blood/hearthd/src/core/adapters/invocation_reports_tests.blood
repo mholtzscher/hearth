@@ -1,0 +1,52 @@
+namespace hearthd.core.adapters
+
+priv layer RollbackInvocationWrite: hearthd.storage.AdmissionCommit needs { hearthd.storage.SQLite } {
+    fn finish(mut db: hearthd.storage.Database) -> hearthd.storage.Commit {
+        assert (try db.rollback()).is_ok()
+        .RolledBack(.SQLiteCode(10))
+    }
+}
+
+priv layer HiddenInvocationWrite: hearthd.storage.AdmissionCommit needs { hearthd.storage.SQLite } {
+    fn finish(mut db: hearthd.storage.Database) -> hearthd.storage.Commit {
+        assert db.commit_write() is .Committed
+        .Indeterminate(.SQLiteCode(10))
+    }
+}
+
+test "rollback and hidden commits stay silent; restart reports each running invocation once" {
+    let counts = hearthd.telemetry.counters()
+    defer { Shared.release_mutex(move counts) }
+    provide { hearthd.telemetry.Completion.Recording(counts), std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("reports.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let f = invocation_fixture(mut db, at)?
+        let args = sdk.Object.parse(r#"{"n":1}"#)?
+        let admission = start_invocation(mut db, reserve_invocation_id()?, f, args, at, std.sys.Clock.now())?
+        let call = admission.call
+        let outcome = call.result(args.clone())
+        provide { RollbackInvocationWrite } {
+            assert (try {
+                let _ = complete_checked(mut db, call, outcome, at)?
+                false
+            } catch { hearthd.storage.StorageError.SQLiteCode(10) => true, _ => ? })
+        }
+        provide { HiddenInvocationWrite } {
+            assert (try {
+                let _ = complete_checked(mut db, call, outcome, at)?
+                false
+            } catch { InvocationError.Indeterminate => true, _ => ? })
+        }
+        assert hearthd.telemetry.cardinality(counts) == 0
+        for _ in 0..2 {
+            let _ = start_invocation(mut db, reserve_invocation_id()?, f, args, at, std.sys.Clock.now())?
+        }
+        assert recover_invocations(mut db, at)? == 2
+        assert recover_invocations(mut db, at)? == 0
+    }
+    assert hearthd.telemetry.total(counts, "hearth.function.invocations hearth.status=unknown hearth.reason_code=core_restarted") == 2
+    assert hearthd.telemetry.skipped_count(counts) == 0
+}

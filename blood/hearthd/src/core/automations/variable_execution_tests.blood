@@ -1,0 +1,17 @@
+namespace hearthd.core.automations
+
+test "assignment swaps against committed variables and errors leave both unchanged" {
+    let initial = decode_variable_bindings(.Some("{\"a\":\"first\",\"b\":\"last\"}"), .Some("{\"c\":\"run.id\"}"), true)?
+    let init = initialize_values(sdk.Object.parse("{\"id\":\"run1\"}")?, sdk.Object.parse("{}")?, initial)?
+    let values = ValueCandidate.after_commit(move init)
+    let batch = decode_variable_bindings(.None, .Some("{\"a\":\"vars.b\",\"b\":\"vars.a\"}"), false)?
+    let pending = values.assign(batch)?
+    assert pending.evidence().normalized() == "{\"a\":\"last\",\"b\":\"first\"}"
+    let bad = decode_variable_bindings(.Some("{\"a\":\"oops\"}"), .Some("{\"b\":\"vars.missing.x\"}"), false)?
+    assert (try values.assign(bad)) is .Err(.Field("b", .Unsupported))
+    let a = ValueBinding.expression("vars.a", false)?
+    assert values.snapshot()?.resolve_text(a)? == "first"
+    let after = ValueCandidate.after_commit(move pending)
+    assert after.snapshot()?.resolve_text(a)? == "last"
+    assert after.snapshot()?.resolve_text(ValueBinding.expression("vars.c", false)?)? == "run1"
+}

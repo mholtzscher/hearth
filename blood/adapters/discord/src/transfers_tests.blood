@@ -1,0 +1,87 @@
+namespace discord
+
+priv layer Fixture(ready: u64, latency: u64): transport.Https needs { transport.Https, std.sys.Clock } {
+    fn start(mut handle: transport.Handle, method: transport.Method, url: str, bearer: str, json: [u8], max_bytes: u64, timeout_ms: u64)
+    fails { transport.StartError } {
+        assert method is .PostNoAuth && bearer.is_empty()
+        assert url == "https://discord.com/api/webhooks/1/token?wait=true"
+        assert max_bytes == 65536 && timeout_ms == 10000
+        assert (std.text.from_utf8_slice(json) ?? "") == r#"{"embeds":[{"description":"hello"}],"allowed_mentions":{"parse":[]}}"#
+    }
+
+    fn poll(mut handle: transport.Handle, max_wait_ms: u64) -> Option<transport.Response> {
+        assert max_wait_ms == 0
+        if std.sys.Clock.now() != ready {
+            std.sys.Clock.sleep(std.time.nanos(1))
+            return .None
+        }
+        std.sys.Clock.sleep(std.time.nanos(latency))
+        .Some(reply(200, r#"{"id":"123456789"}"#))
+    }
+
+    fn close(move handle: transport.Handle) { transport.cancel(move handle) }
+}
+
+test "poll crossing provider ceiling cannot return acceptance" {
+    provide { std.sys.Clock.Test, transport.Live } {
+        let base = std.sys.Clock.now()
+        let cell = std.sync.Channel.new<Option<sdk.SendOutcome>>(1)
+        defer std.sync.Channel.release(move cell)
+        let attempt = sdk.AttemptId.parse("ntf_01912345-1234-7123-8123-123456789abc")?
+        let request = sdk.Send.new(attempt, "home", "", "hello", sdk.Deadline { monotonic_ns: base + 11000000000 }, std.time.Timestamp { ns: 1777687200000000123 })?
+        let routes: Map<str, str> = Map.new()
+        routes.insert("home", "https://discord.com/api/webhooks/1/token?wait=true")
+        provide { Control(base + 12000000000), Fixture(base, 10000000000) } {
+            let active = Vec.new_linear<Transfer>()
+            let work = sdk.notification(move request, cell.sink())
+            match move work {
+                .Command { request: _, reply } => {
+                    let _ = sdk.discard_command(move reply)
+                    assert false
+                }
+                .Function { request: _, reply } => { let _ = sdk.discard_call(move reply); assert false }
+                .Notification { request, reply } => start(routes, request.content(), request.until(), .Notification(move reply), mut active)
+            }
+            advance(mut active)
+            assert active.is_empty_linear()
+            Vec.drain_with(move active) { move item => complete(move item, .None) }
+        }
+        assert cell.try_recv() is .Ok(.Some(.Unknown(.TransportError)))
+    }
+}
+
+test "caller cutoff is exclusive even within a millisecond" {
+    provide { std.sys.Clock.Test, transport.Live } {
+        let delays: Vec<u64> = [998, 999, 1000]
+        for delay in delays {
+            let base = std.sys.Clock.now()
+            let cell = std.sync.Channel.new<Option<sdk.SendOutcome>>(1)
+            defer std.sync.Channel.release(move cell)
+            let attempt = sdk.AttemptId.parse("ntf_01912345-1234-7123-8123-123456789abc")?
+            let request = sdk.Send.new(attempt, "home", "", "hello", sdk.Deadline { monotonic_ns: base + 999 }, std.time.Timestamp { ns: 1777687200000000123 })?
+            let routes: Map<str, str> = Map.new()
+            routes.insert("home", "https://discord.com/api/webhooks/1/token?wait=true")
+            provide { Control(base + 10000), Fixture(base, delay) } {
+                let active = Vec.new_linear<Transfer>()
+                let work = sdk.notification(move request, cell.sink())
+                match move work {
+                    .Command { request: _, reply } => {
+                        let _ = sdk.discard_command(move reply)
+                        assert false
+                    }
+                    .Function { request: _, reply } => { let _ = sdk.discard_call(move reply); assert false }
+                    .Notification { request, reply } => start(routes, request.content(), request.until(), .Notification(move reply), mut active)
+                }
+                assert next_turn(active).monotonic_ns == base + 999
+                advance(mut active)
+                assert active.is_empty_linear()
+                Vec.drain_with(move active) { move item => complete(move item, .None) }
+            }
+            if delay < 999 {
+                assert cell.try_recv() is .Ok(.Some(.Accepted(.Some(_))))
+            } else {
+                assert cell.try_recv().is_err()
+            }
+        }
+    }
+}

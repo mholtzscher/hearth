@@ -1,0 +1,108 @@
+namespace august
+
+priv fn sample() -> Settings fails { Failure } {
+    let key = sdk.BindingKey.parse("front") ?? fail .Invalid
+    let lock = Lock.new(move key, std.text.repeat("a", 32), "Entry", false) ?? fail .Invalid
+    Settings.new("user@example.invalid", " x ", "00000000-0000-4000-8000-000000000001", [move lock], 60000000000, 900000000000) ?? fail .Invalid
+}
+
+priv fn reply(status: u64, body: str) -> transport.Response {
+    transport.Response { status, body: std.bytes.of_str(body), read_error: false, over_limit: false,
+        retry_after: "", august_access_token: "synthetic" }
+}
+
+test "inventory must be complete, unique after normalization and exact" {
+    let s = sample()?
+    let row = r#"{"LockName":"a","UserType":"superuser"}"#
+    let a = std.text.repeat("a", 32)
+    let b = std.text.repeat("A", 32)
+    assert inventory("{}", s.locks)?[0] is .Missing
+    assert inventory("{\"$a\":$row}", s.locks)?[0] is .Owner
+    for raw in ["[]", "{} true", "{\"$a\":$row,\"$b\":$row}", "{\"$a\":$row,\"extra\":{}}", "{\"$b\":{}}"] {
+        assert (try inventory(raw, s.locks)).is_err()
+    }
+}
+
+test "detail needs stable model and identity and bridge evidence" {
+    let raw = r#"{"LockName":"A","LockID":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","currentFirmwareVersion":"v","skuNumber":"AUG-SL05-M01-G01","LockStatus":{"status":"locked"},"battery":0.4}"#
+    let d = detail(raw, sample()?.locks[0].lock_id)?
+    assert d.report.online.is_none() && d.report.lock == .Some(.Locked) && d.report.battery == .Some(40.0)
+    assert (try detail(raw, "other")).is_err()
+    assert (try detail(raw.replace("SL05", "SL06"), sample()?.locks[0].lock_id)) is .Err(.Model)
+}
+
+test "invalid source invalidates bolt and door independently from battery" {
+    let r = status(document(r#"{"status":"lock","doorState":"open","battery":0,"dateTime":false,"Bridge":null}"#)?)
+    assert r.online == .Some(false) && r.lock.is_none() && r.open.is_none() && r.battery == .Some(0.0)
+    let v = status(document(r#"{"status":"unknown","doorState":"bad","battery":null}"#)?)
+    assert v.lock == .Some(.Unknown) && v.open.is_none() && v.battery_present && v.battery.is_none()
+    assert bolt("kAugLockState_UnknownStaticPosition") == .Some(.Jammed)
+    assert bolt("kAugLockState_Locking") == .Some(.Locking)
+    assert bolt("unlocking") == .Some(.Unlocking)
+    assert door("kAugDoorState_Closed") == .Some(false)
+}
+
+test "passive cursor filters IDs types channels and cached offline evidence" {
+    let targets: Vec<Target> = [Target { index: 1, id: "a", channel: "front" }]
+    let raw = r#"{"t":{"t":"123","r":2},"m":[{"c":"front","d":{"status":"locked","error":{"restCode":98}}},{"c":"front","d":{"info":{"deviceId":"b"},"status":"locked"}},{"c":"front","e":1,"d":{"status":"locked"}},{"c":"front","d":{"lockAction":"unlock","Bridge":{},"battery":0}},{"c":"other","d":{"status":"locked"}}]}"#
+    let b = batch(raw, targets)?
+    assert b.events.len() == 2 && b.events[0].report.online == .Some(false) && b.events[0].report.lock.is_none()
+    assert b.events[1].report.lock == .Some(.Unlocked) && b.events[1].report.online.is_none() && !b.events[1].report.battery_present
+    assert subscribe(targets, b.token, .Some(b.shard))?.ends_with("/front/0?tr=2&tt=123&uuid=hearth-august")
+    assert (try batch(raw.replace("123", "1&2"), targets)).is_err()
+    for bad in ["", "..", "a,b", "a/b", "a?", std.text.repeat("x", 93)] { assert !channel_ok(bad) }
+}
+
+test "login preserves password and requires paired flags, future expiry and token" {
+    let s = sample()?
+    let body = credentials(s)
+    assert text(document(body)?, "password") == " x "
+    assert text(document(body)?, "identifier") == "email:user@example.invalid"
+    let session = Session {}
+    let raw = r#"{"vPassword":true,"vInstallId":true,"expiresAt":"2026-11-12T00:00:00Z"}"#
+    let now = std.time.Timestamp { ns: 1 }
+    assert (try login(mut session, reply(200, raw.replace("true", "false")), now)) is .Err(.Auth)
+    assert (try login(mut session, reply(200, raw.replace("Id\":true", "Id\":false")), now)) is .Err(.Validation)
+    assert (try login(mut session, reply(200, "{}"), now)) is .Err(.Invalid)
+    login(mut session, reply(200, raw), now)?
+    assert session.token == "synthetic"
+    let expiry = session.expires
+    assert (try login(mut session, reply(200, raw), expiry)) is .Err(.Invalid)
+}
+
+test "response classification and account cooldown" {
+    let now = std.time.parse_rfc3339("2026-11-12T00:00:00Z")?
+    assert retry_ns("Thu, 12 Nov 2026 00:03:00 GMT", now, 9) == 180000000000
+    assert retry_ns("0", now, 9) == 9 && retry_ns("999999999999999", now, 9) == 3600000000000
+    let statuses: Vec<u64> = [401, 403, 429, 404, 302, 500]
+    let expected = ["session_expired", "auth_rejected", "throttled", "upstream_rejected", "provider_unavailable", "provider_unavailable"]
+    for i in 0..statuses.len() {
+        let .Err(reason) = try check(reply(statuses[i], ""), false) else { assert false; return }
+        assert code(reason) == expected[i]
+    }
+    assert (try check(reply(401, ""), true)) is .Err(.Auth)
+    assert headers("x").token == "x"
+}
+
+test "status failures and malformed responses preserve fixed classifications" {
+    let r = reply(200, "{}")
+    r.over_limit = true
+    assert (try check(r, false)) is .Err(.Invalid)
+    r.over_limit = false
+    r.read_error = true
+    assert (try check(r, false)) is .Err(.Unavailable)
+    r.read_error = false
+    r.timed_out = true
+    assert (try check(r, false)) is .Err(.Unavailable)
+    for raw in ["null", "[]", "{} false", ""] { assert (try document(raw)) is .Err(.Invalid) }
+}
+
+test "action takes precedence and push cannot invent timestamps or reachability" {
+    for raw in [r#"{"lockAction":"bad","status":"locked"}"#, r#"{"status":"locked","lockId":null}"#,
+        r#"{"status":"locked","dateTime":"bad"}"#, r#"{"action":"doorclosed"}"#] {
+        assert message(document(raw)?, "a").is_none()
+    }
+    let raw = r#"{"status":"locked","doorState":"closed","startTime":"2020-01-01T00:00:00Z","Bridge":{"operative":true,"status":{"current":"online"}}}"#
+    let .Some(r) = message(document(raw)?, "a") else { assert false; return }
+    assert r.open == .Some(false) && r.lock == .Some(.Locked) && r.source.is_none() && r.online.is_none()
+}

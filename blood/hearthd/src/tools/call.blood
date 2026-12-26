@@ -1,0 +1,10 @@
+namespace hearthd.tools
+
+pub struct Call {
+    pub tool: Tool
+    pub arguments: Parameters
+}
+
+pub fn Call.parse(tool: Tool, document: str) -> Call fails { ParameterError } {
+    Call { tool, arguments: Parameters.parse(document)? }
+}

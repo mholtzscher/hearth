@@ -1,0 +1,19 @@
+namespace sdk
+
+test "description counts Unicode scalars and timeout has no implicit default" {
+    let k = FunctionKey.parse("refresh_entity")?
+    let s = ObjectSchema.parse(r#"{"type":"object"}"#)?
+    let text = ""
+    for _ in 0..2000 { text.push("é") }
+    let spec = FunctionSpec.new(k.clone(), text, s.clone(), s.clone(), 100)?
+    assert spec.timeout_ms() == 100 && spec.description() == text
+    text.push("x")
+    assert (try FunctionSpec.new(k.clone(), text, s.clone(), s.clone(), 100)) is .Err(.InvalidDescription)
+    assert (try FunctionSpec.new(k.clone(), "　", s.clone(), s.clone(), 100)) is .Err(.InvalidDescription)
+    let invalid: Vec<u64> = [0, 99, 60001]
+    for t in invalid {
+        assert (try FunctionSpec.new(k.clone(), "Refresh", s.clone(), s.clone(), t)) is .Err(.InvalidTimeout)
+    }
+    assert FunctionSpec.new(move k, "Refresh", s.clone(), move s, 60000)?.timeout_ms() == 60000
+    assert (try ObjectSchema.parse(r#"{"type":"object","default":{}}"#)) is .Err(.InvalidSchema)
+}

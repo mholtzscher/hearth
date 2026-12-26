@@ -1,0 +1,105 @@
+namespace hearthd
+
+pub linear struct Commands { priv work: Vec<CommandWork> }
+@derive(Copy)
+pub enum CommandAdmissionError { Unavailable, TransactionOpen }
+@derive(Copy)
+pub enum CommandPersistenceError {
+    Read(hearthd.storage.StorageError),
+    BeforeCommit(hearthd.storage.StorageError),
+    RolledBack(hearthd.storage.StorageError),
+    Cleanup(hearthd.storage.StorageError),
+    Indeterminate { cause: hearthd.storage.StorageError, transaction_open: bool },
+    Domain(hearthd.core.devices.CommandError),
+    TransactionOpen, WriteTimeout,
+}
+pub enum CommandResult {
+    Committed(hearthd.core.devices.CommandRecord),
+    PersistenceFailed { id: sdk.CommandId, cause: CommandPersistenceError },
+}
+
+pub fn Commands.new() -> Commands { Commands { work: Vec.new_linear<CommandWork>() } }
+pub fn Commands.is_empty(owner: Commands) -> bool { owner.work.is_empty_linear() }
+
+pub fn Commands.start(mut owner: Commands, mut db: hearthd.storage.Database, mut supervisor: Supervisor,
+    entity: sdk.EntityId, operation: sdk.Operation) -> hearthd.core.devices.CommandIdentity
+    needs { hearthd.telemetry.Completion, hearthd.storage.SQLite, std.sys.Clock, std.sys.Random }
+    fails { std.os.Errno, sdk.IdentityError, hearthd.storage.StorageError, hearthd.core.devices.CommandError, CommandAdmissionError } {
+    let key = hearthd.core.devices.reserve_command_identity()?
+    owner.start_reserved(mut db, mut supervisor, key, entity, operation)?
+}
+
+pub fn Commands.start_reserved(mut owner: Commands, mut db: hearthd.storage.Database, mut supervisor: Supervisor,
+    key: hearthd.core.devices.CommandIdentity, entity: sdk.EntityId, operation: sdk.Operation) -> hearthd.core.devices.CommandIdentity
+    needs { hearthd.telemetry.Completion, hearthd.storage.SQLite, std.sys.Clock }
+    fails { hearthd.storage.StorageError, hearthd.core.devices.CommandError, CommandAdmissionError } {
+    if db.transaction_open() { fail .TransactionOpen }
+    let target = hearthd.core.devices.command_target(mut db, entity)?
+    if !target.support.supports(operation) { fail .UnsupportedOperation }
+    let generation: Option<u64> = .None
+    if target.enabled && !target.unhealthy && target.runtime_id is .Some(run) {
+        generation = supervisor.active_generation(target.adapter_id, run)
+        if generation is .Some(g) {
+            let check = try supervisor.can_enqueue(target.adapter_id, g)
+            if check is .Err(.Busy) { fail .Unavailable }
+            if check.is_err() { generation = .None }
+        }
+    }
+    // Only this writer enqueues. Admission rechecks eligibility and the
+    // globally unique run in the same transaction as the insert.
+    let route: Option<str> = if generation.is_some() { target.runtime_id.clone() } else { .None }
+    let until = sdk.Deadline { monotonic_ns: std.sys.Clock.now() + operation.policy().deadline_ms * 1000000 }
+    let item = hearthd.core.devices.start_command(mut db, key, entity, operation, route, std.sys.Clock.wall())?
+    if item.state is .Requested && generation is .Some(g) {
+        owner.work.push_linear(dispatch_command(mut db, mut supervisor, item, g, until))
+    } else {
+        owner.work.push_linear(.Done(move item))
+    }
+    key.clone()
+}
+
+pub fn Commands.advance(mut owner: Commands, mut db: hearthd.storage.Database, supervisor: Supervisor)
+    -> Vec<CommandResult> needs { hearthd.telemetry.Completion, hearthd.storage.SQLite, std.sys.Clock } {
+    provide { hearthd.storage.AdmissionCommit.Live } {
+        advance_commands(mut owner, mut db, supervisor)
+    }
+}
+
+priv fn advance_commands(mut owner: Commands, mut db: hearthd.storage.Database, supervisor: Supervisor)
+    -> Vec<CommandResult> needs { hearthd.telemetry.Completion, hearthd.storage.SQLite, hearthd.storage.AdmissionCommit, std.sys.Clock } {
+    let results: Vec<CommandResult> = []
+    let old = std.mem.replace(mut owner.work, Vec.new_linear<CommandWork>())
+    Vec.drain_with(move old) { move work =>
+        let next = poll_command(supervisor, move work)
+        match move next {
+            .Done(item) => results.push(.Committed(move item))
+            .Waiting { attempt, pending } => owner.work.push_linear(.Waiting { attempt: move attempt, pending: move pending })
+            .Saving { attempt, change } => {
+                let result = command_record(mut db, attempt.item.identity.id, change)
+                match result {
+                    .Ok(item) => {
+                        if item.completed_at.is_some() { results.push(.Committed(item.clone())) }
+                        else { owner.work.push_linear(.Saving { attempt: move attempt, change: .Observe }) }
+                    }
+                    .Err(cause) => {
+                        if (cause is .BeforeCommit(.SQLiteCode(5)) || cause is .RolledBack(.SQLiteCode(5))) && !db.transaction_open() {
+                            owner.work.push_linear(.Saving { attempt: move attempt, change: move change })
+                        } else {
+                            results.push(.PersistenceFailed { id: attempt.item.identity.id.clone(), cause })
+                        }
+                    }
+                }
+            }
+        }
+    }
+    move results
+}
+
+pub fn Commands.finish(move owner: Commands) -> Option<Commands> {
+    let Commands { work } = move owner
+    let result = Vec.into_empty(move work)
+    match move result {
+        .Ok(_) => .None
+        .Err(left) => .Some(Commands { work: move left })
+    }
+}

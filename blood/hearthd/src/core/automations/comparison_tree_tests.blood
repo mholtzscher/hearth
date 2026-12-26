@@ -1,0 +1,27 @@
+namespace hearthd.core.automations
+
+test "object keys ignore order, arrays retain order and only outer kind gates ne" {
+    let object = decode_scalar(r#"{"a":[1e400,1e-10001,null],"b":false}"#)?
+    let eq = ScalarComparison.new("", .Eq, object.clone())?
+    let ne = ScalarComparison.new("", .Ne, move object)?
+    assert eq.compare(decode_scalar(r#"{"b":false,"a":[10e399,0.1e-10000,null]}"#)?) == .Some(true)
+    for text in [r#"{"a":[1e-10001,1e400,null],"b":false}"#, r#"{"a":[1e400,1e-10001,{}],"b":false}"#,
+        r#"{"a":[1e400,1e-10001],"b":false}"#, r#"{"a":[1e400,0,null],"b":false}"#] {
+        assert eq.compare(decode_scalar(text)?) == .Some(false)
+        assert ne.compare(decode_scalar(text)?) == .Some(true)
+    }
+    assert ne.compare(decode_scalar("[]")?).is_none()
+    assert eq.compare(.Null).is_none()
+    assert (try ScalarComparison.new("", .Lt, decode_scalar("[]")?)) is .Err(.NumericOperandRequired)
+    let deep = "null"
+    for _ in 0..65 { deep = "[$deep]" }
+    assert (try decode_scalar(deep)) is .Err(.Invalid)
+}
+
+test "numbers outside rational conversion compare unequal but cannot order" {
+    let n = decode_scalar("1e1000001")?
+    assert ScalarComparison.new("", .Eq, n.clone())?.compare(n) == .Some(false)
+    assert ScalarComparison.new("", .Ne, n.clone())?.compare(n) == .Some(true)
+    assert ScalarComparison.new("", .Gt, decode_scalar("0")?)?.compare(n).is_none()
+    assert (try ScalarComparison.new("", .Gt, move n)) is .Err(.NumericOperandRequired)
+}

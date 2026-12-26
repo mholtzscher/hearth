@@ -1,0 +1,86 @@
+namespace hearthd
+
+test "disconnected manual Run binds a verified Function result to an accepted Notification" {
+    provide { telemetry.Completion.Discard, std.sys.Host, std.sys.Threads.Live, api.Http, storage.SQLite, storage.AdmissionCommit.Live, core.Digest } {
+        let guard = std.sys.ignore_sigpipe_scoped()?
+        defer guard.restore()
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let path = dir.join("mixed.db")?
+        let db = storage.Database.boot(path, .Create)?
+        defer db.close()?
+        let observer = storage.Database.open(path, .ReadOnly)?
+        defer observer.close()?
+        let server = api.Server.open("127.0.0.1", 0)?
+        defer server.close()
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let calls = Invocations.new()
+        defer finish_invocations(move calls)
+        let sends = Deliveries.new()
+        defer finish_deliveries(move sends)
+        let commands = Commands.new()
+        defer finish_commands(move commands)
+        let at = std.sys.Clock.wall()
+        let generation = s.start(mut db, settings("one"), "controls", "1", at) { move ctx =>
+            provide { std.sys.Clock.Live } { mixed_worker(move ctx) }
+        }?
+        let active = s.active_run("one", generation) ?? ""
+        let entity = command_entity(mut db)?
+        let destination = delivery_destination(mut db, "one", active)?
+        let key = sdk.FunctionKey.parse("forecast")?
+        let input = sdk.ObjectSchema.parse(r#"{"type":"object","properties":{"hours":{"type":"number"}},"required":["hours"]}"#)?
+        let output = sdk.ObjectSchema.parse(r#"{"type":"object","properties":{"temperature":{"type":"number"}},"required":["temperature"]}"#)?
+        let spec = sdk.FunctionSpec.new(key.clone(), "Forecast", move input, move output, 60000)?
+        let revision = core.adapters.register_catalog(mut db, "one", active, sdk.Catalog.new([move spec])?, at)?
+        let found = core.adapters.get_function(mut db, "one", key)?
+        assert found.callable && found.revision == revision
+        let body = """
+            {"name":"Forecast","enabled":true,"triggers":[{"id":"changed","kind":"observation",
+            "entity_id":"${entity.as_str()}","dispositions":["applied"],"comparisons":[]}],
+            "steps":[{"id":"weather","kind":"function","adapter_id":"one","function_key":"forecast",
+            "contract_fingerprint":"${found.fingerprint.as_str()}","arguments":{"hours":2}},
+            {"id":"notify","kind":"notification","destination_id":"${destination.as_str()}","title":"Forecast",
+            "message_expr":"'Outside: ' + string(steps.weather.output.temperature)"}]}
+            """
+        let saved = core.automations.create(mut db, core.automations.parse_create(body)?, at)?
+        let app = new_application(boot_timers(mut db, "UTC")?)
+        let limit = until_limit()
+        {
+            let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(server.bound_port()), .None)?
+            defer std.sys.Net.close_quiet(move fd)
+            std.sys.Net.send(fd, wire("POST", "/v1/automations/${saved.id}/runs", "", ""))?
+            while !serve_client(mut app, mut server, mut db, mut s, mut sends, mut commands, mut calls, "metric") {
+                assert std.sys.Clock.now() < limit.monotonic_ns
+                server.idle()?
+            }
+            assert !app.runs.is_empty()
+        }
+        server.step()?
+        while calls.empty() {
+            assert !app.runs.is_empty() && std.sys.Clock.now() < limit.monotonic_ns
+            completions(mut app, mut server, mut db, mut s, mut sends, mut commands, mut calls)
+        }
+        {
+            let gate = barrier(s, generation)
+            defer runtime.CoreReply.discard(move gate)
+            let now = std.sys.Clock.now()
+            provide { std.sys.Clock.Test } {
+                std.sys.Clock.Test.advance(std.time.nanos(now + 1000000000 - std.sys.Clock.now()))
+                completions(mut app, mut server, mut db, mut s, mut sends, mut commands, mut calls)
+            }
+            check_rows(mut observer, """
+                SELECT count(*) FROM automation_step_executions e JOIN adapter_function_invocations i
+                ON i.id=json_extract(e.evidence_json,'$.invocation_id')
+                WHERE e.phase='running' AND e.sequence=0 AND i.status='running'
+                """, 1)?
+            check_rows(mut observer, "SELECT count(*) FROM notification_attempts", 0)?
+        }
+        while !app.runs.is_empty() {
+            assert std.sys.Clock.now() < limit.monotonic_ns
+            completions(mut app, mut server, mut db, mut s, mut sends, mut commands, mut calls)
+        }
+        finish_writer(mut s, mut db)?
+        check_mixed_history(mut observer, saved.id, active, revision, destination)?
+    }
+}

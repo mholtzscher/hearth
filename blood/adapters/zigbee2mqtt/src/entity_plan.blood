@@ -1,0 +1,34 @@
+namespace zigbee2mqtt
+
+priv enum Codec {
+    Power(Pair), Brightness(f64), Temperature, Numeric, Binary(Pair), LinkQuality,
+    ColorTemperature { mode: str, required: bool }, Xy(str), Hs(str), ColorMode,
+    StartupTemperature, NumberSetting, EnumSetting, Action, Event,
+}
+
+priv struct EntityPlan {
+    descriptor: sdk.EntitySpec
+    property: str
+    refresh: bool
+    codec: Codec
+}
+
+priv struct DevicePlan {
+    binding: sdk.Binding
+    ieee: str
+    friendly_name: str
+    model: str
+    entities: Vec<EntityPlan>
+}
+
+priv fn entity(idx: Index, at: Scope, key: str, name: str, property: str, refresh: bool,
+    move support: sdk.Support, move codec: Codec) -> Option<EntityPlan> {
+    let id = sdk.EntityKey.parse("$key${at.suffix}") ?? return .None
+    let descriptor = sdk.EntitySpec.new(move id, "${idx.ieee}/${at.location}/$key", "${at.prefix}$name",
+        move support, .None) ?? return .None
+    .Some(EntityPlan { descriptor: move descriptor, property: property.clone(), refresh, codec })
+}
+
+priv fn append_entity(mut plans: Vec<EntityPlan>, move candidate: Option<EntityPlan>) {
+    if move candidate is .Some(plan) { plans.push(move plan) }
+}

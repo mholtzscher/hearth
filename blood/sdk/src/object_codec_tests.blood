@@ -1,0 +1,59 @@
+namespace sdk
+
+priv fn copies(s: str, count: u64) -> str {
+    let out = ""
+    for i in 0..count { out.push(s) }
+    out
+}
+
+test "only one strict UTF-8 object with unique decoded keys" {
+    for s in ["", "[]", "null", "1", "{}{}", "{} ,", "{,}", "{\"x\":\"\n\"}", r#"{"x":1,"x":2}"#, r#"{"�":0,"\ud800":1}"#, r#"{"a":"\u0000","\u0061":true}"#, r#"{"a":"\u123"}"#, r#"{"x":[{"a":0,"\u0061":1}]}"#, r#"{"a":1,}"#, r#"{"a":[0,]}"#, r#"{"a":01}"#, r#"{"a":NaN}"#, r#"{"a":1e400}"#, r#"{"a":1e-10001}"#, r#"{"a":"\q"}"#, r#"{"a":"\u00g0"}"#] {
+        assert (try Object.parse(s)) is .Err(.InvalidValue)
+    }
+    let bytes = std.bytes.of_str(r#"{"x":"x"}"#)
+    bytes[6] = 255
+    assert (try Object.parse(bytes)) is .Err(.InvalidValue)
+}
+
+test "Go escape spelling and exact number tokens survive normalization" {
+    let raw = r#" { "z": [1.0,9007199254740993,1e-10000,-0E+2,false], "<&>":"\u2028\u2029\b\f\r\n\t\u000b\u001f\/\\\"é" } "#
+    let want = r#"{"\u003c\u0026\u003e":"\u2028\u2029\b\f\r\n\t\u000b\u001f/\\\"é","z":[1.0,9007199254740993,1e-10000,-0E+2,false]}"#
+    assert Object.parse(raw)?.normalized() == want
+    assert Object.parse(want)?.normalized() == want
+}
+
+test "Go replaces unpaired UTF-16 escapes and combines valid pairs" {
+    assert Object.parse(r#"{"a":"\ud800x\udc00\ud83d\ude00"}"#)?.normalized() == r#"{"a":"�x�😀"}"#
+}
+
+test "charge normalized bytes including HTML escapes but excluding whitespace" {
+    let s = copies("x", 65528)
+    let exact = "{\"x\":\"$s\"}"
+    assert Object.parse("${copies(" ", 70000)}$exact")?.normalized() == exact
+    assert (try Object.parse("{\"x\":\"${s}x\"}")).is_err()
+    assert (try Object.parse("{\"x\":\"${copies("<", 10922)}\"}")).is_err()
+    assert Object.parse("{\"x\":\"${copies(r"\u0061", 65528)}\"}")?.normalized().len() == 65536
+    assert read_object("{\"x\":\"${copies("x", 16376)}\"}", 48, 16384)?.normalized().len() == 16384
+    assert (try read_object("{\"x\":\"${copies("x", 16377)}\"}", 48, 16384)).is_err()
+}
+
+test "depth counts containers including root but excludes leaves" {
+    for n in [15u64, 16, 47, 48] {
+        let doc = "{\"x\":${copies("[", n)}0${copies("]", n)}}"
+        assert (try Object.parse(doc)).is_ok() == (n <= 15)
+        assert (try read_object(doc, 48, 16384)).is_ok() == (n <= 47)
+    }
+}
+
+test "each object and array permits exactly 1024 entries" {
+    for n in 1024..=1025 {
+        let fields = "{"
+        for i in 0..n {
+            if i > 0 { fields.push(",") }
+            fields.push("\"p$i\":0")
+        }
+        fields.push("}")
+        assert (try Object.parse(fields)).is_ok() == (n == 1024)
+        assert (try Object.parse("{\"x\":[${copies("0,", n - 1)}0]}")).is_ok() == (n == 1024)
+    }
+}

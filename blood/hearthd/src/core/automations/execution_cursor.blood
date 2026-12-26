@@ -1,0 +1,134 @@
+namespace hearthd.core.automations
+
+pub enum ExecutionInput { Advance, DelayElapsed, Receipt(EffectReceipt), ChildCompleted(RunId) }
+pub enum ExecutionProgress { Ready, WaitingDelay(u64), Reserved(StepEffect), LaunchedChild(Launch), Terminal(RunStatus) }
+priv enum Waiting { Fresh(RunRoots), Ready, Delay, Effect(StepEffect), Child(RunId), Done }
+
+pub struct RunExecution {
+    priv pin: RunPin
+    priv path: RunPath
+    priv values: Option<RunValues>
+    priv waiting: Waiting
+}
+
+pub fn RunExecution.new(mut db: hearthd.storage.Database, move launch: Launch) -> RunExecution
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, ExecutionError, BindingError, HistoryError } {
+    let roots = read_run_roots(mut db, launch.run)?
+    let .Some(.Text(owner)) = roots.run.lookup("automation_id") else { fail ExecutionError.InvalidRun }
+    let .Some(.Number(number)) = roots.run.lookup("revision") else { fail ExecutionError.InvalidRun }
+    let revision = std.num.parse_i64(number.as_str()) ?? fail ExecutionError.InvalidRun
+    let path = RunPath.new(launch.pinned)
+    let pin = RunPin { run: launch.run, pinned: launch.pinned, automation_id: owner.clone(), revision }
+    RunExecution { pin, path, values: .None, waiting: .Fresh(move roots) }
+}
+
+pub fn RunExecution.run_id(cursor: RunExecution) -> view RunId { cursor.pin.run }
+
+priv fn publish(mut cursor: RunExecution, status: RunStatus) -> ExecutionProgress {
+    if status == .Running { cursor.waiting = .Ready; return .Ready }
+    cursor.waiting = .Done
+    .Terminal(status)
+}
+
+/// Serialize transitions per Run. WaitingDelay is milliseconds from at.
+pub fn RunExecution.transition(mut cursor: RunExecution, mut db: hearthd.storage.Database, input: ExecutionInput,
+    at: std.time.Timestamp, accepting: bool) -> ExecutionProgress
+    needs { hearthd.telemetry.Completion, hearthd.storage.SQLite, hearthd.storage.AdmissionCommit, hearthd.core.Digest, std.sys.Clock, std.sys.Random }
+    fails { hearthd.storage.StorageError, ExecutionError, AdmissionError, hearthd.core.DigestError, std.os.Errno, sdk.IdentityError } {
+    if db.transaction_open() || at.ns < 0 { fail ExecutionError.Conflict }
+    let stop = !accepting
+    let .Some(current) = cursor.path.current() else { fail ExecutionError.Conflict }
+    let id = current.id().to_owned()
+    let seq = cursor.path.sequence()
+    let child_step = current.kind() == .SubAutomation
+    let completion: Option<EffectCompletion> = .None
+    match cursor.waiting {
+        .Done => fail ExecutionError.Conflict,
+        .Fresh(_) | .Ready => {
+            if !(input is .Advance) { fail ExecutionError.Conflict }
+            if !stop && child_step && cursor.waiting is .Ready {
+                match admit_child(mut db, cursor.pin.run, seq, id, at)? {
+                    .Launch(item) => {
+                        cursor.waiting = .Child(item.run.clone())
+                        return .LaunchedChild(move item)
+                    },
+                    _ => return publish(mut cursor, .Failed),
+                }
+            }
+        },
+        .Child(child) => {
+            let .ChildCompleted(link) = input else { fail ExecutionError.Conflict }
+            if child != link { fail ExecutionError.Conflict }
+            if stop {
+                stop_linked_child(mut db, cursor.pin, seq, id, child, at)?
+                return publish(mut cursor, .Interrupted)
+            }
+            let path = cursor.path.clone()
+            path.advance(seq, id, .SubAutomation, .Succeeded) ?? fail ExecutionError.Conflict
+            match complete_child(mut db, cursor.pin.run, seq, id, child, at)? {
+                .Failed => return publish(mut cursor, .Failed),
+                .Succeeded => return publish(mut cursor, .Succeeded),
+                .Next(_) => {
+                    cursor.path = move path
+                    return publish(mut cursor, .Running)
+                },
+            }
+        },
+        .Effect(effect) => {
+            let .Receipt(receipt) = input else { fail ExecutionError.Conflict }
+            completion = .Some(effect.reconcile(mut db, receipt, at)?)
+        },
+        .Delay => {
+            if !(input is .DelayElapsed) && !(stop && input is .Advance) { fail ExecutionError.Conflict }
+        },
+    }
+    let reports = RunReports.new()
+    db.begin()?
+    defer { if db.transaction_open() { db.rollback()? } }
+    if cursor.waiting is .Fresh(roots) {
+        if stop {
+            let _ = guard_parent(mut db, cursor.pin, true)?
+            seal_run(mut db, mut reports, cursor.pin, .Interrupted, .Some("core_stopping"), at)?
+            commit_execution(mut db, move reports)?
+            return publish(mut cursor, .Interrupted)
+        }
+        let candidate = try initialize_values(roots.run, roots.trigger, initial_batch(cursor.pin))
+        let initial: InitialValues = match candidate {
+            .Ok(c) => .Initialized(c.evidence().to_owned()),
+            .Err(e) => .Failed(e.clone()),
+        }
+        let status = store_initialization(mut db, mut reports, cursor.pin, initial, at)?
+        commit_execution(mut db, move reports)?
+        if candidate is .Ok(c) { cursor.values = .Some(ValueCandidate.after_commit(move c)) }
+        return publish(mut cursor, status)
+    }
+    let reach = guard_reach(mut db, cursor.pin, seq, id)?
+    if cursor.waiting is .Ready && stop {
+        if reach.reservation.is_some() { fail ExecutionError.Conflict }
+        seal_run(mut db, mut reports, cursor.pin, .Interrupted, .Some("core_stopping"), at)?
+        commit_execution(mut db, move reports)?
+        return publish(mut cursor, .Interrupted)
+    }
+    let .Some(values) = cursor.values else { fail ExecutionError.Conflict }
+    let .Some(step) = reach.path.current() else { fail ExecutionError.Conflict }
+    let next: Option<PendingValues> = .None
+    let change: StepChange = if completion is .Some(done) {
+        finish_effect(values, id, move done, mut next)?
+    } else if cursor.waiting is .Delay {
+        if stop { .FinishDelay(.Stopping) } else { .FinishDelay(.Elapsed) }
+    } else {
+        if reach.reservation.is_some() { fail ExecutionError.Conflict }
+        reached_change(mut db, step, reach.matched, values, at, mut next)?
+    }
+    let duration = if step.body() is .Delay(ms) { ms } else { 0 }
+    let path = write_reach(mut db, mut reports, cursor.pin, move reach, seq, id, change, at, stop)?
+    let status = path.status()
+    commit_execution(mut db, move reports)?
+    cursor.path = move path
+    if next is .Some(pending) { cursor.values = .Some(committed_values(move pending)) }
+    match change {
+        .StartDelay => { cursor.waiting = .Delay; .WaitingDelay(duration) },
+        .Reserve(effect) => { cursor.waiting = .Effect(effect.clone()); .Reserved(move effect) },
+        _ => publish(mut cursor, status),
+    }
+}

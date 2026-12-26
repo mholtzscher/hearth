@@ -1,0 +1,99 @@
+namespace hearthd
+
+priv const DOCS_CSP: str = "default-src 'none'; base-uri 'none'; connect-src 'self'; form-action 'none'; frame-ancestors 'none'; sandbox allow-same-origin allow-scripts allow-popups allow-popups-to-escape-sandbox allow-downloads; script-src https://unpkg.com/@stoplight/elements@9.0.29/web-components.min.js; style-src 'unsafe-inline' https://unpkg.com/@stoplight/elements@9.0.29/styles.min.css"
+
+priv fn allow_options(mut server: api.Server, token: api.Token)
+    needs { api.Http } fails { api.HttpError } {
+    server.header(token, "Allow", "OPTIONS, GET")?
+    server.reply(token, 204, "", "")?
+}
+
+priv fn refuse_method(mut server: api.Server, token: api.Token, method: api.Method)
+    needs { api.Http } fails { api.HttpError } {
+    server.header(token, "Allow", "OPTIONS, GET")?
+    if method == .Head {
+        server.reply(token, 405, "", "")?
+    } else {
+        server.reply(token, 405, "application/json", "{\"message\":\"Method Not Allowed\"}\n")?
+    }
+}
+
+priv fn serve_document(mut server: api.Server, token: api.Token, method: api.Method, document: api.Document)
+    -> bool needs { api.Http, api.Assets } fails { api.HttpError } {
+    if method == .Options {
+        allow_options(mut server, token)?
+        return true
+    }
+    if method == .Head && document != .OpenApiJson {
+        refuse_method(mut server, token, .Head)?
+        return true
+    }
+    if method != .Get && method != .Head {
+        refuse_method(mut server, token, method)?
+        return true
+    }
+    let .Some(file) = api.document(document) else { return false }
+    if document == .Docs { server.header(token, "Content-Security-Policy", DOCS_CSP)? }
+    server.reply(token, 200, file.mime, file.body)?
+    true
+}
+
+priv fn serve_schema(mut server: api.Server, token: api.Token, method: api.Method, found: Option<api.Asset>)
+    needs { api.Http } fails { api.HttpError } {
+    if method == .Options {
+        allow_options(mut server, token)?
+        return
+    }
+    if method == .Head {
+        refuse_method(mut server, token, .Head)?
+        return
+    }
+    if method != .Get {
+        refuse_method(mut server, token, method)?
+        return
+    }
+    let .Some(file) = found else {
+        server.reply(token, 200, "application/json", "null")?
+        return
+    }
+    server.reply(token, 200, file.mime, file.body)?
+}
+
+priv fn serve_spec_request(mut server: api.Server, token: api.Token, method: api.Method, route: api.AssetRequest)
+    -> bool needs { api.Http, api.Assets } fails { api.HttpError } {
+    match route {
+        .Document { document } => serve_document(mut server, token, method, document)?,
+        .Schemas => {
+            server.missing(token, method)?
+            true
+        },
+        .Schema { name } => {
+            serve_schema(mut server, token, method, api.schema(name))?
+            true
+        },
+        .UnknownSchema => {
+            serve_schema(mut server, token, method, .None)?
+            true
+        },
+    }
+}
+
+priv fn serve_asset(mut server: api.Server, mut db: storage.Database, mut artwork: ArtworkRequests,
+    request: api.Request, target: api.Target, ready: bool) -> bool
+    needs { api.Http, api.Assets, storage.SQLite, core.Digest, transport.Https, std.sys.Clock } fails { api.HttpError } {
+    let token = request.token
+    let path = target.segments
+    if path.len() == 4 && path[0] == "v1" && path[1] == "entities" && !path[2].is_empty() && path[3] == "artwork" {
+        if request.method != .Get {
+            server.header(token, "Allow", "GET")?
+            server.respond(token, api.problem(405, "method not allowed"))?
+        } else if !ready {
+            server.respond(token, api.problem(503, "artwork unavailable"))?
+        } else {
+            artwork.start(mut server, mut db, token, path[2])?
+        }
+        return true
+    }
+    let .Some(route) = api.asset_request(target) else { return false }
+    serve_spec_request(mut server, token, request.method, route)?
+}

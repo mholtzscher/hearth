@@ -1,0 +1,9 @@
+Package {
+    name: "hap",
+    ffi: Ffi {
+        symbols: ["hearth_hap_*", "hearth_mdns_*"],
+        common: Link { libs: ["hearth_hap"] },
+        macos: Link { libs: ["iconv"] },
+        linux: Link { libs: ["dl", "m", "pthread"] },
+    },
+}

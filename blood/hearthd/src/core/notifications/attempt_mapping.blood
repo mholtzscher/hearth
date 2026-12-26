@@ -1,0 +1,106 @@
+namespace hearthd.core.notifications
+
+priv fn text_at(row: Vec<hearthd.storage.Value>, index: u64) -> str fails { hearthd.storage.StorageError } {
+    let .Text(value) = row[index] else { fail .InvalidColumn }
+    value.clone()
+}
+
+priv fn time_at(row: Vec<hearthd.storage.Value>, index: u64) -> std.time.Timestamp fails { hearthd.storage.StorageError } {
+    let .Ok(at) = try std.time.parse_rfc3339(text_at(row, index)?) else { fail .InvalidColumn }
+    at
+}
+
+priv fn destination_from_row(row: Vec<hearthd.storage.Value>) -> Destination fails { hearthd.storage.StorageError } {
+    let .Ok(id) = try sdk.DestinationId.parse(text_at(row, 0)?) else { fail .InvalidColumn }
+    let name = text_at(row, 1)?
+    // Discovery only needs a valid display name; admission validates the retained route.
+    let .Ok(key) = try sdk.DestinationKey.parse("display") else { fail .InvalidColumn }
+    if (try sdk.DestinationSpec.new(move key, name)).is_err() { fail .InvalidColumn }
+    Destination { id: move id, name: move name, available: row[2] == .Integer(1) }
+}
+
+priv struct Columns { priv outcome: str, priv reason: str, priv receipt: str }
+
+priv fn encode_outcome(value: sdk.SendOutcome) -> Columns {
+    match value {
+        .Accepted(receipt) => {
+            let text = match receipt { .Some(r) => r.as_str().to_owned(), .None => "" }
+            Columns { outcome: "accepted", reason: "", receipt: move text }
+        },
+        .Rejected(reason) => {
+            let code = match reason {
+                .DestinationUnknown => "destination_unknown",
+                .InvalidMessage => "invalid_message",
+                .ProviderForbidden => "provider_forbidden",
+                .ProviderRateLimited => "provider_rate_limited",
+                .ProviderRejected => "provider_rejected",
+            }
+            Columns { outcome: "rejected", reason: move code, receipt: "" }
+        },
+        .NotSent(reason) => {
+            let code = match reason {
+                .DestinationUnavailable => "destination_unavailable",
+                .AdapterBusy => "adapter_busy",
+                .DeadlineExpired => "deadline_expired",
+            }
+            Columns { outcome: "not_sent", reason: move code, receipt: "" }
+        },
+        .Unknown(reason) => {
+            let code = match reason {
+                .OutcomeTimeout => "outcome_timeout",
+                .InvalidResponse => "invalid_response",
+                .TransportError => "transport_error",
+                .CoreRestarted => "core_restarted",
+                .ProviderError => "provider_error",
+            }
+            Columns { outcome: "unknown", reason: move code, receipt: "" }
+        },
+    }
+}
+
+/// SQL guarantees receipt and completion nullability. Retain historical receipt
+/// bytes without imposing the current provider input limits.
+priv fn evidence_from_row(row: Vec<hearthd.storage.Value>) -> Evidence fails { hearthd.storage.StorageError } {
+    let code = text_at(row, 12)?
+    match text_at(row, 11)? {
+        "accepted" => {
+            let receipt = text_at(row, 13)?
+            if receipt.is_empty() { .Accepted(.None) } else { .Accepted(.Some(move receipt)) }
+        },
+        "rejected" => match code {
+            "destination_unknown" => .Rejected(.DestinationUnknown),
+            "invalid_message" => .Rejected(.InvalidMessage),
+            "provider_forbidden" => .Rejected(.ProviderForbidden),
+            "provider_rate_limited" => .Rejected(.ProviderRateLimited),
+            "provider_rejected" => .Rejected(.ProviderRejected),
+            _ => fail .InvalidColumn,
+        },
+        "not_sent" => match code {
+            "destination_unavailable" => .NotSent(.DestinationUnavailable),
+            "adapter_busy" => .NotSent(.AdapterBusy),
+            "deadline_expired" => .NotSent(.DeadlineExpired),
+            _ => fail .InvalidColumn,
+        },
+        "unknown" => match code {
+            "outcome_timeout" => .Unknown(.OutcomeTimeout),
+            "invalid_response" => .Unknown(.InvalidResponse),
+            "transport_error" => .Unknown(.TransportError),
+            "core_restarted" => .Unknown(.CoreRestarted),
+            "provider_error" => .Unknown(.ProviderError),
+            _ => fail .InvalidColumn,
+        },
+        _ => fail .InvalidColumn,
+    }
+}
+
+priv fn attempt_from_row(row: Vec<hearthd.storage.Value>) -> Attempt fails { hearthd.storage.StorageError } {
+    let state: State = if row[10] is .Null { .Running } else {
+        .Terminal { completed_at: time_at(row, 10)?, evidence: evidence_from_row(row)? }
+    }
+    Attempt {
+        id: text_at(row, 0)?, destination_id: text_at(row, 1)?, destination_name: text_at(row, 2)?,
+        adapter_id: text_at(row, 3)?, local_key: text_at(row, 4)?, runtime_id: text_at(row, 5)?,
+        title: text_at(row, 6)?, message: text_at(row, 7)?, started_at: time_at(row, 8)?,
+        deadline: time_at(row, 9)?, state: move state,
+    }
+}

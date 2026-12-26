@@ -1,0 +1,28 @@
+namespace hearthd.tools
+
+pub fn get_automation(mut db: hearthd.storage.Database, p: Parameters) -> ToolResult needs { hearthd.storage.SQLite, std.sys.Clock } {
+    if (try p.only(["automation_id"])) is .Err(e) { return invalid_parameters(e) }
+    let id = match try automation_key(p) { .Ok(key) => move key, .Err(e) => return automation_argument(e) }
+    let record = hearthd.core.automations.get(mut db, id, std.sys.Clock.wall()) catch {
+        hearthd.core.automations.ManagementError.NotFound => return failure("automation_not_found", "automation resource not found", "{}"),
+        hearthd.core.automations.ManagementError.RevisionConflict | hearthd.core.automations.ManagementError.InvalidPosition |
+        hearthd.storage.StorageError.Create(_) | hearthd.storage.StorageError.InvalidInput |
+        hearthd.storage.StorageError.SQLiteCode(_) | hearthd.storage.StorageError.Parameters |
+        hearthd.storage.StorageError.InvalidColumn | hearthd.storage.StorageError.Configuration => return internal_error(),
+    }
+    let statuses: Vec<str> = []
+    for state in record.sequence_statuses {
+        let item = "{\"trigger_id\":${std.json.encode(state.trigger_id)},\"stage\":${state.stage}"
+        if state.rearming { item.push(",\"rearming\":true") }
+        if state.due_at is .Some(at) { item.push(",\"due_at\":\"${std.time.format_rfc3339(at)}\"") }
+        if state.deadline is .Some(at) { item.push(",\"deadline\":\"${std.time.format_rfc3339(at)}\"") }
+        item.push("}")
+        statuses.push(move item)
+    }
+    let progress = if statuses.is_empty() { "" } else { "\"sequence_statuses\":[${std.text.join(statuses, ",")}]," }
+    let created = std.time.format_rfc3339(record.created_at)
+    let updated = std.time.format_rfc3339(record.updated_at)
+    let definition = hearthd.core.automations.encode_definition(record.automation.definition)
+    success_json("{$progress\"automation_id\":\"$id\",\"revision\":${record.automation.revision},\"created_at\":\"$created\",\"updated_at\":\"$updated\",\"definition\":$definition}")
+}
+

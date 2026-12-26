@@ -1,0 +1,44 @@
+#!/usr/bin/env python3
+"""Build the WebSocket integration entry in a disposable Blood workspace."""
+
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+
+BLOOD = Path(__file__).resolve().parents[1] / "blood"
+
+
+def main():
+    env = os.environ.copy()
+    env.pop("BLOOD_DB", None)
+    env["BLOOD_OFFLINE"] = "1"
+    with tempfile.TemporaryDirectory(prefix="hearth-websocket-") as directory:
+        root = Path(directory).resolve()
+        workspace = root / "blood"
+        shutil.copytree(
+            BLOOD, workspace,
+            ignore=shutil.ignore_patterns(
+                ".blood", "cache", "tests", "*_tests.blood", "__pycache__",
+                ".gitignore", "Dockerfile*",
+            ),
+        )
+        shutil.copyfile(BLOOD / "tests/websocket_frames.blood", workspace / "hearthd/src/main.blood")
+        child = root / "websocket"
+        subprocess.run(
+            ["blood", "build", "--release", "hearthd.main", "-o", child],
+            cwd=workspace, env=env, check=True, timeout=300,
+        )
+        if (workspace / "package.lock").read_bytes() != (BLOOD / "package.lock").read_bytes():
+            raise SystemExit("WebSocket build changed blood/package.lock")
+        subprocess.run(
+            [sys.executable, "-B", BLOOD / "tests/websocket_peer.py", child],
+            cwd=root, check=True, timeout=120,
+        )
+
+
+if __name__ == "__main__":
+    main()

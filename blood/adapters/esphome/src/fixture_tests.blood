@@ -1,0 +1,616 @@
+namespace esphome
+
+priv layer TestDns: hap.Dns needs { hap.Dns } {
+    fn prepare(mut browser: hap.Browser, interfaces: Vec<str>) fails { hap.Error } {}
+    fn open(mut browser: hap.Browser) fails { hap.Error } {}
+    fn read(mut browser: hap.Browser) -> hap.Event fails { hap.Error } { .Idle }
+    fn close(move browser: hap.Browser) fails { hap.Error } { hap.Dns.close(move browser)? }
+}
+
+priv layer TestControl: sdk.Turn {
+    fn cancelled() -> bool { false }
+    fn schedule(next: Option<sdk.Deadline>) {}
+}
+
+priv layer TestOwned: sdk.OwnedMappings {
+    fn page(after: Option<sdk.MappingCursor>, until: sdk.Deadline) -> sdk.MappingPage fails { sdk.MappingError } {
+        assert after.is_none()
+        sdk.MappingPage { items: [], next: .None }
+    }
+}
+
+priv layer TestCore(reports: view std.sync.Channel<bool>): sdk.CorePort {
+    fn register(move site: sdk.Binding, until: sdk.Deadline) -> sdk.Registration fails { sdk.RegistrationError } {
+        assert site.key().as_str() == "esphome-0200000000ab"
+        assert site.entities().len() == 1
+        let entities = Map.new<sdk.EntityKey, sdk.Registered>()
+        entities.insert(site.entities()[0].key().to_owned(), sdk.Registered {
+            id: sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789ab") ?? fail .InvalidMapping, enabled: true })
+        sdk.Registration { device: sdk.DeviceId.parse("dev_01912345-6789-7abc-8def-0123456789ab") ?? fail .InvalidMapping,
+            entities: move entities }
+    }
+    fn health(move status: sdk.Health, until: sdk.Deadline) -> sdk.HealthRevision fails { sdk.HealthError } {
+        assert status.status is .Healthy
+        sdk.HealthRevision.new(1) ?? fail .Storage
+    }
+    fn availability(revision: sdk.HealthRevision, move update: sdk.Availability, until: sdk.Deadline)
+        -> sdk.AvailabilityReceipt fails { sdk.AvailabilityError } {
+        assert revision.value() == 1 && update.entries().len() == 1
+        update.receipt(std.time.Timestamp { ns: 100 })
+    }
+    fn report(move reading: sdk.Observation, until: sdk.Deadline) -> sdk.Receipt fails { sdk.ReportError } {
+        assert reading.value is .Power(_)
+        assert reports.try_send(reading.evidence().is_some()).is_ok()
+        sdk.Receipt.observation(move reading.id, .Applied)
+    }
+    fn event(move event: sdk.EntityEvent, until: sdk.Deadline) -> sdk.EventReceipt fails { sdk.EventError } { fail .Closed }
+    fn catalog(move catalog: sdk.Catalog, until: sdk.Deadline) -> sdk.Revision fails { sdk.CatalogError } { fail .Closed }
+    fn destinations(move entries: sdk.Destinations, until: sdk.Deadline) -> sdk.DestinationMap fails { sdk.DestinationError } {
+        fail .InvalidMapping
+    }
+}
+
+priv layer PresenceCore(statuses: view std.sync.Channel<bool>): sdk.CorePort {
+    fn register(move site: sdk.Binding, until: sdk.Deadline) -> sdk.Registration fails { sdk.RegistrationError } {
+        fail .Closed
+    }
+    fn health(move status: sdk.Health, until: sdk.Deadline) -> sdk.HealthRevision fails { sdk.HealthError } {
+        fail .Closed
+    }
+    fn availability(revision: sdk.HealthRevision, move update: sdk.Availability, until: sdk.Deadline)
+        -> sdk.AvailabilityReceipt fails { sdk.AvailabilityError } {
+        assert revision.value() == 1 && update.entries().len() == 1
+        assert statuses.try_send(update.entries()[0].status is .Available).is_ok()
+        update.receipt(std.time.Timestamp { ns: 100 })
+    }
+    fn report(move reading: sdk.Observation, until: sdk.Deadline) -> sdk.Receipt fails { sdk.ReportError } {
+        fail .Closed
+    }
+    fn event(move event: sdk.EntityEvent, until: sdk.Deadline) -> sdk.EventReceipt fails { sdk.EventError } {
+        fail .Closed
+    }
+    fn catalog(move catalog: sdk.Catalog, until: sdk.Deadline) -> sdk.Revision fails { sdk.CatalogError } {
+        fail .Closed
+    }
+    fn destinations(move entries: sdk.Destinations, until: sdk.Deadline) -> sdk.DestinationMap fails { sdk.DestinationError } {
+        fail .Closed
+    }
+}
+
+test "a present disabled registration still reports the entity available" {
+    let statuses = std.sync.Channel.new<bool>(2)
+    defer std.sync.Channel.release(move statuses)
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, TestControl, PresenceCore(statuses) } {
+        let mac = "02:00:00:00:00:ab"
+        let key = sdk.EntityKey.parse("power")?
+        let device = sdk.DeviceId.parse("dev_01912345-6789-7abc-8def-0123456789ab")?
+        let entity = sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789ab")?
+        let entities: Map<sdk.EntityKey, sdk.Registered> = Map.new()
+        entities.insert(key.clone(), sdk.Registered { id: entity.clone(), enabled: false })
+        let reg = sdk.Registration { device: device.clone(), entities: move entities }
+        let account = Account { revision: sdk.HealthRevision.new(1)?,
+            owned: [Owned { mac: mac.clone(), device: device.clone(), key, entity }] }
+        presence(mut account, mac, .Missing, .Some(reg))?
+        assert statuses.try_recv() is .Ok(true)
+        assert statuses.try_recv().is_err()
+    }
+}
+
+priv layer TestInbox(base: u64): sdk.Inbox needs { std.sys.Clock } {
+    fn receive(until: sdk.Deadline) -> sdk.AdapterWork fails { sdk.ReceiveError } {
+        if std.sys.Clock.now() >= base + 20_000_000 { fail .Closed }
+        std.sys.Clock.sleep(std.time.nanos(until.monotonic_ns - std.sys.Clock.now()))
+        fail .Timeout
+    }
+}
+
+priv layer TestPeer: NativeApi {
+    fn open(mut c: Connection, host: str, port: u16, mac: str, policy: Policy, timeout_ms: u64) fails { LinkError } {
+        assert policy is .Encrypted(key) && key.len() == 32
+        c.handle = if host == "slow" { 99 } else { 1 }
+    }
+    fn send(mut c: Connection, id: u16, data: [u8]) fails { LinkError } {
+        assert (c.handle == 2 && id == 1) || (c.handle == 3 && id == 9) || (c.handle == 4 && id == 11) ||
+            (c.handle == 6 && id == 20)
+    }
+    fn poll(mut c: Connection) -> LinkEvent {
+        if c.handle == 99 { return .Pending }
+        c.handle += 1
+        match c.handle {
+            2 => .Ready,
+            3 => .Message(Frame { id: 2, data: [8, 1, 16, 19] }),
+            4 => {
+                let w = proto.Writer.new()
+                w.string(3, "02:00:00:00:00:ab")
+                .Message(Frame { id: 10, data: proto.Writer.finish(move w) })
+            },
+            5 => .Message(Frame { id: 17, data: [21, 7, 0, 0, 0, 26, 1, 65] }),
+            6 => .Message(Frame { id: 19, data: [] }),
+            7 => .Message(Frame { id: 26, data: [13, 7, 0, 0, 0] }),
+            _ => .Pending,
+        }
+    }
+    fn close(move c: Connection) {
+        let Connection { handle } = move c
+        assert handle == 99 || handle >= 7
+    }
+}
+
+test "an unready peer cannot stall registration and a state report on another device" {
+    let reports = std.sync.Channel.new<bool>(4)
+    defer std.sync.Channel.release(move reports)
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, hap.Live, providerid.Native, TestPeer, TestControl, TestOwned, TestCore(reports) } {
+        let base = std.sys.Clock.now()
+        provide { TestDns, TestInbox(base) } {
+            let a = Device.new("02:00:00:00:00:aa", "slow", .None, .Some(Vec.filled<u8>(32, 4)), false, [], []) ?? { assert false; return }
+            let b = Device.new("02:00:00:00:00:ab", "fast", .None, .Some(Vec.filled<u8>(32, 4)), false, [], []) ?? { assert false; return }
+            run(Settings.new(.Disabled, [a, b], []) ?? { assert false; return })?
+        }
+    }
+    assert reports.try_recv() is .Ok(false)
+}
+
+priv fn work_for(cell: std.sync.Channel<Option<sdk.CommandAnswer>>, generation: u64, until: u64, on: bool)
+    -> sdk.AdapterWork needs { std.sys.Clock } fails { sdk.ReceiveError } {
+    let command = sdk.CommandId.parse("cmd_01912345-6789-7abc-8def-0123456789ab") ?? fail .Closed
+    let correlation = sdk.CorrelationId.parse("cor_01912345-6789-7abc-8def-0123456789ab") ?? fail .Closed
+    let entity = sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789ab") ?? fail .Closed
+    let request = sdk.Command.new(move command, move correlation, move entity, .PowerSet(on), generation,
+        sdk.Deadline { monotonic_ns: until }, std.sys.Clock.wall()) ?? fail .Closed
+    sdk.command(move request, cell.sink())
+}
+
+priv layer JourneyInbox(base: u64, reports: view std.sync.Channel<bool>,
+    replies: view std.sync.Channel<Option<sdk.CommandAnswer>>, phase: view Shared<Atomic<u64>>)
+    : sdk.Inbox needs { std.sys.Clock } {
+    fn receive(until: sdk.Deadline) -> sdk.AdapterWork fails { sdk.ReceiveError } {
+        let stage = phase.with { a => a.load(.Acquire) }
+        let now = std.sys.Clock.now()
+        assert now < base + 3_000_000_000
+        if stage == 0 {
+            if reports.try_recv() is .Ok(linked) {
+                assert !linked
+                phase.with { a => a.store(1, .Release) }
+                return work_for(replies, 8, now + 10_000_000_000, true)?
+            }
+        }
+        if stage == 1 {
+            if replies.try_recv() is .Ok(answer) {
+                assert answer is .Some(.Accepted)
+                assert reports.try_recv().is_err()
+                phase.with { a => a.store(2, .Release) }
+            }
+        }
+        if stage == 2 {
+            if reports.try_recv() is .Ok(linked) {
+                assert !linked
+                phase.with { a => a.store(3, .Release) }
+                return work_for(replies, 7, now + 10_000_000_000, false)?
+            }
+        }
+        if stage == 3 {
+            assert replies.try_recv() is .Ok(.Some(.Rejected(.EntityUnavailable)))
+            phase.with { a => a.store(4, .Release) }
+            return work_for(replies, 8, now + 10_000_000_000, false)?
+        }
+        if stage == 4 {
+            if reports.try_recv() is .Ok(linked) {
+                assert linked
+                assert replies.try_recv() is .Ok(.Some(.Accepted))
+                phase.with { a => a.store(5, .Release) }
+                fail .Closed
+            }
+        }
+        std.sys.Clock.sleep(std.time.nanos(until.monotonic_ns - now))
+        fail .Timeout
+    }
+}
+
+priv fn finish_phase(move phase: Shared<Atomic<u64>>) { Shared.release_atomic(move phase) }
+
+priv layer JourneyPeer(move phase: Shared<Atomic<u64>>): NativeApi {
+    defer finish_phase(move phase)
+    fn open(mut c: Connection, host: str, port: u16, mac: str, policy: Policy, timeout_ms: u64) fails { LinkError } {
+        assert policy is .Encrypted(_)
+        let stage = phase.with { a => a.load(.Acquire) }
+        c.handle = if stage == 0 { 1 } else { 101 }
+    }
+    fn send(mut c: Connection, id: u16, data: [u8]) fails { LinkError } {
+        let stage = phase.with { a => a.load(.Acquire) }
+        if id == 33 {
+            assert (stage == 1 && c.handle == 8) || (stage == 4 && c.handle == 108)
+            let expected = encode_command(7, 0, .Switch(stage == 1)) ?? fail .Invalid
+            assert data == expected.data
+            return
+        }
+        if id == 7 {
+            assert stage == 1
+            if c.handle == 9 { fail .Busy }
+            assert c.handle == 10
+            return
+        }
+        assert id == 1 || id == 9 || id == 11 || id == 20
+    }
+    fn poll(mut c: Connection) -> LinkEvent {
+        c.handle += 1
+        let stage = phase.with { a => a.load(.Acquire) }
+        match c.handle {
+            2 | 102 => .Ready,
+            3 | 103 => .Message(Frame { id: 2, data: [8, 1, 16, 19] }),
+            4 | 104 => {
+                let w = proto.Writer.new()
+                w.string(3, "0200000000AB")
+                .Message(Frame { id: 10, data: proto.Writer.finish(move w) })
+            },
+            5 | 105 => .Message(Frame { id: 17, data: [21, 7, 0, 0, 0, 26, 1, 65] }),
+            6 | 106 => .Message(Frame { id: 19, data: [] }),
+            7 | 107 => .Message(Frame { id: 26, data: [13, 7, 0, 0, 0, 16, 1] }),
+            8 | 9 | 10 => { assert stage == 1; .Pending },
+            11 => { assert stage == 2; .Failed(.Io) },
+            108 => { if stage == 3 { c.handle = 107 }; .Pending },
+            109 => .Message(Frame { id: 26, data: [13, 7, 0, 0, 0] }),
+            _ => { assert false; .Failed(.Io) },
+        }
+    }
+    fn close(move c: Connection) {
+        let Connection { handle } = move c
+        assert handle == 11 || handle == 109
+    }
+}
+
+test "commands wait for write completion and only a fresh same-session report supplies evidence" {
+    let phase: Shared<Atomic<u64>> = Shared.new_atomic(0)
+    defer Shared.release_atomic(move phase)
+    let reports = std.sync.Channel.new<bool>(4)
+    defer std.sync.Channel.release(move reports)
+    let replies = std.sync.Channel.new<Option<sdk.CommandAnswer>>(4)
+    defer std.sync.Channel.release(move replies)
+    let keep = replies.sink()
+    defer std.sync.Sink.release(move keep)
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, hap.Live, providerid.Native, JourneyPeer(phase.share()),
+        TestControl, TestOwned, TestCore(reports) } {
+        let base = std.sys.Clock.now()
+        provide { TestDns, JourneyInbox(base, reports, replies, phase) } {
+            let device = Device.new("02:00:00:00:00:ab", "fast", .None, .Some(Vec.filled<u8>(32, 4)), false, [], []) ?? { assert false; return }
+            run(Settings.new(.Disabled, [device], []) ?? { assert false; return })?
+        }
+    }
+    let final_stage = phase.with { a => a.load(.Acquire) }
+    assert final_stage == 5
+}
+
+priv fn advertisement() -> hap.Resolved {
+    hap.Resolved { fullname: "relay._esphomelib._tcp.local.", name: "relay", mac: [2, 0, 0, 0, 0, 171],
+        addresses: ["fe80::1", "192.0.2.1"], port: 6053, api_encryption: .None }
+}
+
+test "discovery keys override plaintext, encrypted TXT forbids plaintext and invalid endpoints never dial" {
+    let mac = "02:00:00:00:00:ab"
+    let ad = advertisement()
+    let strict = Settings.new(.RequireKeyByDefault, [], []) ?? { assert false; return }
+    assert (try resolved_device(strict, mac, ad)) is .Err(.Plaintext)
+    let loose = Settings.new(.AllowPlaintext, [], []) ?? { assert false; return }
+    assert resolved_device(loose, mac, ad)?.policy is .Plaintext
+    ad.api_encryption = .Some([])
+    assert (try resolved_device(loose, mac, ad)) is .Err(.KeyRequired)
+    let d = Device.new(mac, "", .Some(1234), .Some(Vec.filled<u8>(32, 4)), false, [], []) ?? { assert false; return }
+    let keyed = Settings.new(.AllowPlaintext, [d], []) ?? { assert false; return }
+    let endpoint = resolved_device(keyed, mac, ad)?
+    assert endpoint.port == 1234 && endpoint.policy is .Encrypted(_) && endpoint.host == "192.0.2.1"
+    ad.api_encryption = .None
+    assert resolved_device(keyed, mac, ad)?.policy is .Encrypted(_)
+    for bad in ["invalid", "fe80::1", "::", "ff02::1", "0.0.0.0", "224.0.0.251", "10.0.0.999", "1:2:3"] {
+        ad.addresses = [bad.clone()]
+        assert (try resolved_device(keyed, mac, ad)) is .Err(.Unreachable)
+    }
+    ad.addresses = ["2001:db8::1"]
+    assert resolved_device(keyed, mac, ad)?.host == "2001:db8::1"
+    let blocked = Settings.new(.AllowPlaintext, [], [mac.clone()]) ?? { assert false; return }
+    assert (try resolved_device(blocked, mac, ad)) is .Err(.Blocked)
+}
+
+test "discovery accepts only scoped link-local IPv6 and never scopes hostnames or malformed zones" {
+    let mac = "02:00:00:00:00:ab"
+    let ad = advertisement()
+    let d = Device.new(mac, "", .Some(1234), .Some(Vec.filled<u8>(32, 4)), false, [], []) ?? { assert false; return }
+    let keyed = Settings.new(.AllowPlaintext, [d], []) ?? { assert false; return }
+    for good in ["fe80::1%eth0", "fe80::1%lo0", "fe80::1%en0.100",
+        "fe80::1%abcdefghijklmno", "fe80::1%1", "fe80::1%4294967295", "febf:ffff::1%utun3"] {
+        ad.addresses = [good.clone()]
+        assert resolved_device(keyed, mac, ad)?.host == good
+    }
+    for bad in [
+        "fe80::1", "fe80::1%", "fe80::1%eth0%1", "fe80::1%eth0/../x", "fe80::1%2f",
+        "fe80::1%eth0:1", "fe80::1%..", "fe80::1%-eth0", "fe80::1%_eth0",
+        "fe80::1%eth0 ", "fe80::1%eth0?x", "fe80::1%eth0#x", "fe80::1%eth0%2f",
+        "fe80::1%eth0@x", "fe80::1%[eth0]", "fe80::1%abcdefghijklmnop",
+        "fe80::1%0", "fe80::1%00", "fe80::1%01", "fe80::1%+1", "fe80::1%-1",
+        "fe80::1%1e2", "fe80::1%4294967296", "fe80::1%999999999999999999999",
+        "2001:db8::1%eth0", "fec0::1%1", "::1%eth0", "::", "::%eth0",
+        "ff02::1", "ff02::1%eth0", "ff02::1%1", "relay.local%eth0", "relay%eth0",
+        "192.0.2.1%eth0", "192.0.2.1%1",
+    ] {
+        ad.addresses = [bad.clone()]
+        assert (try resolved_device(keyed, mac, ad)) is .Err(.Unreachable)
+    }
+    ad.addresses = ["fe80::1%eth0", "192.0.2.1"]
+    assert resolved_device(keyed, mac, ad)?.host == "192.0.2.1"
+}
+
+priv layer PresenceDns(move tick: Shared<Atomic<u64>>): hap.Dns needs { hap.Dns } {
+    defer finish_phase(move tick)
+    fn prepare(mut browser: hap.Browser, interfaces: Vec<str>) fails { hap.Error } {
+        assert interfaces.is_empty()
+        tick.with { a => a.store(1, .Release) }
+    }
+    fn open(mut browser: hap.Browser) fails { hap.Error } {
+        let prior = tick.with { a => a.fetch_add(1, .AcqRel) }
+        assert prior == 1
+    }
+    fn read(mut browser: hap.Browser) -> hap.Event fails { hap.Error } {
+        let index = tick.with { a => a.fetch_add(1, .AcqRel) }
+        match index {
+            2 | 3 => .Resolved(advertisement()),
+            4 => .Removed("relay._esphomelib._tcp.local."),
+            5 => fail .Discovery,
+            _ => { assert false; .Idle },
+        }
+    }
+    fn close(move browser: hap.Browser) fails { hap.Error } {
+        tick.with { a => a.store(7, .Release) }
+        hap.Dns.close(move browser)?
+    }
+}
+
+priv layer PresencePeer(move count: Shared<Atomic<u64>>): NativeApi {
+    defer finish_phase(move count)
+    fn open(mut c: Connection, host: str, port: u16, mac: str, policy: Policy, timeout_ms: u64) fails { LinkError } {
+        assert host == "192.0.2.1" && port == 6053 && mac == "02:00:00:00:00:ab" && policy is .Plaintext
+        let previous = count.with { a => a.fetch_add(1, .AcqRel) }
+        assert previous == 0
+        c.handle = 1
+    }
+    fn send(mut c: Connection, id: u16, data: [u8]) fails { LinkError } { assert false }
+    fn poll(mut c: Connection) -> LinkEvent { c.handle += 1; .Pending }
+    fn close(move c: Connection) {
+        let Connection { handle } = move c
+        assert handle == 2
+        count.with { a => a.store(2, .Release) }
+    }
+}
+
+test "browse deduplicates advertisements, joins removal, and closes on discovery failure" {
+    let tick: Shared<Atomic<u64>> = Shared.new_atomic(0)
+    defer Shared.release_atomic(move tick)
+    let count: Shared<Atomic<u64>> = Shared.new_atomic(0)
+    defer Shared.release_atomic(move count)
+    let reports = std.sync.Channel.new<bool>(1)
+    defer std.sync.Channel.release(move reports)
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, hap.Live, providerid.Native, PresencePeer(count.share()),
+        TestControl, TestOwned, TestCore(reports) } {
+        let base = std.sys.Clock.now()
+        provide { PresenceDns(tick.share()), TestInbox(base) } {
+            let config = Settings.new(.AllowPlaintext, [], []) ?? { assert false; return }
+            assert (try run(move config)) is .Err(.Discovery(.Discovery))
+        }
+    }
+    let closed = tick.with { a => a.load(.Acquire) }
+    let joined = count.with { a => a.load(.Acquire) }
+    assert closed == 7 && joined == 2
+}
+
+priv layer AdversePeer(move starts: Shared<Atomic<u64>>): NativeApi {
+    defer finish_phase(move starts)
+    fn open(mut c: Connection, host: str, port: u16, mac: str, policy: Policy, timeout_ms: u64) fails { LinkError } {
+        assert policy is .Encrypted(bytes) && bytes.len() == 32
+        let attempt = starts.with { a => a.fetch_add(1, .AcqRel) }
+        c.handle = attempt * 10 + 1
+    }
+    fn send(mut c: Connection, id: u16, data: [u8]) fails { LinkError } {
+        assert (id == 1 && c.handle % 10 == 2) || (id == 3 && c.handle == 23) || (id == 9 && c.handle == 33)
+    }
+    fn poll(mut c: Connection) -> LinkEvent {
+        if c.handle == 51 { return .Pending }
+        c.handle += 1
+        match c.handle {
+            2 => .Failed(.KeyRejected),
+            12 | 22 | 32 | 42 => .Ready,
+            13 => .Message(Frame { id: 2, data: [8, 1, 16, 9] }),
+            23 => .Message(Frame { id: 2, data: [8, 1, 16, 13] }),
+            24 => .Message(Frame { id: 4, data: [8, 1] }),
+            33 => .Message(Frame { id: 2, data: [8, 1, 16, 19] }),
+            34 => .Message(Frame { id: 10, data: [26, 1, 65] }),
+            43 => .Message(Frame { id: 2, data: [255] }),
+            _ => .Pending,
+        }
+    }
+    fn close(move c: Connection) {
+        let Connection { handle } = move c
+        assert handle == 0 || handle == 2 || handle == 13 || handle == 24 || handle == 34 || handle == 43 || handle >= 51
+    }
+}
+
+priv layer JumpInbox(base: u64): sdk.Inbox needs { std.sys.Clock } {
+    fn receive(until: sdk.Deadline) -> sdk.AdapterWork fails { sdk.ReceiveError } {
+        if std.sys.Clock.now() >= base + 6 * 61_000_000_000 { fail .Closed }
+        let wait = until.monotonic_ns - std.sys.Clock.now()
+        if wait == 50_000_000 { std.sys.Clock.sleep(std.time.nanos(61_000_000_000)) }
+        else { std.sys.Clock.sleep(std.time.nanos(wait)) }
+        fail .Timeout
+    }
+}
+
+test "key rejection, old protocol, password challenge, wrong MAC, malformed hello and timeout never downgrade" {
+    let count: Shared<Atomic<u64>> = Shared.new_atomic(0)
+    defer Shared.release_atomic(move count)
+    let reports = std.sync.Channel.new<bool>(1)
+    defer std.sync.Channel.release(move reports)
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, hap.Live, providerid.Native, AdversePeer(count.share()),
+        TestControl, TestOwned, TestCore(reports) } {
+        let base = std.sys.Clock.now()
+        provide { TestDns, JumpInbox(base) } {
+            let d = Device.new("02:00:00:00:00:ab", "fast", .None, .Some(Vec.filled<u8>(32, 4)), false, [], []) ?? { assert false; return }
+            run(Settings.new(.Disabled, [d], []) ?? { assert false; return })?
+        }
+    }
+    let opened = count.with { a => a.load(.Acquire) }
+    assert opened == 7 && reports.try_recv().is_err()
+}
+
+priv layer QueuePeer: NativeApi {
+    fn open(mut c: Connection, host: str, port: u16, mac: str, policy: Policy, timeout_ms: u64) fails { LinkError } {
+        assert false
+    }
+    fn send(mut c: Connection, id: u16, data: [u8]) fails { LinkError } {
+        assert id == 30 || id == 33 || id == 7
+        c.handle += 1
+    }
+    fn poll(mut c: Connection) -> LinkEvent { .Pending }
+    fn close(move c: Connection) { let Connection { handle: _ } = move c }
+}
+
+priv fn queue_worker() -> Worker {
+    worker(Endpoint { mac: "02:00:00:00:00:ab", host: "relay", port: 6053, policy: .Plaintext })
+}
+
+priv fn enqueue_fixture(mut w: Worker, replies: std.sync.Channel<Option<sdk.CommandAnswer>>,
+    until: u64, op: sdk.Operation, stop: bool) needs { std.sys.Clock } fails { sdk.IdentityError, sdk.CommandError } {
+    let request = sdk.Command.new(sdk.CommandId.parse("cmd_01912345-6789-7abc-8def-0123456789ab")?,
+        sdk.CorrelationId.parse("cor_01912345-6789-7abc-8def-0123456789ab")?,
+        sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789ab")?, op, 1,
+        sdk.Deadline { monotonic_ns: until }, std.sys.Clock.wall())?
+    let work = sdk.command(move request, replies.sink())
+    match move work {
+        .Command { request: _, reply } => {
+            w.queue.push_linear(Pending { reply: move reply, key: 7, platform: .Cover, frame: Frame { id: 30, data: [] },
+                until, stop, effect: false, writing: false })
+        },
+        .Notification { request: _, reply } => { let _ = sdk.discard_send(move reply); assert false },
+        .Function { request: _, reply } => { let _ = sdk.discard_call(move reply); assert false },
+    }
+}
+
+test "dispatched stop clears cover evidence, expired work never writes, and shutdown drains waiters" {
+    provide { std.sys.Clock.Test, QueuePeer, TestControl } {
+        let w = queue_worker()
+        let replies = std.sync.Channel.new<Option<sdk.CommandAnswer>>(8)
+        defer std.sync.Channel.release(move replies)
+        let keep = replies.sink()
+        defer std.sync.Sink.release(move keep)
+        errdefer close_worker(move w)
+        let now = std.sys.Clock.now()
+        enqueue_fixture(mut w, replies, now + 1, .CoverStop, true)?
+        std.sys.Clock.sleep(std.time.nanos(1))
+        dispatch(mut w)?
+        assert w.socket.handle == 0 && replies.try_recv().is_err()
+        enqueue_fixture(mut w, replies, now + 100, .CoverSet(sdk.CoverPosition(10)), false)?
+        enqueue_fixture(mut w, replies, now + 100, .CoverStop, true)?
+        dispatch(mut w)?
+        assert replies.try_recv().is_err() && w.socket.handle == 1
+        confirm(mut w, .Pending)?
+        assert replies.try_recv() is .Ok(.Some(.Accepted)) && w.session.evidence.len() == 1
+        dispatch(mut w)?
+        confirm(mut w, .Pending)?
+        assert replies.try_recv() is .Ok(.Some(.Accepted)) && w.session.evidence.is_empty()
+        enqueue_fixture(mut w, replies, now + 100, .CoverStop, true)?
+        close_worker(move w)
+        assert replies.try_recv() is .Ok(.Some(.Rejected(.EntityUnavailable)))
+    }
+}
+
+priv layer Retained: sdk.OwnedMappings {
+    fn page(after: Option<sdk.MappingCursor>, until: sdk.Deadline) -> sdk.MappingPage fails { sdk.MappingError } {
+        let row = sdk.OwnedMapping {
+            binding: sdk.BindingKey.parse("esphome-0200000000ab") ?? fail .Storage,
+            key: sdk.EntityKey.parse("old") ?? fail .Storage,
+            device: sdk.DeviceId.parse("dev_01912345-6789-7abc-8def-0123456789ab") ?? fail .Storage,
+            entity: sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789ab") ?? fail .Storage,
+        }
+        if after.is_none() {
+            let cursor = sdk.MappingCursor.after("fixture", row)
+            return sdk.MappingPage { items: [row], next: .Some(cursor) }
+        }
+        row.binding = sdk.BindingKey.parse("esphome-0200000000ac") ?? fail .Storage
+        row.device = sdk.DeviceId.parse("dev_01912345-6789-7abc-8def-0123456789ac") ?? fail .Storage
+        row.entity = sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789ac") ?? fail .Storage
+        sdk.MappingPage { items: [row], next: .None }
+    }
+}
+
+test "boot reconciles retained pages with blocklist, pending discovery and missing entities" {
+    let reports = std.sync.Channel.new<bool>(1)
+    defer std.sync.Channel.release(move reports)
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, TestControl, Retained, TestCore(reports) } {
+        let blocked = "02:00:00:00:00:ab"
+        let config = Settings.new(.RequireKeyByDefault, [], [blocked]) ?? { assert false; return }
+        let account = boot(config, [])?
+        assert account.owned.len() == 2
+        assert account.owned[0].offline == .Some(.Blocked) && account.owned[1].offline == .Some(.Pending)
+        let reg = sdk.Registration { device: account.owned[1].device.clone(), entities: Map.new() }
+        presence(mut account, "02:00:00:00:00:ac", .Missing, .Some(reg))?
+        assert account.owned[1].offline == .Some(.Missing)
+    }
+}
+
+test "abandon discards a write in flight and rejects only unsent queued commands" {
+    provide { std.sys.Clock.Test, QueuePeer, TestControl } {
+        let w = queue_worker()
+        let replies = std.sync.Channel.new<Option<sdk.CommandAnswer>>(4)
+        defer std.sync.Channel.release(move replies)
+        let keep = replies.sink()
+        defer std.sync.Sink.release(move keep)
+        errdefer close_worker(move w)
+        let now = std.sys.Clock.now()
+        enqueue_fixture(mut w, replies, now + 100, .CoverStop, true)?
+        enqueue_fixture(mut w, replies, now + 100, .CoverSet(sdk.CoverPosition(10)), false)?
+        dispatch(mut w)?
+        assert w.socket.handle == 1 && w.queue.len_linear() == 2 && replies.try_recv().is_err()
+        close_worker(move w)
+        assert replies.try_recv() is .Ok(.None)
+        assert replies.try_recv() is .Ok(.Some(.Rejected(.EntityUnavailable)))
+        assert replies.try_recv().is_err()
+    }
+}
+
+test "a pending socket write expiring before confirmation ends its session without acceptance" {
+    provide { std.sys.Clock.Test, QueuePeer, TestControl } {
+        let w = queue_worker()
+        defer close_worker(move w)
+        let replies = std.sync.Channel.new<Option<sdk.CommandAnswer>>(8)
+        defer std.sync.Channel.release(move replies)
+        let now = std.sys.Clock.now()
+        enqueue_fixture(mut w, replies, now + 1, .CoverStop, true)?
+        enqueue_fixture(mut w, replies, now + 2, .CoverStop, true)?
+        std.sys.Clock.sleep(std.time.nanos(1))
+        expire_queue(mut w.queue, std.sys.Clock.now())?
+        dispatch(mut w)?
+        assert w.socket.handle == 1 && replies.try_recv().is_err()
+        std.sys.Clock.sleep(std.time.nanos(1))
+        assert (try expire_queue(mut w.queue, std.sys.Clock.now())) is .Err(.Unreachable)
+        assert w.session.evidence.is_empty() && replies.try_recv().is_err()
+    }
+}
+
+test "a discovery update cannot replace a static endpoint or reuse a removed address" {
+    let reports = std.sync.Channel.new<bool>(1)
+    defer std.sync.Channel.release(move reports)
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, TestControl, TestCore(reports) } {
+        let mac = "02:00:00:00:00:ab"
+        let d = Device.new(mac, "fixed.local", .None, .Some(Vec.filled<u8>(32, 4)), false, [], []) ?? { assert false; return }
+        let fixed = Settings.new(.AllowPlaintext, [d], []) ?? { assert false; return }
+        let account = Account { revision: sdk.HealthRevision.new(1)?, owned: [] }
+        let endpoints = fixed_devices(fixed)
+        refresh(fixed, mut endpoints, mut account, .Resolved(advertisement()))?
+        assert endpoints.len() == 1 && endpoints[0].host == "fixed.local" && endpoints[0].policy is .Encrypted(_)
+        let discovered = Settings.new(.AllowPlaintext, [], []) ?? { assert false; return }
+        endpoints.clear()
+        refresh(discovered, mut endpoints, mut account, .Resolved(advertisement()))?
+        let ad = advertisement()
+        ad.addresses = ["192.0.2.2"]
+        refresh(discovered, mut endpoints, mut account, .Resolved(ad.clone()))?
+        assert endpoints.len() == 1 && endpoints[0].host == "192.0.2.2"
+        ad.api_encryption = .Some([1])
+        refresh(discovered, mut endpoints, mut account, .Resolved(ad))?
+        assert endpoints.is_empty()
+    }
+}

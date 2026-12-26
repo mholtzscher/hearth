@@ -1,0 +1,127 @@
+namespace hearthd.core.automations
+
+// Parse the value itself so an envelope consumes none of the SDK object budget.
+priv fn binding_value(raw: str, depth: u64, mut nodes: u64) -> sdk.Value fails { BindingError } {
+    if depth > 16 || nodes == 8192 { fail .Limit }
+    nodes += 1
+    if raw.starts_with("{") { return .Object(sdk.Object.parse(raw) ?? fail .Invalid) }
+    if raw.starts_with("[") {
+        let cursor = std.json.Cursor.new(raw)
+        let items: Vec<sdk.Value> = []
+        loop {
+            let .Some(item) = cursor.next_elem() ?? fail .Invalid else { break }
+            if items.len() == 128 { fail .Limit }
+            items.push(binding_value(raw_value(item) ?? fail .Invalid, depth + 1, mut nodes)?)
+        }
+        return .Items(move items)
+    }
+    if raw.starts_with("\"") { return .Text(std.json.decode<str>(raw) ?? fail .Invalid) }
+    if raw == "null" { return .Null }
+    if raw == "true" || raw == "false" { return .Boolean(raw == "true") }
+    .Number(sdk.NumberLiteral.parse(raw) ?? fail .Invalid)
+}
+
+pub fn decode_binding(json: str) -> ValueBinding fails { BindingError } {
+    if json.len() > 65536 { fail .Limit }
+    check_document(json) ?? fail .Invalid
+    let nodes: u64 = 0
+    ValueBinding.literal(binding_value(json.trim(), 1, mut nodes)?)?
+}
+
+priv fn binding_json(value: sdk.Value) -> str {
+    match value {
+        .Null => "null",
+        .Boolean(b) => std.json.encode(b),
+        .Text(s) => go_json(std.json.encode(s)),
+        .Number(n) => n.as_str().to_owned(),
+        .Object(o) => o.normalized(),
+        .Items(items) => {
+            let parts: Vec<str> = []
+            for item in items { parts.push(binding_json(item)) }
+            "[${std.text.join(parts, ",")}]"
+        },
+    }
+}
+
+// Wire names carry the discriminant. Never infer an expression from vendor keys.
+pub fn encode_binding(binding: ValueBinding) -> str {
+    match binding.body {
+        .Literal(value) => binding_json(value),
+        .Expression { program } => go_json(std.json.encode(program.source().to_owned())),
+    }
+}
+
+@derive(Copy, Eq)
+pub enum BindingField { Parameters, Arguments, Title, Message }
+
+priv fn field_name(field: BindingField) -> str {
+    match field {
+        .Parameters => "parameters", .Arguments => "arguments",
+        .Title => "title", .Message => "message",
+    }
+}
+
+// The enclosing Step codec owns the other fields.
+pub fn decode_binding_field(json: str, field: BindingField) -> ValueBinding fails { BindingError } {
+    check_document(json) ?? fail .Invalid
+    let cursor = std.json.Cursor.new(json)
+    let name = field_name(field)
+    let found: Option<ValueBinding> = .None
+    loop {
+        let .Some(item) = cursor.next_field() ?? fail .Invalid else { break }
+        let key = item.key_str() ?? fail .Invalid
+        if key != name && key != "${name}_expr" { continue }
+        if found.is_some() { fail .Invalid }
+        if key == name {
+            let raw = raw_value(item.value) ?? fail .Invalid
+            if raw.len() > 65536 { fail .Limit }
+            if field == .Parameters || field == .Arguments {
+                // Destination literals bypass expression ingress, including its 128-item cap.
+                if !raw.starts_with("{") { fail .WrongType }
+                let object = sdk.Object.parse(raw) ?? fail .Invalid
+                found = .Some(ValueBinding { body: .Literal(.Object(move object)) })
+            } else {
+                let binding = decode_binding(raw)?
+                if !(binding.body is .Literal(.Text(_))) { fail .WrongType }
+                found = .Some(move binding)
+            }
+        } else {
+            found = .Some(ValueBinding.expression(item.value.as_str() ?? fail .Invalid, false)?)
+        }
+    }
+    found ?? fail .Missing
+}
+
+pub fn encode_binding_field(field: BindingField, binding: ValueBinding) -> str {
+    let name = field_name(field)
+    if binding.body is .Expression { .. } { name.push("_expr") }
+    "\"$name\":${encode_binding(binding)}"
+}
+
+// Supply the two disjoint wire maps from variables or assignments respectively.
+pub fn decode_variable_bindings(literals: Option<str>, expressions: Option<str>, initial: bool) -> VariableBindings fails { BindingError } {
+    let entries: Vec<VariableBinding> = []
+    let names: Set<str> = Set.new()
+    for expression in [false, true] {
+        let input = if expression { expressions } else { literals }
+        let .Some(json) = input else { continue }
+        check_document(json) ?? fail .Invalid
+        let cursor = std.json.Cursor.new(json)
+        loop {
+            let .Some(item) = cursor.next_field() ?? fail .Invalid else { break }
+            if entries.len() == 64 { fail .Limit }
+            let key = item.key_str() ?? fail .Invalid
+            let name = VariableName.parse(key)?
+            if !names.insert(move key) { fail .Invalid }
+            let binding = if expression {
+                ValueBinding.expression(item.value.as_str() ?? fail .Invalid, initial)?
+            } else {
+                decode_binding(raw_value(item.value) ?? fail .Invalid)?
+            }
+            entries.push(VariableBinding { name: move name, binding: move binding })
+        }
+    }
+    if !initial && entries.is_empty() { fail .Invalid }
+    entries.sort_by { a, b => a.name.as_str().cmp(b.name.as_str()) }
+    VariableBindings { entries: move entries }
+}

@@ -1,0 +1,321 @@
+namespace hearthd
+
+priv fn wire(method: str, path: str, body: str, content_type: str) -> str {
+    let header = if content_type.is_empty() { "" } else { "Content-Type: $content_type\r\n" }
+    "$method $path HTTP/1.1\r\nHost: localhost\r\n${header}Content-Length: ${body.len()}\r\n\r\n$body"
+}
+
+priv fn exchange(mut server: hearthd.api.Server, mut db: hearthd.storage.Database, message: str, ready: bool)
+    -> str needs { telemetry.Completion, hearthd.api.Http, hearthd.storage.SQLite, storage.AdmissionCommit, core.Digest, std.sys.Clock, std.sys.Random, std.sys.Net }
+    fails { hearthd.api.HttpError, std.sys.IoError, std.Malformed } {
+    exchange_traced(mut server, mut db, message, ready, .None)?
+}
+
+priv fn exchange_traced(mut server: hearthd.api.Server, mut db: hearthd.storage.Database, message: str, ready: bool,
+    parent: Option<telemetry.Context>)
+    -> str needs { telemetry.Completion, hearthd.api.Http, hearthd.storage.SQLite, storage.AdmissionCommit, core.Digest, std.sys.Clock, std.sys.Random, std.sys.Net }
+    fails { hearthd.api.HttpError, std.sys.IoError, std.Malformed } {
+    let supervisor = Supervisor.new()
+    defer dispose(move supervisor)
+    let owner = Deliveries.new()
+    defer finish_deliveries(move owner)
+    let commands = Commands.new()
+    defer finish_commands(move commands)
+    let clients = CommandClients.new()
+    let invocations = Invocations.new()
+    defer finish_invocations(move invocations)
+    let invocation_clients = InvocationClients.new()
+    let sends = Sends.new()
+    let watchers = hearthd.api.Watchers.new()
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(server.bound_port()), .None)?
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.send(fd, message)?
+    let incoming = request(mut server)?
+    if parent is .Some(context) { incoming.trace(context) }
+    let .Some(target) = request_target(mut server, incoming)? else {
+        return response(mut server, fd)?
+    }
+    route(mut server, mut db, mut supervisor, mut owner, mut sends, mut watchers, mut commands, mut clients, mut invocations, mut invocation_clients, incoming, target, "Europe/Paris", "metric", ready) { move _item => assert false }?
+    if !commands.is_empty() {
+        assert clients.waiters.len() == 1
+        let results = commands.advance(mut db, supervisor)
+        assert results.len() == 1
+        respond_command(mut server, mut db, mut clients, results[0])?
+        assert clients.waiters.len() == 0
+        respond_command(mut server, mut db, mut clients, results[0])?
+    }
+    if !owner.is_empty() {
+        assert sends.waiters.len() == 1
+        let results = owner.advance(mut db, supervisor)
+        assert results.len() == 1
+        respond_delivery(mut server, mut sends, results[0])?
+        assert sends.waiters.len() == 0
+        respond_delivery(mut server, mut sends, results[0])?
+    }
+    response(mut server, fd)?
+}
+
+test "probes, exact routes and HTTP method errors survive distinct connections" {
+    provide { telemetry.Completion.Discard, std.sys.Host, std.sys.Threads.Live, hearthd.api.Http, hearthd.storage.SQLite, storage.AdmissionCommit.Live, core.Digest } {
+        let guard = std.sys.ignore_sigpipe_scoped()?
+        defer guard.restore()
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("routes.db")?, .Create)?
+        defer db.close()?
+        let server = hearthd.api.Server.open("127.0.0.1", 0)?
+        defer server.close()
+        let health = exchange(mut server, mut db, wire("GET", "/healthz", "", ""), false)?
+        assert health.starts_with("HTTP/1.1 200") && health.ends_with("{\"status\":\"ok\"}")
+        let probe = wire("GET", "/readyz", "", "")
+        let closed = exchange(mut server, mut db, probe, false)?
+        assert closed.starts_with("HTTP/1.1 503") && closed.ends_with("{\"status\":\"not_ready\"}")
+        assert exchange(mut server, mut db, probe, true)?.ends_with("{\"status\":\"ready\"}")
+        for path in ["/", "/devices/one", "/index.html", "/assets/test.bin", "/missing.js", "/mcp.json", "/agent/system_prompt.md", "/v1/missing", "/v1/entities/x/other/history", "/v1/notifications/id/extra"] {
+            let missing = exchange(mut server, mut db, wire("GET", path, "", ""), true)?
+            assert missing.starts_with("HTTP/1.1 404")
+            assert missing.contains("Content-Type: application/json\r\n")
+            assert !missing.contains("Allow:")
+            assert missing.ends_with("{\"message\":\"Not Found\"}\n")
+        }
+        let head_missing = exchange(mut server, mut db, wire("HEAD", "/v1/missing", "", ""), true)?
+        assert head_missing.starts_with("HTTP/1.1 404")
+        assert !head_missing.contains("Content-Type:") && !head_missing.contains("Allow:")
+        assert std.text.split_once(head_missing, "\r\n\r\n")?.after.is_empty()
+        let automation_missing = exchange(mut server, mut db, wire("GET", "/v1/automations/x/history/y/z", "", ""), true)?
+        assert automation_missing.starts_with("HTTP/1.1 404") && automation_missing.contains("Content-Type: application/problem+json")
+        let stream = "/v1/debug/device-facts/stream"
+        assert exchange(mut server, mut db, wire("GET", stream, "", ""), false)?.starts_with("HTTP/1.1 503")
+        assert exchange(mut server, mut db, wire("POST", stream, "", ""), true)?.contains("Allow: GET")
+        let wrong = exchange(mut server, mut db, wire("POST", "/v1/entities", "", "text/plain"), true)?
+        assert wrong.starts_with("HTTP/1.1 405") && wrong.contains("Allow: GET\r\n")
+        assert exchange(mut server, mut db, wire("PUT", "/v1/automations", "", ""), true)?.contains("Allow: GET, POST\r\n")
+        assert exchange(mut server, mut db, wire("GET", "/v1/entities/a%2Fb", "", ""), true)?.starts_with("HTTP/1.1 400")
+        for path in ["/v1/entities?units=canonical", "/v1/notification-destinations", "/v1/notifications"] {
+            assert exchange(mut server, mut db, wire("GET", path, "", ""), true)?.starts_with("HTTP/1.1 200")
+        }
+        let root = "/v1/adapters/one"
+        for path in ["$root/functions", "$root/functions/inspect", "$root/function-invocations"] {
+            let missing = exchange(mut server, mut db, wire("GET", path, "", ""), true)?
+            assert missing.starts_with("HTTP/1.1 404") && missing.contains("adapter_not_found")
+        }
+        let detail = "/v1/adapter-function-invocations/afi_01950000-0000-7000-8000-000000000001"
+        assert exchange(mut server, mut db, wire("GET", detail, "", ""), true)?.contains("invocation_not_found")
+        let invoke = "$root/functions/inspect/invocations"
+        assert exchange(mut server, mut db, wire("GET", invoke, "", ""), true)?.contains("Allow: POST")
+        assert exchange(mut server, mut db, wire("POST", invoke, "{}", "text/plain"), true)?.contains("invalid_input")
+        for suffix in ["", "/events", "/state/history", "/availability/history"] {
+            let path = "/v1/entities/ent_01950000-0000-7000-8000-000000000001$suffix"
+            assert exchange(mut server, mut db, wire("GET", path, "", ""), true)?.contains("entity not found")
+        }
+        assert exchange(mut server, mut db, wire("GET", "/v1/notifications/bad", "", ""), true)?.starts_with("HTTP/1.1 422")
+    }
+}
+
+test "automation creation emits Location and history endpoints preserve their distinct representations" {
+    provide { telemetry.Completion.Discard, std.sys.Host, std.sys.Threads.Live, hearthd.api.Http, hearthd.storage.SQLite, storage.AdmissionCommit.Live, core.Digest } {
+        let guard = std.sys.ignore_sigpipe_scoped()?
+        defer guard.restore()
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("automations.db")?, .Create)?
+        defer db.close()?
+        let server = hearthd.api.Server.open("127.0.0.1", 0)?
+        defer server.close()
+        hearthd.core.automations.seed_references(mut db)?
+        hearthd.core.automations.seed_history(mut db)?
+        let path = "/v1/automations/aut_01950000-0000-7000-8000-000000000010/history"
+        let entry = "arn_01950000-0000-7000-8000-000000000020"
+        let list = exchange(mut server, mut db, wire("GET", path, "", ""), true)?
+        assert list.starts_with("HTTP/1.1 200") && list.contains(entry) && !list.contains("executions")
+        let detail = exchange(mut server, mut db, wire("GET", "$path/$entry", "", ""), true)?
+        assert detail.starts_with("HTTP/1.1 200") && detail.contains("executions")
+        let payload = std.text.split_once(detail, "\r\n\r\n")?.after
+        let snapshot = std.json.Cursor.new(payload).field("run")?.field("snapshot")?
+        let body = std.text.from_utf8_slice(snapshot.raw()?)?
+        let post = wire("POST", "/v1/automations", body, "Application/JSON; charset=utf-8")
+        assert exchange(mut server, mut db, post, false)?.starts_with("HTTP/1.1 503")
+        let created = exchange(mut server, mut db, post, true)?
+        assert created.starts_with("HTTP/1.1 201") && created.contains("Content-Type: application/json")
+        let saved = std.text.split_once(created, "\r\n\r\n")?.after
+        let id = std.json.Cursor.new(saved).field("id")?.as_str()?
+        assert created.contains("Location: /v1/automations/$id\r\n")
+        let item = "/v1/automations/$id"
+        assert exchange(mut server, mut db, wire("GET", "/v1/automations", "", ""), true)?.contains(id)
+        assert exchange(mut server, mut db, wire("GET", item, "", ""), true)?.starts_with("HTTP/1.1 200")
+        assert exchange(mut server, mut db, wire("POST", item, "", ""), true)?.contains("Allow: GET, PUT, DELETE\r\n")
+        assert exchange(mut server, mut db, wire("GET", "$item/runs", "", ""), true)?.contains("Allow: POST\r\n")
+        let invalid_put = exchange(mut server, mut db, wire("PUT", item, "{}", "text/plain"), true)?
+        assert invalid_put.starts_with("HTTP/1.1 422 ") && invalid_put.contains("Content-Type: application/problem+json\r\n")
+        let invalid_put_body = std.text.split_once(invalid_put, "\r\n\r\n")?.after
+        let invalid_put_doc = std.json.Cursor.new(invalid_put_body)
+        assert invalid_put_doc.field("title")?.as_str()? == "Unprocessable Entity"
+        assert invalid_put_doc.field("status")?.as_i64()? == 422
+        assert invalid_put_doc.field("detail")?.as_str()? == "validation failed"
+        let invalid_put_errors = invalid_put_doc.field("errors")?
+        let invalid_put_error = invalid_put_errors.next_elem()? ?? fail NotFound {}
+        assert invalid_put_error.field("location")?.as_str()? == "body"
+        assert invalid_put_error.field("message")?.as_str()? == "unknown content type: text/plain"
+        assert invalid_put_errors.next_elem()?.is_none()
+        assert !invalid_put_body.contains("\"value\"") && !invalid_put_body.contains("{}")
+
+        let invalid_run = exchange(mut server, mut db, wire("POST", "$item/runs", "{}", "text/plain"), true)?
+        assert invalid_run.starts_with("HTTP/1.1 415 ") && invalid_run.contains("Content-Type: application/problem+json\r\n")
+        let invalid_run_body = std.text.split_once(invalid_run, "\r\n\r\n")?.after
+        let invalid_run_doc = std.json.Cursor.new(invalid_run_body)
+        assert invalid_run_doc.field("title")?.as_str()? == "Unsupported Media Type"
+        assert invalid_run_doc.field("status")?.as_i64()? == 415
+        assert invalid_run_doc.field("detail")?.as_str()? == "validation failed"
+        let invalid_run_errors = invalid_run_doc.field("errors")?
+        let invalid_run_error = invalid_run_errors.next_elem()? ?? fail NotFound {}
+        assert invalid_run_error.field("location")?.as_str()? == "body"
+        assert invalid_run_error.field("message")?.as_str()? == "unknown content type: text/plain"
+        assert invalid_run_errors.next_elem()?.is_none()
+        assert !invalid_run_body.contains("\"value\"") && !invalid_run_body.contains("{}")
+        let put = wire("PUT", item, "{\"expected_revision\":1,\"definition\":$body}", "application/vnd.hearth+json")
+        let remove = wire("DELETE", "$item?expected_revision=2", "", "")
+        for write in [put.clone(), remove.clone(), wire("POST", "$item/runs", "", "")] {
+            assert exchange(mut server, mut db, write, false)?.starts_with("HTTP/1.1 503")
+        }
+        assert exchange(mut server, mut db, put, true)?.starts_with("HTTP/1.1 200")
+        assert exchange(mut server, mut db, remove, true)?.starts_with("HTTP/1.1 204")
+        let invalid_post = exchange(mut server, mut db, wire("POST", "/v1/automations", "{}", "text/plain"), true)?
+        assert invalid_post.starts_with("HTTP/1.1 422 ") && invalid_post.contains("Content-Type: application/problem+json\r\n")
+        let invalid_post_body = std.text.split_once(invalid_post, "\r\n\r\n")?.after
+        let invalid_post_doc = std.json.Cursor.new(invalid_post_body)
+        assert invalid_post_doc.field("title")?.as_str()? == "Unprocessable Entity"
+        assert invalid_post_doc.field("status")?.as_i64()? == 422
+        assert invalid_post_doc.field("detail")?.as_str()? == "validation failed"
+        let invalid_post_errors = invalid_post_doc.field("errors")?
+        let invalid_post_error = invalid_post_errors.next_elem()? ?? fail NotFound {}
+        assert invalid_post_error.field("location")?.as_str()? == "body"
+        assert invalid_post_error.field("message")?.as_str()? == "unknown content type: text/plain"
+        assert invalid_post_errors.next_elem()?.is_none()
+        assert !invalid_post_body.contains("\"value\"") && !invalid_post_body.contains("{}")
+    }
+}
+
+test "manual send completes once, including when the peer leaves after admission" {
+    provide { telemetry.Completion.Discard, std.sys.Host, std.sys.Threads.Live, hearthd.api.Http, hearthd.storage.SQLite, storage.AdmissionCommit.Live, core.Digest } {
+        let guard = std.sys.ignore_sigpipe_scoped()?
+        defer guard.restore()
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("manual.db")?, .Create)?
+        defer db.close()?
+        let server = hearthd.api.Server.open("127.0.0.1", 0)?
+        defer server.close()
+        let run = hearthd.core.adapters.activate(mut db, "one", "discord", "1", std.sys.Clock.wall())?
+        let dest = delivery_destination(mut db, "one", run)?
+        let path = "/v1/notification-destinations/${dest.as_str()}/notifications"
+        let destination = "/v1/notification-destinations/${dest.as_str()}"
+        assert exchange(mut server, mut db, wire("GET", destination, "", ""), true)?.contains(dest.as_str())
+        let post = wire("POST", path, "{\"message\":\"test\"}", "")
+        assert exchange(mut server, mut db, post, false)?.starts_with("HTTP/1.1 503")
+        assert exchange(mut server, mut db, wire("POST", path, "{}", "application/json"), true)?.starts_with("HTTP/1.1 422")
+        assert exchange(mut server, mut db, wire("POST", path, "{}", "text/plain"), true)?.starts_with("HTTP/1.1 415")
+        assert hearthd.core.notifications.list_attempts(mut db, .None, .None, 10)?.is_empty()
+        let sent = exchange(mut server, mut db, post, true)?
+        assert sent.starts_with("HTTP/1.1 201") && sent.contains("\"status\":\"not_sent\"")
+        assert sent.contains("destination_unavailable") && !sent.contains("Location:")
+        let supervisor = Supervisor.new()
+        defer dispose(move supervisor)
+        let owner = Deliveries.new()
+        defer finish_deliveries(move owner)
+        let commands = Commands.new()
+        defer finish_commands(move commands)
+        let clients = CommandClients.new()
+        let invocations = Invocations.new()
+        defer finish_invocations(move invocations)
+        let invocation_clients = InvocationClients.new()
+        let sends = Sends.new()
+        let watchers = hearthd.api.Watchers.new()
+        let incoming = {
+            let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(server.bound_port()), .None)?
+            defer std.sys.Net.close_quiet(move fd)
+            std.sys.Net.send(fd, post)?
+            let r = request(mut server)?
+            route(mut server, mut db, mut supervisor, mut owner, mut sends, mut watchers, mut commands, mut clients, mut invocations, mut invocation_clients, r, api.Target.parse(r.target)?, "UTC", "metric", true) { move _item => assert false }?
+            r.token
+        }
+        assert sends.waiters.len() == 1
+        let until = std.sys.Clock.now() + 2000000000
+        while (try server.content_type(incoming)).is_ok() {
+            assert std.sys.Clock.now() < until
+            server.step()?
+        }
+        assert (try server.content_type(incoming)) is .Err(.Gone)
+        let results = owner.advance(mut db, supervisor)
+        assert results.len() == 1
+        respond_delivery(mut server, mut sends, results[0])?
+        assert sends.waiters.len() == 0
+        assert hearthd.core.notifications.list_attempts(mut db, .None, .None, 10)?.len() == 2
+    }
+}
+
+test "manual send admission links deferred attempt to request trace only after commit" {
+    let counts = telemetry.counters()
+    defer { Shared.release_mutex(move counts) }
+    telemetry.enable_trace(counts)
+    let .Some(parent) = telemetry.parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01") else {
+        assert false
+        return
+    }
+    provide { std.sys.Host, std.sys.Threads.Live, hearthd.api.Http, hearthd.storage.SQLite, storage.AdmissionCommit.Live, core.Digest } {
+        let guard = std.sys.ignore_sigpipe_scoped()?
+        defer guard.restore()
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("attempt_trace.db")?, .Create)?
+        defer db.close()?
+        let server = hearthd.api.Server.open("127.0.0.1", 0)?
+        defer server.close()
+        let run = hearthd.core.adapters.activate(mut db, "one", "discord", "1", std.sys.Clock.wall())?
+        let dest = delivery_destination(mut db, "one", run)?
+        let path = "/v1/notification-destinations/${dest.as_str()}/notifications"
+        let post = wire("POST", path, "{\"message\":\"test\"}", "")
+        provide { std.sys.Stdio.Capture } {
+            provide { telemetry.Completion.Live(counts) } {
+                assert exchange_traced(mut server, mut db, wire("POST", path, "{}", "application/json"), true, .Some(parent))?.starts_with("HTTP/1.1 422")
+                assert exchange_traced(mut server, mut db, wire("POST", path, "{}", "text/plain"), true, .Some(parent))?.starts_with("HTTP/1.1 415")
+                assert exchange_traced(mut server, mut db, post, false, .Some(parent))?.starts_with("HTTP/1.1 503")
+                assert telemetry.trace_parent_count(counts) == 0
+                assert hearthd.core.notifications.list_attempts(mut db, .None, .None, 10)?.is_empty()
+                let supervisor = Supervisor.new()
+                defer dispose(move supervisor)
+                let owner = Deliveries.new()
+                defer finish_deliveries(move owner)
+                let commands = Commands.new()
+                defer finish_commands(move commands)
+                let clients = CommandClients.new()
+                let invocations = Invocations.new()
+                defer finish_invocations(move invocations)
+                let invocation_clients = InvocationClients.new()
+                let sends = Sends.new()
+                let watchers = hearthd.api.Watchers.new()
+                let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(server.bound_port()), .None)?
+                defer std.sys.Net.close_quiet(move fd)
+                std.sys.Net.send(fd, post)?
+                let incoming = request(mut server)?
+                incoming.trace(parent)
+                route(mut server, mut db, mut supervisor, mut owner, mut sends, mut watchers, mut commands, mut clients, mut invocations, mut invocation_clients, incoming, api.Target.parse(incoming.target)?, "UTC", "metric", true) { move _item => assert false }?
+                assert sends.waiters.len() == 1
+                let attempts = hearthd.core.notifications.list_attempts(mut db, .None, .None, 10)?
+                assert attempts.len() == 1
+                let id = attempts[0].id.clone()
+                assert telemetry.trace_parent_count(counts) == 1
+                assert telemetry.trace_parent(counts, id) == .Some(parent)
+                let results = owner.advance(mut db, supervisor)
+                assert results.len() == 1
+                respond_delivery(mut server, mut sends, results[0])?
+                assert sends.waiters.len() == 0
+                assert telemetry.trace_parent_count(counts) == 0
+                assert telemetry.total(counts, "hearth.notification.attempts hearth.status=not_sent hearth.reason_code=destination_unavailable") == 1
+                let output = std.text.from_utf8_slice(std.sys.Stdio.Capture.stderr_bytes())?
+                assert output.contains("attempt_id=$id")
+                assert output.contains("trace_id=${parent.trace_id()} span_id=")
+                assert response(mut server, fd)?.starts_with("HTTP/1.1 201")
+            }
+        }
+    }
+}

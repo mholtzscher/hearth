@@ -1,0 +1,132 @@
+namespace hearthd.core.automations
+
+priv fn aggregate_count(group: DefinitionIssues) -> u64 {
+    1 + group.rest.len()
+}
+
+priv fn aggregate_has(group: DefinitionIssues, path: str, code: str) -> bool {
+    if group.first.path == path && group.first.code == code { return true }
+    for i in 0..group.rest.len() {
+        if group.rest[i].path == path && group.rest[i].code == code { return true }
+    }
+    false
+}
+
+priv fn aggregate_allowed(group: DefinitionIssues, path: str, expected: Vec<str>) -> bool {
+    if group.first.path == path && group.first.allowed == expected { return true }
+    for i in 0..group.rest.len() {
+        if group.rest[i].path == path && group.rest[i].allowed == expected { return true }
+    }
+    false
+}
+
+test "schema aggregation reports all safe sibling and nested issues without echoing names" {
+    let doc = r#"{"name":"Aggregate","enabled":false,"triggers":[{"id":"clock","kind":"cron","expression":"* * * * *","SENSITIVE-extra":true},{"id":"patch","kind":"button","entity_id":"ent_01950000-0000-7000-8000-000000000001"}],"steps":[{"id":"wait","kind":"delay"},{"id":"notify","kind":"notification","destination_id":"ndst_01950000-0000-7000-8000-000000000002","title":"T","message":"M","SENSITIVE-extra":"secret"},{"id":"cmd","kind":"command","entity_id":"ent_01950000-0000-7000-8000-000000000001","operation":"set"}]}"#
+    let .Err(.Invalid(group)) = try parse_proposal(doc) else { fail DefinitionError.Invalid }
+    assert aggregate_count(group) == 6
+    assert aggregate_has(group, "/triggers/0", "unknown_property")
+    assert aggregate_allowed(group, "/triggers/0", ["expression", "id", "kind"])
+    assert aggregate_has(group, "/triggers/1/kind", "unknown_kind")
+    assert aggregate_allowed(group, "/triggers/1/kind", ["observation", "entity_event", "sequence", "cron"])
+    assert aggregate_has(group, "/steps/0/duration_ms", "missing_property")
+    assert aggregate_has(group, "/steps/1", "unknown_property")
+    assert aggregate_allowed(group, "/steps/1", ["destination_id", "id", "kind", "message", "message_expr", "title", "title_expr"])
+    assert aggregate_has(group, "/steps/2/parameters", "missing_property")
+    assert aggregate_has(group, "/steps/2/parameters_expr", "missing_property")
+    assert !group.first.path.contains("SENSITIVE") && !group.first.allowed.contains("SENSITIVE")
+}
+
+test "schema aggregation keeps selected kind and literal expression alternatives" {
+    let lamp = "ent_01950000-0000-7000-8000-000000000001"
+    let nested = "{\"name\":\"Route\",\"enabled\":false,\"triggers\":[],\"steps\":[{\"id\":\"route\",\"kind\":\"if\",\"conditions\":{\"id\":\"pressed\",\"kind\":\"pressed\"},\"then\":[{\"id\":\"on_fan\",\"kind\":\"command\",\"entity_id\":\"$lamp\",\"operation\":\"set\",\"parameters\":{\"value\":true},\"when\":{\"trigger_id\":\"clock\"}}]}]}"
+    let .Err(.Invalid(group)) = try parse_proposal(nested) else { fail DefinitionError.Invalid }
+    assert aggregate_count(group) == 2
+    assert aggregate_has(group, "/steps/0/conditions/kind", "unknown_kind")
+    assert aggregate_allowed(group, "/steps/0/conditions/kind", ["expression", "entity_state", "trigger", "all", "any", "not"])
+    assert aggregate_has(group, "/steps/0/then/0", "unknown_property")
+    assert aggregate_allowed(group, "/steps/0/then/0", ["entity_id", "id", "kind", "operation", "parameters", "parameters_expr"])
+
+    let notify = "{\"name\":\"Notify\",\"enabled\":false,\"triggers\":[],\"steps\":[{\"id\":\"notify\",\"kind\":\"notification\",\"destination_id\":\"ndst_01950000-0000-7000-8000-000000000002\"}]}"
+    let .Err(.Invalid(missing)) = try parse_proposal(notify) else { fail DefinitionError.Invalid }
+    assert aggregate_count(missing) == 4
+    assert missing.first.path == "/steps/0/title"
+    assert aggregate_has(missing, "/steps/0/title", "missing_property")
+    assert aggregate_has(missing, "/steps/0/title_expr", "missing_property")
+    assert aggregate_has(missing, "/steps/0/message", "missing_property")
+    assert aggregate_has(missing, "/steps/0/message_expr", "missing_property")
+
+    let both = "{\"name\":\"Both\",\"enabled\":false,\"triggers\":[],\"steps\":[{\"id\":\"notify\",\"kind\":\"notification\",\"destination_id\":\"ndst_01950000-0000-7000-8000-000000000002\",\"title\":\"T\",\"title_expr\":\"vars.title\",\"message\":\"M\"}]}"
+    let .Err(.Invalid(variants)) = try parse_proposal(both) else { fail DefinitionError.Invalid }
+    assert aggregate_count(variants) == 1
+    assert aggregate_has(variants, "/steps/0", "invalid_definition")
+
+    let set_vars = "{\"name\":\"Set\",\"enabled\":false,\"triggers\":[],\"steps\":[{\"id\":\"set\",\"kind\":\"set_variables\"}]}"
+    let .Err(.Invalid(maps)) = try parse_proposal(set_vars) else { fail DefinitionError.Invalid }
+    assert aggregate_count(maps) == 2
+    assert maps.first.path == "/steps/0/assignments"
+    assert aggregate_has(maps, "/steps/0/assignments", "missing_property")
+    assert aggregate_has(maps, "/steps/0/assignments_expr", "missing_property")
+}
+
+test "replaced notification step reports leftover unknown properties as schema errors" {
+    let source = household().replace(r#""kind":"notification""#, r#""kind":"set_variables","assignments_expr":{"safe":"'私' +"}"#)
+    let .Err(.Invalid(group)) = try parse_proposal(source) else { fail DefinitionError.Invalid }
+    assert aggregate_count(group) == 1
+    assert aggregate_has(group, "/steps/0", "unknown_property")
+    assert aggregate_allowed(group, "/steps/0", ["assignments", "assignments_expr", "id", "kind"])
+}
+
+test "typed normalization diagnostics preserve condition and step owners and nested spans" {
+    let trigger_ref = "{\"name\":\"Route\",\"enabled\":false,\"triggers\":[{\"id\":\"clock\",\"kind\":\"cron\",\"expression\":\"0 7 * * *\"}],\"steps\":[{\"id\":\"route\",\"kind\":\"if\",\"conditions\":{\"id\":\"pressed\",\"kind\":\"trigger\",\"trigger_ids\":[\"missing\"]},\"then\":[{\"id\":\"wait\",\"kind\":\"delay\",\"duration_ms\":1}]}]}"
+    let .Err(.Invalid(ref_group)) = try parse_proposal(trigger_ref) else { fail DefinitionError.Invalid }
+    assert aggregate_count(ref_group) == 1
+    assert ref_group.first.path == "/steps/0/conditions" && ref_group.first.code == "invalid_condition"
+    assert ref_group.first.condition_id == .Some("pressed") && ref_group.first.step_id == .Some("route")
+
+    let duplicate = "{\"name\":\"Conditions\",\"enabled\":false,\"triggers\":[],\"conditions\":{\"id\":\"root\",\"kind\":\"all\",\"children\":[{\"id\":\"same\",\"kind\":\"entity_state\",\"entity_id\":\"ent_01950000-0000-7000-8000-000000000001\",\"value_pointer\":\"\",\"operator\":\"eq\",\"operand\":true},{\"id\":\"same\",\"kind\":\"entity_state\",\"entity_id\":\"ent_01950000-0000-7000-8000-000000000002\",\"value_pointer\":\"\",\"operator\":\"eq\",\"operand\":true}]},\"steps\":[{\"id\":\"wait\",\"kind\":\"delay\",\"duration_ms\":1}]}"
+    let .Err(.Invalid(dup_group)) = try parse_proposal(duplicate) else { fail DefinitionError.Invalid }
+    assert aggregate_count(dup_group) == 1
+    assert dup_group.first.path == "/conditions/children/1" && dup_group.first.code == "invalid_condition"
+    assert dup_group.first.condition_id == .Some("same") && dup_group.first.step_id.is_none()
+
+    let nested = "{\"name\":\"Syntax\",\"enabled\":false,\"triggers\":[],\"steps\":[{\"id\":\"route\",\"kind\":\"if\",\"conditions\":{\"id\":\"all\",\"kind\":\"all\",\"children\":[{\"id\":\"not\",\"kind\":\"not\",\"child\":{\"id\":\"leaf\",\"kind\":\"expression\",\"expr\":\"true &&\"}}]},\"then\":[{\"id\":\"wait\",\"kind\":\"delay\",\"duration_ms\":1}]}]}"
+    let .Err(.Invalid(syntax_group)) = try parse_proposal(nested) else { fail DefinitionError.Invalid }
+    assert aggregate_count(syntax_group) == 1
+    let issue = syntax_group.first
+    assert issue.path == "/steps/0/conditions/children/0/child/expr" && issue.code == "expression_type"
+    assert issue.condition_id == .Some("leaf") && issue.step_id == .Some("route")
+    let .Some(error) = issue.expression else { fail DefinitionError.Invalid }
+    assert error.located && error.start == 6 && error.end == 7
+}
+
+test "typed normalization reports duplicate IDs whitespace and variable overlap" {
+    let duplicate_triggers = r#"{"name":"Dup","enabled":false,"triggers":[{"id":"clock","kind":"cron","expression":"* * * * *"},{"id":"clock","kind":"cron","expression":"*/5 * * * *"}],"steps":[{"id":"wait","kind":"delay","duration_ms":1}]}"#
+    let .Err(.Invalid(triggers)) = try parse_proposal(duplicate_triggers) else { fail DefinitionError.Invalid }
+    assert aggregate_count(triggers) == 1 && triggers.first.path == "/triggers" && triggers.first.code == "invalid_definition"
+    let duplicate_steps = r#"{"name":"Dup","enabled":false,"triggers":[],"steps":[{"id":"wait","kind":"delay","duration_ms":1},{"id":"wait","kind":"delay","duration_ms":2}]}"#
+    let .Err(.Invalid(steps)) = try parse_proposal(duplicate_steps) else { fail DefinitionError.Invalid }
+    assert aggregate_count(steps) == 1 && steps.first.path == "/steps" && steps.first.code == "invalid_definition"
+    let whitespace = r#"{"name":"   ","enabled":false,"triggers":[],"steps":[{"id":"wait","kind":"delay","duration_ms":1}]}"#
+    let .Err(.Invalid(name)) = try parse_proposal(whitespace) else { fail DefinitionError.Invalid }
+    assert aggregate_count(name) == 1 && name.first.path == "/name" && name.first.code == "invalid_definition"
+    let overlap = r#"{"name":"Overlap","enabled":false,"triggers":[],"variables":{"seed":1},"variables_expr":{"seed":"1"},"steps":[{"id":"wait","kind":"delay","duration_ms":1}]}"#
+    let .Err(.Invalid(variables)) = try parse_proposal(overlap) else { fail DefinitionError.Invalid }
+    assert aggregate_count(variables) == 1
+    assert variables.first.path == "/variables_expr" && variables.first.code == "invalid_definition"
+}
+
+test "root diagnostics stay reported while unlocated grammar and entity failures stay generic" {
+    let .Err(.Invalid(array)) = try parse_proposal("[]") else { fail DefinitionError.Invalid }
+    assert array.first.detail is .Reported && array.first.path.is_empty() &&
+        array.first.code == "invalid_definition" && array.rest.is_empty()
+    let bad_variable = r#"{"name":"Bad","enabled":false,"triggers":[],"variables_expr":{"1bad":"true"},"steps":[{"id":"wait","kind":"delay","duration_ms":1}]}"#
+    let .Err(.Invalid(variable)) = try parse_proposal(bad_variable) else { fail DefinitionError.Invalid }
+    assert variable.first.detail is .Reported && variable.first.path.is_empty() &&
+        variable.first.code == "invalid_definition" && variable.rest.is_empty()
+    let cron = r#"{"name":"Cron","enabled":false,"triggers":[{"id":"clock","kind":"cron","expression":"0 25 * * *"}],"steps":[{"id":"wait","kind":"delay","duration_ms":1}]}"#
+    let .Err(.Invalid(grammar)) = try parse_proposal(cron) else { fail DefinitionError.Invalid }
+    assert grammar.first.detail is .Unlocated && grammar.rest.is_empty() && grammar.first.code.is_empty()
+    let command = r#"{"name":"Entity","enabled":false,"triggers":[],"steps":[{"id":"on_fan","kind":"command","entity_id":"ent_not-a-uuid","operation":"set","parameters":{"value":true}}]}"#
+    let .Err(.Invalid(entity)) = try parse_proposal(command) else { fail DefinitionError.Invalid }
+    assert entity.first.detail is .Unlocated && entity.rest.is_empty() && entity.first.code.is_empty()
+}

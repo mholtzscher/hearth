@@ -1,0 +1,15 @@
+namespace hearthd.tools
+
+priv fn command_read_error(reason: ParameterError, p: Parameters, scoped: bool) -> ToolResult {
+    match reason {
+        .ConstraintViolation("command_id") =>
+            failure("invalid_command_id", "command_id must be a canonical Hearth Command ID", "{}"),
+        .ConstraintViolation("entity_id") =>
+            failure("invalid_entity_id", "entity_id must be a canonical Hearth Entity ID", "{}"),
+        .ConstraintViolation("limit") =>
+            failure("invalid_limit", "limit must be an integer between 1 and 200", "{}"),
+        .TypeMismatch("entity_id") if !scoped && p.lookup("entity_id") is .Some(.Null) =>
+            failure("invalid_entity_id", "entity_id must not be null", "{}"),
+        _ => invalid_parameters(reason),
+    }
+}

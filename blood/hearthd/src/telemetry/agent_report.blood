@@ -1,0 +1,57 @@
+namespace hearthd.telemetry
+
+/// One live Agent turn's terminal outcome. A failed turn carries only fixed
+/// failure metadata; completed and cancelled turns carry no failure fields.
+pub struct AgentReport {
+    priv id: str,
+    priv stage: Option<str>,
+    priv input_tokens: u64,
+    priv output_tokens: u64,
+    priv result: Outcome,
+}
+
+priv fn valid_conversation_id(id: str) -> bool {
+    if id.len() != 38 || !id.starts_with("aconv_") { return false }
+    for i in 6..38 {
+        let c = id.byte(i)
+        if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') { return false }
+    }
+    true
+}
+
+priv fn valid_agent_failure(stage: str, code: str) -> bool {
+    match stage {
+        "deadline" => code == "turn_deadline_exceeded",
+        "model" => code == "model_call_failed" || code == "model_response_invalid",
+        "tool" => code == "tool_call_failed",
+        "persist" => code == "trace_persist_failed" || code == "turn_failed",
+        "history" => code == "conversation_not_found" || code == "admission_unavailable" || code == "turn_failed",
+        "queue" => code == "admission_unavailable" || code == "turn_failed",
+        "runner" => code == "turn_failed",
+        _ => false,
+    }
+}
+
+pub fn agent(conversation_id: str, status: str, stage: Option<str>, code: Option<str>,
+    input_tokens: u64, output_tokens: u64, start: Option<std.time.Timestamp>, end: std.time.Timestamp)
+    -> Published fails { MappingError } {
+    if !valid_conversation_id(conversation_id) { fail .InvalidMetadata }
+    match status {
+        "completed" | "cancelled" => if stage.is_some() || code.is_some() { fail .InvalidMetadata },
+        "failed" => {
+            let .Some(stage_text) = stage else { fail .InvalidMetadata }
+            let .Some(code_text) = code else { fail .InvalidMetadata }
+            if !valid_agent_failure(stage_text, code_text) { fail .InvalidMetadata }
+        },
+        _ => fail .InvalidMetadata,
+    }
+    let duration: Option<u64> = .None
+    if start is .Some(at) { duration = .Some(elapsed(at, end)) }
+    .Agent(AgentReport {
+        id: conversation_id.clone(),
+        stage: stage.clone(),
+        input_tokens,
+        output_tokens,
+        result: Outcome { status: status.clone(), code: code.clone(), duration_ms: duration },
+    })
+}

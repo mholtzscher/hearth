@@ -1,0 +1,121 @@
+namespace hearthd.tools
+
+priv struct Location { path: Vec<str>, index: u64, node: DraftNode }
+
+priv fn search_list(parent: DraftNode, key: str, prefix: str, target: str, mut path: Vec<str>) -> Option<Location> {
+    let .Fields(fields) = parent else { return .None }
+    let .Some(.Items(items)) = fields.get_view(key) else { return .None }
+    path.push(key.clone())
+    defer { let _ = path.pop() ?? "" }
+    for i in 0..items.len() {
+        let id = draft_text(items[i], "id")
+        if "$prefix$id" == target { return .Some(Location { path: path.clone(), index: i, node: items[i].clone() }) }
+        if key == "triggers" { continue }
+        path.push("$i")
+        defer { let _ = path.pop() ?? "" }
+        if key == "branches" {
+            if search_list(items[i], "steps", "step:", target, mut path) is .Some(loc) { return .Some(move loc) }
+        } else {
+            if search_list(items[i], "branches", "branch:$id/", target, mut path) is .Some(loc) { return .Some(move loc) }
+            for arm in ["then", "else", "default"] {
+                if search_list(items[i], arm, "step:", target, mut path) is .Some(loc) { return .Some(move loc) }
+            }
+        }
+    }
+    .None
+}
+
+priv fn locate(root: DraftNode, target: str) -> Location fails { PatchError } {
+    if target == "automation" { return Location { path: [], index: 0, node: root.clone() } }
+    let path: Vec<str> = []
+    let trigger = target.starts_with("trigger:")
+    let key = if trigger { "triggers" } else { "steps" }
+    let prefix = if trigger { "trigger:" } else { "step:" }
+    search_list(root, key, prefix, target, mut path) ?? fail patch_error("target_not_found")
+}
+
+priv struct Destination { path: Vec<str>, index: u64 }
+
+priv fn destination(root: DraftNode, at: Placement) -> Destination fails { PatchError } {
+    match at {
+        .Adjacent { anchor, after } => {
+            let loc = locate(root, anchor)?
+            let index = if after { loc.index + 1 } else { loc.index }
+            Destination { path: loc.path.clone(), index }
+        },
+        .Into { owner, key, end } => {
+            let loc = locate(root, owner)?
+            let kind = draft_text(loc.node, "kind")
+            let bad = patch_error("invalid_position")
+            if (key == "then" || key == "else") && kind != "if" { fail bad }
+            if (key == "branches" || key == "default") && kind != "choose" { fail bad }
+            let .Fields(fields) = loc.node else { fail bad }
+            let count = match fields.get_view(key) {
+                .Some(.Items(items)) => items.len(),
+                .None if key == "else" || key == "default" => 0,
+                _ => fail bad,
+            }
+            let path = loc.path.clone()
+            if owner != "automation" { path.push("${loc.index}") }
+            path.push(key.clone())
+            Destination { path: move path, index: if end { count } else { 0 } }
+        },
+    }
+}
+
+priv fn edit_target(move root: DraftNode, target: str, tokens: Vec<str>, edit: Edit) -> DraftNode fails { PatchError } {
+    let loc = locate(root, target)?
+    if tokens.is_empty() {
+        if edit is .Put(value) {
+            if !(value is .Fields(_)) || (target != "automation" && draft_text(value, "id") != draft_text(loc.node, "id")) {
+                fail patch_error("id_mismatch")
+            }
+        } else if target == "automation" { fail patch_error("invalid_position") }
+    }
+    let path = loc.path.clone()
+    if target != "automation" { path.push("${loc.index}") }
+    for token in tokens { path.push(token.clone()) }
+    edit_node(move root, path, 0, edit, "automation")?
+}
+
+priv fn apply_change(move root: DraftNode, op: DraftChange) -> DraftNode fails { PatchError } {
+    match op {
+        .Set { target, path, value } => edit_target(move root, target, path, .Put(value.clone()))?,
+        .Remove { target, path } => edit_target(move root, target, path, .Delete)?,
+        .Insert { at, value } => {
+            let dst = destination(root, at)?
+            edit_node(move root, dst.path, 0, .Add { index: dst.index, value: value.clone() }, "automation")?
+        },
+        .Relocate { target, at } => {
+            if target == "automation" { fail patch_error("invalid_position") }
+            let loc = locate(root, target)?
+            // Re-resolve shifted anchors after detaching. A vanished anchor was inside the moved node.
+            let _ = destination(root, at)?
+            let detached = edit_target(move root, target, [], .Delete)?
+            let dst = destination(detached, at) ?? fail patch_error("invalid_position")
+            let key = dst.path[dst.path.len() - 1]
+            if (key == "triggers") != target.starts_with("trigger:") || (key == "branches") != target.starts_with("branch:") {
+                fail patch_error("invalid_position")
+            }
+            edit_node(move detached, dst.path, 0, .Add { index: dst.index, value: loc.node.clone() }, "automation")?
+        },
+    }
+}
+
+priv fn apply_changes(definition: str, changes: std.json.Value) -> str fails { PatchError } {
+    let .List(items) = changes else { fail patch_error("expected 1–32 changes") }
+    if items.len() == 0 || items.len() > 32 { fail patch_error("expected 1–32 changes") }
+    let ops: Vec<DraftChange> = []
+    for i in 0..items.len() {
+        ops.push(decode_change(draft_node(items[i])) catch { e => fail patch_error("changes[$i]: ${e.code}") })
+    }
+    let value = std.json.Value.parse(definition) ?? fail patch_error("invalid draft definition")
+    if !(value is .Object { .. }) { fail patch_error("invalid draft definition") }
+    let root = draft_node(value)
+    for i in 0..ops.len() {
+        root = apply_change(move root, ops[i]) catch { e => fail patch_error("changes[$i]: ${e.code}") }
+    }
+    let out = ""
+    write_node(root, mut out)
+    move out
+}

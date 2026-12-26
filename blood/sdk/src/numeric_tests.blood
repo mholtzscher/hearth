@@ -1,0 +1,100 @@
+namespace sdk
+
+test "concentration includes zero and the declared maximum" {
+    let q = Quantity.new(.Some(.AllergenConcentration), "/m³", 0.0, 1000000.0)?
+    let s = NumericSupport.new(move q, .None)?
+    assert s.measure(0.0)?.value() == 0.0
+    assert s.measure(1000000.0)?.support().quantity().maximum() == 1000000.0
+    assert (try s.measure(-1.0)) is .Err(.OutOfRange)
+    assert (try s.measure(1000001.0)) is .Err(.OutOfRange)
+    assert (try Quantity.new(.Some(.AllergenConcentration), "1", 0.0, 1.0)) is .Err(.InvalidUnit)
+    assert (try Quantity.new(.None, "", 0.0, 1.0)) is .Err(.InvalidUnit)
+    assert (try Quantity.new(.None, "x", 2.0, 2.0)) is .Err(.InvalidBounds)
+}
+
+test "bands require words and ordered starts within the declared range" {
+    assert (try Band.new(1.0, "   ", .Normal)) is .Err(.InvalidScale)
+    let a = Band.new(1.0, "Low", .Normal)?
+    let b = Band.new(2.5, "High", .High)?
+    assert (try Scale.new(.Category, [a.clone()])) is .Err(.InvalidScale)
+    assert (try Scale.new(.Category, [a.clone(), a.clone()])) is .Err(.InvalidScale)
+    assert (try Scale.new(.Category, [a.clone(), b.clone()])) is .Err(.InvalidScale)
+    let scale = Scale.new(.Continuous, [move a, move b])?
+    let q = Quantity.new(.Some(.Temperature), "Cel", 1.0, 2.0)?
+    assert (try NumericSupport.new(move q, .Some(move scale))) is .Err(.InvalidScale)
+}
+
+test "category scales have two through eight whole bands" {
+    for n in 2..10 {
+        let bands: Vec<Band> = []
+        for i in 1..=n { bands.push(Band.new(i.to_f64(), "Level $i", .Elevated)?) }
+        let result = try Scale.new(.Category, move bands)
+        if n == 9 {
+            assert result is .Err(.InvalidScale)
+        } else {
+            let s = Category.new(1, n.to_i64())?.numeric(.Some(result?))?
+            assert s.accepts(n.to_f64())
+            assert s.measure(1.5)?.value() == 1.5
+        }
+    }
+}
+
+test "numeric sensors admit singleton ranges and unclassified units" {
+    let n = 9007199254740992.0
+    let s = NumericSupport.sensor(.None, "opaque", n, n, .None)?
+    assert s.measure(n)?.value() == n
+    assert !s.accepts(n - 1.0)
+    assert !s.accepts(n + 2.0)
+    assert (try NumericSupport.sensor(.None, "x", 1.0, 0.0, .None)) is .Err(.InvalidBounds)
+    assert (try Quantity.new(.Some(.BatteryLevel), "V", 0.0, 100.0)) is .Err(.InvalidUnit)
+    assert Quantity.new(.Some(.BatteryLevel), "%", 0.0, 100.0)?.kind() is .Some(.BatteryLevel)
+}
+
+test "category cutoffs beyond signed integer range remain whole" {
+    let scale = Scale.new(.Category, [
+        Band.new(-1.0e30, "First", .Neutral)?,
+        Band.new(1.0e30, "Last", .Normal)?,
+    ])?
+    assert scale.standard().is_none()
+    assert scale.band_at(0.5)?.words() == "First"
+    assert scale.band_at(1.0e30)?.words() == "Last"
+}
+
+test "nonfinite numbers cannot become bounds, bands or measurements" {
+    let large = 1.0e300
+    let inf = large * large
+    let bad: Vec<f64> = [inf, -inf, inf - inf]
+    let s = NumericSupport.sensor(.None, "x", -large, large, .None)?
+    for n in bad {
+        assert (try Quantity.new(.None, "x", n, large)) is .Err(.InvalidBounds)
+        assert (try Quantity.new(.None, "x", -large, n)) is .Err(.InvalidBounds)
+        assert (try Band.new(n, "Bad", .Neutral)) is .Err(.InvalidScale)
+        assert !s.accepts(n)
+    }
+}
+
+test "canonical quantity vocabulary accepts only compatible units" {
+    let names: Vec<str> = [
+        "temperature", "atmospheric_pressure", "speed", "precipitation_depth", "precipitation_rate",
+        "relative_humidity", "wind_direction", "precipitation_probability", "cloud_cover", "uv_index",
+        "solar_irradiance", "brightness", "illuminance", "color_hue", "color_saturation",
+        "color_temperature", "chromaticity", "battery_level", "link_quality", "frequency",
+        "electrical_power", "power_factor", "energy", "electric_current", "voltage", "duration",
+        "carbon_dioxide", "particulate_matter", "air_quality_index", "category_level", "allergen_concentration",
+        "temperature", "color_temperature",
+    ]
+    let units: Vec<str> = [
+        "mCel", "hPa", "m/s", "mm", "mm/h", "%", "deg", "%", "%", "index",
+        "W/m²", "%", "lx", "deg", "%", "/MK", "10*-4", "%", "lqi", "Hz",
+        "W", "ratio", "kWh", "A", "V", "s", "ppm", "µg/m³", "index", "1", "/m³", "Cel", "mired",
+    ]
+    assert names.len() == units.len()
+    for i in 0..names.len() {
+        let kind = QuantityKind.parse(names[i])?
+        assert kind.as_str() == names[i]
+        assert Quantity.new(.Some(kind), units[i], 0.0, 1.0)?.unit() == units[i]
+        assert (try Quantity.new(.Some(kind), "opaque", 0.0, 1.0)) is .Err(.InvalidUnit)
+    }
+    assert (try QuantityKind.parse("unknown")) is .Err(.InvalidUnit)
+    assert (try QuantityKind.parse("")) is .Err(.InvalidUnit)
+}

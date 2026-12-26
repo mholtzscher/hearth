@@ -1,0 +1,78 @@
+namespace esphome
+
+priv fn climate_fans(info: ClimateInfo) -> Vec<sdk.ClimateFanMode> {
+    let fans: Vec<sdk.ClimateFanMode> = []
+    for name in info.standard_fan_modes {
+        if name == "on" { continue }
+        if !fan_names().contains(name) { return [] }
+        let fan = sdk.ClimateFanMode.new(name) ?? return []
+        if fans.len() >= 64 || fans.contains(fan) { return [] }
+        fans.push(move fan)
+    }
+    for name in info.custom_fan_modes {
+        if is_standard_climate_fan_mode(name) { return [] }
+        let fan = sdk.ClimateFanMode.new(name) ?? return []
+        if fans.len() >= 64 || fans.contains(fan) { return [] }
+        fans.push(move fan)
+    }
+    fans
+}
+
+// Compute a single rational quotient so exact decimal endpoints round back to the original f64.
+priv fn native_temperature(milli: i64, unit: str) -> f64 {
+    match unit {
+        "[degF]" => (milli * 9 + 160000).to_f64() / 5000.0,
+        "K" => (milli + 273150).to_f64() / 1000.0,
+        _ => milli.to_f64() / 1000.0,
+    }
+}
+
+priv fn milli_value(value: f64, unit: str) -> f64 {
+    match unit {
+        "[degF]" => (value - 32.0) / 1.8 * 1000.0,
+        "K" => (value - 273.15) * 1000.0,
+        _ => value * 1000.0,
+    }
+}
+
+priv fn bound(value: f64, unit: str, lower: bool) -> Option<sdk.MilliCelsius> {
+    let scaled = milli_value(value, unit)
+    if !(scaled >= -273151.0 && scaled <= 1000001.0) { return .None }
+    let candidate = std.f64.floor(scaled + 0.5).to_i64()
+    let exact = native_temperature(candidate, unit)
+    if lower && exact < value { return sdk.MilliCelsius.check(candidate + 1) }
+    if !lower && exact > value { return sdk.MilliCelsius.check(candidate - 1) }
+    sdk.MilliCelsius.check(candidate)
+}
+
+priv fn climate_support(info: ClimateInfo, reference: str, mut skipped: Vec<Skipped>)
+    -> Option<sdk.ClimateSupport> {
+    let unit = info.temperature_unit
+    if unit != "Cel" && unit != "K" && unit != "[degF]" { return .None }
+    let modes: Vec<sdk.ClimateMode> = []
+    for name in info.modes { modes.push(sdk.ClimateMode.parse(name) ?? return .None) }
+    let ops: Vec<sdk.ClimateControl> = [.Mode]
+    let fans = climate_fans(info)
+    if !fans.is_empty() { ops.push(.FanMode) }
+    else if !info.standard_fan_modes.is_empty() || !info.custom_fan_modes.is_empty() {
+        skipped.push(Skipped { reference: reference.clone(), reason: .Fan })
+    }
+    if info.standard_fan_modes.contains("on") { skipped.push(Skipped { reference: reference.clone(), reason: .FanOn }) }
+    let temps = sdk.ClimateRange.new(sdk.MilliCelsius(-273150), sdk.MilliCelsius(1000000)) ?? return .None
+    if bound(info.minimum_temperature, unit, true) is .Some(lo) &&
+        bound(info.maximum_temperature, unit, false) is .Some(hi) && lo <= hi {
+        temps = sdk.ClimateRange.new(lo, hi) ?? return .None
+        if info.two_point_target || info.requires_two_point { ops.push(.Range) } else { ops.push(.Target) }
+    } else { skipped.push(Skipped { reference: reference.clone(), reason: .Temperature }) }
+    let minimum = sdk.ClimateHumidity(0.0)
+    let maximum = sdk.ClimateHumidity(100.0)
+    if info.target_humidity {
+        if sdk.ClimateHumidity.check(info.minimum_humidity) is .Some(lo) &&
+            sdk.ClimateHumidity.check(info.maximum_humidity) is .Some(hi) && lo <= hi {
+            minimum = lo
+            maximum = hi
+            ops.push(.Humidity)
+        } else { skipped.push(Skipped { reference: reference.clone(), reason: .Humidity }) }
+    }
+    .Some(sdk.ClimateSupport.new(move modes, move fans, temps, minimum, maximum, move ops) ?? return .None)
+}

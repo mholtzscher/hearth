@@ -1,0 +1,25 @@
+namespace hearthd.core.expr
+
+test "user JSON sorts fields indents and escapes HTML" {
+    let b = Budget.new()
+    let v = parse_json_text(r#"{"b":true,"a":["&",null]}"#)?
+    assert json_text(v, mut b)? is .Text("{\n  \"a\": [\n    \"\\u0026\",\n    null\n  ],\n  \"b\": true\n}")
+    assert parse_json_text(" 2 ")? is .Real(x) && x == 2.0
+    assert (try parse_json_text("1 2")) is .Err(.Runtime)
+}
+
+test "real numbers use Go decimal thresholds" {
+    let b = Budget.new()
+    assert json_text(.Real(2.0), mut b)? is .Text("2")
+    assert json_text(.Real(0.000001), mut b)? is .Text("0.000001")
+    assert json_text(.Real(1e20), mut b)? is .Text("100000000000000000000")
+    assert json_text(.Real(1e21), mut b)? is .Text("1e+21")
+}
+
+test "JSON body measures before growth and rejects malformed input" {
+    let b = Budget.new()
+    b.charge(131065)?
+    assert (try json_text(.Text("&"), mut b)) is .Err(.Limit)
+    assert (try parse_json_text("[1,]")) is .Err(.Runtime)
+    assert (try parse_json_text("true garbage")) is .Err(.Runtime)
+}

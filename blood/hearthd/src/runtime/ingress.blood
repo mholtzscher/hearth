@@ -1,0 +1,271 @@
+namespace hearthd.runtime
+
+priv enum IngressTicket {
+    BridgeSnapshot { reply: SnapshotReply }
+    BridgeCommand { entity: sdk.EntityId, operation: sdk.Operation, reply: BridgeReply }
+    Register { site: sdk.Binding, sink: std.sync.Sink<Result<sdk.Registration, sdk.RegistrationError>> }
+    Report { reading: sdk.Observation, sink: std.sync.Sink<Result<sdk.Receipt, sdk.ReportError>> }
+    Event { event: sdk.EntityEvent, sink: std.sync.Sink<Result<sdk.EventReceipt, sdk.EventError>> }
+    Catalog { catalog: sdk.Catalog, sink: std.sync.Sink<Result<sdk.Revision, sdk.CatalogError>> }
+    Health { status: sdk.Health, sink: std.sync.Sink<Result<sdk.HealthRevision, sdk.HealthError>> }
+    Availability { revision: sdk.HealthRevision, update: sdk.Availability, sink: std.sync.Sink<Result<sdk.AvailabilityReceipt, sdk.AvailabilityError>> }
+    Mappings { after: Option<sdk.MappingCursor>, sink: std.sync.Sink<Result<sdk.MappingPage, sdk.MappingError>> }
+    Destinations { entries: sdk.Destinations, sink: std.sync.Sink<Result<sdk.DestinationMap, sdk.DestinationError>> }
+}
+
+priv linear struct Request {
+    priv adapter_id: str
+    priv generation: u64
+    priv until: sdk.Deadline
+    priv ticket: IngressTicket
+}
+
+pub linear struct Ingress {
+    priv queue: std.sync.Channel<Request>
+    // Keep the queue open between the last worker exit and the next activation.
+    priv anchor: std.sync.Sink<Request>
+}
+
+pub linear struct CoreSender {
+    priv bridge: Option<Bridge>
+    priv adapter_id: str
+    priv generation: u64
+    priv tx: std.sync.Sink<Request>
+}
+
+pub fn Ingress.new() -> Ingress {
+    let queue = std.sync.Channel.new<Request>(128)
+    let anchor = queue.sink()
+    Ingress { queue: move queue, anchor: move anchor }
+}
+
+pub fn Ingress.bind(q: Ingress, adapter_id: str, generation: u64) -> CoreSender {
+    bind_sender(q, adapter_id, generation, .None)
+}
+
+priv fn bind_sender(q: Ingress, adapter_id: str, generation: u64, move bridge: Option<Bridge>) -> CoreSender {
+    CoreSender { bridge: move bridge, adapter_id: adapter_id.clone(), generation, tx: q.queue.sink() }
+}
+
+pub fn CoreSender.release(move sender: CoreSender) {
+    let CoreSender { adapter_id: _, generation: _, tx, bridge } = move sender
+    release_bridge(move bridge)
+    std.sync.Sink.release(move tx)
+}
+
+priv fn discard_request(move request: Request) {
+    let Request { adapter_id: _, generation: _, until: _, ticket } = move request
+    match move ticket {
+        .BridgeSnapshot { reply } => SnapshotReply.discard(move reply)
+        .BridgeCommand { entity: _, operation: _, reply } => BridgeReply.discard(move reply)
+        .Register { site: _, sink } => std.sync.Sink.release(move sink)
+        .Report { reading: _, sink } => std.sync.Sink.release(move sink)
+        .Event { event: _, sink } => std.sync.Sink.release(move sink)
+        .Catalog { catalog: _, sink } => std.sync.Sink.release(move sink)
+        .Health { status: _, sink } => std.sync.Sink.release(move sink)
+        .Availability { revision: _, update: _, sink } => std.sync.Sink.release(move sink)
+        .Mappings { after: _, sink } => std.sync.Sink.release(move sink)
+        .Destinations { entries: _, sink } => std.sync.Sink.release(move sink)
+    }
+}
+
+pub fn Ingress.close(q: Ingress) { q.queue.close() }
+
+pub fn Ingress.drain(move q: Ingress) {
+    let Ingress { queue, anchor } = move q
+    std.sync.Sink.release(move anchor)
+    std.sync.Channel.close_drain(move queue) { move request => discard_request(move request) }
+}
+
+@derive(Copy)
+priv enum Handoff { Sent, Full, Closed, Expired }
+
+priv fn handoff(sender: CoreSender, until: sdk.Deadline, move ticket: IngressTicket) -> Handoff needs { std.sys.Clock } {
+    let request = Request {
+        adapter_id: sender.adapter_id.clone(), generation: sender.generation, until, ticket: move ticket,
+    }
+    // CorePort has no Timeout: an exhausted budget before handoff is Busy.
+    if std.sys.Clock.now() >= until.monotonic_ns {
+        discard_request(move request)
+        return .Expired
+    }
+    let sent = sender.tx.try_send(move request)
+    match move sent {
+        .Ok(_) => .Sent
+        .Err(.Full { item }) => {
+            discard_request(move item)
+            .Full
+        }
+        .Err(.Closed { item }) => {
+            discard_request(move item)
+            .Closed
+        }
+    }
+}
+
+pub linear struct CoreReply<T: std.Portable, E: std.Portable> {
+    priv sink: std.sync.Sink<Result<T, E>>
+}
+
+pub fn CoreReply.discard<T: std.Portable, E: std.Portable>(move reply: CoreReply<T, E>) {
+    let CoreReply { sink } = move reply
+    std.sync.Sink.release(move sink)
+}
+
+pub fn CoreReply.answer<T: std.Portable, E: std.Portable>(move reply: CoreReply<T, E>, move result: Result<T, E>) -> bool {
+    let sent = reply.sink.try_send(move result).is_ok()
+    CoreReply.discard(move reply)
+    sent
+}
+
+pub enum CoreWork {
+    BridgeSnapshot { adapter_id: str, generation: u64, until: sdk.Deadline, reply: SnapshotReply }
+    BridgeCommand { adapter_id: str, generation: u64, until: sdk.Deadline, entity: sdk.EntityId, operation: sdk.Operation, reply: BridgeReply }
+    Register { adapter_id: str, generation: u64, until: sdk.Deadline, site: sdk.Binding, reply: CoreReply<sdk.Registration, sdk.RegistrationError> }
+    Report { adapter_id: str, generation: u64, until: sdk.Deadline, reading: sdk.Observation, reply: CoreReply<sdk.Receipt, sdk.ReportError> }
+    Event { adapter_id: str, generation: u64, until: sdk.Deadline, event: sdk.EntityEvent, reply: CoreReply<sdk.EventReceipt, sdk.EventError> }
+    Catalog { adapter_id: str, generation: u64, until: sdk.Deadline, catalog: sdk.Catalog, reply: CoreReply<sdk.Revision, sdk.CatalogError> }
+    Health { adapter_id: str, generation: u64, until: sdk.Deadline, status: sdk.Health, reply: CoreReply<sdk.HealthRevision, sdk.HealthError> }
+    Availability { adapter_id: str, generation: u64, until: sdk.Deadline, revision: sdk.HealthRevision, update: sdk.Availability, reply: CoreReply<sdk.AvailabilityReceipt, sdk.AvailabilityError> }
+    Mappings { adapter_id: str, generation: u64, until: sdk.Deadline, after: Option<sdk.MappingCursor>, reply: CoreReply<sdk.MappingPage, sdk.MappingError> }
+    Destinations { adapter_id: str, generation: u64, until: sdk.Deadline, entries: sdk.Destinations, reply: CoreReply<sdk.DestinationMap, sdk.DestinationError> }
+}
+
+pub fn CoreWork.discard(move work: CoreWork) {
+    match move work {
+        .BridgeSnapshot { adapter_id: _, generation: _, until: _, reply } => SnapshotReply.discard(move reply)
+        .BridgeCommand { adapter_id: _, generation: _, until: _, entity: _, operation: _, reply } => BridgeReply.discard(move reply)
+        .Register { adapter_id: _, generation: _, until: _, site: _, reply } => CoreReply.discard(move reply)
+        .Report { adapter_id: _, generation: _, until: _, reading: _, reply } => CoreReply.discard(move reply)
+        .Event { adapter_id: _, generation: _, until: _, event: _, reply } => CoreReply.discard(move reply)
+        .Catalog { adapter_id: _, generation: _, until: _, catalog: _, reply } => CoreReply.discard(move reply)
+        .Health { adapter_id: _, generation: _, until: _, status: _, reply } => CoreReply.discard(move reply)
+        .Availability { adapter_id: _, generation: _, until: _, revision: _, update: _, reply } => CoreReply.discard(move reply)
+        .Mappings { adapter_id: _, generation: _, until: _, after: _, reply } => CoreReply.discard(move reply)
+        .Destinations { adapter_id: _, generation: _, until: _, entries: _, reply } => CoreReply.discard(move reply)
+    }
+}
+
+/// The writer checks current generation and deadline before applying work.
+pub fn Ingress.try_recv(q: Ingress) -> Option<CoreWork> {
+    let next = q.queue.try_recv()
+    match move next {
+        .Err(reason) => match reason { .Empty | .Closed => .None }
+        .Ok(request) => {
+            let Request { adapter_id, generation, until, ticket } = move request
+            match move ticket {
+                .BridgeSnapshot { reply } => .Some(.BridgeSnapshot {
+                    adapter_id: move adapter_id, generation, until, reply: move reply,
+                })
+                .BridgeCommand { entity, operation, reply } => .Some(.BridgeCommand {
+                    adapter_id: move adapter_id, generation, until, entity: move entity, operation: move operation, reply: move reply,
+                })
+                .Register { site, sink } => .Some(.Register {
+                    adapter_id: move adapter_id, generation, until,
+                    site: move site, reply: CoreReply { sink: move sink },
+                })
+                .Report { reading, sink } => .Some(.Report {
+                    adapter_id: move adapter_id, generation, until,
+                    reading: move reading, reply: CoreReply { sink: move sink },
+                })
+                .Event { event, sink } => .Some(.Event {
+                    adapter_id: move adapter_id, generation, until,
+                    event: move event, reply: CoreReply { sink: move sink },
+                })
+                .Catalog { catalog, sink } => .Some(.Catalog {
+                    adapter_id: move adapter_id, generation, until,
+                    catalog: move catalog, reply: CoreReply { sink: move sink },
+                })
+                .Health { status, sink } => .Some(.Health {
+                    adapter_id: move adapter_id, generation, until,
+                    status: move status, reply: CoreReply { sink: move sink },
+                })
+                .Availability { revision, update, sink } => .Some(.Availability {
+                    adapter_id: move adapter_id, generation, until,
+                    revision, update: move update, reply: CoreReply { sink: move sink },
+                })
+                .Mappings { after, sink } => .Some(.Mappings {
+                    adapter_id: move adapter_id, generation, until,
+                    after: move after, reply: CoreReply { sink: move sink },
+                })
+                .Destinations { entries, sink } => .Some(.Destinations {
+                    adapter_id: move adapter_id, generation, until,
+                    entries: move entries, reply: CoreReply { sink: move sink },
+                })
+            }
+        }
+    }
+}
+
+/// Only a successful handoff can become indeterminate. Use the original
+/// deadline both to budget the wait and to reject a late completion.
+priv fn finish<T: std.Portable, E: std.Portable>(move cell: std.sync.Channel<Result<T, E>>,
+    admission: Handoff, until: sdk.Deadline, move busy: E, move closed: E, move lost: E)
+    -> Result<T, E> needs { std.sys.Clock } {
+    defer {
+        cell.close()
+        std.sync.Channel.release(move cell)
+    }
+    match admission {
+        .Full | .Expired => return .Err(move busy)
+        .Closed => return .Err(move closed)
+        .Sent => {}
+    }
+    let now = std.sys.Clock.now()
+    if now >= until.monotonic_ns { return .Err(move lost) }
+    let answer = cell.recv_timeout(until.monotonic_ns - now)
+    if std.sys.Clock.now() >= until.monotonic_ns { return .Err(move lost) }
+    match move answer {
+        .Err(reason) => match reason {
+            .Timeout | .Closed => .Err(move lost)
+        }
+        .Ok(result) => move result
+    }
+}
+
+pub layer CoreSender.Bound(sender: view CoreSender): sdk.CorePort needs { std.sys.Clock } {
+    fn register(move site: sdk.Binding, until: sdk.Deadline) -> sdk.Registration fails { sdk.RegistrationError } {
+        let cell = std.sync.Channel.new<Result<sdk.Registration, sdk.RegistrationError>>(1)
+        let admission = handoff(sender, until, .Register { site: move site, sink: cell.sink() })
+        finish(move cell, admission, until, .Busy, .Closed, .Indeterminate)?
+    }
+
+    fn report(move reading: sdk.Observation, until: sdk.Deadline) -> sdk.Receipt fails { sdk.ReportError } {
+        let original = reading.id.clone()
+        let cell = std.sync.Channel.new<Result<sdk.Receipt, sdk.ReportError>>(1)
+        let admission = handoff(sender, until, .Report { reading: move reading, sink: cell.sink() })
+        finish(move cell, admission, until, .Busy, .Closed, .Indeterminate(move original))?
+    }
+
+    fn event(move event: sdk.EntityEvent, until: sdk.Deadline) -> sdk.EventReceipt fails { sdk.EventError } {
+        let original = event.id().to_owned()
+        let cell = std.sync.Channel.new<Result<sdk.EventReceipt, sdk.EventError>>(1)
+        let admission = handoff(sender, until, .Event { event: move event, sink: cell.sink() })
+        finish(move cell, admission, until, .Busy, .Closed, .Indeterminate(move original))?
+    }
+
+    fn catalog(move catalog: sdk.Catalog, until: sdk.Deadline) -> sdk.Revision fails { sdk.CatalogError } {
+        let cell = std.sync.Channel.new<Result<sdk.Revision, sdk.CatalogError>>(1)
+        let admission = handoff(sender, until, .Catalog { catalog: move catalog, sink: cell.sink() })
+        finish(move cell, admission, until, .Busy, .Closed, .Indeterminate)?
+    }
+
+    fn health(move status: sdk.Health, until: sdk.Deadline) -> sdk.HealthRevision fails { sdk.HealthError } {
+        let cell = std.sync.Channel.new<Result<sdk.HealthRevision, sdk.HealthError>>(1)
+        let admission = handoff(sender, until, .Health { status: move status, sink: cell.sink() })
+        finish(move cell, admission, until, .Busy, .Closed, .Indeterminate)?
+    }
+
+    fn availability(revision: sdk.HealthRevision, move update: sdk.Availability, until: sdk.Deadline) -> sdk.AvailabilityReceipt fails { sdk.AvailabilityError } {
+        let original = update.id().to_owned()
+        let cell = std.sync.Channel.new<Result<sdk.AvailabilityReceipt, sdk.AvailabilityError>>(1)
+        let admission = handoff(sender, until, .Availability { revision, update: move update, sink: cell.sink() })
+        finish(move cell, admission, until, .Busy, .Closed, .Indeterminate(move original))?
+    }
+
+    fn destinations(move entries: sdk.Destinations, until: sdk.Deadline) -> sdk.DestinationMap fails { sdk.DestinationError } {
+        let cell = std.sync.Channel.new<Result<sdk.DestinationMap, sdk.DestinationError>>(1)
+        let admission = handoff(sender, until, .Destinations { entries: move entries, sink: cell.sink() })
+        finish(move cell, admission, until, .Busy, .Closed, .Indeterminate)?
+    }
+}

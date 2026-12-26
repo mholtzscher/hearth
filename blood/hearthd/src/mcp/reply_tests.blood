@@ -1,0 +1,18 @@
+namespace hearthd.mcp
+
+test "tool results pair structured output with matching text and preserve the request id" {
+    let body = r#"{"jsonrpc":"2.0","id":"1","method":"tools/call","params":{"name":"get_entity"}}"#
+    let .Call(request) = receive("POST", legacy(), body, TOOLS) else {
+        assert false
+        return
+    }
+    assert !request.cancel_on_disconnect && request.arguments == "{}"
+    for failed in [false, true] {
+        let output = r#"{"message":"quoted \"id\""}"#
+        let reply = tool_reply(request, output, failed)
+        assert reply.body.contains("\"id\":\"1\"")
+        assert reply.body.contains("\"structuredContent\":$output")
+        assert reply.body.contains("\"text\":${std.json.encode(output)}")
+        assert reply.body.contains("\"isError\":true") == failed
+    }
+}

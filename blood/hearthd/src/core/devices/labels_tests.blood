@@ -1,0 +1,60 @@
+namespace hearthd.core.devices
+
+test "catalog normalizes Unicode across kinds and distinguishes case changes from no-ops" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+        defer db.close()?
+        let a = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let b = std.time.parse_rfc3339("2026-01-02T00:00:00Z")?
+        let tag = create_label(mut db, .Tag, "　ÉCOLE Σİ ", a)?
+        assert valid_label_id(tag.id) && tag.name == "ÉCOLE Σİ"
+        assert (try create_label(mut db, .Area, "école σi", b)) is .Err(.LabelNameConflict)
+        let area = create_label(mut db, .Area, "Zen", a)?
+        assert rename_label(mut db, area.id, " Zen ", b)?.updated_at == a
+        assert rename_label(mut db, area.id, "ZEN", b)?.updated_at == b
+        assert (try rename_label(mut db, area.id, tag.name, b)) is .Err(.LabelNameConflict)
+        let first = create_label(mut db, .Area, "attic", b)?
+        let labels = list_labels(mut db)?
+        assert labels.len() == 3 && labels[0].id == first.id && labels[1].id == area.id && labels[2].id == tag.id
+        delete_label(mut db, area.id)?
+        assert (try delete_label(mut db, area.id)) is .Err(.LabelNotFound)
+        db.batch("UPDATE labels SET name_key='bad' WHERE kind='tag'")?
+        assert (try list_labels(mut db)) is .Err(.Storage)
+    }
+}
+
+test "label IDs and names reject malformed, control and overlong input" {
+    assert !valid_label_id("lbl_01912345-6789-7abc-adef-0123456789aB")
+    assert !valid_label_id("lbl_01912345-6789-6abc-adef-0123456789ab")
+    assert !valid_label_id("lbl_01912345-6789-7abc-7def-0123456789ab")
+    for bad in ["", "　 ", "\nKitchen", "Room\u{0085}", "x\u{007f}"] { assert display_name(bad).is_none() }
+    let name = ""
+    for _ in 0..128 { name.push("🌿") }
+    assert display_name("  $name  ") == .Some(name.clone())
+    assert display_name("${name}x").is_none()
+}
+
+test "catalog caps both kinds together at 200 and rolls back a deferred foreign key failure" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        db.batch("""
+            CREATE TABLE deferred_ref(id TEXT REFERENCES labels(id) DEFERRABLE INITIALLY DEFERRED);
+            CREATE TRIGGER broken AFTER INSERT ON labels BEGIN INSERT INTO deferred_ref VALUES('missing'); END;
+            """)?
+        assert (try create_label(mut db, .Area, "Test", at)) is .Err(.Storage)
+        assert !db.transaction_open() && list_labels(mut db)?.is_empty()
+        db.batch("DROP TRIGGER broken")?
+        for i in 0..199 { let _ = create_label(mut db, .Tag, "Tag $i", at)? }
+        let last = create_label(mut db, .Area, "Final", at)?
+        assert (try create_label(mut db, .Tag, "Tag 0", at)) is .Err(.LabelLimitReached)
+        assert list_labels(mut db)?.len() == 200
+        delete_label(mut db, last.id)?
+        let _ = create_label(mut db, .Tag, "Final", at)?
+    }
+}

@@ -1,0 +1,29 @@
+namespace hearthd.tools
+
+pub fn update_entity(mut db: hearthd.storage.Database, p: Parameters) -> ToolResult
+    needs { hearthd.storage.SQLite, std.sys.Clock } {
+    match move (try edit_entity(mut db, p)) {
+        .Err(reason) => metadata_parameter_error(reason),
+        .Ok(result) => move result,
+    }
+}
+
+priv fn edit_entity(mut db: hearthd.storage.Database, p: Parameters) -> ToolResult
+    needs { hearthd.storage.SQLite, std.sys.Clock } fails { ParameterError } {
+    p.only(["entity_id", "enabled", "name_override", "area_id", "tag_ids"])?
+    let raw = p.text("entity_id")?
+    let .Ok(id) = try sdk.EntityId.parse(raw) else { return bad_entity_id() }
+    let patch = hearthd.core.devices.EntityPatch { metadata: metadata_patch(p)? }
+    if p.lookup("enabled").is_some() { patch.enabled = .Some(p.boolean("enabled")?) }
+    if patch.enabled.is_none() && unchanged_metadata(patch.metadata) {
+        return match try hearthd.core.devices.get_entity(mut db, id) {
+            .Ok(.Some(item)) => entity_receipt(item),
+            .Ok(.None) => update_failure(.EntityNotFound),
+            .Err(_) => internal_error(),
+        }
+    }
+    match try hearthd.core.devices.patch_entity(mut db, id, patch, std.sys.Clock.wall()) {
+        .Ok(item) => entity_receipt(item),
+        .Err(reason) => update_failure(reason),
+    }
+}

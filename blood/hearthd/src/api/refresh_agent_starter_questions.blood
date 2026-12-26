@@ -1,0 +1,16 @@
+namespace hearthd.api
+
+pub fn check_agent_refresh(snapshot: hearthd.core.agent.StarterQuestions, admission_open: bool) -> Option<Response> {
+    if !snapshot.enabled { return .Some(agent_refresh_error(.Disabled)) }
+    if !admission_open { return .Some(agent_turn_error(.Unavailable)) }
+    .None
+}
+
+pub fn agent_refresh_error(error: hearthd.core.agent.StarterError) -> Response {
+    match error {
+        .Disabled => problem(503, "starter questions are off"),
+        .Cancelled => problem(503, "starter question refresh canceled"),
+        .Model | .Reply | .Timeout => agent_gateway(false, "starter question generation failed"),
+        .DigestRead | .ConversationRead => problem(500, "internal error"),
+    }
+}

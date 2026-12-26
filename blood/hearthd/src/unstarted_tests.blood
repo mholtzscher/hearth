@@ -1,0 +1,45 @@
+namespace hearthd
+
+test "fencing rejects published replies and proves the fourth call never started" {
+    provide { telemetry.Completion.Discard, std.sys.Host, std.sys.Threads.Live, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let path = dir.join("invoke.db")?
+        let db = hearthd.storage.Database.boot(path, .Create)?
+        defer db.close()?
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let owner = Invocations.new()
+        defer finish_invocations(move owner)
+        let at = std.sys.Clock.wall()
+        let g = s.start(mut db, settings("one"), "controls", "1", at) { move ctx =>
+            provide { std.sys.Clock.Live } { invocation_worker(move ctx) }
+        }?
+        let run = s.active_run("one", g) ?? ""
+        let key = sdk.FunctionKey.parse("inspect")?
+        let schema = sdk.ObjectSchema.parse(r#"{"type":"object","properties":{"n":{"type":"number"}},"required":["n"]}"#)?
+        let spec = sdk.FunctionSpec.new(key.clone(), "Inspect", schema.clone(), schema.clone(), 60000)?
+        let catalog = sdk.Catalog.new([move spec])?
+        let revision = hearthd.core.adapters.register_catalog(mut db, "one", run, catalog, at)?
+        let args = sdk.Object.parse(r#"{"n":9007199254740993}"#)?
+        let first = owner.start(mut db, mut s, "one", key, args)?
+        let second = owner.start(mut db, mut s, "one", key, args)?
+        let third = owner.start(mut db, mut s, "one", key, args)?
+        let fourth = owner.start(mut db, mut s, "one", key, args)?
+        {
+            let gate = barrier(s, g)
+            defer hearthd.runtime.CoreReply.discard(move gate)
+            s.stop(mut db, at)?
+            assert owner.advance(mut db, s).len() == 4
+            for id in [first, second, third] {
+                let row = hearthd.core.adapters.get_invocation(mut db, id)?
+                assert row.revision == revision
+                assert row.completion is .Some(done) && done.outcome is .Unknown(reason) && reason.as_str() == "transport_error"
+            }
+            let queued = hearthd.core.adapters.get_invocation(mut db, fourth)?
+            assert queued.completion is .Some(done) && done.outcome is .NotExecuted(reason) && reason.as_str() == "adapter_unavailable"
+        }
+        let limit = until_limit()
+        while !s.reap() { assert std.sys.Clock.now() < limit.monotonic_ns }
+    }
+}

@@ -1,0 +1,79 @@
+namespace hearthd
+
+test "busy rollback preserves command evidence and expires at the original five second cut without redispatch" {
+    provide { telemetry.Completion.Discard, std.sys.Host, std.sys.Threads.Live, storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("retry.db")?, .Create)?
+        defer db.close()?
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let owner = Commands.new()
+        defer finish_commands(move owner)
+        let g = s.start(mut db, settings("one"), "controls", "1", std.sys.Clock.wall()) { move ctx =>
+            provide { std.sys.Clock.Live } { retry_worker(move ctx) }
+        }?
+        let entity = command_entity(mut db)?
+        let key = owner.start(mut db, mut s, entity, .CoverStop)?
+        {
+            let gate = barrier(s, g)
+            defer runtime.CoreReply.discard(move gate)
+            let original = core.devices.get_command(mut db, key.id)?
+            provide { std.sys.Clock.Test } {
+                provide { CommandRollback } {
+                    assert advance_commands(mut owner, mut db, s).is_empty()
+                }
+                assert core.devices.get_command(mut db, key.id)?.state is .Requested
+                std.sys.Clock.Test.advance(std.time.nanos(4900000000))
+                let results = owner.advance(mut db, s)
+                assert results.len() == 1 && results[0] is .Committed(row) && row.identity.id == key.id
+                let saved = core.devices.get_command(mut db, key.id)?
+                assert saved.state is .Dispatched
+                assert saved.completed_at is .Some(at) && at.ns == original.requested_at.ns
+
+                let other = core.devices.reserve_command_identity()?
+                let run = s.active_run("one", g) ?? ""
+                let item = core.devices.start_command(mut db, other, entity, .CoverStop, .Some(run), original.requested_at)?
+                let attempt = CommandAttempt { item: move item, generation: g, until: until_limit() }
+                owner.work.push_linear(command_write(move attempt, .Some(.Rejected)))
+                provide { CommandRollback } {
+                    assert advance_commands(mut owner, mut db, s).is_empty()
+                    std.sys.Clock.Test.advance(std.time.nanos(4900000000))
+                    assert advance_commands(mut owner, mut db, s).is_empty()
+                }
+                std.sys.Clock.Test.advance(std.time.nanos(100000000))
+                let failed = owner.advance(mut db, s)
+                assert failed.len() == 1
+                assert failed[0] is .PersistenceFailed { id, cause: .WriteTimeout } && id == other.id
+                assert core.devices.get_command(mut db, other.id)?.state is .Requested
+                assert owner.is_empty()
+            }
+            // The worker is parked after one answer. Any redispatch consumes a FIFO slot.
+            for _ in 0..16 { let _ = owner.start(mut db, mut s, entity, .CoverStop)? }
+        }
+        s.stop(mut db, std.sys.Clock.wall())?
+        assert owner.advance(mut db, s).len() == 16
+        let limit = until_limit()
+        while !s.reap() { assert std.sys.Clock.now() < limit.monotonic_ns }
+    }
+}
+
+priv fn retry_worker(move ctx: hearthd.runtime.WorkerContext<hearthd.config.Adapter>) needs { std.sys.Clock } {
+    let limit = until_limit()
+    {
+        let result = try hearthd.runtime.receive(ctx.inbox, limit)
+        match move result {
+            .Err(_) => { assert false }
+            .Ok(job) => match move job {
+                .Function { request: _, reply } => { let _ = sdk.discard_call(move reply); assert false }
+                .Notification { request: _, reply } => { let _ = sdk.discard_send(move reply); assert false }
+                .Command { request, reply } => {
+                    assert request.generation() > 0
+                    assert (try sdk.answer(move reply, .Accepted)) is .Ok(.Complete)
+                    ctx.control.serviced()
+                }
+            }
+        }
+    }
+    signal_dequeue(move ctx, limit)
+}

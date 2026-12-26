@@ -1,0 +1,87 @@
+namespace hearthd.core.devices
+
+test "descending command keyset splits tied requests and preserves the earlier instant" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.telemetry.Completion.Discard } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("history.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.Timestamp { ns: 1 }
+        let _ = hearthd.core.adapters.activate(mut db, "one", "controls", "1", at)?
+        let entity = seed_entity(mut db, at)?
+        db.batch("""
+            UPDATE entities SET enabled=1,type_id='hearth.power/v1',support_json='{"state":{},"operations":{"set":{}}}'
+            """)?
+        let earlier = start_command(mut db, reserve_command_identity()?, entity, .PowerSet(false), .None, at)?
+        for value in [true, false] {
+            let _ = start_command(mut db, reserve_command_identity()?, entity, .PowerSet(value), .None, std.time.Timestamp { ns: 2 })?
+        }
+        let first = list_commands(mut db, .None, "adapter_unhealthy", .None, 1, false)?
+        assert first.more && first.items.len() == 1 && first.items[0].requested_at.ns == 2
+        let key = CommandPosition { requested_at: first.items[0].requested_at, id: first.items[0].identity.id.clone() }
+        let tail = list_commands(mut db, .Some(entity), "", .Some(key), 2, true)?
+        assert tail.items.len() == 2 && !tail.more
+        assert tail.items[0].requested_at.ns == 2 && tail.items[0].identity.id != first.items[0].identity.id
+        assert tail.items[1].identity.id == earlier.identity.id
+        assert tail.items[1].operation is .PowerSet(false)
+        assert list_commands(mut db, .None, "satisfied", .None, 50, false)?.items.is_empty()
+    }
+}
+
+test "incomplete command projections fail before indexing" {
+    assert (try command_from_row([])) is .Err(.InvalidColumn)
+}
+
+test "history retains cover set and stop after withdrawal" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.telemetry.Completion.Discard } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("commands.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.Timestamp { ns: 100 }
+        let run = hearthd.core.adapters.activate(mut db, "one", "controls", "1", at)?
+        let entity = seed_entity(mut db, at)?
+        let key = reserve_command_identity()?
+        db.batch("""
+            UPDATE entities SET enabled=1,type_id='hearth.cover/v1',support_json='{"state":{},"operations":{"set":{},"stop":{}}}'
+            """)?
+        let op = decode_operation(command_target(mut db, entity)?.support, "set", r#"{"position":55}"#)?
+        let item = start_command(mut db, key, entity, op, .Some(run), at)?
+        let _ = start_command(mut db, reserve_command_identity()?, entity, .CoverStop, .None, std.time.Timestamp { ns: 101 })?
+        db.batch("""
+            UPDATE entities SET support_json='{"state":{},"operations":{}}'
+            """)?
+        assert !command_target(mut db, entity)?.support.supports(op)
+        let page = list_commands(mut db, .Some(entity), "", .None, 2, true)?
+        assert page.items.len() == 2 && !page.more
+        assert page.items[0].operation is .CoverStop
+        assert page.items[1].identity.id == item.identity.id
+        assert page.items[1].operation == op
+    }
+}
+
+test "history retains a removed enum choice after withdrawal" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.telemetry.Completion.Discard } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("commands.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.Timestamp { ns: 100 }
+        let run = hearthd.core.adapters.activate(mut db, "one", "controls", "1", at)?
+        let entity = seed_entity(mut db, at)?
+        let key = reserve_command_identity()?
+        db.batch("""
+            UPDATE entities SET enabled=1,type_id='hearth.enumsetting/v1',support_json='{"state":{"choices":["previous_extended_setting_choice","off"]},"operations":{"set":{}}}'
+            """)?
+        let op = decode_operation(command_target(mut db, entity)?.support, "set", r#"{"value":"previous_extended_setting_choice"}"#)?
+        let item = start_command(mut db, key, entity, op, .Some(run), at)?
+        db.batch("""
+            UPDATE entities SET support_json='{"state":{"choices":["on","off"]},"operations":{"set":{}}}'
+            """)?
+        assert !command_target(mut db, entity)?.support.supports(op)
+        let page = list_commands(mut db, .Some(entity), "", .None, 2, true)?
+        assert page.items.len() == 1 && !page.more
+        assert page.items[0].identity.id == item.identity.id
+        assert page.items[0].operation == op
+    }
+}

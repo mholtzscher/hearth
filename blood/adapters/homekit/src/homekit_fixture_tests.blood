@@ -1,0 +1,503 @@
+namespace homekit
+
+priv fn hap_fixture(move support: sdk.Support, move value: sdk.BridgeValue) -> sdk.BridgeEntity fails { sdk.IdentityError } {
+    let uuid = "01912345-6789-7abc-8def-0123456789ab"
+    sdk.BridgeEntity {
+        id: sdk.EntityId.parse("ent_$uuid")?, device_id: sdk.DeviceId.parse("dev_$uuid")?,
+        enabled: true, availability: .Unknown, support, name: "Desk",
+        state: .Some(sdk.BridgeReading { observation_id: sdk.ObservationId.parse("obs_$uuid")?,
+            observed_at: std.time.Timestamp { ns: 123 }, receive_order: 1, value }),
+    }
+}
+
+priv fn hap_example(kind: str, roles: Vec<str>, entity: sdk.BridgeEntity) -> HapPlan fails { hap.Status } {
+    hap_group(kind, roles, [entity.clone()])?
+}
+
+priv fn hap_group(kind: str, roles: Vec<str>, move entities: Vec<sdk.BridgeEntity>) -> HapPlan fails { hap.Status } {
+    let e = Exposure { device_id: entities[0].device_id.as_str().to_owned(), name: "Test", aid: 8,
+        kind: kind.clone(), entities: [], slots: Map.new(), exposed_at: "2025-01-01T00:00:00Z" }
+    for i in 0..roles.len() {
+        if i > 0 {
+            entities[i].id = sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789a$i") ?? fail .Invalid
+        }
+        let a = RoleAssignment { entity_id: entities[i].id.as_str().to_owned(), role: roles[i].clone(), inverted: true }
+        e.slots.insert("${a.role}/${a.entity_id}", roles.len() - i)
+        e.entities.push(move a)
+    }
+    let inv = sdk.BridgeInventory { entities: move entities, devices: [], read_at: std.time.Timestamp { ns: 123 } }
+    let settings = Settings.new("Bridge", "/test", [], 15000000000, .Fahrenheit, 12345) ?? fail .Invalid
+    hap_build([e], inv, settings)?
+}
+
+priv fn hap_empty_inventory() -> sdk.BridgeInventory {
+    sdk.BridgeInventory { devices: [], entities: [], read_at: std.time.Timestamp { ns: 123 } }
+}
+
+priv fn hap_missing_group(kind: str, roles: Vec<str>) -> Exposure {
+    let uuid = "01912345-6789-7abc-8def-0123456789ab"
+    let e = Exposure { device_id: "dev_$uuid", name: "", aid: 8, kind: kind.clone(),
+        entities: [], slots: Map.new(), exposed_at: "2025-01-01T00:00:00Z" }
+    for i in 0..roles.len() {
+        let id = if i == 0 { "ent_$uuid" } else { "ent_01912345-6789-7abc-8def-0123456789a$i" }
+        let a = RoleAssignment { entity_id: id, role: roles[i].clone(), inverted: false }
+        e.slots.insert("${a.role}/${a.entity_id}", roles.len() - i)
+        e.entities.push(move a)
+    }
+    e
+}
+
+priv fn hap_with_inventory(e: Exposure, inv: sdk.BridgeInventory) -> HapPlan fails { hap.Status } {
+    let settings = Settings.new("Bridge", "/test", [], 15000000000, .Fahrenheit, 12345) ?? fail .Invalid
+    hap_build([e.clone()], inv, settings)?
+}
+
+priv fn hap_build_missing(e: Exposure) -> HapPlan fails { hap.Status } {
+    hap_with_inventory(e, hap_empty_inventory())?
+}
+
+priv fn prepare_plan(plan: HapPlan) needs { hap.Hap } fails { hap.Error } {
+    let server = hap.Server.new()
+    defer { assert (try hap.Hap.close(move server)).is_ok() }
+    hap.Hap.prepare(mut server, ["test"], plan.accessories)?
+}
+
+test "outlet shares state with in-use but only On accepts writes" {
+    let e = hap_fixture(.Power, .Power(false))?
+    let plan = hap_example("outlet", ["on"], e)?
+    assert plan.accessories[0].aid == 1
+    assert plan.accessories[1].services[1].primary
+    let on = hap_target(plan, 8, 108) ?? fail hap.Status.Missing
+    assert on.writable && hap_read(on, e)? is .Bool(false)
+    let used = hap_target(plan, 8, 113) ?? fail hap.Status.Missing
+    assert !used.writable && hap_read(used, e)? is .Bool(false)
+    e.availability = .Unavailable
+    assert (try hap_read(on, e)) is .Err(.Communication)
+    e.availability = .Available
+    e.state = .None
+    assert (try hap_read(on, e)) is .Err(.Communication)
+    provide { hap.Live } { prepare_plan(plan)? }
+}
+
+test "sensor thresholds use displayed battery and inclusive air quality limits" {
+    for i in 0..101 {
+        assert numeric_value(.BatteryLevel, "battery", i.to_f64())? is .UInt(n) && n == i
+        assert numeric_value(.StatusLowBattery, "battery", i.to_f64())? is .UInt(low) && (low == 1) == (i < 20)
+    }
+    assert numeric_value(.BatteryLevel, "battery", 19.5)? is .UInt(20)
+    assert numeric_value(.StatusLowBattery, "battery", 19.5)? is .UInt(0)
+    assert numeric_value(.StatusLowBattery, "battery", 19.49)? is .UInt(1)
+    assert numeric_value(.BatteryLevel, "battery", 121.0)? is .UInt(100)
+    assert numeric_value(.BatteryLevel, "battery", -1.0)? is .UInt(0)
+    assert numeric_value(.FilterChangeIndication, "filter_life", 10.0)? is .UInt(1)
+    assert numeric_value(.FilterChangeIndication, "filter_life", 10.01)? is .UInt(0)
+    let pm: Vec<f64> = [12.0, 35.0, 55.0, 150.0]
+    for i in 0..4 {
+        let aqi = (i + 1).to_f64() * 50.0
+        assert quality_level(aqi, true) == i + 1
+        assert quality_level(aqi + 0.01, true) == i + 2
+        assert quality_level(pm[i], false) == i + 1
+        assert quality_level(pm[i] + 0.01, false) == i + 2
+    }
+    assert numeric_value(.CurrentAmbientLightLevel, "illuminance", 0.0)? is .Float(a) && a == 0.0001
+    assert numeric_value(.CurrentAmbientLightLevel, "illuminance", 100001.0)? is .Float(b) && b == 100000.0
+    assert numeric_value(.CarbonDioxideDetected, "carbon_dioxide", 999.99)? is .UInt(0)
+    assert numeric_value(.CarbonDioxideDetected, "carbon_dioxide", 1000.0)? is .UInt(1)
+    assert numeric_value(.CarbonDioxideLevel, "carbon_dioxide", -1.0)? is .Float(lo) && lo == 0.0
+    assert numeric_value(.CarbonDioxideLevel, "carbon_dioxide", 100001.0)? is .Float(hi) && hi == 100000.0
+}
+
+test "moving lock keeps current and jam keeps known target; read-only removes timed writes" {
+    let locked = hap_fixture(.Setting(.Lock(true)), .Setting(.Lock(.Locked)))?
+    let plan = hap_example("lock", ["lock"], locked)?
+    let p = plan.accessories[1].services[1].properties[1]
+    assert p.iid == 115 && p.permissions.write && p.permissions.timed
+    let current = hap_target(plan, 8, 114) ?? fail hap.Status.Missing
+    let target = hap_target(plan, 8, 115) ?? fail hap.Status.Missing
+    let moving = hap_fixture(.Setting(.Lock(true)), .Setting(.Lock(.Unlocking)))?
+    assert hap_refresh(mut current, moving)? is .UInt(1)
+    assert hap_refresh(mut target, moving)? is .UInt(0)
+    let jam = hap_fixture(.Setting(.Lock(false)), .Setting(.Lock(.Jammed)))?
+    assert hap_refresh(mut current, jam)? is .UInt(2)
+    assert hap_refresh(mut target, jam)? is .UInt(0)
+    let ro = hap_example("lock", ["lock"], jam)?
+    let perms = ro.accessories[1].services[1].properties[1].permissions
+    assert !perms.write && !perms.timed
+    assert (try hap_read(ro.targets[1], jam)) is .Err(.Communication)
+    assert lock_value(.LockCurrentState, .Locking, .Null)? is .UInt(3)
+    assert lock_value(.LockTargetState, .Locking, .Null)? is .UInt(1)
+    provide { hap.Live } { prepare_plan(plan)? }
+}
+
+test "cover stop and position are independent capabilities" {
+    let e = hap_fixture(.Cover(sdk.CoverSupport { set: false, stop: true }),
+        .Cover(sdk.CoverState { position: sdk.CoverPosition(73), motion: .Closing }))?
+    let plan = hap_example("window_covering", ["position"], e)?
+    assert plan.targets.len() == 4
+    assert plan.targets[1].cached is .UInt(73) && !plan.targets[1].writable
+    assert plan.targets[2].cached is .UInt(0)
+    assert plan.targets[3].iid == 119 && plan.targets[3].writable
+    assert !plan.accessories[1].services[1].properties[3].permissions.read
+    assert (try hap_read(plan.targets[3], e)) is .Err(.Invalid)
+    provide { hap.Live } { prepare_plan(plan)? }
+}
+
+test "thermostat separates display, temperature, supported modes and range writes" {
+    let bounds = sdk.ClimateRange.new(sdk.MilliCelsius(-10000), sdk.MilliCelsius(32000))?
+    let support = sdk.ClimateSupport.new([.Off, .Heat, .Cool, .Auto, .HeatCool, .FanOnly, .Dry], [], bounds,
+        sdk.ClimateHumidity(20.0), sdk.ClimateHumidity(80.0), [.Mode, .Range, .Humidity])?
+    let state = sdk.ClimateState { mode: .Dry, activity: .Some(.Preheating),
+        current_temperature: .Some(sdk.MilliCelsius(-1234)), current_humidity: .Some(sdk.ClimateHumidity(45.5)) }
+    let e = hap_fixture(.Climate(support), .Climate(state))?
+    let plan = hap_example("thermostat", ["thermostat"], e)?
+    let p = plan.accessories[1].services[1].properties
+    assert p.len() == 9 && p[0].initial is .UInt(1)
+    assert p[1].initial is .UInt(2) && p[1].valid.len() == 4 && p[1].permissions.write
+    assert p[2].initial is .Float(temp) && temp == -1.234
+    assert !p[3].permissions.write && p[3].max is .Float(high) && high == 32.0
+    assert (try hap_read(plan.targets[3], e)) is .Err(.Communication)
+    assert !p[4].permissions.write && p[4].initial is .UInt(1)
+    assert p[5].permissions.write && p[6].permissions.write
+    assert p[7].initial is .Float(h) && h == 45.5
+    assert p[8].permissions.write && p[8].min is .Float(low) && low == 20.0
+    provide { hap.Live } { prepare_plan(plan)? }
+}
+
+test "light colors clip sRGB and wrap rounded red, with undefined xy rejected" {
+    assert rgb_to_hs(0.0, 0.0, 0.0).saturation == 0.0
+    assert rgb_to_hs(1.0, 1.0, 1.0).hue == 0.0
+    assert rgb_to_hs(0.0, 1.0, 0.0).hue == 120.0
+    assert rgb_to_hs(0.0, 0.0, 1.0).hue == 240.0
+    assert light_value(.Hue, .Rgb { active: false, color: sdk.ColorRgb.new(255, 0, 1)? })? is .Float(hue) && hue == 0.0
+    assert light_value(.Saturation, .Hs { active: true, color: sdk.ColorHs.new(123, 55)? })? is .Float(sat) && sat == 55.0
+    let xy = sdk.ColorXy.new(6400, 3300)?
+    assert light_value(.Saturation, .Xy { active: true, color: xy })? is .Float(v) && v == 100.0
+    let bad = sdk.ColorXy.new(1, 0)?
+    assert (try xy_to_hs(bad)) is .Err(.Communication)
+}
+
+test "light optional roles share the On slot and retain independent targets" {
+    let power = hap_fixture(.Power, .Power(true))?
+    let brightness = hap_fixture(.Light(.Brightness), .Light(.Brightness(sdk.Brightness(40))))?
+    let temp = hap_fixture(.Light(.Temperature(sdk.ColorTemperatureSupport.new(153, 454, 1)?)),
+        .Light(.Temperature { active: false, value: sdk.Mired(200) }))?
+    let color = hap_fixture(.Light(.Rgb), .Light(.Rgb { active: true, color: sdk.ColorRgb.new(0, 255, 0)? }))?
+    let plan = hap_group("lightbulb", ["on", "brightness", "color_temperature", "color"], [power, brightness, temp, color])?
+    let p = plan.accessories[1].services[1].properties
+    assert p.len() == 5 && p[0].iid == 408 && p[1].initial is .Int(40)
+    assert p[2].iid == 412 && p[2].min is .UInt(153) && p[2].max is .UInt(454)
+    assert p[3].iid == 410 && p[3].initial is .Float(v) && v == 120.0
+    assert plan.targets[0].assignment.entity_id != plan.targets[1].assignment.entity_id
+    provide { hap.Live } { prepare_plan(plan)? }
+}
+
+test "multi-button slots determine label order and never cache events" {
+    let names = sdk.EventSupport.new([sdk.EventName.parse("held")?, sdk.EventName.parse("single")?,
+        sdk.EventName.parse("pressed")?, sdk.EventName.parse("released")?])?
+    let e = hap_fixture(.EnumEvent(names), .Power(false))?
+    e.state = .None
+    let plan = hap_group("sensor", ["button", "button"], [e.clone(), e.clone()])?
+    let services = plan.accessories[1].services
+    assert services.len() == 4 && services[1].primary && !services[2].primary
+    assert services[1].iid == 100 && services[2].iid == 200
+    assert services[1].properties[1].initial is .UInt(1) && services[2].properties[1].initial is .UInt(2)
+    assert services[3].properties[0].iid == 6553551
+    let valid = services[1].properties[0].valid
+    assert valid.len() == 2 && valid[0] is .UInt(0) && valid[1] is .UInt(2)
+    let single = hap_example("sensor", ["button"], e)?
+    assert single.targets[0].cached is .Null && hap_read(single.targets[0], e)? is .Null
+    e.enabled = false
+    assert (try hap_read(single.targets[0], e)) is .Err(.Communication)
+    provide { hap.Live } { prepare_plan(plan)? }
+}
+
+priv fn hap_numeric_fixture(n: f64) -> sdk.BridgeEntity fails { sdk.IdentityError, sdk.MeasurementError } {
+    let q = sdk.Quantity.new(.None, "%", 0.0, 100.0)?
+    hap_fixture(.Numeric(sdk.NumericSupport.new(q, .None)?), .Numeric(n))?
+}
+
+test "purifier mode and speed map choices, stale speed fails and absent mode is manual only" {
+    let power = hap_fixture(.Power, .Power(true))?
+    let basic = hap_example("air_purifier", ["active"], power)?
+    assert basic.targets[1].cached is .UInt(2)
+    assert basic.targets[2].cached is .UInt(0) && !basic.targets[2].writable
+    let modes = sdk.SettingSupport.enumeration(["quiet", "auto"])?
+    let speeds = sdk.SettingSupport.enumeration(["low", "medium", "high"])?
+    let mode = hap_fixture(.Setting(modes), .Setting(.Enumeration(sdk.SettingLabel.new("auto")?)))?
+    let speed = hap_fixture(.Setting(speeds.clone()), .Setting(.Enumeration(sdk.SettingLabel.new("medium")?)))?
+    let plan = hap_group("air_purifier", ["active", "mode", "speed", "child_lock", "pm25", "filter_life"],
+        [power.clone(), mode, speed, power.clone(), hap_numeric_fixture(36.0)?, hap_numeric_fixture(10.0)?])?
+    let services = plan.accessories[1].services
+    assert services.len() == 4 && services[1].properties.len() == 5
+    assert services[1].properties[2].valid.len() == 2 && plan.targets[2].cached is .UInt(1)
+    assert plan.targets[3].cached is .Float(v) && v == 67.0
+    assert plan.targets[4].writable && plan.targets[4].cached is .UInt(1)
+    assert services[2].properties[0].initial is .UInt(3)
+    assert services[3].properties[0].initial is .UInt(1)
+    let stale = sdk.SettingLabel.new("removed")?
+    assert (try setting_value(.RotationSpeed, .Enumeration(stale), .Setting(speeds), .Null)) is .Err(.Communication)
+    provide { hap.Live } { prepare_plan(plan)? }
+}
+
+test "AQI wins quality but PM10 supplies earliest persisted slot, battery stays secondary" {
+    let plan = hap_group("sensor", ["aqi", "pm25", "pm10", "battery"],
+        [hap_numeric_fixture(51.0)?, hap_numeric_fixture(80.0)?, hap_numeric_fixture(8.0)?, hap_numeric_fixture(19.49)?])?
+    let services = plan.accessories[1].services
+    assert services.len() == 3 && services[1].iid == 200 && services[1].primary
+    assert services[1].properties[0].initial is .UInt(2)
+    assert services[1].properties[1].iid == 235 && services[1].properties[2].iid == 248
+    assert !services[2].primary && services[2].properties[0].initial is .UInt(19)
+    assert services[2].properties[1].initial is .UInt(2) && services[2].properties[2].initial is .UInt(1)
+    let only = hap_example("sensor", ["pm10"], hap_numeric_fixture(100.0)?)?
+    assert only.targets[0].cached is .UInt(0)
+    provide { hap.Live } { prepare_plan(plan)? }
+}
+
+test "inverted binary sensors preserve boolean motion and unsigned flags" {
+    let b = hap_fixture(.Sensor(.Binary(.None)), .Sensor(.Binary(false)))?
+    let temp = hap_fixture(.Sensor(.Temperature), .Sensor(sdk.SensorState.temperature(-1100)?))?
+    let humidity = hap_fixture(.Sensor(.RelativeHumidity), .Sensor(sdk.SensorState.number(.RelativeHumidity, 36.5)?))?
+    let plan = hap_group("sensor", ["contact", "motion", "occupancy", "leak", "temperature", "humidity", "carbon_dioxide", "illuminance"],
+        [b.clone(), b.clone(), b.clone(), b.clone(), temp, humidity, hap_numeric_fixture(1000.0)?, hap_numeric_fixture(0.0)?])?
+    assert plan.targets[0].cached is .UInt(1) && plan.targets[1].cached is .Bool(true)
+    assert plan.targets[2].cached is .UInt(1) && plan.targets[3].cached is .UInt(1)
+    assert plan.targets[4].cached is .Float(t) && t == -1.1
+    assert plan.targets[5].cached is .Float(h) && h == 36.5
+    assert plan.targets[6].cached is .UInt(1)
+    assert plan.targets[8].cached is .Float(lux) && lux == 0.0001
+    provide { hap.Live } { prepare_plan(plan)? }
+}
+
+test "switch primary follows assignment order while addresses follow saved slots" {
+    let e = hap_fixture(.Power, .Power(true))?
+    let plan = hap_group("switch", ["on", "on"], [e.clone(), e.clone()])?
+    let services = plan.accessories[1].services
+    assert services[1].primary && services[1].properties[0].iid == 208
+    assert !services[2].primary && services[2].properties[0].iid == 108
+    assert hap_target(plan, 7, 108).is_none()
+    assert hap_target(plan, 8, 109).is_none()
+    provide { hap.Live } { prepare_plan(plan)? }
+}
+
+test "published thermostat values clamp to revised bounds while retained reads stay precise" {
+    let bounds = sdk.ClimateRange.new(sdk.MilliCelsius(10000), sdk.MilliCelsius(28000))?
+    let support = sdk.ClimateSupport.new([.Off, .Heat], [], bounds,
+        sdk.ClimateHumidity(0.0), sdk.ClimateHumidity(100.0), [.Target])?
+    let state = sdk.ClimateState { mode: .Heat, target_temperature: .Some(sdk.MilliCelsius(30125)) }
+    let e = hap_fixture(.Climate(support), .Climate(state))?
+    let plan = hap_example("thermostat", ["thermostat"], e)?
+    let p = plan.accessories[1].services[1].properties
+    assert p.len() == 5 && p[3].permissions.write
+    assert p[3].initial is .Float(initial) && initial == 28.0
+    assert hap_read(plan.targets[3], e)? is .Float(read) && read == 30.125
+}
+
+test "bridge information, protocol and child identity are stable constants" {
+    let e = hap_fixture(.Power, .Power(true))?
+    let plan = hap_example("switch", ["on"], e)?
+    let root = plan.accessories[0].services
+    assert root[0].iid == 1 && root[0].code == "3E"
+    assert root[0].properties[0].iid == 2 && root[0].properties[0].permissions.write
+    assert !root[0].properties[0].permissions.read
+    assert root[0].properties[3].initial is .Text("Bridge")
+    assert root[1].iid == 8 && root[1].properties[0].iid == 9
+    assert root[1].properties[0].initial is .Text("1.1.0")
+    let info = plan.accessories[1].services[0].properties
+    assert info[1].initial is .Text("Hearth") && info[2].initial is .Text("switch")
+    assert info[4].initial is .Text(serial) && serial == e.device_id.as_str()
+    assert info[5].initial is .Text("-")
+}
+
+test "legacy characteristic allocation stays append only across all service shapes" {
+    let fields: Vec<Characteristic> = [
+        .Identify, .Manufacturer, .Model, .Name,
+        .SerialNumber, .FirmwareRevision, .On, .Brightness,
+        .Hue, .Saturation, .ColorTemperature, .OutletInUse,
+        .LockCurrentState, .LockTargetState, .CurrentPosition, .TargetPosition,
+        .PositionState, .HoldPosition, .CurrentHeatingCoolingState, .TargetHeatingCoolingState,
+        .CurrentTemperature, .TargetTemperature, .TemperatureDisplayUnits, .HeatingThresholdTemperature,
+        .CoolingThresholdTemperature, .CurrentRelativeHumidity, .TargetRelativeHumidity, .Active,
+        .CurrentAirPurifierState, .TargetAirPurifierState, .RotationSpeed, .LockPhysicalControls,
+        .AirQuality, .PM25Density, .FilterLifeLevel, .FilterChangeIndication,
+        .ContactSensorState, .MotionDetected, .OccupancyDetected, .LeakDetected,
+        .CurrentAmbientLightLevel, .BatteryLevel, .ChargingState, .StatusLowBattery,
+        .CarbonDioxideDetected, .CarbonDioxideLevel, .PM10Density, .ProgrammableSwitchEvent,
+        .ServiceLabelIndex, .ServiceLabelNamespace,
+    ]
+    let codes = "14 20 21 23 30 52 25 8 13 2F CE 26 1D 1E 6D 7C 72 6F F 33 11 35 36 12 D 10 34 B0 A9 A8 29 A7 95 C6 AB AC 6A 22 71 70 6B 68 8F 79 92 93 C7 73 CB CD".split(" ")
+    for i in 0..fields.len() {
+        let property = hap_property(1700, fields[i], false)
+        assert property.iid == 1702 + i && property.code == codes[i]
+    }
+}
+
+test "all supported fan choice counts round half up without skipping endpoints" {
+    for count in 1..=64 {
+        for i in 0..count {
+            let scaled = 100 * (i + 1)
+            let expected = (scaled + count / 2) / count
+            assert speed_percent(i, count) == expected.to_f64()
+        }
+        assert speed_percent(count - 1, count) == 100.0
+    }
+}
+
+test "thermostat mode projection distinguishes selectable and display-only states" {
+    let modes: Vec<sdk.ClimateMode> = [.Off, .Heat, .Cool, .HeatCool, .Auto, .Dry, .FanOnly]
+    let expected: Vec<u64> = [0, 1, 2, 3, 3, 2, 2]
+    for i in 0..modes.len() {
+        let state = sdk.ClimateState { mode: modes[i] }
+        assert climate_value(.TargetHeatingCoolingState, state)? is .UInt(n) && n == expected[i]
+        assert hap_mode(modes[i]).is_some() == (i < 5)
+        assert climate_value(.CurrentHeatingCoolingState, state)? is .UInt(0)
+        assert (try climate_value(.HeatingThresholdTemperature, state)) is .Err(.Communication)
+    }
+}
+
+test "constant lookup excludes state reads and write-only identify" {
+    let e = hap_fixture(.Power, .Power(false))?
+    let plan = hap_example("outlet", ["on"], e)?
+    assert hap_static(plan, 1, 9)? is .Text("1.1.0")
+    assert hap_static(plan, 8, 4)? is .Text("outlet")
+    assert (try hap_static(plan, 8, 2)) is .Err(.Invalid)
+    assert (try hap_static(plan, 8, 108)) is .Err(.Missing)
+    assert (try hap_static(plan, 9, 3)) is .Err(.Missing)
+}
+
+test "persisted missing switch assignments keep aid slots root name and serial" {
+    let e = hap_missing_group("switch", ["on", "on"])
+    e.name = "Kitchen"
+    let plan = hap_build_missing(e)?
+    assert plan.accessories.len() == 2
+    assert plan.accessories[0].aid == 1
+    assert plan.accessories[0].services[0].properties[3].initial is .Text("Bridge")
+    assert hap_static(plan, 1, 9)? is .Text("1.1.0")
+    let child = plan.accessories[1]
+    assert child.aid == 8
+    let info = child.services[0].properties
+    assert info[2].initial is .Text("switch") && info[2].permissions.read
+    assert info[3].initial is .Text("Kitchen") && info[3].permissions.read
+    assert info[4].initial is .Text("dev_01912345-6789-7abc-8def-0123456789ab")
+    assert child.services.len() == 3
+    assert child.services[1].iid == 200 && child.services[1].properties[0].iid == 208
+    assert child.services[2].iid == 100 && child.services[2].properties[0].iid == 108
+    assert child.services[1].primary && !child.services[2].primary
+    assert child.services[1].properties[0].permissions.read && child.services[1].properties[0].permissions.write
+    assert child.services[1].properties[0].initial is .Bool(false)
+    assert plan.targets.len() == 2
+    for target in plan.targets {
+        assert target.cached is .Null
+    }
+    assert hap_target(plan, 8, 208).is_some() && hap_target(plan, 8, 108).is_some()
+}
+
+test "absent controls preserve descriptors defaults and omit unadvertised options" {
+    let light = hap_build_missing(hap_missing_group("lightbulb", ["on", "brightness", "color_temperature", "color"]))?
+    let lp = light.accessories[1].services[1].properties
+    assert lp.len() == 5 && light.targets.len() == 5
+    for i in 0..lp.len() {
+        assert lp[i].permissions.read && lp[i].permissions.write
+        assert light.targets[i].cached is .Null
+    }
+    assert lp[2].iid == 412 && lp[2].initial is .UInt(initial) && initial == 140
+    let lock = hap_build_missing(hap_missing_group("lock", ["lock"]))?
+    let kp = lock.accessories[1].services[1].properties
+    assert kp.len() == 2 && !kp[0].permissions.write && !kp[1].permissions.write && !kp[1].permissions.timed
+    let cover = hap_build_missing(hap_missing_group("window_covering", ["position"]))?
+    let cp = cover.accessories[1].services[1].properties
+    assert cp.len() == 3 && cp[0].permissions.read && !cp[1].permissions.write
+    assert cover.targets.len() == 3 && hap_target(cover, 8, 119).is_none()
+    let thermo = hap_build_missing(hap_missing_group("thermostat", ["thermostat"]))?
+    let tp = thermo.accessories[1].services[1].properties
+    assert tp.len() == 5 && thermo.targets.len() == 5
+    assert tp[0].permissions.read && !tp[1].permissions.write && !tp[3].permissions.write
+    assert tp[3].min is .Float(low) && low == 0.0 && tp[3].max is .Float(high) && high == 0.0
+    assert hap_target(thermo, 8, 125).is_none() && hap_target(thermo, 8, 127).is_none()
+    let basic = hap_build_missing(hap_missing_group("air_purifier", ["active"]))?
+    let bp = basic.accessories[1].services[1].properties
+    assert bp.len() == 3 && bp[0].permissions.write && !bp[1].permissions.write
+    assert !bp[2].permissions.write && bp[2].valid.len() == 1 && bp[2].valid[0] is .UInt(0)
+    let full = hap_build_missing(hap_missing_group("air_purifier",
+        ["active", "mode", "speed", "child_lock", "pm25", "filter_life"]))?
+    let fs = full.accessories[1].services
+    assert fs.len() == 4 && fs[1].iid == 600 && fs[2].iid == 200 && fs[3].iid == 100
+    let fp = fs[1].properties
+    assert fp.len() == 4 && fp[0].permissions.write && !fp[1].permissions.write
+    assert fp[2].permissions.write && fp[2].valid.is_empty()
+    assert fp[3].iid == 633 && fp[3].permissions.write
+    assert hap_target(full, 8, 632).is_none() && hap_target(full, 8, 633).is_some()
+    assert fs[2].properties.len() == 2 && fs[3].properties.len() == 2
+    assert !fs[2].properties[0].permissions.write && !fs[3].properties[0].permissions.write
+    let sensor = hap_build_missing(hap_missing_group("sensor",
+        ["temperature", "humidity", "contact", "button", "aqi", "pm25", "pm10", "battery"]))?
+    let ss = sensor.accessories[1].services
+    assert ss.len() == 7 && sensor.targets.len() == 10
+    assert ss[4].code == "8D" && ss[4].iid == 200 && ss[4].properties.len() == 3
+    assert ss[5].code == "89" && ss[5].properties[0].valid.is_empty() && !ss[5].properties[0].permissions.write
+    assert ss[6].code == "96" && ss[6].properties.len() == 3 && !ss[6].properties[0].permissions.write
+    for target in sensor.targets {
+        assert target.cached is .Null
+    }
+}
+
+test "missing entities do not excuse malformed roles or persisted slots" {
+    let switch_e = hap_missing_group("switch", ["on"])
+    let no_slot = switch_e.clone()
+    no_slot.slots = Map.new()
+    assert (try hap_build_missing(no_slot)) is .Err(.Missing)
+    let zero = switch_e.clone()
+    zero.slots.insert("on/ent_01912345-6789-7abc-8def-0123456789ab", 0)
+    assert (try hap_build_missing(zero)) is .Err(.Invalid)
+    let high = switch_e.clone()
+    high.slots.insert("on/ent_01912345-6789-7abc-8def-0123456789ab", 65535)
+    assert (try hap_build_missing(high)) is .Err(.Invalid)
+    let light_bad = hap_missing_group("lightbulb", ["brightness"])
+    assert (try hap_build_missing(light_bad)) is .Err(.Missing)
+    let unsupported = hap_missing_group("garage", ["on"])
+    assert (try hap_build_missing(unsupported)) is .Err(.Invalid)
+    let device = sdk.BridgeDevice { id: sdk.DeviceId.parse("dev_01912345-6789-7abc-8def-0123456789ab")?, name: "Desk", kind: .Relay }
+    let inv = sdk.BridgeInventory { devices: [device], entities: [hap_fixture(.Power, .Power(true))?],
+        read_at: std.time.Timestamp { ns: 1 } }
+    let args = sdk.Object.parse(r#"{"device_id":"dev_01912345-6789-7abc-8def-0123456789ab","kind":"switch","entities":[{"entity_id":"ent_01912345-6789-7abc-8def-0123456789ac","role":"on"}]}"#)?
+    assert (try desired_exposure(args, inv)) is .Err(e) && e.reason == "entity_not_on_device"
+}
+
+test "returning entities restore advertised options with fresh state" {
+    let bounds = sdk.ClimateRange.new(sdk.MilliCelsius(-10000), sdk.MilliCelsius(32000))?
+    let support = sdk.ClimateSupport.new([.Off, .Heat, .Cool, .Auto, .HeatCool], [], bounds,
+        sdk.ClimateHumidity(20.0), sdk.ClimateHumidity(80.0), [.Mode, .Target, .Range, .Humidity])?
+    let state = sdk.ClimateState { mode: .Heat, target_temperature: .Some(sdk.MilliCelsius(20000)),
+        current_humidity: .Some(sdk.ClimateHumidity(45.5)) }
+    let entity = hap_fixture(.Climate(support), .Climate(state))?
+    let e = hap_missing_group("thermostat", ["thermostat"])
+    let absent = hap_build_missing(e)?
+    assert !absent.accessories[1].services[1].properties[3].permissions.write
+    let inv = sdk.BridgeInventory { devices: [], entities: [entity], read_at: std.time.Timestamp { ns: 1 } }
+    let full = hap_with_inventory(e, inv)?
+    let tp = full.accessories[1].services[1].properties
+    assert tp.len() == 9
+    assert tp[3].permissions.write && tp[5].permissions.write && tp[6].permissions.write && tp[8].permissions.write
+    assert tp[7].initial is .Float(h) && h == 45.5
+    let cover_e = hap_missing_group("window_covering", ["position"])
+    let absent_cover = hap_build_missing(cover_e)?
+    assert absent_cover.accessories[1].services[1].properties.len() == 3
+    let cover = hap_fixture(.Cover(sdk.CoverSupport { set: true, stop: true }),
+        .Cover(sdk.CoverState { position: sdk.CoverPosition(20), motion: .Idle }))?
+    let cover_inv = sdk.BridgeInventory { devices: [], entities: [cover], read_at: std.time.Timestamp { ns: 1 } }
+    let full_cover = hap_with_inventory(cover_e, cover_inv)?
+    assert full_cover.accessories[1].services[1].properties.len() == 4
+    assert hap_target(full_cover, 8, 119).is_some()
+    let purifier_e = hap_missing_group("air_purifier", ["active", "speed"])
+    let absent_purifier = hap_build_missing(purifier_e)?
+    assert absent_purifier.accessories[1].services[1].properties.len() == 3
+    assert hap_target(absent_purifier, 8, 232).is_none()
+    let power = hap_fixture(.Power, .Power(true))?
+    let speed = hap_fixture(.Setting(sdk.SettingSupport.enumeration(["low", "high"])?),
+        .Setting(.Enumeration(sdk.SettingLabel.new("high")?)))?
+    speed.id = sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789a1")?
+    let purifier_inv = sdk.BridgeInventory { devices: [], entities: [power, speed], read_at: std.time.Timestamp { ns: 1 } }
+    let full_purifier = hap_with_inventory(purifier_e, purifier_inv)?
+    let pp = full_purifier.accessories[1].services[1].properties
+    assert pp.len() == 4 && pp[3].iid == 232 && pp[3].permissions.write
+    assert pp[3].initial is .Float(v) && v == 100.0
+}

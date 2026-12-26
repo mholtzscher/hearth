@@ -1,0 +1,41 @@
+namespace pirateweather
+
+priv struct Current {
+    source: std.time.Timestamp
+    received: std.time.Timestamp
+    values: Map<str, sdk.StateValue>
+}
+
+priv fn field_state(f: Field, doc: std.json.Cursor) -> Option<sdk.StateValue> fails { sdk.MeasurementError } {
+    if f.kind is .Sensor(.Temperature) {
+        let .Some(c) = temperature(doc, f.provider) else { return .None }
+        let milli = c * f.scale
+        let rounded = if milli < 0.0 { (milli - 0.5).to_i64() } else { (milli + 0.5).to_i64() }
+        return .Some(.Sensor(sdk.SensorState.temperature(rounded)?))
+    }
+    let .Some(n) = field_read(f, doc) else { return .None }
+    match field_support(f)? {
+        .Sensor(s) => .Some(.Sensor(sdk.SensorState.number(s, n)?))
+        .Numeric(s) => .Some(.Numeric(s.measure(n)?))
+        _ => fail .InvalidUnit
+    }
+}
+
+priv fn decode_current(root: std.json.Cursor, received: std.time.Timestamp, interval: std.time.Duration)
+    -> Current fails { WeatherError } {
+    let doc = root.field("currently") ?? fail .InvalidResponse
+    let seconds = source_seconds(doc)?
+    if seconds < -9223372036 || seconds > 9223372036 { fail .InvalidResponse }
+    let source = std.time.Timestamp { ns: seconds * 1000000000 }
+    if interval < std.time.seconds(900) || interval > std.time.seconds(86400) { fail .InvalidResponse }
+    let earliest = std.time.add(received, std.time.Duration { ns: -2 * interval.ns }) ?? std.time.Timestamp { ns: std.i64.MIN }
+    let latest = std.time.add(received, std.time.seconds(60)) ?? std.time.Timestamp { ns: std.i64.MAX }
+    if source < earliest || source > latest { fail .InvalidResponse }
+    let values: Map<str, sdk.StateValue> = Map.new()
+    for f in fields() {
+        let value = field_state(f, doc) ?? fail .InvalidEvidence
+        if value is .Some(state) { values.insert(f.key.clone(), state.clone()) }
+    }
+    if values.is_empty() { fail .InvalidResponse }
+    Current { source, received, values: move values }
+}

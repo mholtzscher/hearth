@@ -1,0 +1,85 @@
+namespace hearthd.core.devices
+
+priv fn decode_light_operation(s: sdk.LightSupport, operation: str, parameters: str)
+    -> sdk.LightOperation fails { MappingError } {
+    let op = decode_operation(.Light(s), operation, parameters)?
+    let .Light(value) = move op else { fail .InvalidParameters }
+    value
+}
+
+// A color report carries the same coordinates as a target plus its activity flag.
+// Check only the representation here: retained reports can predate a range change.
+priv fn light_target(s: sdk.LightSupport, doc: std.json.Cursor, report: bool)
+    -> sdk.LightOperation fails { MappingError } {
+    light_parameters(s.type_id(), .Wire(doc), report)?
+}
+
+priv fn light_parameters(id: str, doc: OperationFields, report: bool)
+    -> sdk.LightOperation fails { MappingError } {
+    let keys: Vec<str> = match id {
+        "hearth.brightness/v1" => ["value"],
+        "hearth.colorhs/v1" => ["hue", "saturation"],
+        "hearth.colorrgb/v1" => ["red", "green", "blue"],
+        "hearth.colortemp/v1" => ["value"],
+        "hearth.colorxy/v1" => ["x", "y"],
+        _ => fail .InvalidParameters,
+    }
+    if report { keys.push("active") }
+    parameter_require(doc, keys)?
+    match id {
+        "hearth.brightness/v1" => .Brightness(sdk.Brightness.check(parameter_integer(doc, "value")?) ?? fail .InvalidParameters),
+        "hearth.colorhs/v1" => {
+            let hue = parameter_integer(doc, "hue")?
+            let saturation = parameter_integer(doc, "saturation")?
+            .Hs(sdk.ColorHs.new(hue, saturation) ?? fail .InvalidParameters)
+        },
+        "hearth.colorrgb/v1" => {
+            let red = parameter_integer(doc, "red")?
+            let green = parameter_integer(doc, "green")?
+            let blue = parameter_integer(doc, "blue")?
+            .Rgb(sdk.ColorRgb.new(red, green, blue) ?? fail .InvalidParameters)
+        },
+        "hearth.colortemp/v1" => .Temperature(sdk.Mired.check(parameter_integer(doc, "value")?) ?? fail .InvalidParameters),
+        "hearth.colorxy/v1" => {
+            let x = parameter_integer(doc, "x")?
+            let y = parameter_integer(doc, "y")?
+            .Xy(sdk.ColorXy.new(x, y) ?? fail .InvalidParameters)
+        },
+        _ => fail .InvalidParameters,
+    }
+}
+
+priv fn encode_light_parameters(op: sdk.LightOperation) -> str {
+    light_object(op, .None)
+}
+
+priv fn light_object(op: sdk.LightOperation, active: Option<bool>) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    if active is .Some(flag) { w.field("active", flag) }
+    match op {
+        .Brightness(n) => {
+            let value: i64 = n
+            w.field("value", value)
+        },
+        .Hs(c) => {
+            w.field("hue", c.hue())
+            w.field("saturation", c.saturation())
+        },
+        .Rgb(c) => {
+            w.field("blue", c.blue())
+            w.field("green", c.green())
+            w.field("red", c.red())
+        },
+        .Temperature(n) => {
+            let value: i64 = n
+            w.field("value", value)
+        },
+        .Xy(c) => {
+            w.field("x", c.x())
+            w.field("y", c.y())
+        },
+    }
+    w.end_object()
+    w.finish()
+}

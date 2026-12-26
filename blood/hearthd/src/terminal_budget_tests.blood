@@ -1,0 +1,36 @@
+namespace hearthd
+
+test "a slow command trigger is interrupted within the original proposal budget" {
+    provide { telemetry.Completion.Discard, std.sys.Host, storage.SQLite, core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("deadline.db")?, .Create)?
+        defer db.close()?
+        let at = std.sys.Clock.wall()
+        let run = core.adapters.activate(mut db, "one", "controls", "1", at)?
+        let entity = command_entity(mut db)?
+        let key = core.devices.reserve_command_identity()?
+        let item = core.devices.start_command(mut db, key, entity, .CoverStop, .Some(run), at)?
+        db.batch("""
+            CREATE TEMP TRIGGER slow_command BEFORE UPDATE ON commands BEGIN
+                SELECT sum(n) FROM (WITH RECURSIVE seq(n) AS
+                    (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<100000)
+                    SELECT n FROM seq);
+            END
+            """)?
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let owner = Commands.new()
+        defer finish_commands(move owner)
+        provide { std.sys.Clock.Test } {
+            owner.work.push_linear(command_write(CommandAttempt { item: move item, generation: 1, until: until_limit() }, .None))
+            std.sys.Clock.Test.advance(std.time.nanos(4999999999))
+            let results = owner.advance(mut db, s)
+            assert results.len() == 1
+            assert results[0] is .PersistenceFailed { id, cause: .WriteTimeout } && id == key.id
+        }
+        assert owner.is_empty() && !db.transaction_open()
+        assert core.devices.get_command(mut db, key.id)?.state is .Requested
+        db.batch("CREATE TABLE unrelated(id INTEGER); INSERT INTO unrelated VALUES(1)")?
+    }
+}

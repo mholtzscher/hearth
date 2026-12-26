@@ -1,0 +1,31 @@
+namespace hearthd.core.devices
+
+/// Provider emission belongs to the event. Core records and emits the Fact separately.
+pub struct Occurrence {
+    priv fact_id: FactId
+    priv event: sdk.EntityEvent
+    priv adapter_id: str
+    priv runtime_id: str
+    priv receive_order: i64
+    priv recorded_at: std.time.Timestamp
+    priv emitted_at: std.time.Timestamp
+}
+
+pub fn Occurrence.id(o: Occurrence) -> view sdk.EventId { o.event.id() }
+pub fn Occurrence.name(o: Occurrence) -> view sdk.EventName { o.event.name() }
+pub fn Occurrence.entity(o: Occurrence) -> view sdk.EntityId { o.event.entity() }
+pub fn Occurrence.fact_id(o: Occurrence) -> view FactId { o.fact_id }
+pub fn Occurrence.receive_order(o: Occurrence) -> i64 { o.receive_order }
+pub fn Occurrence.recorded_at(o: Occurrence) -> std.time.Timestamp { o.recorded_at }
+pub fn Occurrence.emitted_at(o: Occurrence) -> std.time.Timestamp { o.emitted_at }
+
+priv fn accepted_event(move event: sdk.EntityEvent, adapter_id: str, runtime_id: str,
+    receive_order: i64, recorded_at: std.time.Timestamp, emitted_at: std.time.Timestamp)
+    -> DeviceFact needs { std.sys.Random, std.sys.Clock } fails { std.os.Errno } {
+    let occurrence = Occurrence {
+        fact_id: FactId { text: "fct_${std.Uuid.v7()?}" }, event: move event,
+        adapter_id: adapter_id.clone(), runtime_id: runtime_id.clone(),
+        receive_order, recorded_at, emitted_at,
+    }
+    DeviceFact { body: .Occurrence(move occurrence) }
+}

@@ -1,0 +1,8 @@
+namespace hearthd.api
+
+priv fn dashboard_failure(operation: str, kind: str) -> Response needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("level=ERROR event=dashboard.http_internal_failure operation=$operation stage=service error_code=internal_error error_type=$kind")
+    problem(500, "internal server error")
+}
+
+priv fn invalid_dashboard() -> Response { problem(400, "invalid dashboard input") }

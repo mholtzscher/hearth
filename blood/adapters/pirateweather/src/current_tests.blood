@@ -1,0 +1,56 @@
+namespace pirateweather
+
+priv fn sample_current(body: str) -> Current fails { WeatherError } {
+    decode_current(provider_document(body)?, std.time.Timestamp { ns: 2000000000000 }, std.time.seconds(900))?
+}
+
+test "current rounds milli Celsius and isolates unavailable siblings" {
+    let c = sample_current("{\"flags\":{\"units\":\"si\"},\"currently\":{\"time\":1999,\"temperature\":12.345,\"apparentTemperature\":-0.0005,\"humidity\":0.42,\"pressure\":1013,\"windSpeed\":0,\"windGust\":null,\"windBearing\":361,\"precipIntensity\":0,\"precipProbability\":0.7,\"cloudCover\":\"bad\",\"uvIndex\":-999}}")?
+    assert c.values.len() == 7
+    let entries = routes_evidence(routes(registered_site()?)?, c, .None, .None)?
+    assert entries.len() == 13
+    let id = sdk.ObservationId.parse("obs_01912345-6789-7abc-8def-0123456789ab")?
+    let .Some(obs) = evidence_observation(entries[0], id.clone()) else { assert false; return }
+    assert obs.entity.as_str() == "ent_01912345-6789-7abc-8def-012345678910"
+    assert obs.adapter_received_at == c.received && obs.source_updated_at == .Some(c.source)
+    assert obs.value is .Sensor(.Temperature(t)) && t == 12345
+    assert entries[1].value is .Some(.Sensor(.Temperature(n))) && n == -1
+    assert entries[2].value is .Some(.Sensor(.Number(h))) && h.value() == 42.0
+    assert entries[4].value is .Some(.Sensor(.Number(s))) && s.value() == 0.0
+    assert entries[7].value is .Some(.Numeric(rate)) && rate.value() == 0.0
+    assert entries[8].value is .Some(.Numeric(p)) && p.value() == 70.0
+    assert evidence_observation(entries[5], move id).is_none()
+    assert entries[5].availability.status is .Unavailable(r) && r.as_str() == "adapter.hearth-adapter-pirateweather.measurement_unavailable"
+    assert entries[12].availability.status is .Unavailable(reason) && reason.as_str() == "adapter.hearth-adapter-pirateweather.forecast_unavailable"
+}
+
+test "current freshness is inclusive and requires SI and a usable reading" {
+    for time in ["200","2060"] {
+        let _ = sample_current("{\"flags\":{\"units\":\"si\"},\"currently\":{\"time\":$time,\"temperature\":0}}")?
+    }
+    for time in ["199","2061","2000.5","null","true","\"2000\"","253402300800"] {
+        assert (try sample_current("{\"flags\":{\"units\":\"si\"},\"currently\":{\"time\":$time,\"temperature\":0}}")).is_err()
+    }
+    for body in ["{\"flags\":{\"units\":\"us\"},\"currently\":{\"time\":2000,\"temperature\":0}}", "{\"flags\":{\"units\":\"si\"},\"currently\":null}", "{\"flags\":{\"units\":\"si\"},\"currently\":{\"time\":2000,\"temperature\":null}}", "{\"flags\":{\"units\":\"si\"},\"currently\":{\"time\":2000,\"temperature\":0}} {}"] {
+        assert (try sample_current(body)).is_err()
+    }
+}
+
+test "forecast readings route independently with receipt time and no source update" {
+    let c = sample_current("{\"flags\":{\"units\":\"si\"},\"currently\":{\"time\":2000,\"humidity\":0}}")?
+    let w = weather(std.json.Cursor.new("{\"windSpeed\":0}"))
+    let state = weather_forecast(w, sdk.ForecastStart.parse("2026-11-09T12:00:00Z")?)?
+    let h = sdk.HourlyForecast.new([sdk.HourlyPeriod.new(state.clone(), .None, .None)?])?
+    let d = sdk.DailyForecast.new([sdk.DailyPeriod.new(move state, sdk.Date.parse("2026-11-09")?, .None, .None)?])?
+    let r = routes(registered_site()?)?
+    let entries = routes_evidence(r, c, .Some(move h), .Some(move d))?
+    assert entries[11].value is .Some(.Forecast(.Hourly(_)))
+    assert entries[12].value is .Some(.Forecast(.Daily(_)))
+    assert entries[11].availability.entity.as_str() == "ent_01912345-6789-7abc-8def-012345678921"
+    assert entries[12].availability.entity.as_str() == "ent_01912345-6789-7abc-8def-012345678922"
+    for i in 11..13 {
+        assert entries[i].availability.status is .Available
+        assert entries[i].availability.source_observed_at == c.received
+        assert entries[i].source.is_none()
+    }
+}

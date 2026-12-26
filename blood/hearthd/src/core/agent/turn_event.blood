@@ -1,0 +1,57 @@
+namespace hearthd.core.agent
+
+// Provider timeouts inside the turn deadline are Failed, never Deadline.
+@derive(Copy)
+pub enum TurnFailure {
+    Missing, AdmissionClosed, Cancelled, Deadline, Continues, Failed,
+    ProviderChanged, BudgetExceeded, QuestionClosed, InvalidAnswer,
+}
+
+pub enum TurnEvent {
+    Started,
+    Preparing(Preparing),
+    ToolStarted(ToolCall),
+    ToolFinished { call_id: str, name: str, result: str },
+    Presented { call_id: str, artifact: Artifact },
+    Finished { reply: str, tool_calls: Vec<str> },
+    Failed(TurnFailure),
+}
+
+pub struct TurnTrace {
+    priv tools: Vec<str> = []
+    priv committed: Vec<CommittedArtifact> = []
+    priv asked: bool = false
+}
+
+pub fn TurnTrace.new() -> TurnTrace { TurnTrace {} }
+
+pub fn TurnTrace.start(mut trace: TurnTrace, call: ToolCall) -> TurnEvent {
+    trace.tools.push(call.name.clone())
+    .ToolStarted(call.clone())
+}
+
+// Only after commit. Transport failures persist FAILED_TOOL_OUTCOME.
+// Recovery-only projections on TranscriptRow cannot trigger presentations.
+pub fn TurnTrace.record(mut trace: TurnTrace, row: StoredMessage) -> Vec<TurnEvent> {
+    let public_row: TranscriptRow = transcript_row(row)
+    let .Tool { tool_call_id, tool_name, content, .. } = public_row.body else { return [] }
+    let events: Vec<TurnEvent> = [.ToolFinished {
+        call_id: tool_call_id.clone(), name: tool_name.clone(), result: event_result(content),
+    }]
+    if tool_name == "ask_user" && content == ASK_USER_RESULT && row.message is .Tool { modeled_failure: false, .. } {
+        trace.asked = true
+    }
+    if accepted_artifact(row.id, row.message) is .Some(item) {
+        events.push(.Presented { call_id: tool_call_id.clone(), artifact: item.artifact.clone() })
+        trace.committed.push(item.clone())
+    }
+    move events
+}
+
+pub fn TurnTrace.question_asked(trace: TurnTrace) -> bool { trace.asked }
+
+pub fn TurnTrace.finish(move trace: TurnTrace, reply: str) -> (TurnEvent, Vec<Artifact>) {
+    let text = if trace.asked { "" } else { reply.clone() }
+    let event: TurnEvent = .Finished { reply: move text, tool_calls: std.mem.take(mut trace.tools) }
+    (move event, ordered_artifacts(std.mem.take(mut trace.committed)))
+}

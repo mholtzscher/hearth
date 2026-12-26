@@ -1,0 +1,15 @@
+namespace hearthd.simulator
+
+test "media controls preserve the scripted track and anchored position" {
+    let s: sdk.Support = .Media(sdk.MediaSupport.new([.SetPlayback, .SetVolume, .SetMuted,
+        .NextTrack, .PreviousTrack, .Seek], [.Playing])?)
+    let position = sdk.MediaPosition.new(sdk.MediaSeconds(12), "2026-11-21T20:15:03Z")?
+    let report = sdk.MediaState.new(.Known(.Paused), .Grouped, .Some(sdk.MediaVolume(25)), .Some(false),
+        .Some("Track"), .None, .None, .Some(sdk.MediaDuration(240)), .Some(move position), .None)?
+    let controls: Vec<sdk.MediaOperation> = [.SetPlayback(.Playing), .SetVolume(sdk.MediaVolume(50)),
+        .SetMuted(true), .NextTrack, .PreviousTrack, .Seek(sdk.MediaSeconds(60))]
+    for control in controls {
+        let result = apply_command(s, .Media(control), .Some(.Media(report.clone())))
+        assert result is .Some(.Media(actual)) && actual.same_state(report)
+    }
+}

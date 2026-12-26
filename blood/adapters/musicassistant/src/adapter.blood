@@ -1,0 +1,187 @@
+namespace musicassistant
+
+priv fn complete(mut a: Account, origin: str, move item: Job, response: Response, mut next: Vec<Job>)
+    needs { sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random, providerid.Native, transport.Https }
+    fails { PublicationError } {
+    let Job { owner, phase, message, until, handle, .. } = move item
+    transport.Https.close(move handle)
+    if sdk.Turn.cancelled() { discard(move owner); return }
+    match move phase {
+        .Inventory => {
+            discard(move owner)
+            refresh(mut a, origin, response, until)?
+        }
+        .ListPlayers => finish(move owner, list_players(response))
+        .Library(s) => {
+            if collect(mut s, response) is .Some(outcome) {
+                finish(move owner, outcome)
+            } else {
+                next.push_linear(job(move owner, .Library(move s), message, until))
+            }
+        }
+        .Track { target: t, step } => {
+            match move playback(step, t, response) {
+                .Done(outcome) => finish(move owner, outcome)
+                .Next(stage) => next.push_linear(job(move owner, .Track { target: move t, step: move stage }, message, until))
+                .Retry(stage) => next.push_linear(job(move owner, .Track { target: move t, step: move stage },
+                    message, until, deadline(250_000_000).monotonic_ns))
+            }
+        }
+        .Control { entity, op } => {
+            let .Some(id) = a.routes.lookup(entity) else { reject(move owner, .EntityUnavailable); return }
+            let .Some(p) = read_player(response, id) else { reject(move owner, .EntityUnavailable); return }
+            if p.available != .Some(true) { reject(move owner, .EntityUnavailable); return }
+            let .Some(method) = control(p, id, op) else { reject(move owner, .UpstreamRejected); return }
+            next.push_linear(job(move owner, .Submit { id: id.clone(), method: method.clone() }, message, until))
+        }
+        .Submit { id, method: _ } => {
+            if response is .Refused { reject(move owner, .UpstreamRejected); return }
+            if response is .Body(text) && acknowledged(text) {
+                accepted(move owner, id, message, until, mut next)
+            } else { discard(move owner) }
+        }
+        .Confirm { id } => {
+            match move owner {
+                .Observe(proof) => {
+                    if !confirm(mut a, origin, proof, id, response)? {
+                        next.push_linear(job(.Observe(move proof), .Confirm { id: move id }, message, until,
+                            deadline(250_000_000).monotonic_ns))
+                    }
+                }
+                .Poll => {}
+                .Command(reply) => { let _ = sdk.discard_command(move reply) }
+                .Function { call: _, reply } => { let _ = sdk.discard_call(move reply) }
+            }
+        }
+    }
+}
+
+priv fn cancel(move item: Job) needs { transport.Https, std.sys.Clock } {
+    let Job { owner, handle, .. } = move item
+    transport.Https.close(move handle)
+    discard(move owner)
+}
+
+priv fn advance(mut a: Account, settings: Settings, move item: Job, mut next: Vec<Job>)
+    needs { sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random, providerid.Native, transport.Https, transport.ProviderHttp }
+    fails { PublicationError } {
+    let now = std.sys.Clock.now()
+    if sdk.Turn.cancelled() { cancel(move item); return }
+    if now >= item.until.monotonic_ns || (item.expires != 0 && now >= item.expires) {
+        complete(mut a, settings.origin, move item, .Uncertain, mut next)?
+        return
+    }
+    if item.ready > now { next.push_linear(move item); return }
+    if item.expires == 0 {
+        if item.phase is .Inventory { item.until = deadline(4_000_000_000) }
+        if item.phase is .Track { target: t, step: .Waiting } {
+            item.phase = .Track { target: t.clone(), step: .Inspect }
+        }
+        let .Some(call) = request_for(item.phase, a) else {
+            complete(mut a, settings.origin, move item, .Uncertain, mut next)?
+            return
+        }
+        let payload = body(call, item.message)
+        let url = "${settings.origin}/api"
+        item.expires = now.saturating_add(3_000_000_000)
+        if sdk.Turn.cancelled() { cancel(move item); return }
+        if std.sys.Clock.now() >= item.until.monotonic_ns ||
+            (try transport.ProviderHttp.start(mut item.handle, .MusicPost(settings.token.clone()), url, payload, 262144, 3000)).is_err() {
+            complete(mut a, settings.origin, move item, .Uncertain, mut next)?
+            return
+        }
+    }
+    if sdk.Turn.cancelled() { cancel(move item); return }
+    let response = transport.Https.poll(mut item.handle, 0)
+    if std.sys.Clock.now() >= std.num.min(item.expires, item.until.monotonic_ns) {
+        complete(mut a, settings.origin, move item, .Uncertain, mut next)?
+    } else if response is .Some(value) {
+        complete(mut a, settings.origin, move item, classify(value), mut next)?
+    } else { next.push_linear(move item) }
+}
+
+priv fn held(item: Job) -> bool {
+    if item.phase is .Track { target: _, step: .Waiting } { return false }
+    if item.phase is .Control { .. } || item.phase is .Inventory { return item.expires != 0 }
+    exclusive(item.phase)
+}
+
+priv fn fenced(error: PublicationError) -> bool {
+    match error {
+        .Rejected(.StaleRuntime) | .Health(.StaleGeneration) |
+        .Availability(.StaleGeneration) | .Cancelled => true
+        _ => false
+    }
+}
+
+priv fn closed(error: PublicationError) -> bool {
+    match error {
+        .Registration(.Closed) | .Report(.Closed) | .Health(.Closed) |
+        .Availability(.Closed) => true
+        _ => false
+    }
+}
+
+pub fn run(move settings: Settings)
+    needs { sdk.CorePort, sdk.OwnedMappings, sdk.Turn, sdk.Inbox, std.sys.Clock, std.sys.Random,
+        providerid.Native, transport.Https, transport.ProviderHttp }
+    fails { sdk.MappingError, sdk.CatalogError, sdk.IdentityError, sdk.SchemaError, sdk.FunctionSpecError } {
+    let catalog = functions()?
+    if sdk.Turn.cancelled() { return }
+    let revision = sdk.CorePort.catalog(catalog.clone(), deadline(4_000_000_000))?
+    let a = account()?
+    let active = Vec.new_linear<Job>()
+    let poll = std.sys.Clock.now()
+    let stop = false
+    let draining = false
+    while !stop && !sdk.Turn.cancelled() {
+        let busy = false
+        let polling = false
+        for item in active {
+            if held(item) { busy = true }
+            if item.phase is .Inventory { polling = true }
+        }
+        // Enter the same FIFO as controls when due. Waiting for a previous
+        // control does not consume the inventory's four-second budget.
+        let tick = std.sys.Clock.now()
+        if tick >= poll && !polling && !draining {
+            poll += ((tick - poll) / 5_000_000_000 + 1) * 5_000_000_000
+            active.push_linear(job(.Poll, .Inventory, "hearth-player-inventory", sdk.Deadline { monotonic_ns: std.u64.MAX }))
+        }
+        let batch = std.mem.replace(mut active, Vec.new_linear<Job>())
+        Vec.drain_with(move batch) { move item =>
+            if stop || sdk.Turn.cancelled() {
+                cancel(move item)
+            } else if busy && exclusive(item.phase) && !held(item) && std.sys.Clock.now() < item.until.monotonic_ns {
+                active.push_linear(move item)
+            } else {
+                if exclusive(item.phase) { busy = true }
+                let inventory = item.phase is .Inventory
+                let confirm = item.phase is .Confirm { .. }
+                advance(mut a, settings, move item, mut active) catch {
+                    e => {
+                        if inventory && closed(e) { draining = true }
+                        else if confirm && closed(e) { stop = true }
+                        else { stop = fenced(e) }
+                    }
+                }
+            }
+        }
+        if stop || sdk.Turn.cancelled() { break }
+        let now = std.sys.Clock.now()
+        let at = if active.is_empty_linear() && !draining { poll } else { now.saturating_add(2_000_000) }
+        for item in active {
+            at = std.num.min(at, item.until.monotonic_ns)
+            if item.expires != 0 { at = std.num.min(at, item.expires) }
+        }
+        let wake = sdk.Deadline { monotonic_ns: at }
+        sdk.Turn.schedule(.Some(wake))
+        let work = sdk.Inbox.receive(wake) catch {
+            sdk.ReceiveError.Timeout => { continue }
+            sdk.ReceiveError.Closed => { break }
+        }
+        admit(move work, catalog, revision, mut active)
+    }
+    sdk.Turn.schedule(.None)
+    Vec.drain_with(move active) { move item => cancel(move item) }
+}

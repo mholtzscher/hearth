@@ -1,0 +1,158 @@
+namespace hearthd.core.expr
+
+priv fn text_arg(v: Value) -> view str fails { EvalError } {
+    let .Text(s) = v else { fail .Runtime }
+    s
+}
+
+priv fn text_builtin(name: str, args: [Value], mut budget: Budget) -> Value fails { EvalError } {
+    let n = args.len()
+    let valid = match name {
+        "trim" | "trimPrefix" | "trimSuffix" | "join" => n == 1 || n == 2
+        "split" | "splitAfter" => n == 2 || n == 3
+        "replace" => n == 3 || n == 4
+        "repeat" | "indexOf" | "lastIndexOf" | "hasPrefix" | "hasSuffix" => n == 2
+        "upper" | "lower" | "duration" | "toJSON" | "fromJSON" | "toBase64" | "fromBase64" => n == 1
+        _ => false
+    }
+    if !valid { fail .Runtime }
+    if name == "toJSON" { return json_text(args[0], mut budget)? }
+    if name == "join" {
+        let .Array(xs) = args[0] else { fail .Runtime }
+        if n == 1 { return join_text(xs, "", mut budget)? }
+        return join_text(xs, text_arg(args[1])?, mut budget)?
+    }
+    let s = text_arg(args[0])?
+    if name == "repeat" {
+        let count = index_number(args[1])?
+        if count < 0 { fail .Runtime }
+        if count > 1000000 { fail .Limit }
+        let times = count.to_u64()
+        if times > 0 && s.len() >= budget.left / times { fail .Limit }
+        budget.charge(times * s.len())?
+        let out = ""
+        for i in 0..times { out.push(s) }
+        return .Text(move out)
+    }
+    let sep = if n > 1 { text_arg(args[1])?.to_owned() } else { " " }
+    match name {
+        "upper" => .Text(std.text.upper(s))
+        "lower" => .Text(std.text.lower(s))
+        "duration" => .Duration(duration_ns(s)?)
+        "fromJSON" => parse_json_text(s)?
+        "toBase64" | "fromBase64" => base64_text(s, name == "toBase64", mut budget)?
+        "trim" => .Text(trim_text(s, sep, n == 1))
+        "trimPrefix" if s.starts_with(sep) => .Text(s[sep.len()..s.len()].clone())
+        "trimSuffix" if s.ends_with(sep) => .Text(s[0..s.len() - sep.len()].clone())
+        "trimPrefix" | "trimSuffix" => .Text(s.to_owned())
+        "hasPrefix" => .Boolean(s.starts_with(sep))
+        "hasSuffix" => .Boolean(s.ends_with(sep))
+        "indexOf" | "lastIndexOf" => {
+            let at = if name == "lastIndexOf" { std.bytes.rfind(s, sep) } else { std.text.find_sub_in(s, 0, s.len(), sep) }
+            let .Some(pos) = at else { return .Integer(-1) }
+            if pos > std.i64.MAX.to_u64() { fail .Limit }
+            .Integer(pos.to_i64())
+        }
+        "split" | "splitAfter" => {
+            let limit = if n == 3 { index_number(args[2])? } else { -1 }
+            split_text(s, sep, name == "splitAfter", limit, mut budget)?
+        }
+        "replace" => {
+            let limit = if n == 4 { index_number(args[3])? } else { -1 }
+            replace_text(s, sep, text_arg(args[2])?, limit, mut budget)?
+        }
+        _ => fail .Runtime
+    }
+}
+
+priv fn trim_text(s: str, cut: str, space: bool) -> str {
+    let chars: Set<u64> = Set.new()
+    for c in cut.chars() { let _ = chars.insert(c.to_u64()) }
+    let start = s.len()
+    let end: u64 = 0
+    for (i, c) in std.text.char_indices(s) {
+        let skip = if space { std.text.is_whitespace(c) } else { chars.contains(c.to_u64()) }
+        if !skip {
+            if start == s.len() { start = i }
+            end = i + std.text.decode_char(s, i).len
+        }
+    }
+    if end == 0 { "" } else { s[start..end].clone() }
+}
+
+priv fn join_text(xs: [Value], sep: str, mut budget: Budget) -> Value fails { EvalError } {
+    let largest: u64 = 0
+    for i in 0..xs.len() {
+        let size = text_arg(xs[i])?.len()
+        if i > 0 { budget.charge(sep.len())? }
+        budget.charge(std.num.min(size, largest))?
+        largest = std.num.max(size, largest)
+    }
+    let out = ""
+    for i in 0..xs.len() {
+        if i > 0 { out.push(sep) }
+        out.push(text_arg(xs[i])?)
+    }
+    .Text(move out)
+}
+
+priv fn split_text(s: str, sep: str, after: bool, count: i64, mut budget: Budget) -> Value fails { EvalError } {
+    let xs: Vec<Value> = []
+    let at: u64 = 0
+    let left = count
+    while left != 0 && (!sep.is_empty() || at < s.len()) {
+        budget.charge(1)?
+        let end = s.len()
+        let next = end
+        let done = true
+        if left != 1 {
+            if sep.is_empty() {
+                next = at + std.text.decode_char(s, at).len
+                end = next
+                done = false
+            } else if (try s.find_from(sep, at)) is .Ok(i) {
+                next = i + sep.len()
+                end = if after { next } else { i }
+                done = false
+            }
+        }
+        xs.push(.Text(s[at..end].clone()))
+        if done { break }
+        at = next
+        if left > 0 { left -= 1 }
+    }
+    .Array(move xs)
+}
+
+priv fn replace_text(s: str, old: str, repl: str, count: i64, mut budget: Budget) -> Value fails { EvalError } {
+    let out = ""
+    for pass in 0..2 {
+        let at: u64 = 0
+        let hits: u64 = 0
+        while count < 0 || hits < count.to_u64() {
+            let pos = at
+            if old.is_empty() {
+                if hits > 0 {
+                    if at == s.len() { break }
+                    pos += std.text.decode_char(s, at).len
+                }
+            } else {
+                let .Ok(i) = try s.find_from(old, at) else { break }
+                pos = i
+            }
+            if pass == 1 {
+                out.push(s[at..pos])
+                out.push(repl)
+            }
+            at = pos + old.len()
+            hits += 1
+        }
+        if pass == 0 && hits > 0 && repl.len() > old.len() {
+            let growth = repl.len() - old.len()
+            if growth >= budget.left / hits { fail .Limit }
+            budget.charge(growth * hits)?
+        }
+        if pass == 1 { out.push(s[at..s.len()]) }
+    }
+    .Text(move out)
+}

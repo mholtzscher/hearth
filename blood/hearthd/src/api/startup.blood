@@ -1,0 +1,70 @@
+namespace hearthd.api
+
+priv linear struct Startup {
+    server: Server,
+    stop: Shared<Atomic<bool>>,
+}
+
+priv linear struct Handoff {
+    server: Server,
+    healthy: bool,
+}
+
+priv fn startup_response(request: Request) -> Response {
+    if request.method == .Get {
+        if (try Target.parse(request.target)) is .Ok(target) {
+            if target.segments == ["healthz"] { return healthz() }
+            if target.segments == ["readyz"] { return readyz(false) }
+        }
+    }
+    problem(503, "startup in progress")
+}
+
+priv fn serve_startup(mut server: Server, stop: Shared<Atomic<bool>>) needs { Http } fails { HttpError } {
+    loop {
+        server.idle()?
+        // One pass covers the native ready slots without polling for new arrivals.
+        for _ in 0..32 {
+            let next = server.next() catch {
+                HttpError.Gone => continue
+                _ => ?
+            }
+            let .Some(request) = next else { break }
+            server.respond(request.token, startup_response(request))?
+        }
+        if (stop.with { flag => flag.load(.Acquire) }) { return }
+    }
+}
+
+priv fn probes(move startup: Startup) -> Handoff needs { Http } {
+    let Startup { server, stop } = move startup
+    let healthy = (try serve_startup(mut server, stop)).is_ok()
+    Shared.release_atomic(move stop)
+    Handoff { server: move server, healthy }
+}
+
+/// The exclusive borrow hides the vacant slot until spawn fails or the worker joins.
+pub fn Server.during_startup<T>(mut server: Server, recover: () -> T) -> (T, bool)
+needs { std.sys.Threads, Http } fails { std.sys.IoError } {
+    let stop = Shared.new_atomic(false)
+    defer Shared.release_atomic(move stop)
+    let vacant = Server { raw: HttpHandle { bits: 0 }, port: 0, responses: [] }
+    let work = Startup { server: std.mem.replace(mut server, move vacant), stop: stop.share() }
+    let spawned = std.sys.Thread.spawn(move work, std.sys.Thread.Options {}, probes)
+    match move spawned {
+        .Err(failure) => {
+            let std.sys.Thread.SpawnError { arg, error } = move failure
+            let Startup { server: original, stop: unused } = move arg
+            Shared.release_atomic(move unused)
+            let Server { raw: _, port: _, responses: _ } = std.mem.replace(mut server, move original)
+            fail error
+        }
+        .Ok(thread) => {
+            let outcome = recover()
+            stop.with { flag => flag.store(true, .Release) }
+            let Handoff { server: returned, healthy } = std.sys.Thread.join(move thread)
+            let Server { raw: _, port: _, responses: _ } = std.mem.replace(mut server, move returned)
+            (move outcome, healthy)
+        }
+    }
+}

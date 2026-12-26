@@ -1,0 +1,26 @@
+namespace hearthd
+
+test "application dashboard routes persist revisioned edits and block writes during drain" {
+    provide { telemetry.Completion.Discard, telemetry.Traffic.Discard, std.sys.Host, std.sys.Threads.Live, api.Http, api.Assets,
+        transport.Live, storage.SQLite, storage.AdmissionCommit.Live, core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("dashboards.db")?, .Create)?
+        defer db.close()?
+        let root = "/v1/dashboards"
+        let raw = r#"{"definition":{"schema_version":1,"catalog_version":"hearth.dashboard/v1","title":"One","spec":{"root":"a","elements":{"a":{"type":"Note","props":{"text":"hello"}}}}}}"#
+        let created = app_exchange(mut db, wire("POST", root, raw, "application/json"), true)?
+        assert created.contains(" 201 ")
+        let id = std.json.Cursor.new(created.split("\r\n\r\n")[1]).field("id")?.as_str()?
+        let path = "$root/$id"
+        let save = raw.replace("\"definition\":", "\"expected_revision\":1,\"definition\":").replace("One", "Two")
+        assert app_exchange(mut db, wire("PUT", path, save, "application/json"), true)?.contains("\"revision\":2")
+        assert app_exchange(mut db, wire("GET", root, "", ""), true)?.contains("Two")
+        let remove = wire("DELETE", "$path?expected_revision=2", "", "")
+        assert app_exchange(mut db, remove, false)?.contains(" 503 ")
+        assert app_exchange(mut db, wire("GET", path, "", ""), false)?.contains("Two")
+        check_rows(mut db, "SELECT count(*) FROM dashboards WHERE revision=2", 1)?
+        assert app_exchange(mut db, remove, true)?.contains(" 204 ")
+        check_rows(mut db, "SELECT count(*) FROM dashboards", 0)?
+    }
+}

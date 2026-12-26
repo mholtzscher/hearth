@@ -1,0 +1,164 @@
+namespace zwavejs
+
+priv fn validate_frame(data: str) fails { Fault } {
+    let docs = std.json.Cursor.new(data)
+    let .Some(_) = docs.next_doc() ?? fail .Invalid else { fail .Invalid }
+    if (docs.next_doc() ?? fail .Invalid).is_some() { fail .Invalid }
+}
+
+priv fn version(doc: std.json.Cursor) -> u64 fails { Fault } {
+    let home = num(doc, "homeId", std.u64.MAX)
+    let low = num(doc, "minSchemaVersion", std.u64.MAX)
+    let high = num(doc, "maxSchemaVersion", std.u64.MAX)
+    if home > 4294967295 || low > high || high == std.u64.MAX { fail .Invalid }
+    if low > 29 || high < 29 { fail .Schema }
+    home
+}
+
+priv fn establish(mut socket: transport.Socket, deadline: u64) -> (u64, str)
+needs { transport.WebSocket, sdk.Turn, std.sys.Clock } fails { Fault } {
+    defer sdk.Turn.schedule(.None)
+    let home: u64 = 0
+    let expected: u64 = 0
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= deadline {
+            check_turn()?
+            fail .Offline
+        }
+        service_turn(std.num.min(deadline, now + 4_000_000))?
+        match transport.WebSocket.poll(mut socket, 4) {
+            .Pending | .Open | .Sent => {}
+            .Closed | .Failed(_) => fail .Offline,
+            .Text(data) => {
+                if std.sys.Clock.now() >= deadline { fail .Offline }
+                check_turn()?
+                validate_frame(data)?
+                let doc = std.json.Cursor.new(data)
+                if expected == 0 {
+                    if text(doc, "type") != "version" { fail .Invalid }
+                    home = version(doc)?
+                    transport.WebSocket.send(mut socket, r#"{"messageId":"1","command":"initialize","schemaVersion":29,"additionalUserAgentComponents":{"hearth":"0.1.0"}}"#) ?? fail .Offline
+                    expected = 1
+                } else {
+                    if text(doc, "type") != "result" { fail .Invalid }
+                    if result_id(doc)? != expected { fail .Offline }
+                    if !flag(doc, "success") { fail .Offline }
+                    if expected == 2 { return (home, data.clone()) }
+                    transport.WebSocket.send(mut socket, r#"{"messageId":"2","command":"start_listening"}"#) ?? fail .Offline
+                    expected = 2
+                }
+            }
+        }
+    }
+}
+
+priv fn connected(mut socket: transport.Socket, generation: u64, deadline: u64, mut ready: bool)
+needs { transport.WebSocket, sdk.Turn, sdk.Inbox, sdk.OwnedMappings, sdk.CorePort, std.sys.Clock, std.sys.Random }
+fails { Fault } {
+    let (home, snapshot) = establish(mut socket, deadline)?
+    let routes = reconcile(home, snapshot)?
+    ready = true
+    let s = session(generation, move routes)
+    let writes = Vec.new_linear<Write>()
+    defer abandon(move writes)
+    defer sdk.Turn.schedule(.None)
+    loop {
+        check_turn()?
+        // A queued send can first reach the driver on poll. Seal before
+        // advancing the transport when its deadline has already passed.
+        if s.writing_until != 0 && std.sys.Clock.now() >= s.writing_until { fail .Offline }
+        for w in writes {
+            if w.message != 0 && std.sys.Clock.now() >= w.deadline { fail .Offline }
+        }
+        match transport.WebSocket.poll(mut socket, 0) {
+            .Pending => {}
+            .Sent => { s.writing_until = 0 }
+            .Closed | .Failed(_) | .Open => fail .Offline,
+            .Text(data) => {
+                check_turn()?
+                validate_frame(data)?
+                let doc = std.json.Cursor.new(data)
+                match text(doc, "type") {
+                    "event" => receive_event(s.routes, doc)?,
+                    "result" => result_frame(mut s, mut writes, generation, doc)?,
+                    _ => fail .Invalid,
+                }
+            }
+        }
+        advance(mut s, mut writes, mut socket)?
+        let next = std.sys.Clock.now() + 2_000_000
+        for w in writes {
+            if w.message != 0 { next = std.num.min(next, w.deadline) }
+        }
+        let wake = sdk.Deadline { monotonic_ns: next }
+        service_turn(next)?
+        let work = sdk.Inbox.receive(wake) catch {
+            sdk.ReceiveError.Timeout => { continue }
+            sdk.ReceiveError.Closed => return,
+        }
+        match move work {
+            .Command { request, reply } => enqueue(mut s, mut writes, request, move reply)
+            .Function { request: _, reply } => { let _ = sdk.discard_call(move reply) }
+            .Notification { request: _, reply } => { let _ = sdk.discard_send(move reply) }
+        }
+    }
+}
+
+priv fn attempt(settings: Settings, generation: u64, mut ready: bool)
+needs { transport.WebSocket, sdk.Turn, sdk.Inbox, sdk.OwnedMappings, sdk.CorePort, std.sys.Clock, std.sys.Random }
+fails { Fault } {
+    let deadline = due()
+    let socket = transport.WebSocket.start(settings.url, 10000) ?? fail .Offline
+    defer transport.WebSocket.close(move socket)
+    connected(mut socket, generation, deadline.monotonic_ns, mut ready)?
+}
+
+priv fn offline(error: Fault) needs { sdk.CorePort, std.sys.Clock } fails { Fault } {
+    let code = match error {
+        .Network => reason("network_identity_mismatch")?,
+        .Schema => reason("incompatible_protocol")?,
+        .Invalid => reason("invalid_snapshot")?,
+        _ => sdk.HealthReason.parse("hearth.external_system_unavailable") ?? fail .Core,
+    }
+    let health = sdk.Health { status: .Unhealthy(move code), source_observed_at: std.sys.Clock.wall() }
+    let _ = sdk.CorePort.health(move health, due()) ?? fail .Core
+}
+
+pub fn run(move settings: Settings)
+needs { transport.WebSocket, sdk.Turn, sdk.Inbox, sdk.OwnedMappings, sdk.CorePort, std.sys.Clock, std.sys.Random } {
+    defer sdk.Turn.schedule(.None)
+    let generation: u64 = 0
+    let delay: u64 = 250_000_000
+    loop {
+        if sdk.Turn.cancelled() { return }
+        generation += 1
+        let ready = false
+        let .Err(error) = try attempt(settings, generation, mut ready) else { return }
+        if error is .Stop || error is .Core || sdk.Turn.cancelled() { return }
+        offline(error) ?? return
+        if ready { delay = 250_000_000 }
+        let sample = std.sys.Random.bytes(1) ?? [255]
+        let next = std.sys.Clock.now() + delay / 2 + delay * sample[0].to_u64() / 510
+        delay = std.num.min(delay * 2, 5_000_000_000)
+        loop {
+            if sdk.Turn.cancelled() || std.sys.Clock.now() >= next { break }
+            let wake = sdk.Deadline { monotonic_ns: std.num.min(next, std.sys.Clock.now() + 5_000_000) }
+            sdk.Turn.schedule(.Some(wake))
+            let work = sdk.Inbox.receive(wake) catch {
+                sdk.ReceiveError.Timeout => { continue }
+                sdk.ReceiveError.Closed => return,
+            }
+            match move work {
+                .Command { request: _, reply } => {
+                    let _ = sdk.answer(move reply, .Rejected(.EntityUnavailable)) catch {
+                        sdk.AnswerError.Late | sdk.AnswerError.Stopped => continue,
+                    }
+                }
+                .Function { request: _, reply } => { let _ = sdk.discard_call(move reply) }
+                .Notification { request: _, reply } => { let _ = sdk.discard_send(move reply) }
+            }
+        }
+        sdk.Turn.schedule(.None)
+    }
+}

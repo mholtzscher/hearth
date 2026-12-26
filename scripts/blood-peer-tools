@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+if [ "$#" -ne 1 ]; then
+    echo "usage: scripts/blood-peer-tools IMAGE_TAG" >&2
+    exit 2
+fi
+cd "$(dirname "$0")/../blood/tests/peers"
+exec docker build --tag "$1" .

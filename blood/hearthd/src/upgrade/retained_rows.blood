@@ -1,0 +1,101 @@
+namespace hearthd.upgrade
+
+priv fn copy_table(mut db: hearthd.storage.Database, table: str, columns: str)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    db.batch("INSERT INTO main.${table} (${columns}) SELECT ${columns} FROM legacy.${table}")?
+}
+
+priv fn copy_sequence(mut db: hearthd.storage.Database, table: str, key: str)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let seen: u64 = 0
+    let valid = true
+    let seq: i64 = 0
+    db.query("SELECT typeof(seq), seq FROM legacy.sqlite_sequence WHERE name = ?", [.Text(table.clone())]) { row =>
+        seen += 1
+        if row[0] != .Text("integer") { valid = false }
+        match row[1] {
+            .Integer(value) => { seq = value }
+            _ => { valid = false }
+        }
+        .Ok(())
+    }?
+    let rows = false
+    let maximum: i64 = 0
+    db.query("SELECT max(${key}) FROM legacy.${table}", []) { row =>
+        match row[0] {
+            .Null => { rows = false }
+            .Integer(value) => {
+                rows = true
+                maximum = value
+            }
+            _ => { valid = false }
+        }
+        .Ok(())
+    }?
+    if !valid || seen > 1 { fail .Configuration }
+    if seen == 0 {
+        if rows { fail .Configuration }
+        db.execute("DELETE FROM main.sqlite_sequence WHERE name = ?",
+            [.Text(table.clone())])?
+    } else {
+        if seq < 0 || (rows && seq < maximum) { fail .Configuration }
+        let present: i64 = 0
+        let valid_target = true
+        db.query("SELECT count(*) FROM main.sqlite_sequence WHERE name = ?",
+            [.Text(table.clone())]) { row =>
+            match row[0] {
+                .Integer(value) => { present = value }
+                _ => { valid_target = false }
+            }
+            .Ok(())
+        }?
+        if !valid_target || present < 0 || present > 1 { fail .Configuration }
+        if present == 0 {
+            db.execute("INSERT INTO main.sqlite_sequence (name, seq) VALUES (?, ?)",
+                [.Text(table.clone()), .Integer(seq)])?
+        } else {
+            db.execute("UPDATE main.sqlite_sequence SET seq = ? WHERE name = ?",
+                [.Integer(seq), .Text(table.clone())])?
+        }
+    }
+}
+
+/// Copy retained rows from the caller-attached legacy Goose36 backup into the
+/// fresh unmarked main schema. The caller owns recognition, the transaction,
+/// deferred foreign keys and adapter instance/runtime insertion.
+pub fn copy_retained(mut db: hearthd.storage.Database)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    copy_table(mut db, "labels", "id, name, name_key, kind, created_at, updated_at")?
+    copy_table(mut db, "devices", "id, kind, name, created_at, updated_at, name_override, area_id")?
+    copy_table(mut db, "entities", "id, device_id, name, type_id, support_json, created_at, updated_at, enabled, name_override, area_id")?
+    copy_table(mut db, "adapter_bindings", "adapter_id, binding_key, device_id, external_device_id, created_at, updated_at")?
+    copy_table(mut db, "adapter_entity_mappings", "adapter_id, binding_key, entity_key, entity_id, external_entity_id, created_at, updated_at")?
+    copy_table(mut db, "commands", "id, entity_id, adapter_id, runtime_id, operation, parameters_json, correlation_id, status, requested_at, deadline_at, accepted_at, completed_at, outcome_observation_id, failure_code")?
+    copy_table(mut db, "observations", "receive_order, observation_id, adapter_id, runtime_id, entity_id, disposition, rejection_code, state_value_json, adapter_received_at, source_updated_at, observed_at")?
+    copy_table(mut db, "entity_states", "entity_id, observation_id, value_json, adapter_received_at, source_updated_at, observed_at, receive_order")?
+    copy_table(mut db, "observation_rollups", "entity_id, field_path, cell_start, sample_count, null_count, invalid_count, sum_value, min_value, max_value")?
+    copy_table(mut db, "state_changes", "entity_id, field_path, observed_at, receive_order, value_json")?
+    copy_table(mut db, "entity_events", "receive_order, event_id, adapter_id, runtime_id, entity_id, correlation_id, name, fingerprint, disposition, rejection_code, emitted_at, received_at, recorded_at")?
+    copy_table(mut db, "health_transitions", "receive_order, resource_kind, adapter_id, entity_id, runtime_id, status, source, reason_code, source_observed_at, observed_at, source_health_revision, source_health_update_id")?
+    copy_table(mut db, "entity_availability_current", "entity_id, adapter_id, runtime_id, status, reason_code, source_observed_at, evidence_at, current_since, health_revision")?
+    copy_table(mut db, "entity_availability_receipts", "request_id, fingerprint, reported_at")?
+    copy_table(mut db, "device_tags", "device_id, label_id")?
+    copy_table(mut db, "entity_tags", "entity_id, label_id")?
+    copy_table(mut db, "automation_definition_revisions", "automation_id, revision, definition_json")?
+    copy_table(mut db, "automations", "id, revision, created_at, updated_at")?
+    copy_table(mut db, "automation_sequences", "automation_id, revision, trigger_id, activated_at, completed_json, started_at, due_at, deadline, last_receive_order, rearming")?
+    copy_table(mut db, "automation_schedule_watermarks", "id, highwater_at")?
+    copy_table(mut db, "automation_history", "id, automation_id, automation_name, kind, revision, recorded_at, fact_id, fact_family, fact_entity_id, fact_variant, fact_causation_id, fact_value_json, fact_emitted_at, fact_previous_value_json, definition_revision, run_source, run_status, run_failure_code, run_started_at, run_completed_at, run_matched_trigger_ids_json, skip_matched_triggers_json, skip_reason, skip_source, condition_decision_json, condition_mode, condition_bypassed, condition_result, data_evidence, value_initialization_json, parent_automation_id, parent_run_id, parent_step_id, sequence_evidence_json")?
+    copy_table(mut db, "automation_step_executions", "run_id, step_id, sequence, kind, phase, started_at, completed_at, evidence_json")?
+    copy_table(mut db, "dashboards", "id, revision, definition_json, created_at, updated_at")?
+    copy_table(mut db, "agent_conversations", "id, created_at")?
+    copy_table(mut db, "agent_messages", "id, conversation_id, role, message_json, created_at")?
+    copy_table(mut db, "notification_destinations", "id, adapter_id, local_key, runtime_id, name")?
+    copy_table(mut db, "notification_attempts", "id, destination_id, destination_name, adapter_id, local_key, runtime_id, title, message, started_at, deadline, completed_at, outcome, reason_code, receipt")?
+    copy_table(mut db, "adapter_function_catalogs", "adapter_id, catalog_revision, runtime_id, registered_at, functions_json")?
+    copy_table(mut db, "adapter_function_invocations", "id, adapter_id, runtime_id, catalog_revision, function_key, descriptor_json, arguments_json, started_at, deadline, status, result_json, reason_code, completed_at")?
+    copy_sequence(mut db, "observations", "receive_order")?
+    copy_sequence(mut db, "entity_events", "receive_order")?
+    copy_sequence(mut db, "health_transitions", "receive_order")?
+    copy_sequence(mut db, "agent_messages", "id")?
+}

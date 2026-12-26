@@ -1,0 +1,179 @@
+namespace hearthd.core.devices
+
+priv fn history_extreme(value: hearthd.storage.Value) -> HistoryNumber fails { hearthd.storage.StorageError } {
+    match value {
+        .Integer(n) => .Integer(n),
+        .Real(n) => .Real(n),
+        _ => fail .InvalidColumn,
+    }
+}
+
+// Go uses FormatFloat('g', -1, 64) for means and encoding/json for real
+// extrema. Both use shortest digits, with different exponent thresholds.
+priv fn history_real_size(value: f64, mean: bool) -> u64 {
+    let text = std.json.encode(value)
+    let sign: u64 = if text.starts_with("-") { 1 } else { 0 }
+    if value == 0.0 { return 1 + sign }
+    let unsigned = if value < 0.0 { std.json.encode(-value) } else { move text }
+    let parts = unsigned.split("e")
+    let mantissa = parts[0]
+    let point = mantissa.find(".") ?? mantissa.len()
+    let digits = mantissa.replace(".", "")
+    let first: u64 = 0
+    while first < digits.len() && digits.byte(first) == '0' { first += 1 }
+    let last = digits.len()
+    while last > first && digits.byte(last - 1) == '0' { last -= 1 }
+    let count = last - first
+    let exponent = point.to_i64() - first.to_i64() - 1
+    if parts.len() == 2 { exponent += std.num.parse_i64(parts[1].replace("+", "")) ?? 0 }
+    let scientific = if mean { exponent < -4 || exponent >= 6 } else { exponent < -6 || exponent >= 21 }
+    if scientific {
+        let magnitude = if exponent < 0 { -exponent } else { exponent }
+        let places: u64 = if magnitude >= 100 { 3 } else if mean || magnitude >= 10 { 2 } else { 1 }
+        return sign + count + (if count > 1 { 1 } else { 0 }) + 2 + places
+    }
+    if exponent < 0 { return sign + count + 1 + (-exponent).to_u64() }
+    let whole = exponent.to_u64() + 1
+    sign + (if count > whole { count + 1 } else { whole })
+}
+
+priv fn history_values(q: HistoryQuery, labels: Vec<str>, total: HistoryTotals, mut bytes: u64)
+    -> Map<str, HistoryNumber> fails { HistoryQueryError, hearthd.storage.StorageError } {
+    let values: Map<str, HistoryNumber> = Map.new()
+    let mean: Option<f64> = .None
+    for name in labels {
+        let .Some(metric) = q.metrics.lookup(name) else { fail HistoryQueryError.InvalidQuery("result.metrics") }
+        let value: HistoryNumber = if total.gap || total.count == 0 { .Null } else {
+            match metric {
+                .Minimum => history_extreme(total.low)?,
+                .Maximum => history_extreme(total.high)?,
+                .SampleMean => {
+                    if mean.is_none() { mean = .Some(history_mean(total.sum, total.count)?) }
+                    .Real(mean ?? 0.0)
+                },
+            }
+        }
+        let size: u64 = match value {
+            .Null => 4,
+            .Integer(n) => std.json.encode(n).len(),
+            .Real(n) => history_real_size(n, metric is .SampleMean),
+        }
+        bytes += name.len() + size
+        if bytes > 4194304 { fail HistoryQueryError.QueryLimit("result") }
+        values.insert(name.clone(), value)
+    }
+    move values
+}
+
+@derive(Copy)
+pub enum HistoryUnits { Metric, US }
+
+pub struct HistoryDisplay {
+    pub unit: str
+    pub label: str
+    pub fraction_digits: u64
+    pub data: HistorySummary
+}
+
+priv struct HistoryConversion {
+    priv unit: str
+    priv label: str
+    priv digits: u64
+    priv scale: f64 = 1.0
+    priv offset: f64 = 0.0
+}
+
+priv fn history_integer(source: sdk.Support, path: str) -> bool {
+    match source {
+        .Light(_) => true,
+        .Cover(_) => true,
+        .Media(_) => true,
+        .Sensor(.Temperature) => true,
+        .Climate(_) => path.contains("temperature"),
+        _ => false,
+    }
+}
+
+priv fn history_conversion(result: HistoryQueryResult, system: HistoryUnits) -> HistoryConversion {
+    let unit = result.unit
+    let us = system is .US
+    if unit == "10*-4" { return HistoryConversion { unit: "1", label: "", digits: 4, scale: 0.0001 } }
+    if result.kind is .Some(.Temperature) {
+        if us {
+            return HistoryConversion { unit: "[degF]", label: "°F", digits: 1,
+                scale: if unit == "mCel" { 0.0018 } else { 1.8 }, offset: 32.0 }
+        }
+        return HistoryConversion { unit: "Cel", label: "°C", digits: 1, scale: if unit == "mCel" { 0.001 } else { 1.0 } }
+    }
+    if us {
+        if result.kind is .Some(.Speed) {
+            return HistoryConversion { unit: "[mi_i]/h", label: "mi/h", digits: 1, scale: 3600.0 / 1609.344 }
+        }
+        if result.kind is .Some(.AtmosphericPressure) {
+            return HistoryConversion { unit: "[in_i'Hg]", label: "in Hg", digits: 2, scale: 1.0 / 33.863788 }
+        }
+        if result.kind is .Some(.PrecipitationDepth) {
+            return HistoryConversion { unit: "[in_i]", label: "in", digits: 2, scale: 1.0 / 25.4 }
+        }
+        if result.kind is .Some(.PrecipitationRate) {
+            return HistoryConversion { unit: "[in_i]/h", label: "in/h", digits: 2, scale: 1.0 / 25.4 }
+        }
+    }
+    let label = match unit {
+        "1" => "",
+        "/MK" => "mired",
+        "deg" => "°",
+        "Cel" => "°C",
+        "[degF]" => "°F",
+        "[mi_i]/h" => "mi/h",
+        "[in_i'Hg]" => "in Hg",
+        "[in_i]" => "in",
+        "[in_i]/h" => "in/h",
+        _ => unit.clone(),
+    }
+    let whole = result.integer || result.kind is .Some(.CategoryLevel) || result.kind is .Some(.AllergenConcentration) || unit == "/MK"
+    let digits: u64 = if unit == "[in_i'Hg]" || unit == "[in_i]" || unit == "[in_i]/h" { 2 } else if whole { 0 } else { 1 }
+    HistoryConversion { unit: unit.clone(), label: move label, digits }
+}
+
+priv fn display_metrics(metrics: Map<str, HistoryNumber>, conversion: HistoryConversion)
+    -> Map<str, HistoryNumber> fails { hearthd.storage.StorageError } {
+    if conversion.scale == 1.0 && conversion.offset == 0.0 { return metrics.clone() }
+    let out: Map<str, HistoryNumber> = Map.new()
+    for name in metrics.keys_view() {
+        let .Some(value) = metrics.lookup(name) else { fail .InvalidColumn }
+        let number = match value {
+            .Null => {
+                out.insert(name.clone(), .Null)
+                continue
+            },
+            .Integer(n) => n.to_f64(),
+            .Real(n) => n,
+        }
+        let converted = number * conversion.scale + conversion.offset
+        if !converted.is_finite() { fail .InvalidColumn }
+        out.insert(name.clone(), .Real(converted))
+    }
+    move out
+}
+
+/// Project after reduction, preserving canonical evidence for paired reads.
+pub fn HistoryQueryResult.display(result: HistoryQueryResult, system: HistoryUnits)
+    -> HistoryDisplay fails { hearthd.storage.StorageError } {
+    let conversion = history_conversion(result, system)
+    let data: HistorySummary = match result.data {
+        .Overall(values) => .Overall(display_metrics(values, conversion)?),
+        .Bucketed { width_ns, buckets } => {
+            let projected: Vec<HistorySummaryBucket> = []
+            for bucket in buckets {
+                projected.push(HistorySummaryBucket {
+                    range: bucket.range, metrics: display_metrics(bucket.metrics, conversion)?,
+                })
+            }
+            .Bucketed { width_ns, buckets: move projected }
+        },
+    }
+    HistoryDisplay {
+        unit: conversion.unit.clone(), label: conversion.label.clone(), fraction_digits: conversion.digits, data: move data,
+    }
+}

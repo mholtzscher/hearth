@@ -1,0 +1,116 @@
+namespace hearthd
+
+priv linear struct BridgeWaiter {
+    priv id: sdk.CommandId
+    priv adapter_id: str
+    priv generation: u64
+    priv reply: runtime.BridgeReply
+}
+
+priv fn discard_bridge_replies(move entries: Vec<BridgeWaiter>) {
+    Vec.drain_with(move entries) { move entry =>
+        let BridgeWaiter { id: _, adapter_id: _, generation: _, reply } = move entry
+        runtime.BridgeReply.discard(move reply)
+    }
+}
+
+priv fn bridge_command(mut db: storage.Database, mut s: Supervisor, mut commands: Commands,
+    adapter_id: str, generation: u64, accepting: bool, until: sdk.Deadline,
+    entity: sdk.EntityId, operation: sdk.Operation, move reply: runtime.BridgeReply)
+needs { telemetry.Completion, storage.SQLite, std.sys.Clock, std.sys.Random } {
+    match bridge_route(s, adapter_id, generation, accepting, until) {
+        .Active(_) => {}
+        .Closed | .Stale => {
+            let _ = runtime.BridgeReply.answer(move reply, .Refused(.Closed))
+            return
+        }
+        .Expired => {
+            let _ = runtime.BridgeReply.answer(move reply, .Refused(.Deadline))
+            return
+        }
+    }
+    let key = commands.start(mut db, mut s, entity, operation) catch {
+        CommandAdmissionError.Unavailable => {
+            let _ = runtime.BridgeReply.answer(move reply, .Refused(.Closed))
+            return
+        }
+        core.devices.CommandError.EntityNotFound => {
+            let _ = runtime.BridgeReply.answer(move reply, .Refused(.MissingEntity))
+            return
+        }
+        core.devices.CommandError.UnsupportedOperation => {
+            let _ = runtime.BridgeReply.answer(move reply, .Refused(.UnsupportedOperation))
+            return
+        }
+        CommandAdmissionError.TransactionOpen
+        | core.devices.CommandError.CommandIdConflict
+        | core.devices.CommandError.CommandNotFound
+        | core.devices.CommandError.InvalidTransition
+        | sdk.IdentityError.InvalidId
+        | sdk.IdentityError.InvalidKey
+        | std.os.Errno { .. }
+        | storage.StorageError.Create(_)
+        | storage.StorageError.InvalidInput
+        | storage.StorageError.SQLiteCode(_)
+        | storage.StorageError.Parameters
+        | storage.StorageError.InvalidColumn
+        | storage.StorageError.Configuration => {
+            let _ = runtime.BridgeReply.answer(move reply, .Indeterminate(.None))
+            return
+        }
+    }
+    s.bridge_replies.push_linear(BridgeWaiter {
+        id: move key.id, adapter_id: adapter_id.clone(), generation, reply: move reply,
+    })
+}
+
+priv fn bridge_outcome(result: CommandResult) -> sdk.BridgeOutcome {
+    match result {
+        .PersistenceFailed { id, .. } => .Indeterminate(.Some(id.clone()))
+        .Committed(item) => {
+            let id = item.identity.id.clone()
+            match item.state {
+                .Dispatched => .Dispatched(move id)
+                .Satisfied(observation) => .Satisfied { command: move id, observation: observation.clone() }
+                .EntityDisabled => .Failed { command: move id, reason: .EntityDisabled }
+                .Interrupted => .Failed { command: move id, reason: .Interrupted }
+                .Failed(reason) => .Failed { command: move id, reason: match reason {
+                    .Rejected => .Rejected
+                    .AdapterUnhealthy => .AdapterUnhealthy
+                    .EntityUnavailable => .EntityUnavailable
+                    .OutcomeTimeout => .OutcomeTimeout
+                    .InternalFailure => .InternalFailure
+                } }
+                .Requested | .Accepted => .Indeterminate(.Some(move id))
+            }
+        }
+    }
+}
+
+/// Dispatch only a matching terminal result. A fenced origin cannot redirect
+/// its response to a replacement, even if the command itself succeeded.
+priv fn complete_bridge_command(mut s: Supervisor, result: CommandResult) -> bool needs { std.sys.Clock } {
+    if s.bridge_replies.is_empty_linear() { return false }
+    let id = match result {
+        .Committed(item) => item.identity.id.clone()
+        .PersistenceFailed { id, .. } => id.clone()
+    }
+    let found = for waiter in s.bridge_replies.view_linear() {
+        if waiter.id == id { break true }
+    } else { false }
+    if !found { return false }
+    let old = std.mem.replace(mut s.bridge_replies, Vec.new_linear<BridgeWaiter>())
+    Vec.drain_with(move old) { move waiter =>
+        if waiter.id != id {
+            s.bridge_replies.push_linear(move waiter)
+        } else {
+            let BridgeWaiter { id: _, adapter_id, generation, reply } = move waiter
+            if bridge_enabled(s, adapter_id, generation) {
+                let _ = runtime.BridgeReply.answer(move reply, bridge_outcome(result))
+            } else {
+                runtime.BridgeReply.discard(move reply)
+            }
+        }
+    }
+    true
+}

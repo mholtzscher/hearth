@@ -1,0 +1,51 @@
+namespace hearthd.core.expr
+
+priv fn math_builtin(name: str, args: [Value], mut budget: Budget) -> Value fails { EvalError } {
+    if args.len() == 0 { fail .Runtime }
+    match name {
+        "min" | "max" | "mean" | "median" => return statistic(name, args, mut budget)?
+        "bitand" | "bitor" | "bitxor" | "bitnand" | "bitshl" | "bitshr" | "bitushr" | "bitnot" => return bitwise(name, args)?
+        _ => {}
+    }
+    if args.len() != 1 { fail .Runtime }
+    math_unary(name, args[0], mut budget)?
+}
+
+priv fn math_unary(name: str, v: Value, mut budget: Budget) -> Value fails { EvalError } {
+    match name {
+        "len" => match v {
+            .Text(s) => {
+                let count: i64 = 0
+                for _ in s.chars() { count += 1 }
+                .Integer(count)
+            }
+            .Array(xs) => .Integer(xs.len().to_i64())
+            .Object(m) => .Integer(m.len().to_i64())
+            _ => fail .Runtime
+        }
+        "type" => .Text(match v {
+            .Nil => "nil"
+            .Duration(_) => "time.Duration"
+            .Integer(_) => "int"
+            .Real(_) => "float"
+            .Boolean(_) => "bool"
+            .Text(_) => "string"
+            .Array(_) => "array"
+            .Object(_) => "map"
+        })
+        "abs" => match v {
+            .Integer(i) if i < 0 => unary("-", v)?
+            .Real(x) if x < 0.0 => .Real(-x)
+            .Real(_) | .Integer(_) => v.clone()
+            _ => fail .Runtime
+        }
+        "int" => .Integer(convert_int(v)?)
+        "float" => .Real(convert_float(v)?)
+        "string" => print_value(v, mut budget)?
+        "log2" => .Real(std.f64.log2(convert_float(v)?))
+        "ceil" => .Real(std.f64.ceil(as_real(v)?))
+        "floor" => .Real(std.f64.floor(as_real(v)?))
+        "round" => .Real(std.f64.round(as_real(v)?))
+        _ => fail .Runtime
+    }
+}

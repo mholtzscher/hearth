@@ -1,0 +1,70 @@
+namespace hearthd.core.views
+
+priv fn finish_dashboard(mut db: hearthd.storage.Database)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, DashboardError } {
+    match db.commit_write() {
+        .Committed => ()
+        .RolledBack(error) => fail error
+        .Indeterminate(error) => fail .Indeterminate(error)
+    }
+}
+
+priv fn require_dashboard_change(mut db: hearthd.storage.Database, id: DashboardId, expected: i64)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, DashboardError } {
+    let changed = false
+    db.query("SELECT changes()", []) { row =>
+        changed = row[0] == .Integer(1)
+        .Ok(())
+    }?
+    if changed { return }
+    let revision: Option<i64> = .None
+    db.query("SELECT revision FROM dashboards WHERE id=?", [.Text(id.value.clone())]) { row =>
+        let .Integer(n) = row[0] else { return .Err(.InvalidColumn) }
+        revision = .Some(n)
+        .Ok(())
+    }?
+    let .Some(current) = revision else { fail .NotFound }
+    if current != expected { fail .RevisionConflict }
+    fail .InvalidColumn
+}
+
+pub fn create_dashboard(mut db: hearthd.storage.Database, raw: str, at: std.time.Timestamp) -> Dashboard
+    needs { hearthd.storage.SQLite, std.sys.Clock, std.sys.Random }
+    fails { hearthd.storage.StorageError, DashboardError, DefinitionError, BindingError, std.os.Errno } {
+    let definition = parse_definition(raw)?
+    let id = DashboardId { value: "dash_${std.Uuid.v7()?}" }
+    let stamp = hearthd.core.storage_time(at)
+    db.begin()?
+    defer { if db.transaction_open() { db.rollback()? } }
+    validate_bindings(mut db, definition)?
+    db.execute("INSERT INTO dashboards(id,revision,definition_json,created_at,updated_at) VALUES (?,1,?,?,?)",
+        [.Text(id.value.clone()), .Text(definition.normalized().to_owned()), .Text(stamp.clone()), .Text(move stamp)])?
+    let item = get_dashboard(mut db, id)?
+    finish_dashboard(mut db)?
+    move item
+}
+
+pub fn save_dashboard(mut db: hearthd.storage.Database, id: DashboardId, expected: i64, raw: str, at: std.time.Timestamp) -> Dashboard
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, DashboardError, DefinitionError, BindingError } {
+    if expected < 1 { fail .InvalidRevision }
+    let definition = parse_definition(raw)?
+    db.begin()?
+    defer { if db.transaction_open() { db.rollback()? } }
+    validate_bindings(mut db, definition)?
+    db.execute("UPDATE dashboards SET revision=revision+1,definition_json=?,updated_at=? WHERE id=? AND revision=?",
+        [.Text(definition.normalized().to_owned()), .Text(hearthd.core.storage_time(at)), .Text(id.value.clone()), .Integer(expected)])?
+    require_dashboard_change(mut db, id, expected)?
+    let item = get_dashboard(mut db, id)?
+    finish_dashboard(mut db)?
+    move item
+}
+
+pub fn delete_dashboard(mut db: hearthd.storage.Database, id: DashboardId, expected: i64)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, DashboardError } {
+    if expected < 1 { fail .InvalidRevision }
+    db.begin()?
+    defer { if db.transaction_open() { db.rollback()? } }
+    db.execute("DELETE FROM dashboards WHERE id=? AND revision=?", [.Text(id.value.clone()), .Integer(expected)])?
+    require_dashboard_change(mut db, id, expected)?
+    finish_dashboard(mut db)?
+}

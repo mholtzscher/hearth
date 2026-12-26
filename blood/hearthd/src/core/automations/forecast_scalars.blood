@@ -1,0 +1,73 @@
+namespace hearthd.core.automations
+
+priv fn weather_scalar(weather: sdk.ForecastWeather, field: str) -> Option<Scalar> {
+    match field {
+        "starts_at" => .Some(.Text(weather.starts_at().as_str().to_owned())),
+        "condition" => {
+            let .Some(c) = weather.condition() else { return .None }
+            .Some(.Text(c.as_str().to_owned()))
+        },
+        "summary" => {
+            let .Some(s) = weather.summary() else { return .None }
+            .Some(.Text(s.clone()))
+        },
+        _ => {
+            for metric in sdk.forecast_metrics() {
+                if field == metric.as_str() {
+                    return optional_number(weather.measurements().lookup(metric))
+                }
+            }
+            .None
+        },
+    }
+}
+
+priv fn optional_number(value: Option<f64>) -> Option<Scalar> {
+    let .Some(n) = value else { return .None }
+    numeric_scalar(n)
+}
+
+priv fn forecast_scalar(v: sdk.ForecastState, pointer: str) -> Option<Scalar> {
+    let parts = pointer.split("/")
+    if parts.len() < 4 {
+        let count = match v {
+            .Daily(days) => days.periods().len(),
+            .Hourly(hours) => hours.periods().len(),
+        }
+        let keys: Vec<str> = ["starts_at", "summary", "condition", "date", "temperature_min", "temperature_max",
+            "temperature", "apparent_temperature"]
+        for metric in sdk.forecast_metrics() { keys.push(metric.as_str()) }
+        return period_container(pointer, count, { i =>
+            state_object(keys, { p => forecast_leaf(v, "/periods/$i$p") })
+        })
+    }
+    forecast_leaf(v, pointer)
+}
+
+priv fn forecast_leaf(v: sdk.ForecastState, pointer: str) -> Option<Scalar> {
+    let parts = pointer.split("/")
+    if parts.len() != 4 || parts[0] != "" || parts[1] != "periods" { return .None }
+    let index = std.num.parse_u64(parts[2]) ?? return .None
+    if "$index" != parts[2] { return .None }
+    match v {
+        .Daily(days) => {
+            if index >= days.periods().len() { return .None }
+            let day = days.periods()[index]
+            match parts[3] {
+                "date" => .Some(.Text(day.date().as_str().to_owned())),
+                "temperature_min" => optional_number(day.temperature_min()),
+                "temperature_max" => optional_number(day.temperature_max()),
+                _ => weather_scalar(day.weather(), parts[3]),
+            }
+        },
+        .Hourly(hours) => {
+            if index >= hours.periods().len() { return .None }
+            let hour = hours.periods()[index]
+            match parts[3] {
+                "temperature" => optional_number(hour.temperature()),
+                "apparent_temperature" => optional_number(hour.apparent_temperature()),
+                _ => weather_scalar(hour.weather(), parts[3]),
+            }
+        },
+    }
+}

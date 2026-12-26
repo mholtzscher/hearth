@@ -1,0 +1,142 @@
+namespace hearthd
+
+@derive(Copy)
+priv enum Endpoint {
+    Events, Functions, Function, Invocations, Invocation, Invoke,
+    EntityCommands, Commands, Command, Health, Ready, Facts, Entities, AvailabilityHistory,
+    Destinations, Notifications, Notification, Send,
+}
+
+priv fn endpoint(path: Vec<str>) -> Option<Endpoint> {
+    if path == ["healthz"] { return .Some(.Health) }
+    if path == ["readyz"] { return .Some(.Ready) }
+    if path == ["v1", "debug", "device-facts", "stream"] { return .Some(.Facts) }
+    if path.len() < 2 || path[0] != "v1" { return .None }
+    for part in path {
+        if part.is_empty() { return .None }
+    }
+    match path[1] {
+        "adapter-function-invocations" => {
+            if path.len() == 3 { return .Some(.Invocation) }
+        },
+        "adapters" => {
+            if path.len() == 4 && path[3] == "function-invocations" { return .Some(.Invocations) }
+            if path.len() >= 4 && path[3] == "functions" {
+                if path.len() == 4 { return .Some(.Functions) }
+                if path.len() == 5 { return .Some(.Function) }
+                if path.len() == 6 && path[5] == "invocations" { return .Some(.Invoke) }
+            }
+        },
+        "commands" => {
+            if path.len() == 2 { return .Some(.Commands) }
+            if path.len() == 3 { return .Some(.Command) }
+        },
+        "entities" => {
+            if path.len() == 4 && path[3] == "events" { return .Some(.Events) }
+            if path.len() == 4 && path[3] == "commands" { return .Some(.EntityCommands) }
+            if path.len() == 2 { return .Some(.Entities) }
+            if path.len() == 5 && path[4] == "history" {
+                if path[3] == "availability" { return .Some(.AvailabilityHistory) }
+            }
+        },
+        "notification-destinations" => {
+            if path.len() == 2 { return .Some(.Destinations) }
+            if path.len() == 4 && path[3] == "notifications" { return .Some(.Send) }
+        },
+        "notifications" => {
+            if path.len() == 2 { return .Some(.Notifications) }
+            if path.len() == 3 { return .Some(.Notification) }
+        },
+        _ => (),
+    }
+    .None
+}
+
+priv fn request_target(mut server: api.Server, request: api.Request) -> Option<api.Target>
+    needs { api.Http } fails { api.HttpError } {
+    let .Ok(target) = try api.Target.parse(request.target) else {
+        server.respond(request.token, api.problem(400, "invalid request target"))?
+        return .None
+    }
+    .Some(move target)
+}
+
+pub fn route(mut server: hearthd.api.Server, mut db: hearthd.storage.Database,
+    mut supervisor: Supervisor, mut deliveries: Deliveries, mut sends: Sends, mut watchers: hearthd.api.Watchers,
+    mut commands: Commands, mut clients: CommandClients,
+    mut invocations: Invocations, mut invocation_clients: InvocationClients,
+    request: hearthd.api.Request, target: api.Target, timezone: str, units: str, ready: bool, launch: (move core.automations.Launch) -> ())
+    needs { hearthd.telemetry.Completion, hearthd.api.Http, hearthd.storage.SQLite, storage.AdmissionCommit, core.Digest, std.sys.Clock, std.sys.Random } fails { hearthd.api.HttpError } {
+    let token = request.token
+    if public_resource(target.segments) is .Some(resource) {
+        return route_public(mut server, mut db, request, target, resource, timezone, units, ready)?
+    }
+    if target.segments.len() >= 2 && target.segments[0] == "v1" && target.segments[1] == "automations" {
+        return route_automation(mut server, mut db, request, target, ready, launch)?
+    }
+    let .Some(op) = endpoint(target.segments) else {
+        return server.missing(token, request.method)?
+    }
+    let scoped = op is .EntityCommands
+    let post = (scoped && request.method == .Post) || op is .Invoke || op is .Send
+    if (post && request.method != .Post) || (!post && request.method != .Get) {
+        server.header(token, "Allow", if scoped { "GET, POST" } else if post { "POST" } else { "GET" })?
+        return server.respond(token, hearthd.api.problem(405, "method not allowed"))?
+    }
+    if post && !(op is .Invoke) {
+        let media = server.content_type(token) catch {
+            hearthd.api.HttpError.Invalid => return server.respond(token, hearthd.api.problem(415, "unsupported media type"))?,
+            _ => ?,
+        }
+        if scoped {
+            if submit_command(mut clients, mut commands, mut db, mut supervisor, request, media, ready) is .Some(reply) {
+                return server.respond(token, reply)?
+            }
+            return
+        }
+        if !api.accepts_json_media(media) {
+            return server.respond(token, hearthd.api.problem(415, "unsupported media type"))?
+        }
+    }
+    let response = match op {
+        .Events => api.list_entity_events(mut db, target),
+        .Functions => api.list_adapter_functions(mut db, target),
+        .Function => api.get_adapter_function(mut db, target),
+        .Invocations => api.list_invocations(mut db, target),
+        .Invocation => api.get_invocation(mut db, target),
+        .Invoke => submit_invocation(mut invocation_clients, mut invocations, mut db, mut supervisor, request, ready) ?? return,
+        .Commands => api.list_commands(mut db, target),
+        .Command => api.get_command(mut db, target),
+        .EntityCommands => api.list_entity_commands(mut db, target),
+        .Facts => {
+            if !ready { return server.respond(token, hearthd.api.problem(503, "stream unavailable"))? }
+            return watchers.connect(mut server, token)?
+        },
+        .Health => hearthd.api.healthz(),
+        .Ready => hearthd.api.readyz(ready),
+        .Entities => hearthd.api.list_entities(mut db, target, units),
+        .AvailabilityHistory => hearthd.api.list_entity_availability_history(mut db, target),
+        .Destinations => hearthd.api.list_notification_destinations(mut db, target),
+        .Notifications => hearthd.api.list_notifications(mut db, target),
+        .Notification => hearthd.api.get_notification(mut db, target),
+        .Send => match move sends.start(request, ready, mut deliveries, mut db, mut supervisor) {
+            .Immediate(reply) => move reply,
+            .Deferred(id) => {
+                hearthd.telemetry.Completion.correlate(id, token.context())
+                return
+            },
+        },
+    }
+    server.respond(token, move response)?
+}
+
+/// Completion belongs to the durable attempt. Detach before writing, even if the client left.
+pub fn respond_delivery(mut server: hearthd.api.Server, mut sends: Sends, result: DeliveryResult)
+    needs { hearthd.api.Http } fails { hearthd.api.HttpError } {
+    let .Some(token) = sends.detach(result) else { return }
+    let reply = match result {
+        .Committed(item) => hearthd.api.json(201, hearthd.api.encode_notification(item)),
+        .PersistenceFailed { id: _, cause: _ } => hearthd.api.send_problem(.Persistence),
+    }
+    server.respond(token, move reply)?
+}

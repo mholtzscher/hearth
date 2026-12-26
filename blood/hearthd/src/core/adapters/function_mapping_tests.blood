@@ -1,0 +1,26 @@
+namespace hearthd.core.adapters
+
+test "v0.46 descriptor bytes round trip with HTML escaping and no envelope" {
+    let doc = r#"{"key":"inspect","description":"Look \u003c\u0026\u003e","input_schema":{"type":"object"},"output_schema":{"type":"object"},"timeout_ms":1000}"#
+    let spec = decode_descriptor(doc)?
+    assert encode_descriptor(spec) == doc
+    assert encode_catalog(decode_catalog(" [ $doc ] ")?) == "[$doc]"
+    for bad in [doc.replace("1000", "100.0"), doc.replace("1000", "99"), doc.replace("description", "other"),
+        doc.replace(r#""description":"Look \u003c\u0026\u003e","#, ""), "$doc null", doc.replace("1000", "1000,\"key\":\"z\"")] {
+        assert (try decode_descriptor(bad)).is_err()
+    }
+    for bad in ["[]", "[$doc,$doc]", "[$doc] false"] {
+        assert (try decode_catalog(bad)).is_err()
+    }
+}
+
+test "retained registration validates UTC time and canonical owner identifiers" {
+    for time in ["2026-01-02T03:04:05Z", "2026-01-02T03:04:05.12+00:00", "9999-12-31T23:59:59Z"] {
+        check_registered(time)?
+    }
+    for time in ["0001-01-01T00:00:00Z", "0000-01-01T00:00:00Z", "2026-02-29T00:00:00Z", "2026-01-01T00:00:00+01:00"] {
+        assert (try check_registered(time)).is_err()
+    }
+    assert !valid_runtime("run_bad")
+    assert !valid_runtime("afc_01890f47-7a6b-7c4d-8e9f-0123456789ab")
+}

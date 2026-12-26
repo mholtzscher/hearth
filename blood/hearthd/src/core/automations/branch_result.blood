@@ -1,0 +1,55 @@
+namespace hearthd.core.automations
+
+pub enum BranchOutcome { Selected(Selection), Unknown, Error(str, Option<str>) }
+pub struct BranchDecision {
+    priv step_id: str,
+    priv at: std.time.Timestamp,
+    priv outcome: BranchOutcome,
+    priv roots: Vec<BranchRoot>,
+}
+pub fn BranchDecision.step_id(d: BranchDecision) -> view str { d.step_id }
+pub fn BranchDecision.evaluated_at(d: BranchDecision) -> std.time.Timestamp { d.at }
+pub fn BranchDecision.outcome(d: BranchDecision) -> view BranchOutcome { d.outcome }
+pub fn BranchDecision.transition(d: BranchDecision) -> StepTransition {
+    if d.outcome is .Selected(s) { return .Selected(s.clone()) }
+    .Failed
+}
+pub fn BranchDecision.failure_code(d: BranchDecision) -> Option<str> {
+    match d.outcome {
+        .Selected(_) => .None,
+        .Unknown => .Some("branch_condition_unknown"),
+        .Error(code, _) => .Some(code.clone()),
+    }
+}
+
+priv fn branch_choice(step: Step, roots: Vec<BranchRoot>) -> BranchOutcome fails { ConditionPayloadError } {
+    if roots.is_empty() { fail .Invalid }
+    let last = roots[roots.len() - 1].result
+    if last == .Unknown { return .Unknown }
+    match step.body() {
+        .If { otherwise, .. } => {
+            if last == .True { return .Selected(.Then) }
+            if otherwise.is_some() { return .Selected(.Else) }
+        },
+        .Choose { branches, fallback } => {
+            if last == .True { return .Selected(.Chosen(branches[roots.len() - 1].id.clone())) }
+            if roots.len() != branches.len() { fail .Invalid }
+            if fallback.is_some() { return .Selected(.Default) }
+        },
+        _ => fail .Invalid,
+    }
+    .Selected(.NoMatch)
+}
+
+priv fn branch_conditions(step: Step) -> Vec<BranchCondition> fails { ConditionPayloadError } {
+    match step.body() {
+        .If { conditions, .. } => [conditions.clone()],
+        .Choose { branches, .. } => {
+            let roots: Vec<BranchCondition> = []
+            for item in branches { roots.push(item.conditions.clone()) }
+            if roots.is_empty() { fail .Invalid }
+            move roots
+        },
+        _ => fail .Invalid,
+    }
+}

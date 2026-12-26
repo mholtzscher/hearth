@@ -1,0 +1,44 @@
+namespace hearthd.core.devices
+
+test "Entity snapshot keeps State and names independent of health and report eligibility" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+        defer db.close()?
+        let a = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let b = std.time.parse_rfc3339("2026-01-02T00:00:00Z")?
+        let c = std.time.parse_rfc3339("2026-01-03T00:00:00Z")?
+        let run = hearthd.core.adapters.activate(mut db, "one", "sensor", "1", a)?
+        let id = seed_entity(mut db, a)?
+        db.batch("""
+            UPDATE entities SET name_override='Cabinet',type_id='hearth.numericsensor/v1',
+              support_json='{"state":{"unit":"V","quantity_kind":"voltage","minimum":0,"maximum":20},"operations":{}}';
+            """)?
+        let page = list_entities(mut db, EntityFilter {}, .None, 1)?
+        assert page.items.len() == 1 && !page.has_more
+        assert page.items[0].source == "adapter_health" && page.items[0].state.is_none()
+        assert page.items[0].availability.status is .Unknown("hearth.awaiting_health")
+        assert page.items[0].adapter_name == "Temp" && page.items[0].name_override == .Some("Cabinet")
+        assert !page.items[0].enabled
+        let rev = sdk.HealthRevision.new(hearthd.core.adapters.record_health(mut db, "one", run, .Healthy, a, b)?)?
+        let pending = list_entities(mut db, EntityFilter {}, .None, 10)?
+        assert pending.items[0].source == "core" && pending.items[0].source_observed_at.is_none()
+        assert pending.items[0].availability.since == b
+        let _ = report_availability(mut db, "one", run, rev, evidence(id, "1", a)?, c)?
+        let reported = list_entities(mut db, EntityFilter {}, .None, 1)?
+        assert reported.items[0].availability.status is .Available
+        assert reported.items[0].source == "entity_report" && reported.items[0].source_observed_at == .Some(a)
+        assert reported.items[0].availability.evidence_at == c && reported.items[0].availability.since == c
+        assert hearthd.core.adapters.record_health(mut db, "one", run, .Unhealthy("adapter.down"), b, c)? == 3
+        let offline = list_entities(mut db, EntityFilter {}, .None, 1)?
+        assert offline.items[0].source == "adapter_health" && offline.items[0].source_observed_at == .Some(b)
+        assert offline.items[0].availability.status is .Unavailable("adapter.down")
+        assert hearthd.core.adapters.record_health(mut db, "one", run, .Healthy, c, c)? == 4
+        let recovered = list_entities(mut db, EntityFilter {}, .None, 1)?
+        assert recovered.items[0].availability.status is .Unknown("hearth.awaiting_entity_report")
+        assert list_entities(mut db, EntityFilter {}, .Some(id.clone()), 1)?.items.is_empty()
+        db.batch("UPDATE entities SET support_json='{}'")?
+        assert (try get_entity(mut db, id)) is .Err(.InvalidColumn)
+    }
+}

@@ -1,0 +1,42 @@
+namespace hearthd.api
+
+priv fn sim_req(method: Method, path: str, body: str) -> Request {
+    Request { method, target: "/v1/sim/$path", token: Token { id: 1 }, body: std.bytes.of_str(body) }
+}
+
+test "simulator routes distinguish reads, scoped writes and missing releases" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("sim.db")?, .Create)?
+        defer db.close()?
+        for path in ["entities", "functions/invocations", "notifications/destinations", "notifications/requests"] {
+            let .Ok(plan) = parse_simulator(mut db, sim_req(.Get, path, "")) else { assert false; return }
+            assert simulator_response(plan, []).status == 200
+            assert parse_simulator(mut db, sim_req(.Post, path, "")) is .Err(e) && e.status == 405
+        }
+        for verb in ["pause", "resume"] {
+            let path = "entities/$FIRST_ENTITY/$verb"
+            assert parse_simulator(mut db, sim_req(.Post, path, "")) is .Ok(p) && p.adapter_id.is_none()
+        }
+        let uuid = "01950000-0000-7000-8000-000000000001"
+        for path in ["functions/invocations/afi_$uuid/release", "notifications/requests/ntf_$uuid/release"] {
+            let .Ok(plan) = parse_simulator(mut db, sim_req(.Post, path, "")) else { assert false; return }
+            let miss = SimulatorReply { adapter_id: "a", output: .NotFound }
+            assert simulator_response(plan, [miss.clone()]).status == 404
+            assert simulator_response(plan, [move miss, SimulatorReply { adapter_id: "b", output: .Released }]).status == 204
+        }
+    }
+}
+
+test "behavior requires complete valid evidence and returns only behavior" {
+    let id = "ndst_01950000-0000-7000-8000-000000000001"
+    for body in ["{}", "null", "{\"outcome\":\"accepted\",\"hold\":false,\"reason_code\":null}", "{\"hold\":null}", "{\"x\":1}", "{\"hold\":true,\"outcome\":\"unknown\"}", "{} {}"] {
+        assert sim_behavior(id, std.bytes.of_str(body)) is .Err(e) && e.status == 400
+    }
+    let body = r#"{"outcome":"not_sent","reason_code":"adapter_busy","hold":true}"#
+    let .Ok(plan) = sim_behavior(id, std.bytes.of_str(body)) else { assert false; return }
+    let b = hearthd.simulator.NotificationBehavior { outcome: .NotSent(.AdapterBusy), hold: true }
+    let reply = SimulatorReply { adapter_id: "b", output: .Behavior(b) }
+    assert simulator_response(plan, [move reply]).body == "$body\n"
+}

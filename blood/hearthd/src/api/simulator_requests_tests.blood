@@ -1,0 +1,46 @@
+namespace hearthd.api
+
+test "notification cursors are scoped and limits are singular" {
+    for query in ["limit=0", "limit=1001", "limit=1&limit=2", "after_sequence=2", "adapter_id=a&after_sequence=-1"] {
+        assert sim_query(Target.parse("/?$query")?) is .Err(e) && e.status == 400
+    }
+    let .Ok(p) = sim_query(Target.parse("/?adapter_id=a&after_sequence=42&limit=1000")?) else { assert false; return }
+    assert p.input is .Requests { after_sequence: 42, limit: 1000 }
+    assert simulator_response(p, []).body.contains("unknown adapter_id")
+}
+
+test "global limit preserves metadata and drop counts for omitted workers" {
+    let replies: Vec<SimulatorReply> = []
+    for adapter in ["z", "a"] {
+        let id = sdk.AttemptId.parse("ntf_01912345-6789-7abc-8def-0123456789ab")?
+        let recorded_deadline = std.time.Timestamp { ns: 1777687200000000123 }
+        let r = sdk.Send.new(id, "held", "Title", "text", sdk.Deadline { monotonic_ns: 200 }, recorded_deadline)?
+        let item = hearthd.simulator.NotificationCapture {
+            adapter_id: adapter.clone(), sequence: 7, request: move r,
+            destination_id: sdk.DestinationId.parse("ndst_01912345-6789-7abc-8def-0123456789ab")?,
+            behavior: hearthd.simulator.NotificationBehavior { outcome: .Accepted, hold: true },
+            received_at: std.time.Timestamp { ns: 10 }, finished_at: .None,
+        }
+        let metadata = hearthd.simulator.NotificationMetadata {
+            adapter_id: adapter.clone(), oldest_sequence: 7, latest_sequence: 7,
+            highest_evicted_sequence: 5, highest_dropped_sequence: 6, dropped_count: 6, truncated: true,
+        }
+        let page = hearthd.simulator.NotificationPage { items: [move item], metadata, has_more: false }
+        replies.push(SimulatorReply { adapter_id: adapter.clone(), output: .Requests(move page) })
+    }
+    let p = SimulatorPlan { input: .Requests { after_sequence: 0, limit: 1 } }
+    replies.push(SimulatorReply { adapter_id: "other", output: .Unavailable })
+    let response = simulator_response(p, replies)
+    let doc = std.json.Cursor.new(response.body)
+    let rows = doc.field("items")?
+    let row = rows.next_elem()?.unwrap_or(std.json.Cursor.new("null"))
+    assert row.field("adapter_id")?.as_str()? == "a"
+    assert row.field("message")?.field("Text")?.as_str()? == "text"
+    assert row.field("deadline")?.as_str()? == "2026-05-02T02:00:00.000000123Z"
+    assert !response.body.contains("reason_code")
+    assert rows.next_elem()?.is_none()
+    assert doc.field("has_more")?.as_bool()?
+    let meta = doc.field("metadata")?
+    assert meta.next_elem()?.unwrap_or(std.json.Cursor.new("null")).field("dropped_count")?.as_u64()? == 6
+    assert meta.next_elem()?.unwrap_or(std.json.Cursor.new("null")).field("adapter_id")?.as_str()? == "z"
+}

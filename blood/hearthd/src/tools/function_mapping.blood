@@ -1,0 +1,16 @@
+namespace hearthd.tools
+
+priv fn function_document(item: hearthd.core.adapters.Function, detail: bool) -> str {
+    let spec = item.descriptor
+    let out = "{\"contract_fingerprint\":\"${item.fingerprint.as_str()}\""
+    out.push(",\"adapter_id\":${std.json.encode(item.adapter_id)}")
+    out.push(",\"function_key\":\"${spec.key().as_str()}\",\"catalog_revision\":\"${item.revision.as_str()}\"")
+    out.push(",\"description\":${std.json.encode(spec.description())}")
+    out.push(",\"callable\":${item.callable},\"timeout_ms\":${spec.timeout_ms()}")
+    if detail {
+        out.push(",\"input_schema\":${spec.input().document().normalized()}")
+        out.push(",\"output_schema\":${spec.output().document().normalized()}")
+    }
+    out.push("}")
+    out
+}

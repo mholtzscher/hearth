@@ -1,0 +1,31 @@
+namespace hearthd.core.automations
+
+priv fn retained_evidence(step: Step, matched: [str], recorded: bool,
+    phase: RunStatus, at: std.time.Timestamp, raw: str, mut reason: Option<str>)
+    -> StepEvidence fails { hearthd.storage.StorageError } {
+    let doc = std.json.Cursor.new(raw)
+    match step.kind() {
+        .If | .Choose => retained_branch(step, matched, recorded, phase, at, raw, mut reason)?,
+        .Delay => retained_delay(doc, phase, mut reason)?,
+        .SubAutomation => .Child(retained_child(doc, phase, mut reason)?),
+        .ReadState | .SetVariables => {
+            if !recorded { fail .InvalidColumn }
+            retained_data(step, phase, raw, mut reason)?
+        },
+        .Command | .Notification | .Function => {
+            if (try doc.field("value_failure")).is_ok() && (try doc.field("invocation_id")).is_err() {
+                if !recorded || phase != .Failed { fail .InvalidColumn }
+                let _ = payload_fields(doc, ["value_failure"]) ?? fail .InvalidColumn
+                let f = effect_value_failure(doc, step.kind(), false)?
+                reason = .Some(f.code.clone())
+                return .ValueFailed(move f)
+            }
+            match step.kind() {
+                .Command => .Command(retained_command(doc, phase, recorded, mut reason)?),
+                .Function => .Function(retained_function(doc, phase, recorded, mut reason)?),
+                .Notification => .Notification(retained_notification(doc, phase, recorded, mut reason)?),
+                _ => fail .InvalidColumn,
+            }
+        },
+    }
+}

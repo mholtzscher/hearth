@@ -1,12 +1,44 @@
-# Manual deployment placeholders: use operator-managed NATS and MQTT endpoints.
-# The Ecowitt gateway must be able to reach the MQTT listener.
-adapter_id: ecowitt
-nats_url: nats://127.0.0.1:4222
-mqtt:
-  url: tcp://127.0.0.1:1883
-  topic: ecowitt/943cc64457a7
-station:
-  gateway_name: Weather Station Gateway
-  outdoor_array_name: Outdoor Weather Array
-  passkey_file: /run/secrets/ecowitt-passkey
-  upload_interval_seconds: 16
+# Ecowitt GW2000/WS90 station measurements over MQTT.
+# Copy this file to a private configuration file, or copy the `adapters` entry
+# below into an existing household configuration. See docs/guides/ecowitt.md.
+# Use --create only when sqlite_path does not exist yet.
+# The gateway must be able to reach the operator-managed MQTT broker at mqtt.url.
+# The MQTT connection is plain MQTT 3.1.1 with no TLS or authentication.
+http_addr: 127.0.0.1:8080
+sqlite_path: .data/hearthd.db
+household_timezone: UTC
+household_unit_system: metric
+observation_retention: 720h
+automation_history_retention: 720h
+agent:
+  provider: openai
+  model: gpt-5.6-luna
+  base_url: ""
+  reasoning_effort: none
+  service_tier: ""
+  max_iterations: 10
+  history_retention: 720h
+  starter_questions:
+    enabled: true
+    refresh_interval: 1h
+  turn_timeout: 5m
+# Core always constructs the household agent; set HEARTH_OPENAI_API_KEY in the
+# process environment for the selected openai provider. Keep keys out of YAML.
+
+adapters:
+  - kind: ecowitt
+    adapter_id: ecowitt
+    settings:
+      mqtt:
+        # Operator-managed MQTT broker address; replace with its reachable host and port.
+        url: tcp://127.0.0.1:1883
+        # Must match the gateway's Customized Server MQTT topic exactly.
+        topic: ecowitt/943cc64457a7
+      station:
+        gateway_name: Weather Station Gateway
+        outdoor_array_name: Outdoor Weather Array
+        # Must match the gateway's upload interval; accepted range is 8 to 600 seconds.
+        upload_interval_seconds: 16
+        # Store the gateway's 32-character hexadecimal PASSKEY in this private file.
+        # Never put the PASSKEY in YAML, flags, environment, or logs.
+        passkey_file: /run/secrets/ecowitt-passkey

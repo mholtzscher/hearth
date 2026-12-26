@@ -1,0 +1,100 @@
+namespace hearthd.core.devices
+
+test "bridge refresh rereads retained values with current metadata and health revision" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest, hearthd.telemetry.Completion.Discard } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("inventory.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.Timestamp { ns: 1000 }
+        let later = std.time.Timestamp { ns: 2000 }
+        let run = projection_seed(mut db, at)?
+        let item = accepted_reading(project(mut db, "one", run, observation("1", 5.0)?, at)?)?
+        let entity = item.entity().to_owned()
+        let body: FactBody = .Reading(move item)
+        assert body.bridge_change() is .Refresh
+        db.batch("""
+            UPDATE devices SET kind='sensor',name_override='Outside';
+            UPDATE entities SET enabled=0,name_override='Level',support_json=json_set(support_json,'$.state.maximum',3);
+            """)?
+        let rev = sdk.HealthRevision.new(hearthd.core.adapters.record_health(mut db, "one", run, .Healthy, at, at)?)?
+        let _ = report_availability(mut db, "one", run, rev, evidence(entity, "1", at)?, at)?
+        let inv = bridge_inventory(mut db, later)?
+        assert inv.read_at == later && inv.devices[0].name == "Outside"
+        assert inv.entities[0].device_id == inv.devices[0].id && inv.devices[0].kind == .Sensor
+        assert inv.entities[0].name == "Level" && !inv.entities[0].enabled
+        assert inv.entities[0].availability == .Available
+        let .Some(state) = inv.entities[0].state else { fail NotFound {} }
+        assert state.value is .Numeric(n) && n == 5.0
+        assert state.receive_order == 1 && state.observed_at == at
+        assert state.observation_id.as_str() == "obs_01950000-0000-7000-8000-000000000001"
+        let _ = hearthd.core.adapters.record_health(mut db, "one", run, .Unhealthy("adapter.down"), later, later)?
+        assert bridge_inventory(mut db, later)?.entities[0].availability == .Unavailable
+        let _ = hearthd.core.adapters.record_health(mut db, "one", run, .Healthy, later, later)?
+        assert bridge_inventory(mut db, later)?.entities[0].availability == .Unknown
+        db.batch("UPDATE entity_states SET value_json='{}'")?
+        assert (try bridge_inventory(mut db, later)) is .Err(.InvalidColumn)
+        assert !db.transaction_open()
+        db.batch("DROP TABLE entity_states")?
+        assert (try bridge_inventory(mut db, later)) is .Err(.SQLiteCode(_))
+        assert !db.transaction_open()
+    }
+}
+
+test "bridge buttons preserve original time and identifying evidence without State" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("buttons.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.Timestamp { ns: 200 }
+        let run = hearthd.core.adapters.activate(mut db, "one", "buttons", "1", at)?
+        let entity = seed_entity(mut db, at)?
+        db.batch("UPDATE devices SET kind='sensor'")?
+        db.execute("UPDATE entities SET enabled=1,type_id='hearth.enumevent/v1',support_json=?", [.Text(EVENT_SUPPORT_JSON)])?
+        let EventProjection { receipt, fact } = record_event(mut db, "one", run, button_event(entity, "1", "press")?, at)?
+        match move fact {
+            .None => assert false,
+            .Some(item) => {
+                let body = DeviceFact.consume(move item)
+                let .Occurrence(o) = body.bridge_change() else { fail NotFound {} }
+                assert o.entity == entity && o.id == receipt.id() && o.name.as_str() == "press"
+                assert o.emitted_at.ns == 100 && o.receive_order == 1
+            },
+        }
+        let inv = bridge_inventory(mut db, at)?
+        assert inv.entities[0].support is .EnumEvent(_) && inv.entities[0].state.is_none()
+    }
+}
+
+test "bridge keeps false power and all rows past the final API page" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.telemetry.Completion.Discard } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("power.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.Timestamp { ns: 200 }
+        let run = projection_seed(mut db, at)?
+        db.batch("""
+            UPDATE devices SET kind='relay';
+            UPDATE entities SET type_id='hearth.power/v1',support_json='{"state":{},"operations":{"set":{}}}';
+            WITH RECURSIVE numbers(n) AS (VALUES(2) UNION ALL SELECT n+1 FROM numbers WHERE n<201)
+            INSERT INTO devices(id,kind,name,created_at,updated_at)
+            SELECT printf('dev_01950000-0000-7000-8000-%012d',n),kind,name,created_at,updated_at FROM devices,numbers;
+            INSERT INTO entities(id,device_id,name,type_id,support_json,created_at,updated_at)
+            SELECT 'ent_'||substr(d.id,5),d.id,e.name,e.type_id,e.support_json,e.created_at,e.updated_at
+            FROM devices d CROSS JOIN entities e WHERE d.id!=e.device_id;
+            INSERT INTO adapter_entity_mappings(adapter_id,binding_key,entity_key,entity_id,external_entity_id,created_at,updated_at)
+            SELECT 'one','station',id,id,id,created_at,updated_at FROM entities ORDER BY id LIMIT -1 OFFSET 1;
+            """)?
+        let reading = observation("1", 2.0)?
+        reading.value = .Power(false)
+        let _ = accepted_reading(project(mut db, "one", run, move reading, at)?)?
+        let inv = bridge_inventory(mut db, at)?
+        assert inv.devices.len() == 201 && inv.entities.len() == 201
+        assert inv.entities[200].device_id == inv.devices[200].id && inv.entities[200].state.is_none()
+        assert inv.entities[0].support is .Power && inv.entities[0].enabled
+        let .Some(state) = inv.entities[0].state else { fail NotFound {} }
+        assert state.value is .Power(false)
+    }
+}

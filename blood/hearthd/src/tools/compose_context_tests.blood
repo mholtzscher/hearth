@@ -1,0 +1,48 @@
+namespace hearthd.tools
+
+test "draft changes are scoped and independent of retained history" {
+    let selected = std.json.Value.parse(r#"{"definition":{"schema_version":1,"catalog_version":"hearth.dashboard/v1","title":"Old","spec":{"root":"n","elements":{"n":{"type":"Note","props":{"text":"Hello"}}}}},"source_revision":2}"#)?
+    let args = std.json.Value.parse(r#"{"changes":[{"op":"set_title","title":"New"}]}"#)?
+    let edited = edit_view(selected, args)?
+    assert hearthd.core.views.read_definition(edited.normalized().to_owned())?.title() == "New" && edited.normalized().contains("Hello")
+    assert std.json.encode(selected).contains("Old")
+    let duplicate = std.json.Value.parse(r#"{"changes":[{"op":"set_title","title":"A"},{"op":"set_title","title":"B"}]}"#)?
+    assert (try edit_view(selected, duplicate)) is .Err(.Argument { path: "/changes/1", .. })
+}
+
+test "retained present_view artifacts keep future graphs without granting edit access" {
+    let history = r#"{"kind":"hearth.view","artifact_id":"view_01900000-0000-7000-8000-000000000001","definition":{"schema_version":9,"catalog_version":"future","title":"Old","spec":{"opaque":true}}}"#
+    let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+    for name in ["present_view", "compose_view", "other"] {
+        for failed in [false, true] {
+            for raw in [history.clone(), history.replace("-7000-", "-4000-")] {
+                let row = hearthd.core.agent.transcript_row(hearthd.core.agent.StoredMessage {
+                    id: 1, created_at: at, message: .Tool {
+                        call_id: "c", name: name.clone(), content: raw.clone(), modeled_failure: failed,
+                    },
+                })
+                let .Tool { artifact, content, .. } = row.body else { assert false; return }
+                assert content == raw
+                if failed || name == "other" || raw != history {
+                    assert artifact.is_none()
+                } else {
+                    let .Some(.View { artifact_id, definition }) = artifact else { assert false; return }
+                    assert artifact_id == "view_01900000-0000-7000-8000-000000000001"
+                    assert std.json.encode(definition) == r#"{"schema_version":9,"catalog_version":"future","title":"Old","spec":{"opaque":true}}"#
+                }
+            }
+        }
+    }
+    let artifact = std.json.Value.parse(history)?
+    let args = std.json.Value.parse(r#"{"changes":[{"op":"set_title","title":"New"}]}"#)?
+    assert (try edit_view(artifact, args)) is .Err(.Argument { path: "/changes", .. })
+}
+
+test "chart edits update every series source and protect typical comparison windows" {
+    let raw = r#"{"definition":{"schema_version":1,"catalog_version":"hearth.dashboard/v1","title":"Chart","spec":{"root":"chart","elements":{"chart":{"type":"TimeSeries","props":{"title":"Heat","series":[{"source":{"kind":"entity-series","entity_type":"hearth.temperature/v1","entity_id":"ent_01900000-0000-7000-8000-000000000001","window":"24h"}}]}}}}}}"#
+    let args = std.json.Value.parse(r#"{"changes":[{"op":"set_chart_window","card_id":"chart","window":"7d"}]}"#)?
+    let edited = edit_view(std.json.Value.parse(raw)?, args)?
+    assert edited.normalized().contains(r#""window":"7d""#)
+    let compare = std.json.Value.parse(raw.replace("\"series\":", "\"compare\":\"typical\",\"series\":"))?
+    assert (try edit_view(compare, args)) is .Err(.Argument { path: "/changes/0/card_id", .. })
+}

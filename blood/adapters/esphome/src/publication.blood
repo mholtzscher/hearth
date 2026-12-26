@@ -1,0 +1,51 @@
+namespace esphome
+
+priv struct Attempt { key: u32, platform: Platform, proof: sdk.Evidence }
+
+priv fn prune(mut evidence: Vec<Attempt>, now: u64) {
+    if evidence.is_empty() { return }
+    evidence = evidence.filter { a => a.proof.command().until().monotonic_ns > now }
+}
+
+priv fn attach(mut evidence: Vec<Attempt>, move value: sdk.Observation) -> sdk.Observation needs { std.sys.Clock } {
+    for i in 0..evidence.len() {
+        let cmd = evidence[i].proof.command()
+        if cmd.entity() != value.entity || !cmd.operation().satisfies(value.value) { continue }
+        let linked = sdk.linked(evidence[i].proof, value.clone()) ?? return move value
+        let rest: Vec<Attempt> = []
+        for j in 0..evidence.len() {
+            if i != j { rest.push(evidence[j].clone()) }
+        }
+        evidence = move rest
+        return move linked
+    }
+    move value
+}
+
+priv fn publish(mut session: Session, update: StateUpdate)
+    needs { sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random } fails { RuntimeError } {
+    let received = std.sys.Clock.wall()
+    let .Some(current) = session.installed else { return }
+    if update.device_id == 0 && update.missing && update.value is .Light(_) {
+        let _ = session.lights.remove(update.key)
+    }
+    let .Readings(items) = project(current.plan, update) else { return }
+    if update.value is .Light(light) { session.lights.insert(update.key, light.on) }
+    for item in items {
+        if sdk.Turn.cancelled() { return }
+        let uuid = std.Uuid.v7() ?? fail .Identity
+        let id = sdk.ObservationId.parse("obs_$uuid") ?? fail .Identity
+        let value = observation(item, current.registration, id.clone(), received) catch {
+            ReadingError.Disabled | ReadingError.InvalidState => continue,
+            ReadingError.Unregistered => fail .Mapping,
+        }
+        let report = attach(mut session.evidence, move value)
+        let receipt = sdk.CorePort.report(move report, budget()) catch { err => fail .Report(move err) }
+        if receipt.id() != id { fail .Receipt }
+        match receipt.decision() {
+            .Applied | .Unchanged | .Duplicate => (),
+            .Rejected(.Disabled) => (),
+            .Rejected(code) => fail .Rejected(code),
+        }
+    }
+}

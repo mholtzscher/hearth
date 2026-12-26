@@ -1,0 +1,45 @@
+namespace hearthd.api
+
+pub fn get_device(mut db: hearthd.storage.Database, target: Target, household: str) -> Response needs { hearthd.storage.SQLite } {
+    if target.segments.len() != 3 { return problem(404, "not found") }
+    let limit = target.entity_limit() catch { error => return limit_problem("entity_limit", error) }
+    let .Ok(units) = try target.query("units") else { return problem(400, "invalid units") }
+    let system = match units {
+        .None => household.clone(),
+        .Some("") => household.clone(),
+        .Some("canonical") => "canonical",
+        _ => return problem(400, "invalid units"),
+    }
+    let .Ok(id) = try sdk.DeviceId.parse(target.segments[2]) else {
+        return problem(400, "device_id must be a canonical Hearth Device ID")
+    }
+    let .Ok(cursor) = try target.query("entity_cursor") else { return problem(400, "invalid entity cursor") }
+    let after: Option<sdk.EntityId> = .None
+    if cursor is .Some(token) && !token.is_empty() {
+        let .Ok(raw) = try device_position(token, .Some(id.clone())) else { return problem(400, "invalid entity cursor") }
+        let .Ok(key) = try sdk.EntityId.parse(raw) else { return problem(400, "invalid entity cursor") }
+        after = .Some(move key)
+    }
+    let aggregate = match try hearthd.core.devices.get_device(mut db, id, after, limit) {
+        .Ok(.Some(result)) => move result,
+        .Ok(.None) => return problem(404, "device not found"),
+        .Err(.InvalidInput) => return problem(400, "invalid page"),
+        .Err(_) => return problem(500, "internal error"),
+    }
+    let w = std.json.Writer.new()
+    w.begin_object()
+    device_fields(mut w, aggregate.device)
+    w.key("entities")
+    w.begin_array()
+    for item in aggregate.entities.items {
+        if (try write_entity(mut w, item, system, false)).is_err() { return problem(500, "internal error") }
+    }
+    w.end_array()
+    if aggregate.entities.has_more {
+        let last = aggregate.entities.items[aggregate.entities.items.len()-1].id
+        let .Ok(token) = try device_cursor(last.as_str(), .Some(move id)) else { return problem(500, "internal error") }
+        w.field_str("next_entity_cursor", token)
+    }
+    w.end_object()
+    json(200, w.finish())
+}

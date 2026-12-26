@@ -1,0 +1,74 @@
+namespace hearthd.simulator
+
+priv fn default_functions() -> FunctionPlan fails { sdk.CatalogError } {
+    let .Some(plan) = parse_functions(r#"[
+        {"key":"inspect","description":"Echo the invocation arguments as the successful result.","input_schema":{"type":"object","additionalProperties":true},"output_schema":{"type":"object","additionalProperties":true},"echo_arguments":true},
+        {"key":"fail","description":"Return a failed terminal outcome.","input_schema":{"type":"object"},"output_schema":{"type":"object"},"outcome":"failed","reason_code":"simulated_failure"},
+        {"key":"not-executed","description":"Return a not-executed terminal outcome.","input_schema":{"type":"object"},"output_schema":{"type":"object"},"outcome":"not_executed","reason_code":"simulated_unavailable"},
+        {"key":"unknown","description":"Return an unknown terminal outcome.","input_schema":{"type":"object"},"output_schema":{"type":"object"},"outcome":"unknown","reason_code":"simulated_unknown"},
+        {"key":"hold","description":"Stay running until released through the control channel.","timeout_ms":30000,"input_schema":{"type":"object"},"output_schema":{"type":"object"},"hold":true}
+    ]"#) ?? fail .EntryCount else { fail .EntryCount }
+    move plan
+}
+
+priv fn function_catalog() -> sdk.Catalog fails { sdk.CatalogError } {
+    let plan = default_functions()?
+    plan.catalog.clone()
+}
+
+priv fn register_functions(until: sdk.Deadline, capacity: FunctionLimit) -> Functions
+needs { sdk.CorePort } fails { sdk.CatalogError } {
+    let plan = default_functions()?
+    FunctionPlan.register(move plan, until, capacity)?
+}
+
+test "configured functions check static results and release the selected failure" {
+    let .Some(plan) = parse_functions(r#"[
+        {"key":"measure","description":" Read ","input_schema":{"type":"object","additionalProperties":true},"output_schema":{"type":"object","properties":{"n":{"type":"integer"}},"required":["n"]},"echo_arguments":false,"result":{"n":37},"timeout_ms":250},
+        {"key":"wait","description":"Return a failed terminal outcome.","input_schema":{"type":"object"},"output_schema":{"type":"object"},"outcome":"failed","reason_code":"device.offline","hold":true},
+        {"key":"not-executed","description":"Return a not-executed terminal outcome.","input_schema":{"type":"object"},"output_schema":{"type":"object"},"outcome":"not_executed","reason_code":"simulated_unavailable"},
+        {"key":"unknown","description":"Return an unknown terminal outcome.","input_schema":{"type":"object"},"output_schema":{"type":"object"},"outcome":"unknown","reason_code":"simulated_unknown"},
+        {"key":"hold","description":"Stay running until released through the control channel.","timeout_ms":30000,"input_schema":{"type":"object"},"output_schema":{"type":"object"},"hold":true}
+    ]"#)? else { assert false; return }
+    provide { std.sys.Clock.Test, CatalogPort, FunctionTurn(false) } {
+        let catalog = plan.catalog.clone()
+        let f = FunctionPlan.register(move plan, limit(), FunctionLimit(2))?
+        defer Functions.stop(move f)
+        let cell = std.sync.Channel.new<Option<sdk.CallOutcome>>(1)
+        defer std.sync.Channel.release(move cell)
+        let anchor = cell.sink()
+        defer std.sync.Sink.release(move anchor)
+        for key in ["measure", "wait"] {
+            let .Some(spec) = catalog.lookup(sdk.FunctionKey.parse(key)?) else { assert false; return }
+            let checked = spec.input().check(sdk.Object.parse("{}")?)?
+            let call = sdk.Call.new(sdk.InvocationId.parse(FIRST)?, sdk.Revision.parse(REV)?, spec.to_owned(), move checked, limit())?
+            deliver(mut f, call, cell)
+            if key == "measure" {
+                assert spec.description() == "Read" && spec.timeout_ms() == 250
+                assert cell.try_recv() is .Ok(.Some(.Succeeded(v))) && v.object().normalized() == r#"{"n":37}"#
+            } else {
+                assert cell.try_recv().is_err()
+                assert f.release(call.id())
+                assert cell.try_recv() is .Ok(.Some(.Failed(reason))) && reason.as_str() == "device.offline"
+            }
+        }
+    }
+}
+
+test "invalid contracts and conflicting function settings fail before registration" {
+    assert parse_functions("[]")?.is_none()
+    assert parse_functions(r#"{"functions":[]}"#)?.is_none()
+    assert (try parse_functions(r#"{"functions":[],"other":[]}"#)).is_err()
+    let item = r#"{"key":"read","description":"Read","input_schema":{"type":"object"},"output_schema":{"type":"object"}}"#
+    assert parse_functions("[$item]")?.is_some()
+    assert (try parse_functions("[$item,$item]")).is_err()
+    for extra in [r#""result":42"#, r#""timeout_ms":99"#, r#""echo_arguments":true,"result":{}"#,
+        r#""reason_code":"bad""#, r#""outcome":"failed","reason_code":"Bad""#, r#""hold":1"#, r#""other":true"#] {
+        let prefix = item[0..item.len()-1]
+        assert (try parse_functions("[$prefix,$extra}]")).is_err()
+    }
+    let bad_schema = item.replace("object", "bad")
+    assert (try parse_functions("[$bad_schema]")).is_err()
+    assert (try parse_functions(r#"[{"key":"read","description":"Read","input_schema":{"type":"object"},
+        "output_schema":{"type":"object","required":["n"],"properties":{"n":{"type":"integer"}}},"result":{"n":"1"}}]"#)).is_err()
+}

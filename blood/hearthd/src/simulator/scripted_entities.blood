@@ -1,0 +1,59 @@
+namespace hearthd.simulator
+
+pub struct ScriptedEntity {
+    pub binding_key: sdk.BindingKey,
+    pub key: sdk.EntityKey,
+    pub entity_id: sdk.EntityId,
+    pub support: sdk.Support,
+    pub current: Option<ScriptedValue>,
+    pub paused: bool,
+    priv enabled: bool,
+    priv available: bool,
+    priv omit: bool,
+    priv plan: EntityPlan,
+    priv index: u64,
+    priv due: Option<u64>,
+}
+
+priv fn scripted_entity(device: DevicePlan, i: u64, item: sdk.Registered) -> ScriptedEntity {
+    let spec = device.binding().entities()[i]
+    let plan = device.entities()[i].clone()
+    let current: Option<ScriptedValue> = .None
+    if plan.initial() is .Some(state) { current = .Some(.State(state.clone())) }
+    ScriptedEntity {
+        binding_key: device.binding().key().to_owned(), key: spec.key().to_owned(),
+        entity_id: item.id.clone(), support: spec.support().to_owned(),
+        current: move current, paused: false, enabled: item.enabled,
+        available: plan.availability() is .Available, omit: device.omit_availability(),
+        plan: move plan, index: 0, due: .None,
+    }
+}
+
+priv fn first_value(row: ScriptedEntity) -> Option<ScriptedValue> {
+    if row.plan.values().len() > 0 { return .Some(row.plan.values()[0].clone()) }
+    row.current.clone()
+}
+
+pub fn Devices.entities(d: Devices) -> [ScriptedEntity] { d.rows.view_of() }
+
+priv fn index_of(d: Devices, id: sdk.EntityId) -> u64 fails { DeviceError } {
+    for i in 0..d.rows.len() {
+        if d.rows[i].entity_id == id { return i }
+    }
+    fail .UnknownEntity
+}
+
+pub fn Devices.entity(d: Devices, id: sdk.EntityId) -> view ScriptedEntity fails { DeviceError } {
+    d.rows[index_of(d, id)?]
+}
+
+pub fn ScriptedEntity.info(row: ScriptedEntity) -> EntityInfo {
+    EntityInfo {
+        binding: row.binding_key.clone(), key: row.key.clone(), id: row.entity_id.clone(),
+        current: row.current.clone(), support: row.support.clone(), paused: row.paused,
+    }
+}
+
+pub fn ScriptedEntity.rule(row: ScriptedEntity, operation: str) -> CommandRule {
+    row.plan.command(operation)
+}

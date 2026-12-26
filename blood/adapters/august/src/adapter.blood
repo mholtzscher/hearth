@@ -1,0 +1,178 @@
+namespace august
+
+priv const API: str = "https://api-production.august.com"
+
+priv fn launch(mut active: Vec<Transfer>, s: Settings, m: Monitor, job: Job) -> bool
+needs { transport.ProviderHttp, transport.Https, std.sys.Clock } {
+    if job.kind == .Login {
+        return start(mut active, job, m.epoch, "", "$API/session", .AugustPost(headers("")), credentials(s), 10000)
+    }
+    let path = match job.kind {
+        .Inventory => "/users/locks/mine",
+        .Detail => "/locks/${s.locks[job.index].lock_id}",
+        .Status => "/locks/${s.locks[job.index].lock_id}/status",
+        _ => return false,
+    }
+    start(mut active, job, m.epoch, m.session.token, "$API$path", .AugustGet(headers(m.session.token)), [], 10000)
+}
+
+priv fn dispatch(mut m: Monitor, s: Settings, mut active: Vec<Transfer>)
+needs { transport.ProviderHttp, transport.Https, sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random } fails { WorkerError } {
+    if !m.subscribed && !m.targets.is_empty() && m.retry_at.is_none() {
+        let url = subscribe(m.targets, m.token, m.shard) ?? ""
+        if url.is_empty() || !start(mut active, Job { kind: .Subscribe }, m.generation, "", url, .PubNubGet, [], 310000) {
+            reconnect(mut m)
+        } else { m.subscribed = true }
+    }
+    if m.pending.is_empty() || m.authenticating || sdk.Turn.cancelled() { return }
+    let now = std.sys.Clock.now()
+    let blocked = m.session.blocked
+    if now < m.session.cooldown { blocked = .Some(.Throttled) }
+    if blocked.is_none() && (m.session.token.is_empty() || m.session.expires <= std.sys.Clock.wall()) {
+        let job = Job { kind: .Login }
+        if now < m.session.next_login {
+            let waiting = std.mem.take(mut m.pending)
+            for read in waiting {
+                failure(mut m, read, .Unavailable)?
+                if m.revision.is_none() { break }
+            }
+        } else if !launch(mut active, s, m, job) {
+            failure(mut m, job, .Unavailable)?
+        } else { m.authenticating = true }
+        return
+    }
+    let epoch = m.epoch
+    let jobs = std.mem.take(mut m.pending)
+    for job in jobs {
+        if m.epoch != epoch || sdk.Turn.cancelled() { break }
+        if blocked is .Some(f) { failure(mut m, job, f)? }
+        else if launch(mut active, s, m, job) { m.reading += 1 }
+        else { failure(mut m, job, .Unavailable)? }
+    }
+}
+
+priv fn finish(mut m: Monitor, s: Settings, c: Completion)
+needs { sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random } fails { WorkerError } {
+    let job = c.job
+    if job.kind == .Subscribe {
+        if m.generation == c.epoch { receive_push(mut m, c) }
+        return
+    }
+    if m.epoch != c.epoch { return }
+    if job.kind == .Login { m.authenticating = false } else { m.reading -= 1 }
+    if c.response.status == 429 {
+        let wait = retry_ns(c.response.retry_after, c.received, s.poll_interval_ns)
+        m.session.cooldown = std.num.max(m.session.cooldown, std.sys.Clock.now() + wait)
+    }
+    check(c.response, job.kind == .Login) catch {
+        f => {
+            if f == .Expired {
+                if c.token == m.session.token { m.session.token = "" }
+                if !job.retried {
+                    m.pending.push(Job { kind: job.kind, index: job.index, retried: true })
+                    return
+                }
+            }
+            failure(mut m, job, f)?
+            return
+        }
+    }
+    if job.kind == .Login {
+        login(mut m.session, c.response, c.received) catch { f => failure(mut m, job, f)? }
+        return
+    }
+    if c.token == m.session.token && valid_token(c.response.august_access_token) {
+        m.session.token = c.response.august_access_token.clone()
+    }
+    if job.kind == .Inventory {
+        let rows = inventory(c.response.body, s.locks) catch { f => { failure(mut m, job, f)?; return } }
+        inventory_ready(mut m, s, rows)?
+    } else { device_ready(mut m, s, c)? }
+}
+
+priv fn idle(m: Monitor) -> bool {
+    !m.authenticating && m.reading == 0 && m.pending.is_empty()
+}
+
+priv fn step(mut m: Monitor, s: Settings, mut active: Vec<Transfer>)
+needs { transport.ProviderHttp, transport.Https, sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random } fails { WorkerError } {
+    let generation = m.generation
+    let epoch = m.epoch
+    let done = poll(mut active, m.epoch, m.generation)
+    for c in done {
+        if sdk.Turn.cancelled() { return }
+        finish(mut m, s, c)?
+    }
+    if sdk.Turn.cancelled() { return }
+    let now = std.sys.Clock.now()
+    if idle(m) && m.cycling {
+        m.cycling = false
+        m.poll_at = now + s.poll_interval_ns
+        if m.reconnecting && m.revision.is_none() { reconnect(mut m) }
+        else if m.retry_at.is_none() { reconcile(mut m, s) }
+        m.reconnecting = false
+    }
+    // An offline push withdraws availability. Keep the cursor until acquisition
+    // completes so the next batch can trigger one detail recovery.
+    deliver(mut m)?
+    let retry = (m.retry_at ?? std.u64.MAX) <= now
+    if idle(m) && (now >= m.poll_at || retry) {
+        m.cycling = true
+        m.reconnecting = retry
+        if retry { m.retry_at = .None }
+        if retry || now >= m.inventory_at {
+            m.refreshing = true
+            m.pending.push(Job { kind: .Inventory })
+        } else { acquire(mut m, false)? }
+    }
+    if generation != m.generation || epoch != m.epoch {
+        retire(mut active, m.epoch, m.generation)
+    }
+    if !sdk.Turn.cancelled() { dispatch(mut m, s, mut active)? }
+}
+
+priv fn wait(m: Monitor) -> bool needs { sdk.Inbox, sdk.Turn, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let next = if idle(m) && !m.cycling { std.num.min(m.poll_at, m.retry_at ?? std.u64.MAX) } else { now + 25000000 }
+    if m.subscribed { next = std.num.min(next, now + 25000000) }
+    let deadline = sdk.Deadline { monotonic_ns: next }
+    sdk.Turn.schedule(.Some(deadline))
+    if sdk.Turn.cancelled() { return false }
+    let work = sdk.Inbox.receive(deadline) catch {
+        sdk.ReceiveError.Timeout => return true,
+        sdk.ReceiveError.Closed => return false,
+    }
+    match move work {
+        .Command { request: _, reply } => {
+            let _ = sdk.answer(move reply, .Rejected(.EntityUnavailable)) catch {
+                sdk.AnswerError.Late | sdk.AnswerError.Stopped => return true,
+            }
+        }
+        .Function { request: _, reply } => { let _ = sdk.discard_call(move reply) }
+        .Notification { request: _, reply } => { let _ = sdk.discard_send(move reply) }
+    }
+    true
+}
+
+pub fn run(move settings: Settings)
+needs { sdk.OwnedMappings, sdk.CorePort, sdk.Turn, sdk.Inbox, std.sys.Clock, std.sys.Random, transport.Https, transport.ProviderHttp }
+fails { WorkerError } {
+    defer sdk.Turn.schedule(.None)
+    let m = load(settings)?
+    let active = Vec.new_linear<Transfer>()
+    defer close_all(move active)
+    while !sdk.Turn.cancelled() {
+        sdk.Turn.schedule(.None)
+        step(mut m, settings, mut active) catch {
+            WorkerError.Closed => return,
+            WorkerError.Busy | WorkerError.Observation | WorkerError.Health | WorkerError.Availability => {
+                reset(mut m)
+                m.cycling = false
+                m.poll_at = std.sys.Clock.now() + settings.poll_interval_ns
+                retire(mut active, m.epoch, m.generation)
+            }
+            e => fail e,
+        }
+        if !wait(m) { return }
+    }
+}

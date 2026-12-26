@@ -1,0 +1,8 @@
+namespace hearthd.api
+
+@derive(std.Json)
+priv struct DestinationBody { id: str, name: str, available: bool }
+
+priv fn destination_body(d: hearthd.core.notifications.Destination) -> DestinationBody {
+    DestinationBody { id: d.id.as_str().to_owned(), name: d.name.clone(), available: d.available }
+}

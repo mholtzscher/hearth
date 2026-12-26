@@ -1,0 +1,85 @@
+namespace hearthd.api
+
+priv fn mime_token(text: str) -> bool {
+    for i in 0..text.len() {
+        if text.byte(i) <= 32 || text.byte(i) >= 127 || "()<>@,;:\\\"/[]?=".contains(text[i..i+1]) { return false }
+    }
+    !text.is_empty()
+}
+
+priv fn merge_patch_media(content_type: Option<str>) -> bool {
+    let .Some(header) = content_type else { return false }
+    let media = std.text.splitn(header, ";", 2)
+    if std.text.ascii_lower_str(media[0].trim()) != "application/merge-patch+json" { return false }
+    if media.len() == 1 { return true }
+    let rest = media[1].trim()
+    while !rest.is_empty() {
+        let parts = std.text.splitn(rest, "=", 2)
+        if parts.len() != 2 || !mime_token(parts[0].trim()) { return false }
+        let value = parts[1].trim()
+        if value.starts_with("\"") {
+            let i: u64 = 1
+            while i < value.len() && value.byte(i) != '"' {
+                if value.byte(i) == '\\' { i += 1 }
+                i += 1
+            }
+            if i >= value.len() { return false }
+            rest = value[i+1..].trim()
+            if rest.is_empty() { return true }
+            if !rest.starts_with(";") { return false }
+            rest = rest[1..].trim()
+        } else {
+            let pair = std.text.splitn(value, ";", 2)
+            if !mime_token(pair[0].trim()) { return false }
+            if pair.len() == 1 { return true }
+            rest = pair[1].trim()
+        }
+    }
+    true
+}
+
+priv fn metadata_fields(body: [u8], keys: Vec<str>) -> Map<str,str> fails { MetadataInputError } {
+    if body.len() > 1048576 { fail .TooLarge }
+    let text = std.text.from_utf8_slice(body) ?? fail .Json
+    let _ = std.json.Value.parse(text) ?? fail .Json
+    let fields: Map<str,str> = Map.new()
+    let cursor = std.json.Cursor.new(body)
+    loop {
+        let .Some(field) = cursor.next_field() ?? fail .Shape else { break }
+        let key = field.key_str() ?? fail .Shape
+        if !keys.contains(key) || fields.contains(key) { fail .Shape }
+        let raw = std.text.from_utf8_slice(field.value.raw() ?? fail .Shape) ?? fail .Shape
+        fields.insert(move key, move raw)
+    }
+    move fields
+}
+
+priv fn metadata_edit(fields: Map<str,str>, key: str) -> hearthd.core.devices.Edit fails { MetadataInputError } {
+    let .Some(raw) = fields.lookup(key) else { return .Omitted }
+    if raw == "null" { return .Clear }
+    .Set(std.json.decode<str>(raw) ?? fail .Shape)
+}
+
+priv fn metadata_patch(content_type: Option<str>, body: [u8], entity: bool)
+    -> Option<hearthd.core.devices.EntityPatch> fails { MetadataInputError } {
+    if !merge_patch_media(content_type) { fail .Media }
+    let keys: Vec<str> = ["name_override", "area_id", "tag_ids"]
+    if entity { keys.push("enabled") }
+    let fields = metadata_fields(body, keys)?
+    if fields.len() == 0 { return .None }
+    let patch = hearthd.core.devices.EntityPatch {}
+    if fields.lookup("enabled") is .Some(raw) {
+        patch.enabled = .Some(std.json.decode<bool>(raw) ?? fail .Shape)
+    }
+    patch.metadata.name_override = metadata_edit(fields, "name_override")?
+    patch.metadata.area_id = metadata_edit(fields, "area_id")?
+    if patch.metadata.area_id is .Set(id) && !hearthd.core.devices.valid_label_id(id) { fail .Area }
+    if fields.lookup("tag_ids") is .Some(raw) {
+        let ids = std.json.decode<Vec<str>>(raw) ?? fail .Shape
+        for id in ids {
+            if !hearthd.core.devices.valid_label_id(id) { fail .Tags }
+        }
+        patch.metadata.tag_ids = .Some(move ids)
+    }
+    .Some(move patch)
+}

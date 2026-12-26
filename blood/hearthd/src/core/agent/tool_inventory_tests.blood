@@ -1,0 +1,41 @@
+namespace hearthd.core.agent
+
+priv fn fixture_inventory(draft: bool) -> ToolInventory fails { ModelError } {
+    let guide = Guidance.new("System", "---\nname: hearth-automations\ndescription: Workflow\n---\n# Hearth Automations")?
+    let ask = ModelTool { name: "ask_user", description: "Ask", input_schema: "{}" }
+    let compose = ModelTool { name: "compose_view", description: "Show dashboard", input_schema: r##"{"type":"object","properties":{"child":{"$ref":"#"}}}"## }
+    let proposal: Option<ModelTool> = if draft {
+        .Some(ModelTool { name: "propose_automation_changes", description: "Edit", input_schema: "{}" })
+    } else { .None }
+    let catalog = r#"[{"name":"list_labels","description":"Labels","inputSchema":{}},{"name":"list_commands","description":"History","inputSchema":{}},{"name":"create_automation"}]"#
+    ToolInventory.new(catalog, ["list_labels", "list_commands"], move ask, move compose, move proposal, move guide)?
+}
+
+test "draft edits require a draft and skills load inline only by name" {
+    let inv = fixture_inventory(true)?
+    assert inv.visible().len() == 5 && inv.visible()[1].name == "propose_automation_changes"
+    assert inv.guidance().contains("list_commands") && !inv.guidance().contains("# Hearth Automations")
+    assert inv.skill("hearth-automations")? == "# Hearth Automations"
+    assert (try inv.skill("unknown")) is .Err(.InvalidTool)
+}
+
+test "both provider requests expose the recursive view contract only after selection" {
+    provide { std.sys.MemFs(), std.sys.Env.Test } {
+        std.sys.Env.Test.set("HEARTH_OPENAI_API_KEY", "synthetic")
+        std.sys.Env.Test.set("HEARTHD_HOUSEHOLD_TIMEZONE", "UTC")
+        std.sys.Env.Test.set("HEARTHD_SQLITE_PATH", "env.db")
+        let settings = hearthd.config.load([])?.agent
+        let providers: Vec<hearthd.config.Provider> = [.OpenAI, .OpenCodeGo]
+        for provider in providers {
+            settings.provider = provider
+            let inv = fixture_inventory(false)?
+            let first = model_request(settings, "", [], inv.visible())?.body
+            assert first.contains("skill") && first.contains("tool_search") && first.contains("list_labels")
+            assert !first.contains("compose_view") && !first.contains("propose_automation_changes")
+            assert inv.search("select:compose_view,present_view", 0)? == r#"{"matches":["compose_view"]}"#
+            let next = model_request(settings, "", [], inv.visible())?.body
+            assert next.contains("compose_view") && !next.contains("present_view")
+            assert next.contains(r##""child":{"$ref":"#"}}},"strict":false"##)
+        }
+    }
+}

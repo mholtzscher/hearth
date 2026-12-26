@@ -1,0 +1,39 @@
+namespace hearthd
+
+priv fn mixed_worker(move ctx: runtime.WorkerContext<config.Adapter>) needs { std.sys.Clock } {
+    let limit = until_limit()
+    for index in 0..2 {
+        let next = try runtime.receive(ctx.inbox, limit)
+        match move next {
+            .Err(_) => { assert false }
+            .Ok(work) => match move work {
+                .Command { request: _, reply } => { let _ = sdk.discard_command(move reply); assert false }
+                .Function { request, reply } => {
+                    assert index == 0 && request.key().as_str() == "forecast"
+                    assert request.arguments().object().normalized() == r#"{"hours":2}"#
+                    ctx.control.serviced()
+                    // Keep the reply in the worker until the observer has checked the reservation.
+                    provide { runtime.CoreSender.Bound(ctx.sender) } {
+                        let reading: Option<sdk.Observation> = try observation()
+                        if reading is .Some(item) {
+                            let signal = try sdk.CorePort.report(item.clone(), limit)
+                            assert signal is .Err(.Indeterminate(_))
+                        } else { assert false }
+                    }
+                    let .Ok(output) = try sdk.Object.parse(r#"{"temperature":21}"#) else {
+                        let _ = sdk.discard_call(move reply)
+                        assert false
+                        continue
+                    }
+                    assert sdk.finish_call(move reply, request.result(move output)) is .Submitted
+                }
+                .Notification { request, reply } => {
+                    assert index == 1 && request.title() == "Forecast" && request.message() == "Outside: 21"
+                    ctx.control.serviced()
+                    assert sdk.finish_send(move reply, .Accepted(.None)) is .Submitted
+                }
+            }
+        }
+    }
+    parked_delivery_worker(move ctx)
+}

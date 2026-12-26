@@ -1,0 +1,59 @@
+namespace hearthd.core.expr
+
+/// Dynamic named roots share one value allowance.
+pub fn Environment.new(roots: Map<str, Value>) -> Environment fails { EvalError } {
+    if roots.len() > 128 { fail .Limit }
+    let value: Value = .Object(roots.clone())
+    value.validate()?
+    let .Object(owned) = move value else { fail .InvalidValue }
+    Environment { roots: move owned }
+}
+
+test "missing keys return nil while unknown and hidden roots fail" {
+    let empty: Map<str, Value> = Map.new()
+    let env = Environment.automation(empty, empty, empty, empty, true)?
+    assert (try env.root("vars")) is .Err(.Runtime)
+    assert env.root("run")?.fetch(.Text("missing"), false)? is .Nil
+    let absent: Value = .Nil
+    assert absent.fetch(.Text("output"), true)? is .Nil
+    assert (try absent.fetch(.Text("output"), false)) is .Err(.Runtime)
+}
+
+test "negative byte indexes and clamped slices never cut a UTF8 character" {
+    let s: Value = .Text("éa")
+    assert s.fetch(.Integer(-1), false)? is .Integer(97)
+    assert (try s.slice(.Some(.Integer(1)), .None)) is .Err(.InvalidValue)
+    let xs: Value = .Array([.Integer(1), .Integer(2)])
+    assert xs.slice(.Some(.Integer(-9)), .Some(.Integer(-1)))?.fetch(.Integer(0), false)? is .Integer(1)
+    assert (try xs.fetch(.Integer(std.i64.MIN), false)) is .Err(.Runtime)
+}
+
+test "step output has an independent depth allowance" {
+    let empty: Map<str, Value> = Map.new()
+    let v: Value = .Nil
+    for i in 0..15 { v = .Array([move v]) }
+    let entry: Map<str, Value> = Map.new()
+    entry.insert("output", move v)
+    let steps: Map<str, Value> = Map.new()
+    steps.insert("read", .Object(move entry))
+    let env = Environment.automation(empty, empty, empty, steps, false)?
+    assert env.root("steps")? is .Object(_)
+    assert (try Environment.new(steps)) is .Err(.Limit)
+}
+
+test "automation roots own values and enforce aggregate and variable limits" {
+    let empty: Map<str, Value> = Map.new()
+    let vars: Map<str, Value> = Map.new()
+    for i in 0..64 { vars.insert("$i", .Nil) }
+    let env = Environment.automation(empty, empty, vars, empty, false)?
+    vars.insert("extra", .Nil)
+    assert (try Environment.automation(empty, empty, vars, empty, true)) is .Err(.Limit)
+    assert env.root("vars")? is .Object(fields) && fields.len() == 64
+    let s = ""
+    for i in 0..65534 { s.push("x") }
+    let run: Map<str, Value> = Map.new()
+    for i in 0..3 { run.insert("$i", .Text(s.clone())) }
+    assert (try Environment.automation(run, empty, empty, empty, false)).is_ok()
+    run.insert("4", .Text(move s))
+    assert (try Environment.automation(run, empty, empty, empty, false)) is .Err(.Limit)
+}

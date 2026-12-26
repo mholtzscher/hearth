@@ -1,0 +1,107 @@
+namespace hearthd.core.devices
+
+priv fn rejection_text(code: sdk.RejectionCode) -> str {
+    match code {
+        .UnknownEntity => "unknown_entity",
+        .WrongAdapter => "wrong_adapter",
+        .Disabled => "entity_disabled",
+        .UnsupportedValue => "invalid_value",
+        .StaleRuntime => "stale_runtime",
+    }
+}
+
+priv fn source_time(source: Option<std.time.Timestamp>) -> hearthd.storage.Value {
+    match source {
+        .None => .Null,
+        .Some(at) => .Text(hearthd.core.storage_time(at)),
+    }
+}
+
+priv enum Evidence {
+    Accepted(AcceptedDisposition, str)
+    Rejected(sdk.RejectionCode)
+}
+
+priv fn insert_observation(mut db: hearthd.storage.Database, adapter_id: str, runtime: hearthd.storage.Value,
+    reading: sdk.Observation, received: std.time.Timestamp, evidence: Evidence)
+    -> i64 needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let disposition = match evidence {
+        .Accepted(.Applied, _) => "applied",
+        .Accepted(.Unchanged, _) => "unchanged",
+        .Rejected(_) => "rejected",
+    }
+    let rejection: hearthd.storage.Value = .Null
+    let state: hearthd.storage.Value = .Null
+    match evidence {
+        .Accepted(_, json) => state = .Text(json.clone()),
+        .Rejected(code) => rejection = .Text(rejection_text(code)),
+    }
+    let order: i64 = 0
+    db.query("""
+        INSERT INTO observations(observation_id,adapter_id,runtime_id,entity_id,disposition,
+            rejection_code,state_value_json,adapter_received_at,source_updated_at,observed_at)
+        VALUES(?,?,?,?,?,?,?,?,?,?) RETURNING receive_order
+        """, [.Text(reading.id.as_str().to_owned()), .Text(adapter_id.clone()), runtime.clone(),
+              .Text(reading.entity.as_str().to_owned()), .Text(disposition), move rejection, move state,
+              .Text(hearthd.core.storage_time(reading.adapter_received_at)), source_time(reading.source_updated_at),
+              .Text(hearthd.core.storage_time(received))]) { row =>
+        let .Integer(n) = row[0] else { return .Err(.InvalidColumn) }
+        order = n
+        .Ok(())
+    }?
+    if order <= 0 { fail .InvalidColumn }
+    order
+}
+
+// Advance the anchor on unchanged observations too. Copy the exact stored
+// values and timestamps from the accepted evidence row.
+priv fn advance_state(mut db: hearthd.storage.Database, order: i64)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    db.execute("""
+        INSERT INTO entity_states(entity_id,observation_id,value_json,adapter_received_at,
+            source_updated_at,observed_at,receive_order)
+        SELECT entity_id,observation_id,state_value_json,adapter_received_at,
+            source_updated_at,observed_at,receive_order FROM observations WHERE receive_order=?
+        ON CONFLICT(entity_id) DO UPDATE SET
+            observation_id=excluded.observation_id,value_json=excluded.value_json,
+            adapter_received_at=excluded.adapter_received_at,source_updated_at=excluded.source_updated_at,
+            observed_at=excluded.observed_at,receive_order=excluded.receive_order
+        """, [.Integer(order)])?
+}
+
+priv struct Snapshot {
+    enabled: bool
+    support: sdk.Support
+    previous: Option<str>
+}
+
+priv fn observation_snapshot(mut db: hearthd.storage.Database, adapter_id: str, entity: sdk.EntityId)
+    -> Result<Snapshot, sdk.RejectionCode> needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let result: Result<Snapshot, sdk.RejectionCode> = .Err(.UnknownEntity)
+    db.query("""
+        SELECT m.adapter_id,e.enabled,e.type_id,e.support_json,s.value_json
+        FROM entities e JOIN adapter_entity_mappings m ON m.entity_id=e.id
+        LEFT JOIN entity_states s ON s.entity_id=e.id WHERE e.id=?
+        """, [.Text(entity.as_str().to_owned())]) { row =>
+        if row[0] != .Text(adapter_id.clone()) {
+            result = .Err(.WrongAdapter)
+        } else {
+            let .Text(kind) = row[2] else { return .Err(.InvalidColumn) }
+            let .Text(json) = row[3] else { return .Err(.InvalidColumn) }
+            let .Ok(support) = try decode_support(kind, json) else { return .Err(.InvalidColumn) }
+            let previous: Option<str> = match row[4] {
+                .Null => .None,
+                .Text(raw) => .Some(raw.clone()),
+                _ => return .Err(.InvalidColumn),
+            }
+            result = .Ok(Snapshot { enabled: row[1] == .Integer(1), support: move support, previous: move previous })
+        }
+        .Ok(())
+    }?
+    move result
+}
+
+priv fn predecessor(snapshot: Snapshot) -> Previous fails { hearthd.storage.StorageError } {
+    let .Some(raw) = snapshot.previous else { return .Absent }
+    .Present(retained_value(snapshot.support, raw)?)
+}

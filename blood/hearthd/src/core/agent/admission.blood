@@ -1,0 +1,38 @@
+namespace hearthd.core.agent
+
+pub struct AdmittedTurn {
+    pub id: ConversationId
+    pub user_id: i64
+    pub started_at: std.time.Timestamp
+    pub deadline: sdk.Deadline
+    pub provider: hearthd.config.Provider
+    pub model: str
+    pub user: Message
+    pub messages: Vec<Message>
+}
+
+@derive(Copy)
+pub enum AdmissionError { Timeout }
+
+/// The owner holds the exclusive conversation gate through the entire turn.
+/// admitted_ns is the monotonic start before waiting for that gate.
+pub fn admit_turn(mut db: hearthd.storage.Database, settings: hearthd.config.Agent, id: ConversationId,
+    move input: TurnInput, caller_deadline: sdk.Deadline, admitted_ns: u64) -> AdmittedTurn
+needs { hearthd.storage.SQLite, std.sys.Clock }
+fails { hearthd.storage.StorageError, DialogError, AnswerError, AdmissionError } {
+    let deadline = turn_deadline(settings, admitted_ns, caller_deadline)
+    if std.sys.Clock.now() >= deadline.monotonic_ns { fail .Timeout }
+    let key = id.value.clone()
+    require_conversation(mut db, key)?
+    check_question_answer(mut db, key, input.answer)?
+    let started_at = std.sys.Clock.wall()
+    let history = load_history(mut db, key, settings.provider)?
+    let user = Message.User { text: input.text, context: input.context, answer: input.answer, provider: settings.provider }
+    if std.sys.Clock.now() >= deadline.monotonic_ns { fail .Timeout }
+    let user_id = append_message(mut db, key, user, started_at)?
+    let prepared = prepare_turn_input(history, user)?
+    let messages = repair_history(prepared)
+    if std.sys.Clock.now() >= deadline.monotonic_ns { fail .Timeout }
+    AdmittedTurn { id: id.clone(), user_id, started_at, deadline, provider: settings.provider,
+        model: settings.model.clone(), user: move user, messages: move messages }
+}

@@ -1,0 +1,87 @@
+namespace hearthd.simulator
+
+priv linear struct HeldNotification {
+    id: sdk.AttemptId,
+    until: sdk.Deadline,
+    outcome: NotificationOutcome,
+    reply: sdk.SendReply,
+}
+
+pub fn Notifications.send(mut owner: Notifications, move request: sdk.Send, move reply: sdk.SendReply)
+    needs { std.sys.Clock } {
+    for site in owner.sites {
+        if site.key.as_str() != request.destination() { continue }
+        let behavior = site.behavior
+        let destination_id = site.destination_id.clone()
+        owner.metadata.latest_sequence += 1
+        let sequence = owner.metadata.latest_sequence
+        if owner.history.contains(request.id()) || !reserve_capture(mut owner) {
+            lost(mut owner.metadata, sequence)
+            let _ = sdk.finish_send(move reply, .NotSent(.AdapterBusy))
+            return
+        }
+        let id = request.id().to_owned()
+        let until = request.until()
+        let hold = behavior.hold && std.sys.Clock.now() < until.monotonic_ns
+        let now = std.sys.Clock.wall()
+        owner.history.insert(id.clone(), NotificationCapture {
+            adapter_id: owner.metadata.adapter_id.clone(), sequence, destination_id: move destination_id,
+            request: move request, behavior, received_at: now, finished_at: if hold { .None } else { .Some(now) },
+        })
+        if hold {
+            owner.pending.push_linear(HeldNotification { id: move id, until, outcome: behavior.outcome, reply: move reply })
+        } else {
+            let _ = sdk.finish_send(move reply, evidence(behavior.outcome))
+        }
+        return
+    }
+    let _ = sdk.finish_send(move reply, .Rejected(.DestinationUnknown))
+}
+
+pub fn Notifications.next_deadline(owner: Notifications) -> Option<sdk.Deadline> {
+    let next: Option<sdk.Deadline> = .None
+    for item in owner.pending {
+        if next is .Some(before) {
+            if before.monotonic_ns <= item.until.monotonic_ns { continue }
+        }
+        next = .Some(item.until)
+    }
+    next
+}
+
+priv fn settle(mut owner: Notifications, target: Option<sdk.AttemptId>) needs { std.sys.Clock } {
+    let previous = std.mem.replace(mut owner.pending, Vec.new_linear<HeldNotification>())
+    Vec.drain_with(move previous) { move held =>
+        let expired = std.sys.Clock.now() >= held.until.monotonic_ns
+        let released = if target is .Some(id) { id == held.id } else { false }
+        if expired || released {
+            let HeldNotification { id, until: _, outcome, reply } = move held
+            if owner.history.lookup(id) is .Some(item) {
+                item.finished_at = .Some(std.sys.Clock.wall())
+                owner.history.insert(move id, move item)
+            }
+            let result: sdk.SendOutcome = if expired { .NotSent(.DeadlineExpired) } else { evidence(outcome) }
+            let _ = sdk.finish_send(move reply, move result)
+        } else {
+            owner.pending.push_linear(move held)
+        }
+    }
+}
+
+pub fn Notifications.advance(mut owner: Notifications) needs { std.sys.Clock } {
+    settle(mut owner, .None)
+}
+
+pub fn Notifications.release(mut owner: Notifications, id: sdk.AttemptId)
+    needs { std.sys.Clock } fails { NotificationError } {
+    if !owner.history.contains(id) { fail .UnknownAttempt }
+    settle(mut owner, .Some(id.clone()))
+}
+
+pub fn Notifications.cut(move owner: Notifications) needs { std.sys.Clock } {
+    let Notifications { sites: _, history: _, metadata: _, pending } = move owner
+    Vec.drain_with(move pending) { move held =>
+        let HeldNotification { id: _, until: _, outcome: _, reply } = move held
+        let _ = sdk.finish_send(move reply, .NotSent(.DestinationUnavailable))
+    }
+}

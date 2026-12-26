@@ -1,0 +1,112 @@
+namespace hearthd.core.automations
+
+// All D3 identities share the SDK's canonical UUIDv7 suffix.
+priv fn history_identity(text: str, prefix: str) -> bool {
+    text.len() == 40 && text.starts_with(prefix) && (try sdk.EntityId.parse("ent_${text[4..40]}")).is_ok()
+}
+
+pub fn automation_id_valid(id: str) -> bool { history_identity(id, "aut_") }
+pub fn history_id_valid(id: str) -> bool { (try RunId.parse(id)).is_ok() || history_identity(id, "ask_") }
+
+priv fn history_text(row: Vec<hearthd.storage.Value>, index: u64) -> str fails { hearthd.storage.StorageError } {
+    let .Text(text) = row[index] else { fail .InvalidColumn }
+    text.clone()
+}
+
+priv fn history_number(row: Vec<hearthd.storage.Value>, index: u64) -> i64 fails { hearthd.storage.StorageError } {
+    let .Integer(value) = row[index] else { fail .InvalidColumn }
+    value
+}
+
+priv fn history_time(text: str) -> std.time.Timestamp fails { hearthd.storage.StorageError } {
+    let .Ok(value) = try std.time.parse_rfc3339(text) else { fail .InvalidColumn }
+    value
+}
+
+priv fn optional_time(row: Vec<hearthd.storage.Value>, index: u64) -> Option<std.time.Timestamp> fails { hearthd.storage.StorageError } {
+    if row[index] is .Null { return .None }
+    .Some(step_timestamp(history_text(row, index)?)?)
+}
+
+priv fn counts_from_row(row: Vec<hearthd.storage.Value>) -> ActivityCounts fails { hearthd.storage.StorageError } {
+    ActivityCounts { all: history_number(row, 0)?, problems: history_number(row, 1)?,
+        completed: history_number(row, 2)?, skipped: history_number(row, 3)?, running: history_number(row, 4)? }
+}
+
+priv fn run_status(text: str) -> RunStatus fails { hearthd.storage.StorageError } {
+    match text {
+        "running" => .Running, "succeeded" => .Succeeded, "failed" => .Failed,
+        "interrupted" => .Interrupted, _ => fail .InvalidColumn,
+    }
+}
+
+priv fn interruption(reason: str) -> bool {
+    reason == "core_restarted" || reason == "core_stopping" || reason == "executor_fault"
+}
+
+// Summary reads never require the definition, decision document or execution evidence.
+priv fn history_summary_from_row(row: Vec<hearthd.storage.Value>, activity: bool) -> HistorySummary fails { hearthd.storage.StorageError } {
+    let id = history_text(row, 0)?
+    let automation_id = history_text(row, 1)?
+    if !automation_id_valid(automation_id) { fail .InvalidColumn }
+    let kind: HistoryKind = match history_text(row, 5)? {
+        "run" => {
+            if (try RunId.parse(id)).is_err() { fail .InvalidColumn }
+            .Run(run_status(history_text(row, 6)?)?)
+        },
+        "skip" => {
+            if !history_identity(id, "ask_") { fail .InvalidColumn }
+            match history_text(row, 7)? {
+                "automation_busy" => .Skip(.Busy), "stale_fact" => .Skip(.Stale),
+                "conditions_false" => .Skip(.ConditionsFalse), "conditions_unknown" => .Skip(.ConditionsUnknown), _ => fail .InvalidColumn,
+            }
+        },
+        _ => fail .InvalidColumn,
+    }
+    let started_at: Option<std.time.Timestamp> = if activity { optional_time(row, 19)? } else { .None }
+    let completed_at: Option<std.time.Timestamp> = if activity { optional_time(row, 20)? } else { .None }
+    let failure_code: Option<str> = if activity && !(row[21] is .Null) { .Some(history_text(row, 21)?) } else { .None }
+    if activity && kind is .Run(status) {
+        if started_at.is_none() || (status == .Running) != completed_at.is_none() { fail .InvalidColumn }
+        if (status == .Failed || status == .Interrupted) != failure_code.is_some() || failure_code is .Some("") {
+            fail .InvalidColumn
+        }
+    }
+    if kind is .Run(.Interrupted) && activity {
+        let .Some(code) = failure_code else { fail .InvalidColumn }
+        if !interruption(code) { fail .InvalidColumn }
+    }
+    let source = source_from_row(row)?
+    let conditions = history_conditions(row, kind, source)?
+    HistorySummary { id, automation_id, automation_name: history_text(row, 2)?, revision: history_number(row, 3)?,
+        recorded_at: step_timestamp(history_text(row, 4)?)?, source: move source, conditions,
+        kind, started_at, completed_at, failure_code }
+}
+
+priv fn run_from_row(row: Vec<hearthd.storage.Value>, summary: HistorySummary) -> RunDetail fails { hearthd.storage.StorageError } {
+    let .Ok(snapshot) = try decode_definition(history_text(row, 32)?, 131424) else { fail .InvalidColumn }
+    let .Ok(ids) = try std.json.decode<Vec<str>>(history_text(row, 28)?) else { fail .InvalidColumn }
+    if snapshot.name() != summary.automation_name { fail .InvalidColumn }
+    check_history_matches(summary.source, snapshot.triggers(), ids)?
+    let raw: Option<str> = match row[31] {
+        .Null => .None, .Text(text) => .Some(text.clone()), _ => fail .InvalidColumn,
+    }
+    let initialization = decode_run_initialization(snapshot, history_text(row, 30)?, raw)?
+    RunDetail { snapshot: move snapshot, matched_trigger_ids: move ids, initialization: move initialization, executions: [] }
+}
+
+priv fn history_from_row(row: Vec<hearthd.storage.Value>) -> HistoryEntry fails { hearthd.storage.StorageError } {
+    let summary = history_summary_from_row(row, true)?
+    let detail: HistoryDetail = match summary.kind {
+        .Run(_) => .Run(run_from_row(row, summary)?),
+        .Skip(_) => .Skip(skip_triggers(history_text(row, 29)?, summary.source)?),
+    }
+    let conditions: Option<ConditionPayload> = match detail {
+        .Run(run) => run.snapshot.conditions.clone(), .Skip(_) => .None,
+    }
+    let reason: Option<str> = if summary.kind is .Skip(_) { .Some(history_text(row, 7)?) } else { .None }
+    let columns = row.slice(16, 19)
+    columns.push(row[27].clone())
+    let decision = decision_from_row(columns, conditions, summary.recorded_at, summary.source is .Manual, reason)?
+    HistoryEntry { decision: move decision, summary: move summary, detail: move detail }
+}

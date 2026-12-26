@@ -1,0 +1,37 @@
+namespace pirateweather
+
+priv fn registered_site() -> sdk.Registration fails { WeatherError, sdk.IdentityError } {
+    let site = binding("Home")?
+    let entities: Map<sdk.EntityKey, sdk.Registered> = Map.new()
+    for i in 0..site.entities().len() {
+        let n = i + 10
+        let id = sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789$n")?
+        entities.insert(site.entities()[i].key().to_owned(), sdk.Registered { id: move id, enabled: true })
+    }
+    sdk.Registration { device: sdk.DeviceId.parse("dev_01912345-6789-7abc-8def-0123456789ab")?, entities: move entities }
+}
+
+test "location uses exact ordered keys and rejects incomplete or aliased routes" {
+    let site = binding("Cabin")?
+    assert site.device().name() == "Cabin"
+    assert site.device().external_id() == .Some("location")
+    let keys = ["temperature","apparent-temperature","relative-humidity","pressure","wind-speed","wind-gust","wind-direction","precipitation-rate","precipitation-probability","cloud-cover","uv-index","hourly-forecast","daily-forecast"]
+    assert site.entities().len() == keys.len()
+    for i in 0..keys.len() {
+        assert site.entities()[i].key().as_str() == keys[i]
+        assert site.entities()[i].external_id() == "location/${keys[i]}"
+    }
+    assert site.entities()[11].support() is .Forecast(.Hourly)
+    assert site.entities()[12].support() is .Forecast(.Daily)
+    let reg = registered_site()?
+    let _ = routes(reg)?
+    let entry = reg.entities.remove(site.entities()[0].key())
+    assert (try routes(reg)).is_err()
+    let .Some(first) = move entry else { assert false; return }
+    reg.entities.insert(sdk.EntityKey.parse("other")?, first.clone())
+    assert (try routes(reg)).is_err()
+    let _ = reg.entities.remove(sdk.EntityKey.parse("other")?)
+    reg.entities.insert(site.entities()[0].key().to_owned(), first.clone())
+    reg.entities.insert(site.entities()[1].key().to_owned(), move first)
+    assert (try routes(reg)).is_err()
+}

@@ -1,0 +1,61 @@
+namespace sdk
+
+priv layer BridgePort.Test: BridgePort {
+    fn next_change() -> Option<BridgeChange> fails { BridgeClosed } { .None }
+    fn snapshot(until: Deadline) fails { BridgeAdmissionError } {
+        if until.monotonic_ns == 0 { fail .Deadline }
+    }
+    fn next_snapshot() -> Option<BridgeInventory> fails { BridgeSnapshotError } {
+        let uuid = "01912345-6789-7abc-8def-0123456789ab"
+        let .Ok(parent) = try DeviceId.parse("dev_$uuid") else { fail .Storage }
+        let .Ok(id) = try EntityId.parse("ent_$uuid") else { fail .Storage }
+        let .Ok(anchor) = try ObservationId.parse("obs_$uuid") else { fail .Storage }
+        let reading = BridgeReading {
+            observation_id: move anchor, observed_at: std.time.Timestamp { ns: 123 },
+            receive_order: 7, value: .Power(false),
+        }
+        let entity = BridgeEntity {
+            id: move id, device_id: parent.clone(), name: "Power", support: .Power,
+            enabled: true, availability: .Unknown, state: .Some(move reading),
+        }
+        .Some(BridgeInventory {
+            devices: [BridgeDevice { id: move parent, name: "Desk", kind: .Relay }],
+            entities: [move entity], read_at: std.time.Timestamp { ns: 456 },
+        })
+    }
+    fn execute(move entity: EntityId, move operation: Operation, until: Deadline) -> BridgeTicket fails { BridgeAdmissionError } {
+        assert entity.as_str() == "ent_01912345-6789-7abc-8def-0123456789ab"
+        assert operation is .PowerSet(true)
+        if until.monotonic_ns == 0 { fail .Busy }
+        BridgeTicket { sequence: 17 }
+    }
+    fn next_completion() -> Option<BridgeCompletion> fails { BridgeClosed } {
+        .Some(BridgeCompletion { ticket: BridgeTicket { sequence: 17 }, outcome: .Indeterminate(.None) })
+    }
+}
+
+test "bridge snapshot carries parent identity and anchored false State with unknown availability" {
+    provide { BridgePort.Test } {
+        assert BridgePort.next_change()?.is_none()
+        assert (try BridgePort.snapshot(Deadline { monotonic_ns: 0 })) is .Err(.Deadline)
+        BridgePort.snapshot(Deadline { monotonic_ns: 42 })?
+        let .Some(inventory) = BridgePort.next_snapshot()? else { assert false; return }
+        let entity = inventory.entities[0]
+        assert entity.device_id == inventory.devices[0].id
+        assert entity.availability is .Unknown
+        let .Some(reading) = entity.state else { assert false; return }
+        assert reading.value is .Power(false)
+        assert reading.receive_order == 7 && reading.observed_at.ns == 123
+        assert reading.observation_id.as_str() == "obs_01912345-6789-7abc-8def-0123456789ab"
+    }
+}
+
+test "bridge distinguishes refused handoff from uncertain completion by ticket" {
+    provide { BridgePort.Test } {
+        let entity = EntityId.parse("ent_01912345-6789-7abc-8def-0123456789ab")?
+        assert (try BridgePort.execute(entity.clone(), .PowerSet(true), Deadline { monotonic_ns: 0 })) is .Err(.Busy)
+        let ticket = BridgePort.execute(move entity, .PowerSet(true), Deadline { monotonic_ns: 42 })?
+        let .Some(done) = BridgePort.next_completion()? else { assert false; return }
+        assert done.ticket == ticket && done.outcome is .Indeterminate(.None)
+    }
+}

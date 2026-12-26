@@ -1,0 +1,30 @@
+namespace hearthd.core.devices
+
+test "action observations spend their IDs but retain no value, State or Fact" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.telemetry.Completion.Discard } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("actions.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.Timestamp { ns: 1000 }
+        let run = projection_seed(mut db, at)?
+        db.batch("""
+            UPDATE entities SET type_id='hearth.enumaction/v1',
+                support_json='{"state":{},"operations":{"trigger":{"values":["blink"]}}}'
+            """)?
+        let values: Vec<sdk.StateValue> = [.Setting(.Stateless), .Null, .Power(true)]
+        for i in 0..values.len() {
+            let reading = observation("$i", 4.0)?
+            reading.value = values[i].clone()
+            let result = project(mut db, "one", run, reading.clone(), at)?
+            assert result.receipt.id() == reading.id
+            assert no_fact(move result) is .Rejected(.UnsupportedValue)
+            assert no_fact(project(mut db, "one", run, move reading, at)?) is .Duplicate
+        }
+        expect_projection_row(mut db, """
+            SELECT count(*),count(state_value_json),(SELECT count(*) FROM entity_states),
+                (SELECT count(*) FROM observations)
+            FROM observations WHERE disposition='rejected' AND rejection_code='invalid_value'
+            """, [.Integer(3), .Integer(0), .Integer(0), .Integer(3)])?
+    }
+}

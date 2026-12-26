@@ -1,0 +1,47 @@
+namespace hearthd.simulator
+
+priv const RELAY_ROW: str = r#"{"binding_key":"lamp","name":"Lamp","kind":"relay","health":"unhealthy:adapter.offline","omit_availability_when_unhealthy":true,"entities":[{"key":"power","name":"Power","type":"hearth.power/v1","support":{"state":{},"operations":{"set":{}}},"initial":false,"available":false,"availability_reason":"adapter.offline","source_time_offset":"-24h","received_time_offset":"+2m","outputs":{"interval":"1.5s","values":[true,false]}}]}"#
+
+test "fault policy and signed clocks survive normalization independently of state" {
+    let plans = parse_devices("[$RELAY_ROW]")?
+    assert plans[0].binding().entities()[0].external_id() == "lamp.power"
+    assert plans[0].binding().device().kind() == .Relay
+    assert (try parse_devices("[$RELAY_ROW]".replace("relay", "speaker"))) is .Err(.Device)
+    assert plans[0].health() is .Unhealthy(_)
+    assert plans[0].omit_availability()
+    let item = plans[0].entities()[0]
+    assert item.availability() is .Unavailable(_)
+    assert item.source_offset_ns() == -86400000000000
+    assert item.received_offset_ns() == 120000000000
+    assert item.interval_ns() == 1500000000
+    assert item.initial() is .Some(.Power(false))
+    assert item.values()[0] is .State(.Power(true))
+}
+
+test "invalid availability, health and typed states are refused before registration" {
+    let raw = "[$RELAY_ROW]"
+    assert (try parse_devices(raw.replace("unhealthy:adapter.offline", "healthy"))) is .Err(.Fault)
+    assert (try parse_devices(raw.replace("adapter.offline", "bad.reason"))) is .Err(.Fault)
+    assert (try parse_devices(raw.replace(r#""availability_reason":"adapter.offline","#, ""))) is .Err(.Fault)
+    assert (try parse_devices(raw.replace("[true,false]", "[true,1]"))) is .Err(.Value)
+    assert (try parse_devices(raw.replace(r#""initial":false,"#, ""))) is .Err(.Value)
+}
+
+test "registration enforces unique keys, nonblank labels and one to 64 entities" {
+    assert (try parse_devices("[$RELAY_ROW,$RELAY_ROW]")) is .Err(.Device)
+    let raw = "[$RELAY_ROW]"
+    assert (try parse_devices(raw.replace("Lamp", " "))) is .Err(.Device)
+    assert (try parse_devices(raw.replace("Power", ""))) is .Err(.Entity)
+    assert (try parse_devices(raw.replace("lamp", "bad.key"))) is .Err(.Device)
+    let prefix = r#"[{"binding_key":"lights","kind":"light","name":"Lights","entities":["#
+    let rows: Vec<str> = []
+    assert (try parse_devices("$prefix]}]")) is .Err(.Entity)
+    for i in 0..64 {
+        rows.push(r#"{"name":"Power","type":"hearth.power/v1","support":{"state":{},"operations":{"set":{}}},"initial":true,"key":"pIDX"}"#.replace("IDX", "$i"))
+    }
+    let items = std.text.join(rows, ",")
+    let plans = parse_devices("$prefix$items]}]")?
+    assert plans[0].entities().len() == 64
+    assert (try parse_devices("$prefix$items,${rows[0]}]}]")) is .Err(.Entity)
+    assert (try parse_devices("$prefix${rows[0]},${rows[0]}]}]")) is .Err(.Entity)
+}

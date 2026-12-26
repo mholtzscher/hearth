@@ -1,0 +1,89 @@
+namespace hearthd.core.automations
+
+test "deleted Automation retains exact assignment and Notification proof without resolving inputs again" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("retained.db")?, .Create)?
+        defer db.close()?
+        seed_history(mut db)?
+        seed_acceptance(mut db)?
+        let proof = r#"{"values":{"x":9007199254740993}}"#
+        db.batch("""
+            INSERT INTO automation_definition_revisions SELECT automation_id,2,json_set(definition_json,
+                '$.variables',json('{"msg":"Tree pollen is high today"}'),
+                '$.steps',json('[{"id":"set","kind":"set_variables","assignments":{"x":1}},{"id":"notify","kind":"notification","destination_id":"ndst_01950000-0000-7000-8000-000000000002","title":"High tree pollen","message_expr":"vars.msg"}]'))
+                FROM automation_definition_revisions;
+            UPDATE automation_history SET revision=2,definition_revision=2,
+                value_initialization_json=json_set(value_initialization_json,'$.values.msg','Tree pollen is high today');
+            INSERT INTO automations SELECT automation_id,revision,recorded_at,recorded_at FROM automation_history;
+            UPDATE automation_step_executions SET sequence=1;
+            INSERT INTO automation_step_executions SELECT run_id,'set',0,'set_variables','succeeded',started_at,started_at,'$proof'
+                FROM automation_step_executions;
+            """)?
+        delete(mut db, HISTORY_PARENT, 2)?
+        let entry = get_history(mut db, HISTORY_PARENT, HISTORY_RUN)?
+        let .Run(run) = entry.detail else { fail NotFound {} }
+        let .Initialized(init) = run.initialization else { fail NotFound {} }
+        assert init.values.lookup("msg").is_some()
+        assert run.executions.len() == 2 && run.executions[0].evidence is .Assignment(_)
+        assert run.executions[0].evidence_json() == proof
+        let .Notification(n) = run.executions[1].evidence else { fail NotFound {} }
+        let .Some(inputs) = n.inputs else { fail NotFound {} }
+        assert inputs.message == "Tree pollen is high today" && n.outcome is .Some(.Accepted(_))
+        db.batch("UPDATE automation_step_executions SET evidence_json=json_set(evidence_json,'$.receipt','bad') WHERE sequence=1")?
+        assert rejected_history(mut db, HISTORY_RUN)?
+        assert !db.transaction_open()
+    }
+}
+
+test "initialization failure and pre-launch interruption survive without fabricated Steps" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("early.db")?, .Create)?
+        defer db.close()?
+        seed_history(mut db)?
+        db.batch("""
+            UPDATE automation_history SET run_status='failed',run_failure_code='run_data_limit',run_completed_at=run_started_at,
+                value_initialization_json='{"kind":"failed","recorded_at":"2026-10-11T10:00:00Z","failure":{"field":"trigger","failure_code":"run_data_limit"}}';
+            """)?
+        assert rejected_history(mut db, HISTORY_RUN)?
+        db.batch("DELETE FROM automation_step_executions")?
+        let failed = get_history(mut db, HISTORY_PARENT, HISTORY_RUN)?
+        let .Run(run) = failed.detail else { fail NotFound {} }
+        assert run.executions.is_empty() && run.initialization is .Failed(_)
+        db.batch("UPDATE automation_history SET run_failure_code='expression_type'")?
+        assert rejected_history(mut db, HISTORY_RUN)?
+        db.batch("UPDATE automation_history SET run_status='interrupted',run_failure_code='executor_fault',value_initialization_json=NULL")?
+        let stopped = get_history(mut db, HISTORY_PARENT, HISTORY_RUN)?
+        let .Run(pending) = stopped.detail else { fail NotFound {} }
+        assert pending.initialization is .Pending && pending.executions.is_empty()
+        db.batch("UPDATE automation_history SET run_completed_at='2026-10-11T10:00:00+01:00'")?
+        assert rejected_history(mut db, HISTORY_RUN)?
+    }
+}
+
+test "legacy failed Notification retains its outcome without recorded inputs" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("legacy.db")?, .Create)?
+        defer db.close()?
+        seed_history(mut db)?
+        db.batch("""
+            UPDATE automation_history SET data_evidence='legacy_unavailable',value_initialization_json=NULL,
+                run_status='failed',run_failure_code='provider_forbidden',run_completed_at=run_started_at;
+            UPDATE automation_step_executions SET phase='failed',completed_at=started_at,
+                evidence_json=json_set(json_remove(evidence_json,'$.inputs'),'$.outcome','rejected','$.reason_code','provider_forbidden');
+            """)?
+        let entry = get_history(mut db, HISTORY_PARENT, HISTORY_RUN)?
+        let .Run(run) = entry.detail else { fail NotFound {} }
+        assert run.initialization is .Legacy && run.executions.len() == 1
+        let .Notification(n) = run.executions[0].evidence else { fail NotFound {} }
+        assert n.inputs.is_none() && n.outcome.is_some()
+        assert run.executions[0].failure_code == .Some("provider_forbidden")
+        db.batch("UPDATE automation_history SET data_evidence='recorded'")?
+        assert rejected_history(mut db, HISTORY_RUN)?
+    }
+}

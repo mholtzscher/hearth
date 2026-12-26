@@ -1,0 +1,46 @@
+#!/bin/sh
+set -eu
+
+if [ "$#" -lt 1 ] || [ "$#" -gt 2 ] || [ -z "$1" ]; then
+    echo "usage: $0 PREFIX [ARCHIVE]" >&2
+    exit 2
+fi
+
+# ESPHome noise-c v0.1.32.
+commit=e6c00142f34ce52d32ef24b9128410729c21a8fb
+sha=e81cd546b12a6e4c478ce1a151bae96e6a29c207b7c553447cc6f5a5a25d7ced
+work=$(mktemp -d "${TMPDIR:-/tmp}/blood-noise.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+
+if [ "$#" -eq 2 ]; then
+    cp "$2" "$work/source.tar.gz"
+else
+    curl -q -fsSL --proto '=https' --proto-redir '=https' \
+        "https://codeload.github.com/esphome-libs/noise-c/tar.gz/$commit" -o "$work/source.tar.gz"
+fi
+
+(
+    cd "$work"
+    echo "$sha  source.tar.gz" > checksum
+    if command -v sha256sum >/dev/null; then
+        sha256sum -c checksum
+    else
+        shasum -a 256 -c checksum
+    fi
+    tar -xzf source.tar.gz --strip-components=1
+    # Use the library's libsodium RNG instead of an application hook.
+    cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+        -DNOISE_C_FIND_LIBSODIUM=ON -DCMAKE_C_FLAGS=-DNOISE_USE_CUSTOM_RAND=0
+    cmake --build build --target noise_c
+)
+
+mkdir -p "$1/include" "$1/lib" "$1/share/licenses/noise-c"
+cp -R "$work/include/noise" "$1/include/"
+cp "$work/build/libnoise_c.a" "$1/lib/"
+cp "$work/LICENSE" "$1/share/licenses/noise-c/"
+# Additional notices in the pinned sources compiled into libnoise_c.a.
+licenses="$1/share/licenses/noise-c"
+cp "$work/src/crypto/x25519/x25519-license.txt" "$licenses/"
+for source in crypto/donna/curve25519-donna protocol/rand_sodium protocol/patterns-single; do
+    sed -n '1,/\*\//p' "$work/src/$source.c" > "$licenses/${source##*/}.txt"
+done

@@ -1,0 +1,109 @@
+namespace esphome
+
+// Field numbers vary by ListEntities response. Zero denotes an absent field.
+priv struct Layout {
+    priv platform: Platform,
+    priv upstream: str,
+    priv disabled: u32,
+    priv category: u32,
+    priv device: u32,
+    priv class_field: u32,
+}
+
+priv fn layout(platform: Platform, move upstream: str, disabled: u32, category: u32,
+    device: u32, class_field: u32) -> Option<Layout> {
+    .Some(Layout { platform, upstream, disabled, category, device, class_field })
+}
+
+priv fn inventory_layout(id: u16) -> Option<Layout> {
+    match id {
+        12 => layout(.BinarySensor, "binary_sensor", 7, 9, 10, 5),
+        13 => layout(.Cover, "cover", 9, 11, 13, 8),
+        14 => layout(.Other, "fan", 9, 11, 13, 0),
+        15 => layout(.Light, "light", 13, 15, 16, 0),
+        16 => layout(.Sensor, "sensor", 12, 13, 14, 9),
+        17 => layout(.Switch, "switch", 7, 8, 10, 9),
+        18 => layout(.TextSensor, "text_sensor", 6, 7, 9, 8),
+        41 => layout(.Other, "services", 0, 0, 0, 0),
+        43 => layout(.Other, "camera", 5, 7, 8, 0),
+        46 => layout(.Climate, "climate", 18, 20, 26, 0),
+        49 => layout(.Number, "number", 9, 10, 14, 13),
+        52 => layout(.Select, "select", 7, 8, 9, 0),
+        55 => layout(.Other, "siren", 6, 10, 11, 0),
+        58 => layout(.Lock, "lock", 6, 7, 12, 0),
+        61 => layout(.Other, "button", 6, 7, 9, 8),
+        63 => layout(.Other, "media_player", 6, 7, 10, 0),
+        94 => layout(.Other, "alarm_control_panel", 6, 7, 11, 0),
+        97 => layout(.Other, "text", 6, 7, 12, 0),
+        100 => layout(.Other, "date", 6, 7, 8, 0),
+        103 => layout(.Other, "time", 6, 7, 8, 0),
+        107 => layout(.Other, "event", 6, 7, 10, 8),
+        109 => layout(.Other, "valve", 6, 7, 12, 8),
+        112 => layout(.Other, "date_time", 6, 7, 8, 0),
+        116 => layout(.Other, "update", 6, 7, 9, 8),
+        132 => layout(.Other, "water_heater", 5, 6, 7, 0),
+        135 => layout(.Other, "infrared", 5, 6, 7, 0),
+        148 => layout(.Other, "radio_frequency", 5, 6, 7, 0),
+        _ => .None,
+    }
+}
+
+priv fn read_entity(spec: Layout, data: [u8]) -> EntityInfo fails { proto.Error } {
+    let info = EntityInfo { platform: spec.platform, upstream_type: spec.upstream.clone() }
+    let name_field: u32 = if spec.upstream == "services" { 1 } else { 3 }
+    let number = NumberInfo {}
+    let climate = ClimateInfo {}
+    let flags: u32 = 0
+    let r = proto.Reader.new(data, proto.Options.standard())?
+    while r.next(data)? is .Some(f) {
+        let n = f.number()
+        if n == 2 { info.key = r.fixed32(data, f)? }
+        else if n == name_field { info.name = r.string(data, f)? }
+        else if n == spec.disabled { info.disabled_by_default = r.bool(data, f)? }
+        else if n == spec.category { info.category = r.enum_i32(data, f)? }
+        else if n == spec.device { info.device_id = r.uint32(data, f)? }
+        else if n == spec.class_field { info.device_class = r.string(data, f)? }
+        else {
+            match spec.platform {
+                .Cover => match n {
+                    5 => { info.assumed_state = r.bool(data, f)? },
+                    6 => { info.supports_position = r.bool(data, f)? },
+                    12 => { info.supports_stop = r.bool(data, f)? },
+                    _ => (),
+                },
+                .Lock => {
+                    if n == 8 { info.assumed_state = r.bool(data, f)? }
+                    if n == 10 { info.requires_code = r.bool(data, f)? }
+                },
+                .Light => {
+                    if n == 11 { info.effects.push(r.string(data, f)?) }
+                    if n == 12 { r.read_repeated_enum_i32(data, f, mut info.color_modes)? }
+                },
+                .Switch => { if n == 6 { info.assumed_state = r.bool(data, f)? } },
+                .Sensor => {
+                    if n == 6 { info.unit = r.string(data, f)? }
+                    if n == 7 { info.accuracy_decimals = r.int32(data, f)? }
+                },
+                .Number => match n {
+                    6 => { number.minimum = decimal(r.float(data, f)?) },
+                    7 => { number.maximum = decimal(r.float(data, f)?) },
+                    8 => { number.step = decimal(r.float(data, f)?) },
+                    11 => { info.unit = r.string(data, f)? },
+                    _ => (),
+                },
+                .Select => { if n == 6 { info.options.push(r.string(data, f)?) } },
+                .Climate => {
+                    if n == 27 { flags = r.uint32(data, f)? }
+                    else { climate_field(mut climate, r, data, f)? }
+                },
+                _ => (),
+            }
+        }
+    }
+    if spec.platform == .Number { info.number = .Some(number) }
+    if spec.platform == .Climate {
+        apply_features(mut climate, flags)
+        info.climate = .Some(climate)
+    }
+    info
+}

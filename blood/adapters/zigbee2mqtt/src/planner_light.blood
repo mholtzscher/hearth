@@ -1,0 +1,93 @@
+namespace zigbee2mqtt
+
+priv fn brightness(idx: Index, root: Expose, at: Scope) -> Option<EntityPlan> {
+    let item = unique(root.features, "numeric", "brightness") ?? return .None
+    if !single_property(idx, item) || (item.access & 7) != 7 || integer_bound(item.minimum) != .Some(0) { return .None }
+    let high = std.num.parse_f64(item.maximum) ?? return .None
+    if high < 100.0 { return .None }
+    for n in 0..101 {
+        let scaled = std.num.min(std.f64.floor(high), std.f64.round(n.to_f64() * high / 100.0))
+        if std.f64.floor(scaled * 100.0 / high + 0.5) != n.to_f64() { return .None }
+    }
+    entity(idx, at, "brightness", "Brightness", item.property, true, .Light(.Brightness), .Brightness(high))
+}
+
+priv fn temperature_feature(idx: Index, root: Expose, at: Scope, mode: str, required: bool, startup: bool)
+    -> Option<EntityPlan> {
+    let name = if startup { "color_temp_startup" } else { "color_temp" }
+    let item = unique(root.features, "numeric", name) ?? return .None
+    if !single_property(idx, item) || (item.access & 7) != 7 { return .None }
+    let low = integer_bound(item.minimum) ?? return .None
+    let high = integer_bound(item.maximum) ?? return .None
+    if low < 100 || low >= high || high > 1000 { return .None }
+    if startup {
+        let previous = item.previous ?? return .None
+        let choices: Vec<str> = if previous { ["previous"] } else { [] }
+        let setting = sdk.SettingSupport.numeric(low.to_f64(), high.to_f64(), .Some(.ColorTemperature),
+            .Some("mired"), move choices) ?? return .None
+        return entity(idx, at, "startupcolortemp", "Startup Color Temperature", item.property,
+            true, .Setting(move setting), .StartupTemperature)
+    }
+    let bounds = sdk.ColorTemperatureSupport.new(low.to_i64(), high.to_i64(), 1) ?? return .None
+    entity(idx, at, "colortemp", "Color Temperature", item.property, true, .Light(.Temperature(bounds)),
+        .ColorTemperature { mode: mode.clone(), required })
+}
+
+priv fn axis_valid(item: Expose, name: str, maximum: u64) -> bool {
+    let found = false
+    for axis in item.features {
+        if axis.name != name { continue }
+        if found || axis.family != "numeric" || axis.property != name || (axis.access & 7) != 7 { return false }
+        if !axis.minimum.is_empty() && integer_bound(axis.minimum) != .Some(0) { return false }
+        if !axis.maximum.is_empty() && integer_bound(axis.maximum) != .Some(maximum) { return false }
+        found = true
+    }
+    found
+}
+
+priv fn color_claims(idx: Index, root: Expose, property: str) -> bool {
+    let xy = false
+    let hs = false
+    let claims: u64 = 0
+    for item in root.features {
+        if item.family != "composite" || item.property != property { continue }
+        if item.name == "color_xy" && !xy { xy = true }
+        else if item.name == "color_hs" && !hs { hs = true }
+        else { return false }
+        claims += 1
+    }
+    idx.counts.lookup(property) == .Some(claims)
+}
+
+priv fn composite(idx: Index, root: Expose, at: Scope, mode: str, xy: bool) -> Option<EntityPlan> {
+    let name = if xy { "color_xy" } else { "color_hs" }
+    let item = unique(root.features, "composite", name) ?? return .None
+    if (item.access & 7) != 7 || !color_claims(idx, root, item.property) { return .None }
+    if xy {
+        if !axis_valid(item, "x", 1) || !axis_valid(item, "y", 1) { return .None }
+        return entity(idx, at, "colorxy", "Color XY", item.property, true, .Light(.Xy), .Xy(mode.clone()))
+    }
+    if !axis_valid(item, "hue", 360) || !axis_valid(item, "saturation", 100) { return .None }
+    entity(idx, at, "colorhs", "Color Hue/Saturation", item.property, true, .Light(.Hs), .Hs(mode.clone()))
+}
+
+priv fn light_features(idx: Index, root: Expose, at: Scope, mut plans: Vec<EntityPlan>) {
+    append_entity(mut plans, brightness(idx, root, at))
+    let mode = mode_property(root)
+    if idx.modes.lookup(mode) == .Some(1) && !idx.foreign.contains(mode) {
+        let before = plans.len()
+        let advertised = false
+        for item in root.features {
+            if item.family == "composite" && (item.name == "color_xy" || item.name == "color_hs") {
+                advertised = true
+            }
+        }
+        append_entity(mut plans, temperature_feature(idx, root, at, mode, advertised, false))
+        append_entity(mut plans, composite(idx, root, at, mode, true))
+        append_entity(mut plans, composite(idx, root, at, mode, false))
+        if plans.len() > before {
+            append_entity(mut plans, entity(idx, at, "colormode", "Color Mode", mode, false, .Light(.Mode), .ColorMode))
+        }
+    }
+    append_entity(mut plans, temperature_feature(idx, root, at, mode, false, true))
+}

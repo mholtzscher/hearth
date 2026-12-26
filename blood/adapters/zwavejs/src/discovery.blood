@@ -1,0 +1,237 @@
+namespace zwavejs
+
+priv fn text(c: std.json.Cursor, k: str) -> str {
+    let v = c.field(k) ?? return ""
+    v.as_str() ?? ""
+}
+
+priv fn num(c: std.json.Cursor, k: str, fallback: u64 = 0) -> u64 {
+    let v = c.field(k) ?? return fallback
+    v.as_u64() ?? fallback
+}
+
+priv fn flag(c: std.json.Cursor, k: str) -> bool {
+    let v = c.field(k) ?? return false
+    v.as_bool() ?? false
+}
+
+priv fn raw(c: std.json.Cursor, k: str) -> str {
+    let v = c.field(k) ?? return ""
+    std.text.from_utf8_slice(v.raw() ?? return "") ?? ""
+}
+
+priv fn home_key(id: u64) -> str {
+    let digits = "0123456789abcdef"
+    let s = ""
+    for i in 0..8 {
+        let n = (id >> ((7 - i) * 4)) % 16
+        s.push(digits[n..n+1])
+    }
+    s
+}
+
+priv fn decimal(s: str) -> bool {
+    for i in 0..s.len() {
+        if s.byte(i) < '0' || s.byte(i) > '9' { return false }
+    }
+    !s.is_empty()
+}
+
+priv struct Plan {
+    node: u64
+    ep: u64
+    cc: u64
+    key: sdk.EntityKey
+    brightness: bool
+    initial: str
+    scene: str
+    names: Map<i64, sdk.EventName>
+}
+
+priv struct Device { site: sdk.Binding, plans: Vec<Plan> }
+
+priv fn metadata_ok(m: std.json.Cursor) -> bool {
+    for key in ["type", "label"] {
+        let v = m.field(key) ?? { continue }
+        if (try v.as_str()).is_err() && raw(m, key) != "null" { return false }
+    }
+    for key in ["readable", "writeable"] {
+        let v = m.field(key) ?? { continue }
+        if (try v.as_bool()).is_err() && raw(m, key) != "null" { return false }
+    }
+    for key in ["min", "max"] {
+        let v = m.field(key) ?? { continue }
+        if (try v.as_f64()).is_err() && raw(m, key) != "null" { return false }
+    }
+    let states = m.field("states") ?? return true
+    if raw(m, "states") == "null" { return true }
+    loop {
+        let .Some(field) = states.next_field() ?? return false else { break }
+        if (try field.value.as_str()).is_err() { return false }
+    }
+    true
+}
+
+priv fn scene_names(value: str) -> Map<i64, sdk.EventName> {
+    let result: Map<i64, sdk.EventName> = Map.new()
+    let meta = std.json.Cursor.new(value).field("metadata") ?? return result
+    if !metadata_ok(meta) { return result }
+    let states = meta.field("states") ?? return result
+    loop {
+        let .Some(pair) = states.next_field() ?? { break } else { break }
+        let code = std.num.parse_i64(pair.key_str() ?? { continue }) ?? { continue }
+        let label = pair.value.as_str() ?? { continue }
+        let name = match label {
+            "KeyPressed" => "pressed", "KeyReleased" => "released", "KeyHeldDown" => "held",
+            "KeyPressed2x" => "pressed_2x", "KeyPressed3x" => "pressed_3x",
+            "KeyPressed4x" => "pressed_4x", "KeyPressed5x" => "pressed_5x", _ => "",
+        }
+        if !name.is_empty() { result.insert(code, sdk.EventName.parse(name) ?? { continue }) }
+    }
+    result
+}
+
+priv fn pair(slots: Map<str, str>, cc: u64) -> bool {
+    let a = slots.get("$cc/currentValue") ?? return false
+    let b = slots.get("$cc/targetValue") ?? return false
+    let m = std.json.Cursor.new(a).field("metadata") ?? return false
+    let t = std.json.Cursor.new(b).field("metadata") ?? return false
+    if !metadata_ok(m) || !metadata_ok(t) { return false }
+    if !flag(m, "readable") || !flag(t, "writeable") || text(m, "type") != text(t, "type") { return false }
+    if cc == 37 { return text(m, "type") == "boolean" }
+    let lo = m.field("min") ?? return false
+    let hi = m.field("max") ?? return false
+    text(m, "type") == "number" && (lo.as_f64() ?? -1.0) == 0.0 && (hi.as_f64() ?? -1.0) == 99.0
+}
+
+priv fn endpoint(v: std.json.Cursor) -> u64 {
+    if raw(v, "endpoint").is_empty() { 0 } else { num(v, "endpoint", std.u64.MAX) }
+}
+
+priv fn collect(n: std.json.Cursor) -> Map<u64, Map<str, str>> {
+    let result: Map<u64, Map<str, str>> = Map.new()
+    let values = n.field("values") ?? return result
+    loop {
+        let .Some(v) = values.next_elem() ?? { break } else { break }
+        let ep = endpoint(v)
+        if ep == std.u64.MAX { continue }
+        let cc = num(v, "commandClass")
+        let prop = text(v, "property")
+        let key = text(v, "propertyKey")
+        let slot = "$cc/$prop"
+        if cc == 91 && prop == "scene" && key.len() <= 8 && decimal(key) {
+            slot = "scene/$key"
+        } else {
+            if cc != 37 && cc != 38 { continue }
+            if prop != "currentValue" && prop != "targetValue" { continue }
+            let pk = raw(v, "propertyKey")
+            if pk != "" && pk != "null" { continue }
+        }
+        let entry = result.remove(ep) ?? Map.new()
+        let data = if entry.contains(slot) { "" } else { std.text.from_utf8_slice(v.raw() ?? { continue }) ?? { continue } }
+        entry.insert(move slot, move data)
+        result.insert(ep, move entry)
+    }
+    result
+}
+
+priv fn fits(s: str) -> bool {
+    let count: u64 = 0
+    for _ in s.chars() { count += 1 }
+    count > 0 && count <= 128
+}
+
+priv fn discover(home: str, n: std.json.Cursor) -> Option<Device> {
+    let node = num(n, "nodeId")
+    if node == 0 || flag(n, "isControllerNode") || !flag(n, "isListening") || !flag(n, "ready") ||
+        text(n, "interviewStage") != "Complete" { return .None }
+    let name = text(n, "name").trim()
+    if name.is_empty() { name = text(n, "label").trim() }
+    if name.is_empty() { name = "Z-Wave Node $node" }
+    let external = "$home/node/$node"
+    let specs: Vec<sdk.EntitySpec> = []
+    let plans: Vec<Plan> = []
+    let kind: sdk.DeviceKind = .Relay
+    let labels: Map<u64, str> = Map.new()
+    let duplicates: Set<u64> = Set.new()
+    if (try n.field("endpoints")) is .Ok(cursor) {
+        let items = cursor
+        loop {
+            let .Some(item) = items.next_elem() ?? { break } else { break }
+            let index = num(item, "index")
+            if labels.contains(index) { let _ = duplicates.insert(index) }
+            labels.insert(index, text(item, "endpointLabel").trim())
+        }
+    }
+    let all = collect(n)
+    let indices: Vec<u64> = []
+    for index in all.keys_view() { indices.push(index) }
+    indices.sort()
+    for ep in indices {
+        if duplicates.contains(ep) { continue }
+        let slots = all.remove(ep) ?? { continue }
+        let binary = pair(slots, 37)
+        let level = pair(slots, 38)
+        let keys: Vec<str> = []
+        if binary || level { keys.push("power") }
+        if level {
+            keys.push("brightness")
+            kind = .Light
+        }
+        let scenes: Vec<str> = []
+        for slot in slots.keys_view() {
+            if slot.starts_with("scene/") { scenes.push(slot.clone()) }
+        }
+        scenes.sort_by { a, b =>
+            if a.len() < b.len() || (a.len() == b.len() && a < b) { .Less }
+            else if a == b { .Equal } else { .Greater }
+        }
+        for slot in scenes { keys.push(slot.clone()) }
+        for slug in keys {
+            let brightness = slug == "brightness"
+            let cc: u64 = if brightness || !binary { 38 } else { 37 }
+            let support: sdk.Support = if brightness { .Light(.Brightness) } else { .Power }
+            let base = if brightness { "Brightness" } else { "Power" }
+            let names: Map<i64, sdk.EventName> = Map.new()
+            let scene = ""
+            let initial = ""
+            if slug.starts_with("scene/") {
+                cc = 91
+                scene = slug[6..].clone()
+                let data = slots.get(slug) ?? { continue }
+                names = scene_names(data)
+                let codes: Vec<i64> = []
+                for code in names.keys_view() { codes.push(code) }
+                codes.sort()
+                let events: Vec<sdk.EventName> = []
+                for code in codes {
+                    let event = names.get(code) ?? { continue }
+                    if !events.contains(event) { events.push(move event) }
+                }
+                support = .EnumEvent(sdk.EventSupport.new(move events) ?? { continue })
+                let meta = std.json.Cursor.new(data).field("metadata") ?? { continue }
+                base = text(meta, "label").trim()
+                if !fits(base) { base = "Scene $scene" }
+            } else {
+                let value = slots.get("$cc/currentValue") ?? { continue }
+                initial = raw(std.json.Cursor.new(value), "value")
+            }
+            let key_text = slug.replace("/", "_")
+            if ep != 0 {
+                key_text.push("-ep$ep")
+                let label = labels.get(ep) ?? ""
+                base = if label.is_empty() || decimal(label) || !fits("$label $base") {
+                    "Endpoint $ep $base"
+                } else { "$label $base" }
+            }
+            let key = sdk.EntityKey.parse(key_text) ?? return .None
+            specs.push(sdk.EntitySpec.new(key.clone(), "$external/ep/$ep/$slug", base, move support, .None) ?? return .None)
+            plans.push(Plan { node, ep, cc, key: move key, brightness, initial: move initial, scene: move scene, names: move names })
+            if plans.len() > 64 { return .None }
+        }
+    }
+    let device = sdk.DeviceSpec.new(name, .Some(move external), kind) ?? return .None
+    let binding = sdk.BindingKey.parse("zwave-$home-node-$node") ?? return .None
+    let site = sdk.binding(move binding, move device, move specs) ?? return .None
+    .Some(Device { site: move site, plans: move plans })
+}

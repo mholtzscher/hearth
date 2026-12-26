@@ -1,0 +1,27 @@
+namespace hearthd.core.automations
+
+test "command proof must identify the reserved command even when the command was pruned" {
+    let reason: Option<str> = .None
+    let raw = r#"{"inputs":{"parameters":{}},"command_id":"cmd_01950000-0000-7000-8000-000000000001","correlation_id":"cor_01950000-0000-7000-8000-000000000002","verified_command_id":"cmd_01950000-0000-7000-8000-000000000001","command_outcome":"satisfied"}"#
+    let history = retained_command(std.json.Cursor.new(raw), .Succeeded, true, mut reason)?
+    assert history.outcome is .Some(.Satisfied)
+    for bad in [raw.replace("001\",\"command_outcome", "003\",\"command_outcome"), raw.replace("cor_", "cmd_"), raw.replace("satisfied", "failed")] {
+        assert (try retained_command(std.json.Cursor.new(bad), .Succeeded, true, mut reason)).is_err()
+    }
+    assert (try retained_command(std.json.Cursor.new(raw), .Running, true, mut reason)).is_err()
+    let stopped = std.json.Cursor.new(r#"{"reason_code":"core_stopping"}"#)
+    assert retained_command(stopped, .Interrupted, true, mut reason)?.reservation.is_none()
+}
+
+test "successful invocation with unusable output is a failed step with retained proof" {
+    let reason: Option<str> = .None
+    let raw = r#"{"inputs":{"arguments":{}},"value_failure":{"failure_code":"run_data_limit"},"invocation_id":"afi_01950000-0000-7000-8000-000000000001","catalog_revision":"afc_01950000-0000-7000-8000-000000000002","invocation_outcome":"succeeded"}"#
+    let history = retained_function(std.json.Cursor.new(raw), .Failed, true, mut reason)?
+    assert reason == .Some("run_data_limit") && history.proof.is_some()
+    for bad in [raw.replace("afc_", "afi_"), raw.replace("run_data_limit", "expression_type"), raw.replace("succeeded", "failed")] {
+        assert (try retained_function(std.json.Cursor.new(bad), .Failed, true, mut reason)).is_err()
+    }
+    let ok = raw.replace("\"value_failure\":{\"failure_code\":\"run_data_limit\"}", "\"output\":null")
+    assert retained_function(std.json.Cursor.new(ok), .Succeeded, true, mut reason)?.proof.is_some()
+    assert (try retained_function(std.json.Cursor.new(ok), .Succeeded, false, mut reason)).is_err()
+}

@@ -1,0 +1,58 @@
+namespace accuweather
+
+priv fn validate(site: sdk.Binding, registered: sdk.Registration) fails { WorkerError } {
+    if site.key().as_str() != "location" || registered.entities.len() != site.entities().len() { fail .InvalidMapping }
+    let ids: Set<str> = Set.new()
+    for spec in site.entities() {
+        let .Some(entry) = registered.entities.get_view(spec.key()) else { fail .InvalidMapping }
+        if !ids.insert(entry.id.as_str().to_owned()) { fail .InvalidMapping }
+    }
+}
+
+priv fn reason_code(code: str) -> sdk.HealthReason fails { WorkerError } {
+    sdk.HealthReason.parse("adapter.hearth-adapter-accuweather.$code") ?? fail .InvalidEvidence
+}
+
+priv fn publish(registered: sdk.Registration, states: Vec<Snapshot>, received: std.time.Timestamp)
+needs { sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random } fails { WorkerError } {
+    let entries: Vec<sdk.AvailabilityEntry> = []
+    let readings: Vec<sdk.Observation> = []
+    for state in states {
+        let key = sdk.EntityKey.parse(state.key) ?? fail .InvalidMapping
+        let .Some(entry) = registered.entities.get_view(key) else { fail .InvalidMapping }
+        let status: sdk.AvailabilityStatus = if state.value is .Some(value) {
+            let uuid = std.Uuid.v7() ?? fail .InvalidEvidence
+            let id = sdk.ObservationId.parse("obs_$uuid") ?? fail .InvalidEvidence
+            readings.push(sdk.Observation.new(
+                move id,
+                entry.id.clone(), value.clone(),
+                received, .None,
+            ))
+            .Available
+        } else {
+            .Unavailable(reason_code("level_unavailable")?)
+        }
+        entries.push(sdk.AvailabilityEntry { entity: entry.id.clone(), status: move status, source_observed_at: received })
+    }
+    let until = deadline(10_000_000_000)
+    let health = sdk.Health { status: .Healthy, source_observed_at: received }
+    let revision = sdk.CorePort.health(move health, until) catch { e => fail .Health(e) }
+    if entries.is_empty() || sdk.Turn.cancelled() { return }
+    let uuid = std.Uuid.v7() ?? fail .InvalidEvidence
+    let id = sdk.AvailabilityId.parse("avl_$uuid") ?? fail .InvalidEvidence
+    let count = entries.len()
+    let update = sdk.Availability.new(id.clone(), move entries) ?? fail .InvalidEvidence
+    let ack = sdk.CorePort.availability(revision, move update, until) catch { e => fail .Availability(move e) }
+    if ack.id() != id || ack.count() != count { fail .WrongReceipt }
+    for reading in readings {
+        if sdk.Turn.cancelled() { return }
+        let receipt = sdk.CorePort.report(reading.clone(), until) catch { e => fail .Report(move e) }
+        if receipt.id() != reading.id { fail .WrongReceipt }
+        match receipt.decision() {
+            .Applied | .Unchanged => {}
+            .Duplicate => fail .WrongReceipt
+            .Rejected(.Disabled) => {}
+            .Rejected(code) => fail .Rejected(code)
+        }
+    }
+}

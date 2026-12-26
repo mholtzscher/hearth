@@ -1,0 +1,99 @@
+namespace hearthd
+
+test "drain preserves earlier report and timer Runs while only linked evidence crosses the cut" {
+    provide { telemetry.Completion.Discard, std.sys.Host, std.sys.Threads.Live, api.Http, storage.SQLite, storage.AdmissionCommit.Live, core.Digest } {
+        let guard = std.sys.ignore_sigpipe_scoped()?
+        defer guard.restore()
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("linked.db")?, .Create)?
+        defer db.close()?
+        let server = api.Server.open("127.0.0.1", 0)?
+        defer server.close()
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let deliveries = Deliveries.new()
+        defer finish_deliveries(move deliveries)
+        let commands = Commands.new()
+        defer release_commands(move commands)
+        let invocations = Invocations.new()
+        defer release_invocations(move invocations)
+        let timers = provide { DrainClock(55) } { recover_application(mut db, "UTC") }
+        let .Some(ready) = timers else { fail NotFound {} }
+        let app = new_application(move ready)
+        let entity = command_entity(mut db)?
+        let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(server.bound_port()), .None)?
+        defer std.sys.Net.close_quiet(move fd)
+        std.sys.Net.send(fd, wire("GET", "/v1/debug/device-facts/stream", "", ""))?
+        let limit = until_limit()
+        while !serve_client(mut app, mut server, mut db, mut s, mut deliveries, mut commands, mut invocations, "metric") {
+            assert std.sys.Clock.now() < limit.monotonic_ns
+            server.idle()?
+        }
+        provide { DrainClock(56) } {
+            let generation = s.start(mut db, settings("alerts"), "discord", "1", turn_time(56)) { move ctx =>
+                provide { std.sys.Clock.Live } { delivery_worker(move ctx) }
+            }?
+            let target = delivery_destination(mut db, "alerts", s.active_run("alerts", generation) ?? "")?
+            let _ = s.start(mut db, settings("one"), "controls", "1", turn_time(56)) { move ctx =>
+                provide { std.sys.Clock.Live } { drain_worker(move ctx) }
+            }?
+            for rule in drain_rules(entity, target) {
+                let _ = core.automations.create(mut db, core.automations.parse_create(rule)?, turn_time(56))?
+            }
+        }
+        provide { std.sys.Signals.Test } {
+            let watcher = std.sys.Signals.open([.Term])?
+            defer watcher.close()?
+            // Each synchronous receipt releases the next report. Only this writer can commit it.
+            let turns: Vec<i64> = [58, 60]
+            for second in turns {
+                provide { DrainClock(second) } {
+                    if second == 58 { next_handoff(mut app, mut db, s) }
+                    else { assert timer_turns(mut app, mut db, watcher) }
+                    assert !app.runs.is_empty()
+                    while !app.runs.is_empty() {
+                        assert std.sys.Clock.now() < limit.monotonic_ns
+                        completions(mut app, mut server, mut db, mut s, mut deliveries, mut commands, mut invocations)
+                    }
+                }
+            }
+            provide { DrainClock(61) } { next_handoff(mut app, mut db, s) }
+            check_drain_history(mut db)?
+            check_hold(mut db)?
+            assert app.runs.is_empty() && deliveries.is_empty()
+            let key = provide { DrainClock(119) } { commands.start(mut db, mut s, entity, .CoverSet(sdk.CoverPosition(50)))? }
+            assert core.devices.get_command(mut db, key.id)?.state is .Requested
+            std.sys.Signals.Test.inject(.Term)
+            check_signal(mut app, watcher)
+            assert !app.accepting && !close_if_drained(app, commands, deliveries, invocations, mut s)
+            provide { DrainClock(120) } {
+                let due = core.automations.due_sequences(mut db, turn_time(120), 2)?
+                assert due.len() == 1 && due[0].trigger_id == "long"
+                assert timer_turns(mut app, mut db, watcher) && app.runs.is_empty()
+                next_handoff(mut app, mut db, s)
+                assert app.suppressed == 0 && app.runs.is_empty()
+                completions(mut app, mut server, mut db, mut s, mut deliveries, mut commands, mut invocations)
+                assert core.devices.get_command(mut db, key.id)?.state is .Accepted
+                assert !close_if_drained(app, commands, deliveries, invocations, mut s)
+                provide { std.sys.Stdio.Capture } {
+                    next_handoff(mut app, mut db, s)
+                    assert std.text.from_utf8_slice(std.sys.Stdio.Capture.stderr_bytes())?.contains("count=1")
+                }
+                assert app.suppressed == 1 && app.runs.is_empty()
+                completions(mut app, mut server, mut db, mut s, mut deliveries, mut commands, mut invocations)
+                assert close_if_drained(app, commands, deliveries, invocations, mut s)
+                finish_writer(mut s, mut db)?
+            }
+            assert core.devices.get_command(mut db, key.id)?.state is .Satisfied(id) && id.as_str() == "obs_01950000-0000-7000-8000-000000000004"
+        }
+        let events = api.end_subscription(mut app.watchers, mut server, fd)?
+        assert events.len() == 4 && events[0].starts_with("event: gap")
+        assert events[1].contains("obs_01950000-0000-7000-8000-000000000001")
+        assert events[2].contains("obs_01950000-0000-7000-8000-000000000002")
+        assert events[3].contains("obs_01950000-0000-7000-8000-000000000004")
+        check_rows(mut db, "SELECT count(*) FROM observations", 3)?
+        check_hold(mut db)?
+        check_drain_history(mut db)?
+    }
+}

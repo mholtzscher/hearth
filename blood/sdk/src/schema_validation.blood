@@ -1,0 +1,125 @@
+namespace sdk
+
+priv fn object_depth_ok(o: Object, left: u64) -> bool {
+    if left == 0 { return false }
+    for field in o.members() {
+        if !value_depth_ok(field.value(), left - 1) { return false }
+    }
+    true
+}
+
+priv fn value_depth_ok(v: Value, left: u64) -> bool {
+    match v {
+        .Object(o) => object_depth_ok(o, left)
+        .Items(xs) => {
+            if left == 0 { return false }
+            for x in xs {
+                if !value_depth_ok(x, left - 1) { return false }
+            }
+            true
+        }
+        _ => true
+    }
+}
+
+priv fn matches_object(doc: Object, o: Object) -> bool {
+    if doc.lookup("const") is .Some(c) {
+        if !(c is .Object(expected) && expected.equivalent(o)) { return false }
+    }
+    if doc.lookup("enum") is .Some(.Items(choices)) {
+        let found = false
+        for choice in choices {
+            if choice is .Object(candidate) && candidate.equivalent(o) { found = true }
+        }
+        if !found { return false }
+    }
+    if doc.lookup("required") is .Some(.Items(names)) {
+        for name in names {
+            if name is .Text(key) && o.lookup(key).is_none() { return false }
+        }
+    }
+    let properties = doc.lookup("properties")
+    let extra = doc.lookup("additionalProperties")
+    for field in o.members() {
+        if properties is .Some(.Object(props)) && props.lookup(field.key()) is .Some(.Object(child)) {
+            if !matches_value(child, field.value()) { return false }
+        } else if extra is .Some(.Boolean(false)) {
+            return false
+        } else if extra is .Some(.Object(rule)) && !matches_value(rule, field.value()) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn matches_type(name: str, v: Value) -> bool {
+    match v {
+        .Null => name == "null"
+        .Boolean(_) => name == "boolean"
+        .Number(n) => name == "number" || (name == "integer" && n.is_integer())
+        .Text(_) => name == "string"
+        .Items(_) => name == "array"
+        .Object(_) => name == "object"
+    }
+}
+
+priv fn allowed_type(rule: Value, v: Value) -> bool {
+    if rule is .Text(name) { return matches_type(name, v) }
+    if rule is .Items(types) {
+        for t in types {
+            if t is .Text(kind) && matches_type(kind, v) { return true }
+        }
+    }
+    false
+}
+
+priv fn matches_number(doc: Object, n: NumberLiteral) -> bool {
+    if doc.lookup("minimum") is .Some(.Number(lo)) && n.compare(lo) is .Less { return false }
+    if doc.lookup("maximum") is .Some(.Number(hi)) && n.compare(hi) is .Greater { return false }
+    if doc.lookup("exclusiveMinimum") is .Some(.Number(a)) && !(n.compare(a) is .Greater) { return false }
+    if doc.lookup("exclusiveMaximum") is .Some(.Number(b)) && !(n.compare(b) is .Less) { return false }
+    if doc.lookup("multipleOf") is .Some(.Number(step)) { return n.is_multiple_of(step) }
+    true
+}
+
+priv fn matches_size(doc: Object, low: str, high: str, size: u64) -> bool {
+    if doc.lookup(low) is .Some(.Number(lo)) && size < (lo.cardinality() ?? 65537) { return false }
+    if doc.lookup(high) is .Some(.Number(hi)) && size > (hi.cardinality() ?? 0) { return false }
+    true
+}
+
+priv fn matches_items(doc: Object, xs: [Value]) -> bool {
+    if !matches_size(doc, "minItems", "maxItems", xs.len()) { return false }
+    if doc.lookup("items") is .Some(.Object(child)) {
+        for x in xs {
+            if !matches_value(child, x) { return false }
+        }
+    }
+    if doc.lookup("uniqueItems") is .Some(.Boolean(true)) {
+        for i in 0..xs.len() {
+            for j in 0..i {
+                if xs[i].equivalent(xs[j]) { return false }
+            }
+        }
+    }
+    true
+}
+
+priv fn matches_value(doc: Object, v: Value) -> bool {
+    if doc.lookup("type") is .Some(rule) && !allowed_type(rule, v) { return false }
+    if v is .Object(o) { return matches_object(doc, o) }
+    if doc.lookup("const") is .Some(c) && !v.equivalent(c) { return false }
+    if doc.lookup("enum") is .Some(.Items(choices)) {
+        let found = false
+        for choice in choices {
+            if choice.equivalent(v) { found = true }
+        }
+        if !found { return false }
+    }
+    match v {
+        .Number(n) => matches_number(doc, n)
+        .Text(text) => matches_size(doc, "minLength", "maxLength", scalar_count(text))
+        .Items(xs) => matches_items(doc, xs)
+        _ => true
+    }
+}

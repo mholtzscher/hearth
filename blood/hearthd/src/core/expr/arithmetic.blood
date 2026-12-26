@@ -1,0 +1,148 @@
+namespace hearthd.core.expr
+
+@overflow(wrap)
+priv fn unary(op: str, v: Value) -> Value fails { EvalError } {
+    match v {
+        .Integer(n) if op == "-" => .Integer(-n)
+        .Real(n) if op == "-" => .Real(-n)
+        .Boolean(b) if op == "!" || op == "not" => .Boolean(!b)
+        .Integer(_) | .Real(_) if op == "+" => v.clone()
+        _ => fail .Runtime
+    }
+}
+
+priv fn as_real(v: Value) -> f64 fails { EvalError } {
+    match v {
+        .Integer(n) => n.to_f64()
+        .Real(x) => x
+        _ => fail .Runtime
+    }
+}
+
+priv fn equal_values(a: Value, b: Value, strict: bool) -> bool {
+    match a {
+        .Nil => b is .Nil
+        .Boolean(x) => b is .Boolean(y) && x == y
+        .Text(x) => b is .Text(y) && x == y
+        .Duration(x) => b is .Duration(y) && x == y
+        .Integer(x) => (b is .Integer(y) && x == y) || (!strict && b is .Real(z) && x.to_f64() == z)
+        .Real(x) => (b is .Real(y) && x == y) || (!strict && b is .Integer(z) && x == z.to_f64())
+        .Array(xs) => {
+            let .Array(ys) = b else { return false }
+            if xs.len() != ys.len() { return false }
+            for i in 0..xs.len() {
+                if !equal_values(xs[i], ys[i], strict) { return false }
+            }
+            true
+        }
+        .Object(xs) => {
+            let .Object(ys) = b else { return false }
+            if xs.len() != ys.len() { return false }
+            for key in xs.keys_view() {
+                let .Some(x) = xs.get_view(key) else { return false }
+                let .Some(y) = ys.get_view(key) else { return false }
+                if !equal_values(x, y, true) { return false }
+            }
+            true
+        }
+    }
+}
+
+priv fn member(a: Value, b: Value) -> bool fails { EvalError } {
+    match b {
+        .Object(fields) => {
+            if a is .Nil { return fields.contains("") }
+            let .Text(key) = a else { fail .Runtime }
+            fields.contains(key)
+        }
+        .Array(items) => {
+            for item in items {
+                if equal_values(a, item, false) { return true }
+            }
+            false
+        }
+        .Nil => false
+        _ => fail .Runtime
+    }
+}
+
+priv fn make_range(low: i64, high: i64, mut budget: Budget) -> Value fails { EvalError } {
+    let items: Vec<Value> = []
+    if high < low { return .Array(move items) }
+    if low <= std.i64.MAX - 131071 && high >= low + 131071 { fail .Limit }
+    let size = (high - low).to_u64() + 1
+    budget.charge(size)?
+    for i in 0..size { items.push(.Integer(low + i.to_i64())) }
+    .Array(move items)
+}
+
+@overflow(wrap)
+priv fn binary(op: str, a: Value, b: Value, mut budget: Budget) -> Value fails { EvalError } {
+    if op == "==" { return .Boolean(equal_values(a, b, false)) }
+    if op == "!=" { return .Boolean(!equal_values(a, b, false)) }
+    if op == "in" { return .Boolean(member(a, b)?) }
+    if op == ".." { return make_range(index_number(a)?, index_number(b)?, mut budget)? }
+    if a is .Text(s) && b is .Text(t) {
+        match op {
+            "+" => {
+                budget.charge(std.num.min(s.len(), t.len()))?
+                return .Text("$s$t")
+            }
+            "contains" => return .Boolean(s.contains(t))
+            "startsWith" => return .Boolean(s.starts_with(t))
+            "endsWith" => return .Boolean(s.ends_with(t))
+            "<" => return .Boolean(s.cmp(t) is .Less)
+            ">" => return .Boolean(s.cmp(t) is .Greater)
+            "<=" => return .Boolean(!(s.cmp(t) is .Greater))
+            ">=" => return .Boolean(!(s.cmp(t) is .Less))
+            _ => fail .Runtime
+        }
+    }
+    if a is .Duration(i) && b is .Duration(j) {
+        match op {
+            "+" => return .Duration(i + j)
+            "-" => return .Duration(i - j)
+            "*" => return .Duration(i * j)
+            "<" => return .Boolean(i < j)
+            ">" => return .Boolean(i > j)
+            "<=" => return .Boolean(i <= j)
+            ">=" => return .Boolean(i >= j)
+            _ => fail .Runtime
+        }
+    }
+    if op == "*" {
+        if a is .Duration(ns) { return scale_duration(ns, b)? }
+        if b is .Duration(ns) { return scale_duration(ns, a)? }
+    }
+    if a is .Integer(i) && b is .Integer(j) {
+        match op {
+            "+" => return .Integer(i + j)
+            "-" => return .Integer(i - j)
+            "*" => return .Integer(i * j)
+            "%" => {
+                if j == 0 { fail .Runtime }
+                if j == -1 { return .Integer(0) }
+                return .Integer(i % j)
+            }
+            "<" => return .Boolean(i < j)
+            ">" => return .Boolean(i > j)
+            "<=" => return .Boolean(i <= j)
+            ">=" => return .Boolean(i >= j)
+            _ => {}
+        }
+    }
+    let x = as_real(a)?
+    let y = as_real(b)?
+    match op {
+        "+" => .Real(x + y)
+        "-" => .Real(x - y)
+        "*" => .Real(x * y)
+        "/" => .Real(x / y)
+        "**" | "^" => .Real(std.f64.pow(x, y))
+        "<" => .Boolean(x < y)
+        ">" => .Boolean(x > y)
+        "<=" => .Boolean(x <= y)
+        ">=" => .Boolean(x >= y)
+        _ => fail .Runtime
+    }
+}

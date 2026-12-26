@@ -1,0 +1,92 @@
+namespace hearthd.simulator
+
+pub enum DeviceError {
+    UnknownEntity, Disabled, InvalidValue, InvalidTime, Identity, Mapping, Cancelled,
+    Registration(sdk.RegistrationError), Health(sdk.HealthError), Availability(sdk.AvailabilityError),
+    Report(sdk.ReportError), Event(sdk.EventError), Rejected(sdk.RejectionCode),
+    EventRejected(sdk.EventRejection), Conflict, Receipt, Link(sdk.LinkError),
+}
+
+pub struct Devices {
+    priv rows: Vec<ScriptedEntity>,
+    priv revision: sdk.HealthRevision,
+    priv cursor: u64,
+}
+
+priv fn announce(revision: sdk.HealthRevision, move entries: Vec<sdk.AvailabilityEntry>, unhealthy: bool)
+needs { sdk.CorePort, std.sys.Clock, std.sys.Random } fails { DeviceError } {
+    let count = entries.len()
+    let uuid = std.Uuid.v7() ?? fail .Identity
+    let id = sdk.AvailabilityId.parse("avl_$uuid") ?? fail .Identity
+    let update = sdk.Availability.new(id.clone(), move entries) ?? fail .Mapping
+    let receipt = match try sdk.CorePort.availability(revision, move update, limit()) {
+        .Ok(r) => r,
+        // Core reports StaleRevision when the active generation is unhealthy.
+        .Err(.StaleRevision) if unhealthy => return,
+        .Err(e) => fail .Availability(e),
+    }
+    if receipt.id() != id || receipt.count() != count { fail .Receipt }
+}
+
+priv fn aggregate_health(plans: Vec<DevicePlan>) -> sdk.HealthStatus {
+    for plan in plans {
+        if plan.health() is .Unhealthy(_) { return plan.health().to_owned() }
+    }
+    .Healthy
+}
+
+pub fn Devices.start(plans: Vec<DevicePlan>) -> Devices
+needs { sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random } fails { DeviceError } {
+    let status = aggregate_health(plans)
+    let rows: Vec<ScriptedEntity> = []
+    let seen: Set<str> = Set.new()
+    for plan in plans {
+        if sdk.Turn.cancelled() { fail .Cancelled }
+        let site = plan.binding()
+        let registration = match try sdk.CorePort.register(site.to_owned(), limit()) {
+            .Ok(r) => r,
+            .Err(e) => fail .Registration(e),
+        }
+        if registration.entities.len() != site.entities().len() { fail .Mapping }
+        for i in 0..site.entities().len() {
+            let spec = site.entities()[i]
+            let item = registration.entities.lookup(spec.key()) ?? fail .Mapping
+            if !seen.insert(item.id.as_str().to_owned()) { fail .Mapping }
+            rows.push(scripted_entity(plan, i, item))
+        }
+    }
+    let unhealthy = status is .Unhealthy(_)
+    let health = sdk.Health { status: move status, source_observed_at: std.sys.Clock.wall() }
+    let revision = match try sdk.CorePort.health(move health, limit()) {
+        .Ok(r) => r,
+        .Err(e) => fail .Health(e),
+    }
+    let entries: Vec<sdk.AvailabilityEntry> = []
+    for row in rows {
+        if row.omit { continue }
+        entries.push(sdk.AvailabilityEntry {
+            entity: row.entity_id.clone(), status: row.plan.availability().to_owned(),
+            source_observed_at: std.sys.Clock.wall(),
+        })
+        if entries.len() == 256 { announce(revision, std.mem.take(mut entries), unhealthy)? }
+    }
+    if !entries.is_empty() { announce(revision, move entries, unhealthy)? }
+    for row in mut rows {
+        if sdk.Turn.cancelled() { fail .Cancelled }
+        if !row.enabled || !row.available { continue }
+        if first_value(row) is .Some(first) { let _ = send_value(mut row, first, .None)? }
+    }
+    let now = std.sys.Clock.now()
+    for row in mut rows { arm(mut row, now) }
+    Devices { rows: move rows, revision, cursor: 0 }
+}
+
+pub fn Devices.mark_available(mut d: Devices, id: sdk.EntityId)
+needs { sdk.CorePort, std.sys.Clock, std.sys.Random } fails { DeviceError } {
+    let i = index_of(d, id)?
+    announce(d.revision, [sdk.AvailabilityEntry {
+        entity: id.clone(), status: .Available, source_observed_at: std.sys.Clock.wall(),
+    }], false)?
+    d.rows[i].available = true
+    arm(mut d.rows[i], std.sys.Clock.now())
+}

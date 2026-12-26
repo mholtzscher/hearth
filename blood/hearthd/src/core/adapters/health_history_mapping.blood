@@ -1,0 +1,21 @@
+namespace hearthd.core.adapters
+
+// The table also holds Entity availability. Accept only Adapter states here.
+priv fn transition_from_row(row: Vec<hearthd.storage.Value>) -> HealthTransition fails { hearthd.storage.StorageError } {
+    let .Integer(order) = row[0] else { fail .InvalidColumn }
+    if order < 1 { fail .InvalidColumn }
+    let status: Status = match row[1] {
+        .Text("healthy") if row[2] is .Null => .Healthy,
+        .Text("unknown") => {
+            let .Text(code) = row[2] else { fail .InvalidColumn }
+            .Unknown(code.clone())
+        },
+        .Text("unhealthy") => {
+            let .Text(code) = row[2] else { fail .InvalidColumn }
+            .Unhealthy(code.clone())
+        },
+        _ => fail .InvalidColumn,
+    }
+    HealthTransition { receive_order: order, status: move status,
+        source: source_from_row(row[3], row[4])?, observed_at: evidence_time(row[5])? }
+}

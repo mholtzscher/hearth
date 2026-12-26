@@ -1,0 +1,119 @@
+namespace ecowitt
+
+priv layer Core(s: view Script): sdk.CorePort {
+    fn register(move site: sdk.Binding, until: sdk.Deadline) -> sdk.Registration fails { sdk.RegistrationError } {
+        assert until.monotonic_ns == 10_000_000_001
+        if site.key().as_str() == "gateway" {
+            advance(s, 0)
+            assert site.device().name() == "Home"
+            return registered(.Gateway) ?? fail .InvalidMapping
+        }
+        advance(s, 1)
+        assert site.key().as_str() == "outdoor-array" && site.device().name() == "Roof"
+        registered(.OutdoorArray) ?? fail .InvalidMapping
+    }
+    fn health(move status: sdk.Health, until: sdk.Deadline) -> sdk.HealthRevision fails { sdk.HealthError } {
+        if status.status is .Unhealthy(reason) {
+            if s.scenario is .Expired {
+                assert reason.as_str() == "adapter.hearth-adapter-ecowitt.station_silent"
+                advance(s, 7)
+            } else {
+                assert reason.as_str() == "hearth.external_system_unavailable"
+                if s.scenario is .Timeout { advance(s, 5) } else { advance(s, 11) }
+            }
+        } else if at(s) == 6 { advance(s, 6) }
+        else if s.scenario is .Superseded { advance(s, 10) }
+        else { advance(s, 19) }
+        sdk.HealthRevision.new(at(s).to_i64()) ?? fail .Storage
+    }
+    fn availability(revision: sdk.HealthRevision, move update: sdk.Availability, until: sdk.Deadline)
+    -> sdk.AvailabilityReceipt fails { sdk.AvailabilityError } {
+        assert revision.value() == at(s).to_i64()
+        assert update.entries().len() == 1 && update.entries()[0].status is .Available
+        assert update.entries()[0].entity.as_str().ends_with("21")
+        if at(s) == 7 {
+            advance(s, 7)
+            if s.scenario is .Superseded { fail .StaleRevision }
+        } else if s.scenario is .Superseded { advance(s, 11) }
+        else { advance(s, 20) }
+        update.receipt(std.time.Timestamp { ns: 1789223404000000000 })
+    }
+    fn report(move reading: sdk.Observation, until: sdk.Deadline) -> sdk.Receipt fails { sdk.ReportError } {
+        assert reading.entity.as_str().ends_with("21")
+        assert reading.source_updated_at == .Some(std.time.Timestamp { ns: 1789223400000000000 })
+        if at(s) == 8 { advance(s, 8) }
+        else if s.scenario is .Expired { advance(s, 10) }
+        else if at(s) == 12 { advance(s, 12) }
+        else { advance(s, 21) }
+        sdk.Receipt.observation(move reading.id, .Applied)
+    }
+    fn event(move event: sdk.EntityEvent, until: sdk.Deadline) -> sdk.EventReceipt fails { sdk.EventError } { fail .Closed }
+    fn catalog(move catalog: sdk.Catalog, until: sdk.Deadline) -> sdk.Revision fails { sdk.CatalogError } { fail .Closed }
+    fn destinations(move entries: sdk.Destinations, until: sdk.Deadline) -> sdk.DestinationMap fails { sdk.DestinationError } {
+        fail .InvalidMapping
+    }
+}
+
+test "superseded availability keeps observations and requires fresh health and availability" {
+    provide { Identity, mqtt.Live } { assert exercise(.Superseded)? == 14 }
+}
+
+priv layer PassiveBroker: mqtt.Subscriber needs { mqtt.Subscriber } {
+    fn open(mut handle: mqtt.Handle, host: str, port: u64, client_id: str, topic: str) fails { mqtt.OpenError } {
+        fail .Unavailable
+    }
+    fn poll(mut handle: mqtt.Handle, wait_ms: u64) -> mqtt.Event { .Stopped }
+    fn sealed(handle: mqtt.Handle) -> bool { false }
+    fn stop(mut handle: mqtt.Handle) {}
+    fn close(move handle: mqtt.Handle) { mqtt.Subscriber.close(move handle) }
+}
+
+priv layer OpenTurn: sdk.Turn {
+    fn cancelled() -> bool { false }
+    fn schedule(next: Option<sdk.Deadline>) {}
+}
+
+priv layer DisabledReportCore(count: view Shared<Atomic<u64>>): sdk.CorePort {
+    fn register(move site: sdk.Binding, until: sdk.Deadline) -> sdk.Registration fails { sdk.RegistrationError } { fail .Closed }
+    fn catalog(move catalog: sdk.Catalog, until: sdk.Deadline) -> sdk.Revision fails { sdk.CatalogError } { fail .Closed }
+    fn health(move status: sdk.Health, until: sdk.Deadline) -> sdk.HealthRevision fails { sdk.HealthError } { fail .Closed }
+    fn availability(revision: sdk.HealthRevision, move update: sdk.Availability, until: sdk.Deadline)
+    -> sdk.AvailabilityReceipt fails { sdk.AvailabilityError } { fail .Closed }
+    fn event(move event: sdk.EntityEvent, until: sdk.Deadline) -> sdk.EventReceipt fails { sdk.EventError } { fail .Closed }
+    fn destinations(move entries: sdk.Destinations, until: sdk.Deadline)
+    -> sdk.DestinationMap fails { sdk.DestinationError } { fail .Closed }
+
+    fn report(move reading: sdk.Observation, until: sdk.Deadline) -> sdk.Receipt fails { sdk.ReportError } {
+        let n = count.with { a => a.fetch_add(1, .Release) }
+        if n == 0 {
+            assert reading.entity.as_str().ends_with("20")
+            return sdk.Receipt.observation(move reading.id, .Rejected(.Disabled))
+        }
+        assert n == 1 && reading.entity.as_str().ends_with("21")
+        sdk.Receipt.observation(move reading.id, .Applied)
+    }
+}
+
+test "a disabled route is still reported and its rejection preserves sibling reports" {
+    provide { Identity, mqtt.Live } {
+        provide { std.sys.Clock.Test, std.sys.Random.Fixed } {
+            let count = Shared.new_atomic<u64>(0)
+            defer Shared.release_atomic(move count)
+            let rs = routes(registered(.Gateway)?, registered(.OutdoorArray)?)?
+            rs[4].enabled = false
+            let s = new_station(rs, 8)
+            let key = Passkey.parse("0123456789abcdef0123456789abcdef")?
+            let message = mqtt.Message {
+                received_ns: 1, retained: false,
+                received_at: std.time.Timestamp { ns: 1789223404000000000 },
+                payload: std.bytes.of_str("${sample_body()}&tempf=68&humidity=50"),
+            }
+            provide { PassiveBroker, OpenTurn, DisabledReportCore(count) } {
+                let h = mqtt.Handle.new()
+                defer mqtt.Subscriber.close(move h)
+                deliver(mut s, h, message, key, false)?
+            }
+            assert count.with { a => a.load(.Acquire) } == 2
+        }
+    }
+}

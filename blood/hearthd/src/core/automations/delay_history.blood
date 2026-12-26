@@ -1,0 +1,16 @@
+namespace hearthd.core.automations
+
+priv fn retained_delay(doc: std.json.Cursor, phase: RunStatus, mut reason: Option<str>)
+    -> StepEvidence fails { hearthd.storage.StorageError } {
+    let fields = payload_fields(doc, ["reason_code"]) ?? fail .InvalidColumn
+    match phase {
+        .Running | .Succeeded => { if !fields.is_empty() { fail .InvalidColumn } },
+        .Failed => fail .InvalidColumn,
+        .Interrupted => {
+            let code = payload_text(doc, "reason_code") ?? fail .InvalidColumn
+            if !interruption(code) { fail .InvalidColumn }
+            reason = .Some(move code)
+        },
+    }
+    .Delay
+}

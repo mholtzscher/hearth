@@ -1,0 +1,38 @@
+namespace pirateweather
+
+priv fn add_temperature(mut fields: Map<str, sdk.Value>, key: str, value: Option<f64>) fails { sdk.NumberError } {
+    if value is .Some(n) { fields.insert(key.clone(), .Number(sdk.NumberLiteral.parse(std.json.encode(n))?)) }
+}
+
+priv fn period_result(p: Period) -> sdk.Value fails { sdk.NumberError, sdk.ObjectError } {
+    let fields: Map<str, sdk.Value> = Map.new()
+    weather_add_fields(p.conditions, mut fields)?
+    fields.insert("starts_at", .Text(p.start.as_str().to_owned()))
+    match p.temperatures {
+        .Hourly(actual, apparent) => {
+            add_temperature(mut fields, "temperature", actual)?
+            add_temperature(mut fields, "apparent_temperature", apparent)?
+        }
+        .Daily(date, low, high) => {
+            fields.insert("date", .Text(date.as_str().to_owned()))
+            add_temperature(mut fields, "temperature_min", low)?
+            add_temperature(mut fields, "temperature_max", high)?
+        }
+    }
+    .Object(sdk.Object.from_map(fields)?)
+}
+
+priv fn forecast_result(request: ForecastRequest, body: [u8], name: str, received: std.time.Timestamp)
+    -> sdk.CheckedObject needs { std.sys.Fs } fails { WeatherError } {
+    let root = provider_document(body)?
+    let forecast = decode_forecast(root, request.kind, request.count)?
+    let periods: Vec<sdk.Value> = []
+    for p in forecast.periods { periods.push(period_result(p) ?? fail .InvalidResponse) }
+    let fields: Map<str, sdk.Value> = Map.new()
+    fields.insert("location_name", .Text(name.clone()))
+    fields.insert("retrieved_at", .Text(std.time.format_rfc3339(received)))
+    fields.insert("timezone", .Text(forecast.timezone.clone()))
+    fields.insert("periods", .Items(move periods))
+    let result = sdk.Object.from_map(fields) ?? fail .InvalidResponse
+    request.output.check(move result) ?? fail .InvalidResponse
+}

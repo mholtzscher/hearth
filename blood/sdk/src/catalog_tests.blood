@@ -1,0 +1,35 @@
+namespace sdk
+
+test "catalog sorts unique keys and preserves descriptors on channel transfer" {
+    let s = ObjectSchema.parse(r#"{"type":"object"}"#)?
+    let a = FunctionSpec.new(FunctionKey.parse("a")?, "First", s.clone(), s.clone(), 100)?
+    let b = FunctionSpec.new(FunctionKey.parse("b")?, "Second", s.clone(), s.clone(), 100)?
+    assert (try Catalog.new([])) is .Err(.EntryCount)
+    assert (try Catalog.new([a.clone(), b.clone(), a.clone()])) is .Err(.DuplicateKey)
+    let c = Catalog.new([b.clone(), a.clone()])?
+    let q = std.sync.Channel.new<Catalog>(1)
+    defer std.sync.Channel.release(move q)
+    assert q.try_send(move c).is_ok()
+    let .Ok(read) = q.try_recv() else {
+        assert false
+        return
+    }
+    assert read.entries()[0].key().as_str() == "a"
+    assert read.same_descriptors(Catalog.new([move a, move b])?)
+}
+
+test "catalog caps count and escaped descriptor bytes" {
+    let s = ObjectSchema.parse(r#"{"type":"object"}"#)?
+    let text = ""
+    for _ in 0..2000 { text.push("<") }
+    let small: Vec<FunctionSpec> = []
+    let large: Vec<FunctionSpec> = []
+    for i in 0..64 {
+        small.push(FunctionSpec.new(FunctionKey.parse("k$i")?, "Test", s.clone(), s.clone(), 100)?)
+        large.push(FunctionSpec.new(FunctionKey.parse("k$i")?, text, s.clone(), s.clone(), 100)?)
+    }
+    assert Catalog.new(small.clone())?.entries().len() == 64
+    small.push(FunctionSpec.new(FunctionKey.parse("more")?, "Test", s.clone(), s.clone(), 100)?)
+    assert (try Catalog.new(move small)) is .Err(.EntryCount)
+    assert (try Catalog.new(move large)) is .Err(.TooLarge)
+}

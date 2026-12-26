@@ -1,0 +1,247 @@
+namespace zwavejs
+
+// A nonzero message owns this node until the set result or a session seal.
+// Only the accepted Evidence can carry the node forward into verification.
+priv linear struct Write {
+    reply: sdk.CommandReply
+    route: u64
+    value: str
+    order: u64
+    deadline: u64
+    message: u64 = 0
+}
+
+priv struct Verification {
+    proof: sdk.Evidence
+    route: u64
+    next: u64
+    message: u64 = 0
+}
+
+priv struct Session {
+    routes: Vec<Route>
+    polls: Map<u64, Verification>
+    writing_until: u64 = 0
+    admitted: u64 = 0
+    serial: u64 = 2
+    abandoned: Set<u64>
+    generation: u64
+}
+
+// Only the connection owns wire IDs. The two handshake requests have
+// already used 1 and 2; waiting in the node FIFO consumes no ID.
+priv fn session(generation: u64, move routes: Vec<Route>) -> Session {
+    Session { generation, routes: move routes, polls: Map.new(), abandoned: Set.new() }
+}
+
+priv fn result_id(doc: std.json.Cursor) -> u64 fails { Fault } {
+    let raw_id = text(doc, "messageId")
+    let id = std.num.parse_u64(raw_id) ?? fail .Offline
+    if id == 0 || "$id" != raw_id { fail .Offline }
+    id
+}
+
+// One late result may arrive after an abandonable poll. Retire its ID
+// exactly once, bounded as in the schema-29 client.
+priv fn expire_polls(mut s: Session, now: u64) fails { Fault } {
+    let expired: Vec<u64> = []
+    for id in s.polls.keys_view() {
+        let item = s.polls.get(id) ?? fail .Core
+        if now >= item.proof.command().until().monotonic_ns { expired.push(id) }
+    }
+    for id in expired {
+        let item = s.polls.remove(id) ?? fail .Core
+        if item.message == 0 { continue }
+        if s.abandoned.len() >= 128 { fail .Offline }
+        let _ = s.abandoned.insert(item.message)
+    }
+}
+
+priv fn target_level(percent: i64) -> i64 {
+    (percent * 99 + 50) / 100
+}
+
+priv fn exact_target(op: sdk.Operation, data: str) -> bool {
+    let .Light(.Brightness(percent)) = op else { return false }
+    let .Some(level) = decode_level(data) else { return false }
+    level == target_level(percent)
+}
+
+priv fn target(p: Plan, op: sdk.Operation) -> Option<str> {
+    if p.cc == 91 { return .None }
+    if p.brightness {
+        let .Light(.Brightness(percent)) = op else { return .None }
+        let level = target_level(percent)
+        return .Some("$level")
+    }
+    let .PowerSet(on) = op else { return .None }
+    if p.cc == 37 { return .Some(std.json.encode(on)) }
+    .Some(if on { "255" } else { "0" })
+}
+
+priv fn enqueue(mut s: Session, mut writes: Vec<Write>, request: sdk.Command, move reply: sdk.CommandReply)
+needs { std.sys.Clock } {
+    for i in 0..s.routes.len() {
+        let route = s.routes[i]
+        if route.id != request.entity() { continue }
+        let .Some(value) = target(route.plan, request.operation()) else { break }
+        s.admitted += 1
+        writes.push_linear(Write { reply: move reply, route: i, value: value.clone(),
+            order: s.admitted, deadline: request.until().monotonic_ns })
+        return
+    }
+    let _ = sdk.answer(move reply, .Rejected(.EntityUnavailable)) catch {
+        sdk.AnswerError.Late | sdk.AnswerError.Stopped => return,
+    }
+}
+
+priv fn abandon(move writes: Vec<Write>) needs { std.sys.Clock } {
+    Vec.drain_with(move writes) { move w =>
+        let Write { reply, .. } = move w
+        let _ = sdk.discard_command(move reply)
+    }
+}
+
+priv fn wire(p: Plan, message: u64, target_value: str) -> str {
+    let poll = target_value.is_empty()
+    let op = if poll { "poll_value" } else { "set_value" }
+    let key = if poll { "currentValue" } else { "targetValue" }
+    let endpoint_part = if p.ep == 0 { "" } else { ",\"endpoint\":${p.ep}" }
+    let payload = if poll { "" } else { ",\"value\":$target_value" }
+    "{\"messageId\":\"$message\",\"command\":\"node.$op\",\"nodeId\":${p.node},\"valueId\":{\"commandClass\":${p.cc}$endpoint_part,\"property\":\"$key\"}$payload}"
+}
+
+priv fn set_accepted(doc: std.json.Cursor) -> bool fails { Fault } {
+    let success = doc.field("success") ?? fail .Invalid
+    if !(success.as_bool() ?? fail .Invalid) { return false }
+    let outer = doc.field("result") ?? fail .Invalid
+    let inner = outer.field("result") ?? fail .Invalid
+    match num(inner, "status", 256) {
+        1 | 254 | 255 => true,
+        0 | 2 | 3 | 4 | 5 => false,
+        _ => fail .Invalid,
+    }
+}
+
+priv fn finish_set(mut s: Session, mut writes: Vec<Write>, message: u64, accepted: bool)
+needs { std.sys.Clock } {
+    let old = std.mem.replace(mut writes, Vec.new_linear<Write>())
+    Vec.drain_with(move old) { move w =>
+        if w.message == message {
+            let Write { reply, route, .. } = move w
+            let answer: sdk.CommandAnswer = if accepted { .Accepted } else { .Rejected(.UpstreamRejected) }
+            if (try sdk.answer(move reply, answer)) is .Ok(.Observe(proof)) {
+                s.polls.insert(s.routes[route].plan.node, Verification { proof: proof.clone(), route, next: 0 })
+            }
+        } else { writes.push_linear(move w) }
+    }
+}
+
+priv fn result_frame(mut s: Session, mut writes: Vec<Write>, generation: u64, doc: std.json.Cursor)
+needs { std.sys.Clock, sdk.CorePort, sdk.Turn, std.sys.Random } fails { Fault } {
+    if generation != s.generation { return }
+    let message = result_id(doc)?
+    if message > s.serial { fail .Offline }
+    if s.abandoned.remove(message) { return }
+    let found = false
+    for w in writes {
+        if w.message == message {
+            if std.sys.Clock.now() >= w.deadline { fail .Offline }
+            found = true
+        }
+    }
+    if found {
+        finish_set(mut s, mut writes, message, set_accepted(doc)?)
+        return
+    }
+    let node: u64 = 0
+    for id in s.polls.keys_view() {
+        let item = s.polls.get(id) ?? fail .Core
+        if item.message == message { node = id }
+    }
+    let .Some(item) = s.polls.remove(node) else { fail .Offline }
+    if std.sys.Clock.now() >= item.proof.command().until().monotonic_ns { return }
+    let success = doc.field("success") ?? fail .Invalid
+    if !(success.as_bool() ?? fail .Invalid) {
+        // An explicit read refusal leaves the node reserved through the deadline.
+        s.polls.insert(node, Verification { proof: item.proof.clone(), route: item.route, next: std.u64.MAX })
+        return
+    }
+    let payload = doc.field("result") ?? fail .Invalid
+    let data = raw(payload, "value")
+    let p = s.routes[item.route].plan
+    let matched = false
+    for route in s.routes {
+        if route.plan.node == node && route.plan.cc == p.cc && route.plan.ep == p.ep {
+            if publish(route, data, .Some(item.proof.clone()))? { matched = true }
+        }
+    }
+    if !matched {
+        s.polls.insert(node, Verification { proof: item.proof.clone(), route: item.route, next: item.next })
+    }
+}
+
+priv fn advance(mut s: Session, mut writes: Vec<Write>, mut socket: transport.Socket)
+needs { std.sys.Clock, transport.WebSocket, sdk.Turn } fails { Fault } {
+    check_turn()?
+    let now = std.sys.Clock.now()
+    expire_polls(mut s, now)?
+    let busy: Set<u64> = Set.new()
+    for w in writes {
+        if w.message != 0 {
+            if now >= w.deadline { fail .Offline }
+            let _ = busy.insert(s.routes[w.route].plan.node)
+        }
+    }
+    if s.writing_until != 0 {
+        if now >= s.writing_until { fail .Offline }
+        return
+    }
+    let poll_node: u64 = 0
+    for id in s.polls.keys_view() {
+        let item = s.polls.get(id) ?? fail .Core
+        if item.message == 0 && item.next <= now {
+            poll_node = id
+            break
+        }
+    }
+    if poll_node != 0 {
+        let item = s.polls.remove(poll_node) ?? fail .Core
+        check_turn()?
+        if std.sys.Clock.now() >= item.proof.command().until().monotonic_ns { return }
+        s.serial += 1
+        item.message = s.serial
+        item.next = now + 250_000_000
+        let frame = wire(s.routes[item.route].plan, item.message, "")
+        transport.WebSocket.send(mut socket, frame) ?? fail .Offline
+        s.writing_until = now + 5_000_000_000
+        s.polls.insert(poll_node, move item)
+        return
+    }
+    // Select by admission order independently of the linear vector's drain order.
+    let order = std.u64.MAX
+    for w in writes {
+        let node = s.routes[w.route].plan.node
+        if w.deadline > now && !busy.contains(node) && !s.polls.contains(node) {
+            order = std.num.min(order, w.order)
+        }
+    }
+    let failed = false
+    let old = std.mem.replace(mut writes, Vec.new_linear<Write>())
+    Vec.drain_with(move old) { move w =>
+        if w.deadline <= now {
+            let Write { reply, .. } = move w
+            let _ = sdk.discard_command(move reply)
+        } else {
+            if w.order == order && !sdk.Turn.cancelled() && std.sys.Clock.now() < w.deadline {
+                s.serial += 1
+                w.message = s.serial
+                let frame = wire(s.routes[w.route].plan, w.message, w.value)
+                failed = (try transport.WebSocket.send(mut socket, frame)).is_err()
+                s.writing_until = w.deadline
+            }
+            writes.push_linear(move w)
+        }
+    }
+    if failed { fail .Offline }
+}

@@ -1,0 +1,40 @@
+namespace homekit
+
+priv fn thermostat_write(c: Characteristic, value: hap.Value, support: sdk.Support) -> WriteIntent fails { hap.Status } {
+    let .Climate(s) = support else { fail .Invalid }
+    if c is .TargetHeatingCoolingState {
+        let code = write_number(value, 0.0, 3.0, true)?.to_u64()
+        let selected: Option<sdk.ClimateMode> = .None
+        for mode in s.modes() {
+            if hap_mode(mode) is .Some(n) && n == code {
+                selected = .Some(mode)
+                if mode is .HeatCool { break }
+            }
+        }
+        return .Direct(.Climate(.Mode(selected ?? fail .Invalid)))
+    }
+    if c is .TargetRelativeHumidity {
+        let h = write_number(value, s.humidity_minimum(), s.humidity_maximum(), false)?
+        return .Direct(.Climate(.Humidity(sdk.ClimateHumidity.check(h) ?? fail .Invalid)))
+    }
+    let limits = s.temperatures()
+    let degrees = write_number(value, celsius(limits.low()), celsius(limits.high()), false)?
+    let diff = degrees * 10.0 - std.f64.round(degrees * 10.0)
+    if diff < -0.00000001 || diff > 0.00000001 { fail .Invalid }
+    let n = sdk.MilliCelsius.check(std.f64.round(degrees * 1000.0).to_i64()) ?? fail .Invalid
+    match c {
+        .HeatingThresholdTemperature => .Range(RangeWrite { low: .Some(n) }),
+        .CoolingThresholdTemperature => .Range(RangeWrite { high: .Some(n) }),
+        .TargetTemperature => .Direct(.Climate(.Target(n))),
+        _ => fail .Invalid,
+    }
+}
+
+priv fn complete_range(part: RangeWrite, entity: sdk.BridgeEntity) -> sdk.Operation fails { hap.Status } {
+    let .Some(s) = entity.state else { fail .Communication }
+    let .Climate(state) = s.value else { fail .Communication }
+    let low = part.low ?? (state.target_temperature_low ?? fail .Communication)
+    let high = part.high ?? (state.target_temperature_high ?? fail .Communication)
+    let range = sdk.ClimateRange.new(low, high) ?? fail .Invalid
+    .Climate(.Range(range))
+}

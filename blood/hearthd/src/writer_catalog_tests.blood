@@ -1,0 +1,63 @@
+namespace hearthd.core.adapters
+
+pub fn writer_catalog(description: str) -> sdk.Catalog fails { hearthd.storage.StorageError } {
+    decode_catalog(r#"[{"key":"inspect","description":"Inspect","input_schema":{"type":"object"},"output_schema":{"type":"object"},"timeout_ms":1000}]"#.replace("Inspect", description))?
+}
+
+namespace hearthd
+
+priv fn publish_catalog(sender: hearthd.runtime.CoreSender)
+    needs { std.sys.Clock } fails { hearthd.storage.StorageError, sdk.CatalogError } {
+    let catalog = hearthd.core.adapters.writer_catalog("Inspect")?
+    provide { std.sys.Clock.Test, hearthd.runtime.CoreSender.Bound(sender) } {
+        let until = sdk.Deadline { monotonic_ns: std.sys.Clock.now() + 1000000 }
+        assert (try sdk.CorePort.catalog(catalog.clone(), until)) is .Err(.Indeterminate)
+    }
+    provide { hearthd.runtime.CoreSender.Bound(sender) } {
+        let first = sdk.CorePort.catalog(catalog.clone(), until_limit())?
+        assert sdk.CorePort.catalog(catalog.clone(), until_limit())? == first
+        let changed = hearthd.core.adapters.writer_catalog("Changed")?
+        assert (try sdk.CorePort.catalog(move changed, until_limit())) is .Err(.Conflict)
+        assert (try sdk.CorePort.catalog(catalog.clone(), until_limit())) is .Err(.Closed)
+        assert (try sdk.CorePort.catalog(move catalog, until_limit())) is .Err(.Indeterminate)
+    }
+}
+
+test "uncertain catalog reply retains revision across retry, conflict, drain and expiry" {
+    provide { telemetry.Completion.Discard, std.sys.Host, std.sys.Threads.Live, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("catalog.db")?, .Create)?
+        defer db.close()?
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let generation = s.start(mut db, settings("one"), "controls", "1", std.sys.Clock.wall()) { move ctx =>
+            defer hearthd.runtime.WorkerContext.release(move ctx)
+            provide { std.sys.Clock.Live } {
+                let result: Option<()> = try publish_catalog(ctx.sender)
+                assert result.is_some()
+            }
+        }?
+        let run = s.active_run("one", generation) ?? ""
+        assert !run.is_empty()
+        let lost = take_write(s)
+        let retry = take_write(s)
+        provide { std.sys.Clock.Test } {
+            without_fact(write(mut db, s, move lost, true))
+        }
+        let first = hearthd.core.adapters.list_functions(mut db, "one") ?? []
+        assert first.len() == 1 && first[0].runtime_id == run
+        without_fact(write(mut db, s, move retry, true))
+        for _ in 0..2 { without_fact(write(mut db, s, take_write(s), true)) }
+        without_fact(write(mut db, s, take_write(s), false))
+        let expired = take_write(s)
+        let beyond = std.sys.Clock.now() + 20000000000
+        provide { std.sys.Clock.Test } {
+            std.sys.Clock.Test.advance(std.time.nanos(beyond))
+            without_fact(write(mut db, s, move expired, true))
+        }
+        let after = hearthd.core.adapters.list_functions(mut db, "one")?
+        assert after.len() == 1 && after[0].revision == first[0].revision
+        finish_writer(mut s, mut db)?
+    }
+}

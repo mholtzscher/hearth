@@ -1,0 +1,57 @@
+namespace hearthd.core.automations
+
+/// DeviceFactBody only. All interpolated identifiers and names are validated
+/// SDK keys. JSON State tokens retain Devices' original numeric spelling.
+pub fn FactSnapshot.json(fact: FactSnapshot) -> str {
+    let at = std.time.format_rfc3339(fact.emitted_at)
+    let prefix = "{\"fact_id\":\"${fact.fact_id.as_str()}\",\"family\":"
+    let common = ",\"entity_id\":\"${fact.entity.as_str()}\",\"emitted_at\":\"$at\""
+    match fact.evidence {
+        .Observation { id, disposition, value, previous } => {
+            let variant = match disposition { .Applied => "applied", .Unchanged => "unchanged" }
+            let prior = match previous {
+                .None => "",
+                .Some(v) => ",\"previous_value\":${v.json()}",
+            }
+            "$prefix\"observation\"$common,\"observation_id\":\"${id.as_str()}\",\"disposition\":\"$variant\",\"value\":${value.json()}$prior}"
+        },
+        .EntityEvent { id, name } =>
+            "$prefix\"entity_event\"$common,\"event_id\":\"${id.as_str()}\",\"name\":\"${name.as_str()}\"}",
+    }
+}
+
+pub fn FactSource.receive_order(source: FactSource) -> i64 {
+    match source {
+        .Reading(r) => r.receive_order(),
+        .Occurrence(o) => o.receive_order(),
+    }
+}
+
+pub fn FactSource.received_at(source: FactSource) -> std.time.Timestamp {
+    match source {
+        .Reading(r) => r.observed_at(),
+        .Occurrence(o) => o.recorded_at(),
+    }
+}
+
+pub fn FactSource.fact_id(source: FactSource) -> hearthd.core.devices.FactId {
+    match source {
+        .Reading(r) => r.fact_id().to_owned(),
+        .Occurrence(o) => o.fact_id().to_owned(),
+    }
+}
+
+pub fn FactSource.entity(source: FactSource) -> sdk.EntityId {
+    match source {
+        .Reading(r) => r.entity().to_owned(),
+        .Occurrence(o) => o.entity().to_owned(),
+    }
+}
+
+pub fn LocalClock.weekday(c: LocalClock) -> u64 { c.weekday }
+
+pub fn LocalClock.hour(c: LocalClock) -> u64 { c.hour }
+
+pub fn LocalClock.minute(c: LocalClock) -> u64 { c.minute }
+
+pub fn LocalClock.second(c: LocalClock) -> u64 { c.second }

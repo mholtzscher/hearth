@@ -1,0 +1,7 @@
+namespace hearthd.core.devices
+
+pub fn project(mut db: hearthd.storage.Database, adapter_id: str, run: str, move reading: sdk.Observation,
+    received: std.time.Timestamp) -> Projection needs { hearthd.storage.SQLite, std.sys.Random, std.sys.Clock, hearthd.telemetry.Completion }
+    fails { sdk.ReportError } {
+    project_for_generation(mut db, adapter_id, run, 0, move reading, received, true)?
+}

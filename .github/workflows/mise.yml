@@ -11,202 +11,171 @@ permissions:
 
 env:
   MISE_JOBS: 1
+  MISE_TASK_RUN_AUTO_INSTALL: "false"
 
 jobs:
+  # Shared native two-architecture matrix. This public repository has both
+  # GitHub-hosted labels: ubuntu-latest (AMD64) and ubuntu-24.04-arm (ARM64).
+  blood-native:
+    name: Blood / ${{ matrix.platform }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix: &architectures
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-latest
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@v5
+        with:
+          install: false
+      - name: Build trusted Debian trixie check-tools image
+        run: docker build --target check-tools -f blood/Dockerfile -t hearthd-check-tools .
+      - name: Run native Blood checks in check-tools
+        run: |
+          set -euo pipefail
+          git archive HEAD | docker run --rm --network none -i \
+            --mount "type=bind,source=$(command -v mise),target=/usr/local/bin/mise,readonly" \
+            hearthd-check-tools \
+            bash -euo pipefail -c '
+              tar -xf - -C /work
+              # Compare the clean archive lock with the lock used to build the image.
+              (cd /work/blood && sha256sum -c /tmp/lock.sha256)
+              mise run --skip-tools blood-check
+              # The checks must leave the locked dependencies unchanged.
+              (cd /work/blood && sha256sum -c /tmp/lock.sha256)
+            '
+
+  # Stable required check: both native architectures must pass.
+  blood:
+    needs: blood-native
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require native Blood checks to pass
+        env:
+          RESULT: ${{ needs.blood-native.result }}
+        run: test "$RESULT" = success
+
   semguard:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: jdx/mise-action@v5
         with:
-          install_args: github:leostera/semguard
+          install_args: github:leostera/semguard@0.8
       - run: mise run --skip-tools semguard
 
-  matrix:
-    runs-on: ubuntu-latest
-    outputs:
-      groups: ${{ steps.groups.outputs.matrix }}
-    steps:
-      - uses: actions/checkout@v7
-      - name: Discover workspace modules
-        id: groups
-        run: |
-          set -o pipefail
-          matrix=$(scripts/go-workspace packages | jq -Rce -f .github/scripts/go-ci-matrix.jq)
-          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
-
-  go:
-    needs: matrix
-    name: Go / ${{ matrix.shard }}
+  backend-package:
+    name: Package / ${{ matrix.platform }}
+    timeout-minutes: 45
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.matrix.outputs.groups) }}
-    runs-on: ubuntu-latest
-    # Race-enabled Core tests build the full MCP catalog on every startup.
-    # Bound competing startups instead of exhausting lifecycle test deadlines.
-    env:
-      GOMAXPROCS: "2"
-      GOFLAGS: "-p=1"
-      # Core seeds the shared cache. Journeys needs its own key because
-      # GitHub cache entries are immutable and the jobs run concurrently.
-      GO_BUILD_CACHE: ${{ matrix.shard == 'journeys' && 'go-journeys-v2' || 'go-build-v2' }}
+      matrix: *architectures
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 0
+          persist-credentials: false
       - uses: jdx/mise-action@v5
         with:
-          cache: true
-      - &go-cache-paths
-        name: Resolve Go cache paths
-        id: go-cache-paths
-        run: |
-          {
-            echo "build=$(go env GOCACHE)"
-            echo "modules=$(go env GOMODCACHE)"
-            echo "version=$(go env GOVERSION)"
-          } >> "$GITHUB_OUTPUT"
-      # Dependencies are immutable for go.sum; compiled artifacts need fresh
-      # snapshots. PRs restore main's caches without filling storage per commit.
-      - &go-module-cache
-        name: Restore Go dependencies
-        id: go-module-cache
-        uses: actions/cache/restore@v6
-        with:
-          path: ${{ steps.go-cache-paths.outputs.modules }}
-          key: go-modules-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.go-cache-paths.outputs.version }}-${{ hashFiles('go.work*', '**/go.sum') }}
-          restore-keys: |
-            go-modules-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.go-cache-paths.outputs.version }}-
-      - &go-build-cache
-        name: Restore Go build artifacts
-        id: go-build-cache
-        uses: actions/cache/restore@v6
-        with:
-          path: ${{ steps.go-cache-paths.outputs.build }}
-          key: ${{ env.GO_BUILD_CACHE }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.go-cache-paths.outputs.version }}-${{ hashFiles('go.work*', '**/go.sum') }}-${{ github.sha }}
-          restore-keys: |
-            ${{ env.GO_BUILD_CACHE }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.go-cache-paths.outputs.version }}-${{ hashFiles('go.work*', '**/go.sum') }}-
-            ${{ env.GO_BUILD_CACHE }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.go-cache-paths.outputs.version }}-
-      - name: Check workspace module coverage
-        if: matrix.shard == 'workspace'
-        run: mise run workspace-check
-      - name: Check generated code, formatting, module metadata, lint, and vet
-        if: matrix.shard == 'workspace'
-        run: |
-          mise run generate ::: format ::: tidy ::: lint ::: vet
-      - name: Build and test module group
-        if: matrix.shard != 'workspace'
-        env:
-          GO_PACKAGES: ${{ matrix.packages }}
-        run: |
-          read -ra packages <<< "${GO_PACKAGES:?empty module group}"
-          go build "${packages[@]}"
-          mise run --skip-deps test-compile
-          mise run --skip-deps test
-      - name: Verify clean working tree
-        run: |
-          git diff --exit-code
-          test -z "$(git ls-files --others --exclude-standard)"
-      - name: Save Go dependencies on main
-        if: matrix.shard == 'workspace' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-module-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
-        with:
-          path: ${{ steps.go-cache-paths.outputs.modules }}
-          key: ${{ steps.go-module-cache.outputs.cache-primary-key }}
-      - name: Save Go build artifacts on main
-        if: (matrix.shard == 'core' || matrix.shard == 'journeys') && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-build-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
-        with:
-          path: ${{ steps.go-cache-paths.outputs.build }}
-          key: ${{ steps.go-build-cache.outputs.cache-primary-key }}
+          install: false
+      - name: Verify packaged backend for ${{ matrix.platform }}
+        run: mise run --skip-tools blood-package-check -- --platform ${{ matrix.platform }} --backend-only
 
-  # Stable required check: a failed or cancelled shard must not turn into a skip.
+  # Stable required check: native Blood and packaged backend checks must all pass.
   backend:
-    needs: go
+    needs: [blood, backend-package]
     if: always()
     runs-on: ubuntu-latest
     steps:
-      - name: Require all Go checks to pass
+      - name: Require native Blood and packaged backend checks to pass
         env:
-          RESULT: ${{ needs.go.result }}
-        run: test "$RESULT" = success
-
-  # Keep cache deletion permission out of jobs that execute PR code. Limit all
-  # namespaces across toolchain/dependency revisions, not just the current key.
-  retain-go-caches:
-    needs: backend
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    permissions:
-      actions: write
-    concurrency:
-      group: main-go-cache-retention
-      cancel-in-progress: false
-    steps:
-      - name: Retain the newest main snapshot per Go cache namespace
-        env:
-          GH_TOKEN: ${{ github.token }}
+          RESULT_BLOOD: ${{ needs.blood.result }}
+          RESULT_PACKAGE: ${{ needs.backend-package.result }}
         run: |
-          set -euo pipefail
-          for prefix in go-build-v2- go-journeys-v2- go-modules-v2-; do
-            ids=$(gh api --paginate --slurp \
-              "repos/$GITHUB_REPOSITORY/actions/caches?ref=refs/heads/main&key=$prefix&per_page=100" \
-              | jq -r --arg prefix "$prefix" '
-                  [.[].actions_caches[]
-                    | select(.ref == "refs/heads/main" and (.key | startswith($prefix)))]
-                  | sort_by(.created_at) | reverse | .[1:][] | .id')
-            for id in $ids; do
-              gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$id"
-            done
-          done
+          test "$RESULT_BLOOD" = success
+          test "$RESULT_PACKAGE" = success
 
   web-checks:
     name: web / checks
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: jdx/mise-action@v5
         with:
           cache: true
+          install_args: node pnpm
       - name: Check and test the dashboard and scripts
         run: |
           mise run web-check ::: web-test
       - name: Typecheck and build dashboard image
         run: docker build -f web/Dockerfile . --tag hearth-web:ci
+      - name: Regenerate dashboard view schema
+        run: mise run generate
       - &web-clean-tree
         name: Verify clean working tree
         run: |
           git diff --exit-code
           test -z "$(git ls-files --others --exclude-standard)"
 
-  web-browser:
-    name: web / browser
-    runs-on: ubuntu-latest
+  web-browser-arch:
+    name: Browser / ${{ matrix.platform }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix: *architectures
+    runs-on: ${{ matrix.runner }}
     env:
-      GO_BUILD_CACHE: go-build-v2
+      BLOOD_PLATFORM: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: jdx/mise-action@v5
         with:
           cache: true
-      - *go-cache-paths
-      - *go-module-cache
-      - *go-build-cache
+          install_args: node pnpm python
       - run: mise run web-install
       - name: Install Chromium
         run: mise run --skip-deps storybook-browser-install -- --with-deps
-      - name: Run production dashboard browser journey
-        run: mise run browser-e2e
+      - name: Run packaged dashboard browser journey
+        run: mise run --skip-tools --skip-deps browser-e2e
       - *web-clean-tree
+
+  # Stable required check name across the architecture matrix.
+  web-browser:
+    name: web / browser
+    needs: web-browser-arch
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require all browser journeys to pass
+        env:
+          RESULT: ${{ needs.web-browser-arch.result }}
+        run: test "$RESULT" = success
 
   web-storybook:
     name: web / storybook
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: jdx/mise-action@v5
         with:
           cache: true
+          install_args: node pnpm
       - run: mise run web-install
       - name: Install Chromium
         run: mise run --skip-deps storybook-browser-install -- --with-deps

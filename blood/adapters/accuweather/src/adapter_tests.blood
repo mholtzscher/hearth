@@ -1,0 +1,187 @@
+namespace accuweather
+
+@derive(Copy)
+priv enum Mode { Recover, Success, Reject, Lost, WrongReceipt, Cancel, WrongLocation }
+
+priv struct Scenario {
+    step: Shared<Atomic<u64>>,
+    mode: Mode,
+}
+
+priv fn Scenario.at(s: Scenario) -> u64 { s.step.with { a => a.load(.Acquire) } }
+priv fn Scenario.advance(s: Scenario, expected: u64) {
+    assert s.at() == expected
+    s.step.with { a => a.store(expected + 1, .Release) }
+}
+
+priv fn release(move s: Scenario) {
+    let Scenario { step, .. } = move s
+    Shared.release_atomic(move step)
+}
+
+priv layer Control: sdk.Turn {
+    fn cancelled() -> bool { false }
+    fn schedule(next: Option<sdk.Deadline>) {}
+}
+
+priv layer Queue(s: view Scenario): sdk.Inbox needs { std.sys.Clock } {
+    fn receive(until: sdk.Deadline) -> sdk.AdapterWork fails { sdk.ReceiveError } {
+        if s.at() == 2 {
+            s.advance(2)
+            if s.mode is .Cancel { fail .Closed }
+            fail .Timeout
+        }
+        assert until.monotonic_ns == std.sys.Clock.now() + 3600000000000
+        if s.at() == 14 {
+            s.advance(14)
+            fail .Timeout
+        }
+        s.advance(10)
+        fail .Closed
+    }
+}
+
+priv layer Weather(move s: Scenario): transport.Https needs { transport.Https } {
+    defer release(move s)
+    fn start(mut handle: transport.Handle, method: transport.Method, url: str, bearer: str, json: [u8], max_bytes: u64, timeout_ms: u64)
+    fails { transport.StartError } {
+        assert method is .Get && bearer == "fixture" && json.len() == 0
+        assert max_bytes == 1048576 && timeout_ms == 10000
+        if s.at() == 1 {
+            assert url.ends_with("?q=45.42%2C-75.69")
+            s.advance(1)
+        } else {
+            assert url.ends_with("/55487?details=true&language=en-us")
+            if s.mode is .Recover && s.at() == 4 {
+                s.step.with { a => a.store(12, .Release) }
+            } else if s.at() == 15 {
+                s.advance(15)
+            } else { s.advance(4) }
+        }
+    }
+
+    fn poll(mut handle: transport.Handle, max_wait_ms: u64) -> Option<transport.Response> {
+        assert max_wait_ms <= 50
+        if s.at() == 2 { return .None }
+        if s.at() == 3 {
+            s.advance(3)
+            return .Some(reply(200, r#"{"Key":"55487"}"#))
+        }
+        if s.at() == 12 {
+            s.advance(12)
+            return .Some(reply(503, ""))
+        }
+        if s.at() == 16 {
+            s.step.with { a => a.store(6, .Release) }
+        } else { s.advance(5) }
+        .Some(reply(200, response_with(r#"{"Name":"Tree","Category":"High","CategoryValue":4,"Value":120}"#)))
+    }
+
+    fn close(move handle: transport.Handle) { transport.cancel(move handle) }
+}
+
+priv layer Time(move s: Scenario): std.sys.Clock {
+    defer release(move s)
+    fn now() -> u64 { if s.mode is .Recover && (s.at() >= 15 || (s.at() >= 6 && s.at() <= 11)) { 3600000000001 } else { 1 } }
+    fn wall() -> std.time.Timestamp { received() }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 { 0 }
+    fn sleep(d: std.time.Duration) { assert false }
+}
+
+priv layer Core(s: view Scenario): sdk.CorePort {
+    fn register(move site: sdk.Binding, until: sdk.Deadline) -> sdk.Registration fails { sdk.RegistrationError } {
+        assert site.key().as_str() == "location" && site.device().name() == "Home"
+        assert site.entities().len() == 10
+        let entities: Map<sdk.EntityKey, sdk.Registered> = Map.new()
+        for i in 0..10 {
+            let spec = site.entities()[i]
+            assert spec.initially_enabled()
+            let id = sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789a$i") ?? fail .InvalidMapping
+            let key = if i == 0 && s.mode is .WrongLocation {
+                sdk.EntityKey.parse("elsewhere") ?? fail .InvalidMapping
+            } else { spec.key().to_owned() }
+            entities.insert(move key, sdk.Registered { id: move id, enabled: i != 1 })
+        }
+        s.advance(0)
+        let device = sdk.DeviceId.parse("dev_01912345-6789-7abc-8def-0123456789ab") ?? fail .InvalidMapping
+        sdk.Registration { device: move device, entities: move entities }
+    }
+    fn event(move event: sdk.EntityEvent, until: sdk.Deadline) -> sdk.EventReceipt fails { sdk.EventError } {
+        fail .Closed
+    }
+
+    fn catalog(move catalog: sdk.Catalog, until: sdk.Deadline) -> sdk.Revision fails { sdk.CatalogError } {
+        fail .Closed
+    }
+
+    fn health(move status: sdk.Health, until: sdk.Deadline) -> sdk.HealthRevision fails { sdk.HealthError } {
+        if status.status is .Unhealthy(reason) {
+            assert reason.as_str() == "adapter.hearth-adapter-accuweather.provider_unavailable"
+            s.advance(13)
+            return sdk.HealthRevision.new(22) ?? fail .Storage
+        }
+        assert status.status is .Healthy && status.source_observed_at == received()
+        s.advance(6)
+        sdk.HealthRevision.new(23) ?? fail .Storage
+    }
+    fn availability(revision: sdk.HealthRevision, move update: sdk.Availability, until: sdk.Deadline)
+    -> sdk.AvailabilityReceipt fails { sdk.AvailabilityError } {
+        assert revision.value() == 23 && update.entries().len() == 10
+        let mold = update.entries()[6]
+        assert mold.entity.as_str().ends_with("a6")
+        if mold.status is .Unavailable(reason) {
+            assert reason.as_str() == "adapter.hearth-adapter-accuweather.level_unavailable"
+        } else { assert false }
+        s.advance(7)
+        update.receipt(received())
+    }
+    fn report(move reading: sdk.Observation, until: sdk.Deadline) -> sdk.Receipt fails { sdk.ReportError } {
+        assert reading.adapter_received_at == received() && reading.source_updated_at.is_none()
+        if reading.entity.as_str().ends_with("a0") {
+            s.advance(8)
+            if reading.value is .Numeric(m) { assert m.value() == 4.0 } else { assert false }
+            if s.mode is .Lost { fail .Indeterminate(move reading.id) }
+            if s.mode is .WrongReceipt {
+                let other = sdk.ObservationId.parse("obs_01912345-6789-7abc-8def-0123456789ab") ?? fail .Storage
+                return sdk.Receipt.observation(move other, .Applied)
+            }
+            if s.mode is .Reject { return sdk.Receipt.observation(move reading.id, .Rejected(.WrongAdapter)) }
+        } else if reading.entity.as_str().ends_with("a1") {
+            // Core rejects the Entity disabled at registration; siblings stay publishable.
+            if reading.value is .Numeric(m) { assert m.value() == 120.0 } else { assert false }
+            return sdk.Receipt.observation(move reading.id, .Rejected(.Disabled))
+        } else {
+            s.advance(9)
+            assert reading.entity.as_str().ends_with("a9")
+            if reading.value is .DailyOutlook(o) {
+                assert o.periods()[0].date().as_str() == "2026-05-01"
+            } else { assert false }
+        }
+        sdk.Receipt.observation(move reading.id, .Applied)
+    }
+    fn destinations(move entries: sdk.Destinations, until: sdk.Deadline) -> sdk.DestinationMap fails { sdk.DestinationError } {
+        fail .InvalidMapping
+    }
+}
+
+test "worker reports siblings after a disabled rejection and stops at another rejected observation without repeating it" {
+    let modes: Vec<Mode> = [.Recover, .Success, .Reject, .Lost, .WrongReceipt, .Cancel, .WrongLocation]
+    for mode in modes {
+        let s = Scenario { step: Shared.new_atomic(0), mode }
+        provide { transport.Live, Time(Scenario { step: s.step.share(), mode }), std.sys.Random.Fixed, Control, Core(s), Queue(s) } {
+            provide { Weather(Scenario { step: s.step.share(), mode }) } {
+                let result = try run("Home", 45.42, -75.69, std.time.seconds(3600), "fixture")
+                match mode {
+                    .Recover => { assert result.is_ok() && s.at() == 11 }
+                    .Success => { assert result.is_ok() && s.at() == 11 }
+                    .Reject => { assert result is .Err(.Rejected(.WrongAdapter)) && s.at() == 9 }
+                    .Lost => { assert result is .Err(.Report(.Indeterminate(_))) && s.at() == 9 }
+                    .WrongReceipt => { assert result is .Err(.WrongReceipt) && s.at() == 9 }
+                    .Cancel => { assert result.is_ok() && s.at() == 3 }
+                    .WrongLocation => { assert result is .Err(.InvalidMapping) && s.at() == 1 }
+                }
+            }
+        }
+        release(move s)
+    }
+}

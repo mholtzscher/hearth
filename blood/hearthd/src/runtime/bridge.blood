@@ -1,0 +1,55 @@
+namespace hearthd.runtime
+
+@derive(Copy)
+priv struct BridgeSlot<T> {
+    priv until: sdk.Deadline
+    priv answer: Option<T>
+}
+
+priv struct BridgeState {
+    priv closed: bool
+    priv sequence: u64
+    priv snapshot: Option<BridgeSlot<Result<sdk.BridgeInventory, sdk.BridgeSnapshotError>>>
+    priv snapshot_id: u64
+    priv commands: Map<u64, BridgeSlot<sdk.BridgeOutcome>>
+    priv changes: Map<u64, sdk.BridgeChange>
+    priv change_id: u64
+    priv refresh: bool
+}
+
+priv linear struct Bridge { priv state: Shared<Mutex<BridgeState>> }
+
+priv fn new_bridge() -> Bridge {
+    let changes: Map<u64, sdk.BridgeChange> = Map.new()
+    changes.insert(0, .Gap)
+    Bridge { state: Shared.new_mutex(BridgeState {
+        closed: false, sequence: 0, snapshot: .None, snapshot_id: 0, commands: Map.new(),
+        changes: move changes, change_id: 0, refresh: true,
+    }) }
+}
+
+priv fn share_bridge(b: Bridge) -> Bridge { Bridge { state: b.state.share() } }
+
+priv fn drop_bridge(move b: Bridge) {
+    let Bridge { state } = move b
+    Shared.release_mutex(move state)
+}
+
+priv fn fence_bridge(bridge: Option<Bridge>) {
+    if bridge is .Some(b) {
+        b.state.with { lock => lock.with { s =>
+            s.closed = true
+            s.commands = Map.new()
+            s.snapshot = .None
+            s.changes = Map.new()
+        } }
+    }
+}
+
+priv fn release_bridge(move bridge: Option<Bridge>) {
+    fence_bridge(bridge)
+    match move bridge {
+        .Some(b) => drop_bridge(move b)
+        .None => {}
+    }
+}

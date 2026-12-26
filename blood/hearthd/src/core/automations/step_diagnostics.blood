@@ -1,0 +1,262 @@
+namespace hearthd.core.automations
+
+priv fn inspect_steps_field_schema(mut scan: DiagnosticScan, object: DiagnosticObject, key: str, path: str) {
+    if scan.stopped { return }
+    let .Some(cursor_raw) = object_field(object, key) else { return }
+    let cursor = std.json.Cursor.new(cursor_raw)
+    inspect_step_sequence_schema(mut scan, cursor, path, 1)
+}
+
+priv fn inspect_step_sequence_schema(
+    mut scan: DiagnosticScan,
+    cursor: std.json.Cursor,
+    path: str,
+    depth: u64,
+) {
+    if scan.stopped { return }
+    if depth > 8 {
+        scan_abort(mut scan, invalid_at(path))
+        return
+    }
+    if !raw_is_array(cursor) {
+        scan_push(mut scan, invalid_at(path))
+        return
+    }
+    let items = cursor
+    for i in 0..33 {
+        if scan.stopped { return }
+        let item_next_0 = items.next_elem() ?? return
+        let .Some(item) = item_next_0 else {
+            if i == 0 { scan_push(mut scan, invalid_at(path)) }
+            return
+        }
+        if i == 32 {
+            scan_abort(mut scan, invalid_at(path))
+            return
+        }
+        if scan.step_nodes >= 64 {
+            scan_abort(mut scan, invalid_at("/steps"))
+            return
+        }
+        scan.step_nodes += 1
+        inspect_step_schema(mut scan, item, "$path/$i", depth)
+    }
+}
+
+priv fn inspect_step_schema(
+    mut scan: DiagnosticScan,
+    cursor: std.json.Cursor,
+    path: str,
+    depth: u64,
+) {
+    if scan.stopped { return }
+    if !raw_is_object(cursor) {
+        scan_push(mut scan, invalid_at(path))
+        return
+    }
+    let .Some(object) = read_object_view(cursor) else {
+        scan_push(mut scan, invalid_at(path))
+        return
+    }
+    let .Some(kind) = select_step_kind(mut scan, object, path) else { return }
+    if kind == "command" || kind == "notification" || kind == "function" ||
+        kind == "sub_automation" || kind == "set_variables" || kind == "read_state" {
+        if scan.effects >= 32 {
+            scan_abort(mut scan, invalid_at("/steps"))
+            return
+        }
+        scan.effects += 1
+    }
+    match kind {
+        "command" => inspect_command_step_schema(mut scan, object, path),
+        "notification" => inspect_notification_step_schema(mut scan, object, path),
+        "function" => inspect_function_step_schema(mut scan, object, path),
+        "set_variables" => inspect_set_variables_step_schema(mut scan, object, path),
+        "read_state" => inspect_read_state_step_schema(mut scan, object, path),
+        "sub_automation" => inspect_sub_automation_step_schema(mut scan, object, path),
+        "delay" => inspect_delay_step_schema(mut scan, object, path),
+        "if" => inspect_if_step_schema(mut scan, object, path, depth),
+        _ => inspect_choose_step_schema(mut scan, object, path, depth),
+    }
+}
+
+priv fn check_step_id_schema(mut scan: DiagnosticScan, object: DiagnosticObject, path: str) {
+    check_slug_field(mut scan, object, "id", "$path/id")
+}
+
+priv fn inspect_delay_step_schema(mut scan: DiagnosticScan, object: DiagnosticObject, path: str) {
+    object_begin(mut scan, object, path, ["id", "kind", "duration_ms"])
+    check_step_id_schema(mut scan, object, path)
+    check_integer_field(mut scan, object, "duration_ms", "$path/duration_ms", 1, 86400000)
+    object_end(mut scan, object, path, ["duration_ms", "id", "kind"])
+}
+
+priv fn inspect_command_step_schema(mut scan: DiagnosticScan, object: DiagnosticObject, path: str) {
+    object_begin(mut scan, object, path, ["id", "kind", "entity_id", "operation"])
+    check_step_id_schema(mut scan, object, path)
+    check_string_range(mut scan, object, "entity_id", "$path/entity_id", 1, std.u64.MAX)
+    check_slug_field(mut scan, object, "operation", "$path/operation")
+    inspect_binding_literal_schema(mut scan, object, "parameters", "$path/parameters")
+    inspect_expression_schema(mut scan, object, "parameters_expr", "$path/parameters_expr")
+    object_end(mut scan, object, path, [
+        "entity_id", "id", "kind", "operation", "parameters", "parameters_expr",
+    ])
+    inspect_one_of_variants(mut scan, object, path, "parameters", "parameters_expr")
+}
+
+priv fn inspect_notification_step_schema(mut scan: DiagnosticScan, object: DiagnosticObject, path: str) {
+    object_begin(mut scan, object, path, ["id", "kind", "destination_id"])
+    check_step_id_schema(mut scan, object, path)
+    check_destination_field(mut scan, object, "destination_id", "$path/destination_id")
+    inspect_literal_text_schema(mut scan, object, "title", "$path/title")
+    inspect_expression_schema(mut scan, object, "title_expr", "$path/title_expr")
+    inspect_literal_text_schema(mut scan, object, "message", "$path/message")
+    inspect_expression_schema(mut scan, object, "message_expr", "$path/message_expr")
+    object_end(mut scan, object, path, [
+        "destination_id", "id", "kind", "message", "message_expr", "title", "title_expr",
+    ])
+    inspect_one_of_variants(mut scan, object, path, "title", "title_expr")
+    inspect_one_of_variants(mut scan, object, path, "message", "message_expr")
+}
+
+priv fn inspect_function_step_schema(mut scan: DiagnosticScan, object: DiagnosticObject, path: str) {
+    object_begin(mut scan, object, path, ["id", "kind", "adapter_id", "function_key", "contract_fingerprint"])
+    check_step_id_schema(mut scan, object, path)
+    check_slug_field(mut scan, object, "adapter_id", "$path/adapter_id")
+    check_slug_field(mut scan, object, "function_key", "$path/function_key")
+    check_fingerprint_field(mut scan, object, "contract_fingerprint", "$path/contract_fingerprint")
+    inspect_binding_literal_schema(mut scan, object, "arguments", "$path/arguments")
+    inspect_expression_schema(mut scan, object, "arguments_expr", "$path/arguments_expr")
+    object_end(mut scan, object, path, [
+        "adapter_id", "arguments", "arguments_expr", "contract_fingerprint", "function_key", "id", "kind",
+    ])
+    inspect_one_of_variants(mut scan, object, path, "arguments", "arguments_expr")
+}
+
+priv fn inspect_set_variables_step_schema(mut scan: DiagnosticScan, object: DiagnosticObject, path: str) {
+    object_begin(mut scan, object, path, ["id", "kind"])
+    check_step_id_schema(mut scan, object, path)
+    inspect_variable_map_schema(mut scan, object, "assignments", "$path/assignments", false)
+    inspect_variable_map_schema(mut scan, object, "assignments_expr", "$path/assignments_expr", true)
+    object_end(mut scan, object, path, ["assignments", "assignments_expr", "id", "kind"])
+    inspect_variants_any_of(mut scan, object, path)
+}
+
+priv fn inspect_read_state_step_schema(mut scan: DiagnosticScan, object: DiagnosticObject, path: str) {
+    object_begin(mut scan, object, path, ["id", "kind", "entity_id", "value_pointer"])
+    check_step_id_schema(mut scan, object, path)
+    check_string_range(mut scan, object, "entity_id", "$path/entity_id", 1, std.u64.MAX)
+    check_string_range(mut scan, object, "value_pointer", "$path/value_pointer", 0, 256)
+    check_integer_field(mut scan, object, "max_age_seconds", "$path/max_age_seconds", 1, 2592000)
+    check_enum_field(mut scan, object, "on_unusable", "$path/on_unusable", ["fail", "null"])
+    object_end(mut scan, object, path, [
+        "entity_id", "id", "kind", "max_age_seconds", "on_unusable", "value_pointer",
+    ])
+}
+
+priv fn inspect_sub_automation_step_schema(mut scan: DiagnosticScan, object: DiagnosticObject, path: str) {
+    object_begin(mut scan, object, path, ["id", "kind", "automation_id"])
+    check_step_id_schema(mut scan, object, path)
+    check_automation_field(mut scan, object, "automation_id", "$path/automation_id")
+    object_end(mut scan, object, path, ["automation_id", "id", "kind"])
+}
+
+priv fn inspect_if_step_schema(mut scan: DiagnosticScan, object: DiagnosticObject, path: str, depth: u64) {
+    object_begin(mut scan, object, path, ["id", "kind", "conditions", "then"])
+    check_step_id_schema(mut scan, object, path)
+    if object_has(object, "conditions") {
+        let .Some(conditions_raw) = object_field(object, "conditions") else { return }
+        let conditions = std.json.Cursor.new(conditions_raw)
+        let tree_count: u64 = 0
+        inspect_condition_schema(mut scan, conditions, "$path/conditions", true, 1, mut tree_count)
+    }
+    if scan.stopped { return }
+    if object_has(object, "then") {
+        let .Some(then_steps_raw) = object_field(object, "then") else { return }
+        let then_steps = std.json.Cursor.new(then_steps_raw)
+        inspect_step_sequence_schema(mut scan, then_steps, "$path/then", depth + 1)
+    }
+    if scan.stopped { return }
+    if object_has(object, "else") {
+        let .Some(otherwise_raw) = object_field(object, "else") else { return }
+        let otherwise = std.json.Cursor.new(otherwise_raw)
+        inspect_step_sequence_schema(mut scan, otherwise, "$path/else", depth + 1)
+    }
+    object_end(mut scan, object, path, ["conditions", "else", "id", "kind", "then"])
+}
+
+priv fn inspect_choose_step_schema(mut scan: DiagnosticScan, object: DiagnosticObject, path: str, depth: u64) {
+    object_begin(mut scan, object, path, ["id", "kind", "branches"])
+    check_step_id_schema(mut scan, object, path)
+    if object_has(object, "branches") {
+        let .Some(branches_raw) = object_field(object, "branches") else { return }
+        let branches = std.json.Cursor.new(branches_raw)
+        inspect_choose_branches_schema(mut scan, branches, "$path/branches", depth)
+    }
+    if scan.stopped { return }
+    if object_has(object, "default") {
+        let .Some(fallback_raw) = object_field(object, "default") else { return }
+        let fallback = std.json.Cursor.new(fallback_raw)
+        inspect_step_sequence_schema(mut scan, fallback, "$path/default", depth + 1)
+    }
+    object_end(mut scan, object, path, ["branches", "default", "id", "kind"])
+}
+
+priv fn inspect_choose_branches_schema(
+    mut scan: DiagnosticScan,
+    cursor: std.json.Cursor,
+    path: str,
+    depth: u64,
+) {
+    if scan.stopped { return }
+    if !raw_is_array(cursor) {
+        scan_push(mut scan, invalid_at(path))
+        return
+    }
+    let items = cursor
+    for i in 0..33 {
+        if scan.stopped { return }
+        let item_next_1 = items.next_elem() ?? return
+        let .Some(item) = item_next_1 else {
+            if i == 0 { scan_push(mut scan, invalid_at(path)) }
+            return
+        }
+        if i == 32 {
+            scan_abort(mut scan, invalid_at(path))
+            return
+        }
+        inspect_choose_branch_schema(mut scan, item, "$path/$i", depth)
+    }
+}
+
+priv fn inspect_choose_branch_schema(
+    mut scan: DiagnosticScan,
+    cursor: std.json.Cursor,
+    path: str,
+    depth: u64,
+) {
+    if scan.stopped { return }
+    if !raw_is_object(cursor) {
+        scan_push(mut scan, invalid_at(path))
+        return
+    }
+    let .Some(object) = read_object_view(cursor) else {
+        scan_push(mut scan, invalid_at(path))
+        return
+    }
+    object_begin(mut scan, object, path, ["id", "conditions", "steps"])
+    check_slug_field(mut scan, object, "id", "$path/id")
+    if object_has(object, "conditions") {
+        let .Some(conditions_raw) = object_field(object, "conditions") else { return }
+        let conditions = std.json.Cursor.new(conditions_raw)
+        let tree_count: u64 = 0
+        inspect_condition_schema(mut scan, conditions, "$path/conditions", true, 1, mut tree_count)
+    }
+    if scan.stopped { return }
+    if object_has(object, "steps") {
+        let .Some(steps_raw) = object_field(object, "steps") else { return }
+        let steps = std.json.Cursor.new(steps_raw)
+        inspect_step_sequence_schema(mut scan, steps, "$path/steps", depth + 1)
+    }
+    object_end(mut scan, object, path, ["conditions", "id", "steps"])
+}

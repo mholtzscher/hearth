@@ -1,0 +1,146 @@
+namespace hearthd
+
+priv const OBSERVER_TRACE_WIRE: str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+
+priv struct ObservedTraffic {
+    begins: u64,
+    method: str,
+    route: str,
+    incoming: str,
+    finishes: u64,
+    context: Option<telemetry.Context>,
+    status: i32,
+}
+
+priv fn observer_traffic() -> Shared<Mutex<ObservedTraffic>> {
+    Shared.new_mutex(ObservedTraffic {
+        begins: 0, method: "", route: "", incoming: "", finishes: 0, context: .None, status: 0,
+    })
+}
+
+priv layer ObserverTraffic(seen: view Shared<Mutex<ObservedTraffic>>): telemetry.Traffic {
+    fn begin(method: str, route: str, incoming: Option<str>) -> Option<telemetry.Context> {
+        let .Some(context) = telemetry.parse_traceparent("00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01") else {
+            return .None
+        }
+        let raw = match incoming {
+            .Some(value) => value.clone(),
+            .None => "",
+        }
+        seen.with { lock => lock.with { state =>
+            state.begins += 1
+            state.method = method.clone()
+            state.route = route.clone()
+            state.incoming = raw.clone()
+        } }
+        .Some(context)
+    }
+
+    fn finish(context: telemetry.Context, status: i32) {
+        seen.with { lock => lock.with { state =>
+            state.finishes += 1
+            state.context = .Some(context)
+            state.status = status
+        } }
+    }
+}
+
+priv fn observed_begins(seen: Shared<Mutex<ObservedTraffic>>) -> u64 {
+    seen.with { lock => lock.with { state => state.begins } }
+}
+
+priv fn observed_method(seen: Shared<Mutex<ObservedTraffic>>) -> str {
+    seen.with { lock => lock.with { state => state.method.clone() } }
+}
+
+priv fn observed_route(seen: Shared<Mutex<ObservedTraffic>>) -> str {
+    seen.with { lock => lock.with { state => state.route.clone() } }
+}
+
+priv fn observed_incoming(seen: Shared<Mutex<ObservedTraffic>>) -> str {
+    seen.with { lock => lock.with { state => state.incoming.clone() } }
+}
+
+priv fn observed_finishes(seen: Shared<Mutex<ObservedTraffic>>) -> u64 {
+    seen.with { lock => lock.with { state => state.finishes } }
+}
+
+priv fn observed_context(seen: Shared<Mutex<ObservedTraffic>>) -> Option<telemetry.Context> {
+    seen.with { lock => lock.with { state => state.context } }
+}
+
+priv fn observed_status(seen: Shared<Mutex<ObservedTraffic>>) -> i32 {
+    seen.with { lock => lock.with { state => state.status } }
+}
+
+test "dispatch begins route tracing with traceparent and finishes the response mark" {
+    provide { telemetry.Completion.Discard, std.sys.Host, std.sys.Threads.Live, api.Http, api.Assets,
+        transport.Live, storage.SQLite, storage.AdmissionCommit.Live, core.Digest } {
+        let guard = std.sys.ignore_sigpipe_scoped()?
+        defer guard.restore()
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("observer.db")?, .Create)?
+        defer db.close()?
+        let server = api.Server.open("127.0.0.1", 0)?
+        defer server.close()
+        let app = new_application(boot_timers(mut db, "UTC")?)
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let deliveries = Deliveries.new()
+        defer finish_deliveries(move deliveries)
+        let commands = Commands.new()
+        defer finish_commands(move commands)
+        let calls = Invocations.new()
+        defer finish_invocations(move calls)
+        let artwork = ArtworkRequests.new()
+        defer artwork.close()
+        let controls = SimulatorRequests.new()
+        defer controls.close()
+        let cfg = cycle_settings()?
+        let agents = open_agent(cfg)
+        defer Vec.drain_with(move agents) { move owner => close_agent(move owner, mut server) }
+        let seen = observer_traffic()
+        defer { Shared.release_mutex(move seen) }
+        provide { ObserverTraffic(seen) } {
+            let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(server.bound_port()), .None)?
+            defer std.sys.Net.close_quiet(move fd)
+            std.sys.Net.send(fd, "GET /v1/entities?units=canonical HTTP/1.1\r\nHost: localhost\r\nTraceparent: $OBSERVER_TRACE_WIRE\r\nConnection: close\r\n\r\n")?
+            let until = until_limit()
+            while !dispatch_client(mut app, mut server, mut db, mut s, mut deliveries, mut commands, mut calls,
+                mut artwork, mut controls, mut agents, cfg, false, "UTC", "metric") {
+                assert std.sys.Clock.now() < until.monotonic_ns
+                server.step()?
+            }
+            let reply = response(mut server, fd)?
+            assert reply.starts_with("HTTP/1.1 200")
+            assert observed_begins(seen) == 1
+            assert observed_method(seen) == "GET"
+            assert observed_route(seen) == "/v1/entities"
+            assert observed_incoming(seen) == OBSERVER_TRACE_WIRE
+            assert observed_finishes(seen) == 1
+            assert observed_status(seen) == 200
+            let .Some(finished) = observed_context(seen) else { assert false; return }
+            let .Some(expected) = telemetry.parse_traceparent("00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01") else {
+                assert false
+                return
+            }
+            assert finished == expected
+        }
+        provide { ObserverTraffic(seen) } {
+            let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(server.bound_port()), .None)?
+            defer std.sys.Net.close_quiet(move fd)
+            std.sys.Net.send(fd, "GET /healthz HTTP/1.1\r\nHost: localhost\r\nTraceparent: $OBSERVER_TRACE_WIRE\r\nConnection: close\r\n\r\n")?
+            let until = until_limit()
+            while !dispatch_client(mut app, mut server, mut db, mut s, mut deliveries, mut commands, mut calls,
+                mut artwork, mut controls, mut agents, cfg, false, "UTC", "metric") {
+                assert std.sys.Clock.now() < until.monotonic_ns
+                server.step()?
+            }
+            let reply = response(mut server, fd)?
+            assert reply.starts_with("HTTP/1.1 200")
+            assert observed_begins(seen) == 1
+            assert observed_finishes(seen) == 1
+        }
+    }
+}

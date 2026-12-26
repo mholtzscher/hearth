@@ -1,0 +1,70 @@
+namespace hearthd.core.automations
+
+pub fn StepEffect.reconcile(effect: StepEffect, mut db: hearthd.storage.Database, receipt: EffectReceipt,
+    at: std.time.Timestamp) -> EffectCompletion needs { hearthd.storage.SQLite, hearthd.core.Digest }
+    fails { hearthd.storage.StorageError, hearthd.core.DigestError, ExecutionError } {
+    // A reader on the writer connection can see its own uncommitted outcome.
+    if db.transaction_open() { fail ExecutionError.Unresolved }
+    if receipt is .Unverified { fail ExecutionError.Unresolved }
+    let completed = at
+    let proof: Proof = match effect {
+        .Command(cmd) => {
+            let row = hearthd.core.devices.get_command(mut db, cmd.identity.id) catch {
+                hearthd.core.devices.CommandError.CommandNotFound => {
+                    if receipt is .NoCommand(reason) {
+                        return EffectCompletion { effect: effect.clone(), proof: .NoCommand(reason), at }
+                    }
+                    fail ExecutionError.Pending
+                },
+                hearthd.core.devices.CommandError.EntityNotFound => fail ExecutionError.Unresolved,
+                hearthd.core.devices.CommandError.UnsupportedOperation => fail ExecutionError.Unresolved,
+                hearthd.core.devices.CommandError.CommandIdConflict => fail ExecutionError.Unresolved,
+                hearthd.core.devices.CommandError.InvalidTransition => fail ExecutionError.Unresolved,
+                _ => ?,
+            }
+            if !(receipt is .Command) { fail ExecutionError.Conflict }
+            command_proof(cmd, row)?
+        },
+        .Notification(n) => {
+            let row = hearthd.core.notifications.get_attempt(mut db, n.attempt.id) catch {
+                hearthd.core.notifications.Error.AttemptNotFound => {
+                    if receipt is .NoAttempt(reason) {
+                        return EffectCompletion { effect: effect.clone(), proof: .NoAttempt(reason), at }
+                    }
+                    fail ExecutionError.Pending
+                },
+                hearthd.core.notifications.Error.InvalidInput => fail ExecutionError.Unresolved,
+                hearthd.core.notifications.Error.DestinationNotFound => fail ExecutionError.Unresolved,
+                hearthd.core.notifications.Error.AttemptIdConflict => fail ExecutionError.Unresolved,
+                hearthd.core.notifications.Error.CompletionConflict => fail ExecutionError.Unresolved,
+                _ => ?,
+            }
+            if !(receipt is .Notification) { fail ExecutionError.Conflict }
+            attempt_proof(n, row)?
+        },
+        .Function(f) => {
+            let row = hearthd.core.adapters.get_invocation(mut db, f.id) catch {
+                hearthd.core.adapters.InvocationError.NotFound => {
+                    if receipt is .NoInvocation(reason) {
+                        return EffectCompletion { effect: effect.clone(), proof: .NoInvocation(reason), at }
+                    }
+                    fail ExecutionError.Pending
+                },
+                hearthd.core.adapters.InvocationError.InvalidArguments => fail ExecutionError.Unresolved,
+                hearthd.core.adapters.InvocationError.CatalogChanged => fail ExecutionError.Unresolved,
+                hearthd.core.adapters.InvocationError.AdapterUnavailable => fail ExecutionError.Unresolved,
+                hearthd.core.adapters.InvocationError.DeadlineExpired => fail ExecutionError.Unresolved,
+                hearthd.core.adapters.InvocationError.IdConflict => fail ExecutionError.Unresolved,
+                hearthd.core.adapters.InvocationError.InvalidFilter => fail ExecutionError.Unresolved,
+                hearthd.core.adapters.InvocationError.AdapterNotFound => fail ExecutionError.Unresolved,
+                hearthd.core.adapters.InvocationError.Indeterminate => fail ExecutionError.Unresolved,
+                _ => ?,
+            }
+            let .Function(revision) = receipt else { fail ExecutionError.Conflict }
+            let verified = invocation_proof(f, revision, row)?
+            if row.completion is .Some(done) { completed = done.at }
+            move verified
+        },
+    }
+    EffectCompletion { effect: effect.clone(), proof, at: completed }
+}

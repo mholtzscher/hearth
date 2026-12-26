@@ -1,0 +1,59 @@
+namespace sdk
+
+test "late success is checked against original descriptor including literal spellings" {
+    let id = InvocationId.parse("afi_01912345-1234-7123-8123-123456789abc")?
+    let rev = Revision.parse("afc_01912345-1234-7123-8123-123456789abc")?
+    let next = Revision.parse("afc_01912345-1234-7123-8123-123456789abd")?
+    let key = FunctionKey.parse("refresh_entity")?
+    let s = ObjectSchema.parse(r#"{"type":"object","properties":{"x":{"const":1}}}"#)?
+    let other = ObjectSchema.parse(r#"{"type":"object","properties":{"x":{"const":1.0}}}"#)?
+    let spec = FunctionSpec.new(key.clone(), "Refresh", s.clone(), s.clone(), 1000)?
+    let replacement = FunctionSpec.new(move key, "Refresh", s.clone(), other.clone(), 1000)?
+    let until = Deadline { monotonic_ns: 55 }
+    let args = s.check(Object.parse("{}")?)?
+    let wrong = other.check(Object.parse("{}")?)?
+    assert (try Call.new(id.clone(), rev.clone(), spec.clone(), wrong.clone(), until)) is .Err(.InvalidInput)
+    assert (try Call.new(id.clone(), rev.clone(), spec.clone(), args.clone(), Deadline { monotonic_ns: 0 })) is .Err(.InvalidDeadline)
+    let pending = Call.new(id.clone(), rev.clone(), spec.clone(), move args, until)?
+    let queue = std.sync.Channel.new<Call>(1)
+    defer std.sync.Channel.release(move queue)
+    assert queue.try_send(move pending).is_ok()
+    let .Ok(c) = queue.try_recv() else {
+        assert false
+        return
+    }
+    let old = Catalog.new([move spec])?
+    assert c.id() == id && c.revision() == rev && c.until().monotonic_ns == 55
+    assert c.arguments().object().normalized() == "{}"
+    assert c.compatible(rev, old) && !c.compatible(next, old)
+    assert !c.compatible(rev, Catalog.new([move replacement])?)
+    assert c.normalize(.Succeeded(move wrong)) is .Unknown(r) && r.as_str() == "invalid_response"
+    assert c.result(Object.parse(r#"{"x":2}"#)?) is .Unknown(e) && e.as_str() == "invalid_response"
+    let exact = r#"{"big":9007199254740993,"tiny":1e-10000,"x":1e0}"#
+    let replies = std.sync.Channel.new<CallOutcome>(1)
+    defer std.sync.Channel.release(move replies)
+    assert replies.try_send(c.result(Object.parse(exact)?)).is_ok()
+    let .Ok(reply) = replies.try_recv() else {
+        assert false
+        return
+    }
+    assert c.normalize(move reply) is .Succeeded(v) && v.object().normalized() == exact
+}
+
+test "canonical IDs and separate adapter reason types use Go grammar" {
+    assert (try Revision.parse("afi_01912345-1234-7123-8123-123456789abc")) is .Err(.InvalidId)
+    assert (try InvocationId.parse("afi_01912345-1234-4123-8123-123456789abc")) is .Err(.InvalidId)
+    assert CallFailure.parse("provider.error-1")?.as_str() == "provider.error-1"
+    assert NoCall.parse("catalog_changed")?.as_str() == "catalog_changed"
+    assert CallUncertainty.parse("outcome_timeout")?.as_str() == "outcome_timeout"
+    let code = ""
+    for _ in 0..128 { code.push("0") }
+    assert CallFailure.parse(code)?.as_str() == code
+    code.push("0")
+    assert (try CallFailure.parse(code)) is .Err(.InvalidReason)
+    for bad in ["", ".invalid", "Bad", "a/b"] {
+        assert (try CallFailure.parse(bad)) is .Err(.InvalidReason)
+        assert (try NoCall.parse(bad)) is .Err(.InvalidReason)
+        assert (try CallUncertainty.parse(bad)) is .Err(.InvalidReason)
+    }
+}

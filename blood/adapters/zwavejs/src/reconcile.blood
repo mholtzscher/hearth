@@ -1,0 +1,119 @@
+namespace zwavejs
+
+@derive(Copy)
+priv enum Fault { Offline, Invalid, Schema, Network, Stop, Core }
+
+priv struct Route { plan: Plan, id: sdk.EntityId, enabled: bool }
+
+priv fn due() -> sdk.Deadline needs { std.sys.Clock } {
+    sdk.Deadline { monotonic_ns: std.sys.Clock.now() + 10_000_000_000 }
+}
+
+// Cooperative cancellation only. Protocol loops own turn deadlines.
+priv fn check_turn() needs { sdk.Turn } fails { Fault } {
+    if sdk.Turn.cancelled() { fail .Stop }
+}
+
+// Only an actual protocol loop turn replaces the watchdog deadline.
+priv fn service_turn(at: u64) needs { sdk.Turn } fails { Fault } {
+    check_turn()?
+    sdk.Turn.schedule(.Some(sdk.Deadline { monotonic_ns: at }))
+}
+
+priv fn reason(code: str) -> sdk.HealthReason fails { Fault } {
+    sdk.HealthReason.parse("adapter.hearth-adapter-zwavejs.$code") ?? fail .Core
+}
+
+priv fn status(n: std.json.Cursor) -> str {
+    let value = num(n, "status")
+    if value == 3 { return "node_dead" }
+    if value == 1 || !flag(n, "isListening") { return "node_asleep" }
+    if !flag(n, "ready") || text(n, "interviewStage") != "Complete" { return "node_not_ready" }
+    if value != 2 && value != 4 { return "node_unknown" }
+    ""
+}
+
+priv fn announce(revision: sdk.HealthRevision, move entries: Vec<sdk.AvailabilityEntry>)
+needs { sdk.CorePort, std.sys.Clock, std.sys.Random, sdk.Turn } fails { Fault } {
+    if entries.is_empty() { return }
+    check_turn()?
+    let uuid = std.Uuid.v7() ?? fail .Core
+    let id = sdk.AvailabilityId.parse("avl_$uuid") ?? fail .Core
+    let count = entries.len()
+    let batch = sdk.Availability.new(id.clone(), move entries) ?? fail .Core
+    let receipt = sdk.CorePort.availability(revision, move batch, due()) ?? fail .Core
+    if receipt.id() != id || receipt.count() != count { fail .Core }
+}
+
+priv fn reconcile(home: u64, frame: str) -> Vec<Route>
+needs { sdk.OwnedMappings, sdk.CorePort, std.sys.Clock, std.sys.Random, sdk.Turn } fails { Fault } {
+    let root = std.json.Cursor.new(frame)
+    let result = root.field("result") ?? fail .Invalid
+    let state = result.field("state") ?? fail .Invalid
+    let controller = state.field("controller") ?? fail .Invalid
+    if num(controller, "homeId", std.u64.MAX) != home { fail .Invalid }
+    let nodes = state.field("nodes") ?? fail .Invalid
+    let network = home_key(home)
+    let devices: Map<u64, Device> = Map.new()
+    let reasons: Map<u64, str> = Map.new()
+    loop {
+        check_turn()?
+        let .Some(node) = nodes.next_elem() ?? fail .Invalid else { break }
+        let id = num(node, "nodeId")
+        if reasons.contains(id) {
+            let _ = devices.remove(id)
+            reasons.insert(id, "node_unknown")
+            continue
+        }
+        reasons.insert(id, status(node))
+        if discover(network, node) is .Some(device) { devices.insert(id, device.clone()) }
+    }
+    let owned: Map<str, u64> = Map.new()
+    let after: Option<sdk.MappingCursor> = .None
+    loop {
+        check_turn()?
+        let page = sdk.OwnedMappings.page(after, due()) ?? fail .Core
+        for mapping in page.items {
+            let parts = mapping.binding.as_str().to_owned().split("-node-")
+            if parts.len() != 2 || parts[0] != "zwave-$network" || !decimal(parts[1]) { fail .Network }
+            owned.insert(mapping.entity.as_str().to_owned(), std.num.parse_u64(parts[1]) ?? fail .Network)
+        }
+        after = page.next
+        if after.is_none() { break }
+    }
+    let routes: Vec<Route> = []
+    let active: Set<str> = Set.new()
+    for id in devices.keys_view() {
+        check_turn()?
+        let device = devices.get(id) ?? fail .Core
+        let registration = sdk.CorePort.register(device.site.clone(), due()) ?? fail .Core
+        if registration.entities.len() != device.plans.len() { fail .Core }
+        for plan in device.plans {
+            let item = registration.entities.get(plan.key) ?? fail .Core
+            if !active.insert(item.id.as_str().to_owned()) { fail .Core }
+            if (reasons.get(id) ?? "") != "node_unknown" || owned.contains(item.id.as_str()) {
+                owned.insert(item.id.as_str().to_owned(), id)
+            }
+            if (reasons.get(id) ?? "node_unknown") != "" { continue }
+            routes.push(Route { id: item.id.clone(), enabled: item.enabled, plan: plan.clone() })
+        }
+    }
+    check_turn()?
+    let health = sdk.Health { status: .Healthy, source_observed_at: std.sys.Clock.wall() }
+    let revision = sdk.CorePort.health(move health, due()) ?? fail .Core
+    let batch: Vec<sdk.AvailabilityEntry> = []
+    for key in owned.keys_view() {
+        let node = owned.get(key) ?? fail .Core
+        let code = reasons.get(node) ?? "node_missing"
+        if code.is_empty() && !active.contains(key) { code = "capability_missing" }
+        let availability: sdk.AvailabilityStatus = if code.is_empty() { .Available } else { .Unavailable(reason(code)?) }
+        batch.push(sdk.AvailabilityEntry { entity: sdk.EntityId.parse(key) ?? fail .Core,
+            status: move availability, source_observed_at: std.sys.Clock.wall() })
+        if batch.len() == 256 { announce(revision, std.mem.replace(mut batch, []))? }
+    }
+    announce(revision, move batch)?
+    for route in routes {
+        if route.plan.cc != 91 { let _ = publish(route, route.plan.initial, .None)? }
+    }
+    routes
+}

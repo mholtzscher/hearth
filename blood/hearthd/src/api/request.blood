@@ -1,0 +1,120 @@
+namespace hearthd.api
+
+@derive(Copy, Eq)
+pub enum RequestError { InvalidTarget, DuplicateQuery, InvalidCursor }
+
+priv enum LimitError { InvalidInteger(str), BelowMinimum(i64), AboveMaximum(i64) }
+
+priv struct Parameter { key: str, value: str }
+pub struct Target { pub segments: Vec<str>, priv parameters: Vec<Parameter> }
+
+priv fn decode_part(raw: str, form: bool) -> str fails { RequestError } {
+    let bytes = if form {
+        std.enc.percent_decode_form_bytes(raw) catch { std.Malformed { .. } => fail .InvalidTarget }
+    } else {
+        std.enc.percent_decode_bytes(raw) catch { std.Malformed { .. } => fail .InvalidTarget }
+    }
+    std.text.from_utf8(bytes) catch { std.Malformed { .. } => fail .InvalidTarget }
+}
+
+pub fn Target.parse(raw: str) -> Target fails { RequestError } {
+    if !raw.starts_with("/") || raw.contains("#") { fail .InvalidTarget }
+    for c in raw.chars() {
+        if c <= 32 || c == 127 { fail .InvalidTarget }
+    }
+    let parts = std.text.splitn(raw, "?", 2)
+    let segments: Vec<str> = []
+    if parts[0] != "/" {
+        for part in parts[0][1..].clone().split("/") {
+            let segment = decode_part(part, false)?
+            if segment.contains("/") { fail .InvalidTarget }
+            segments.push(move segment)
+        }
+    }
+    let parameters: Vec<Parameter> = []
+    if parts.len() == 2 {
+        for field in parts[1].split("&") {
+            if field.is_empty() { continue }
+            if field.contains(";") { fail .InvalidTarget }
+            let pair = std.text.splitn(field, "=", 2)
+            let key = decode_part(pair[0], true)?
+            let value = if pair.len() == 2 { decode_part(pair[1], true)? } else { "" }
+            parameters.push(Parameter { key, value })
+        }
+    }
+    Target { segments, parameters }
+}
+
+/// Reject repeated values of the requested key, including alternate escapes.
+pub fn Target.query(t: Target, key: str) -> Option<str> fails { RequestError } {
+    let found: Option<str> = .None
+    for field in t.parameters {
+        if field.key == key {
+            if found.is_some() { fail .DuplicateQuery }
+            found = .Some(field.value.clone())
+        }
+    }
+    found
+}
+
+priv fn first_parameter(t: Target, key: str) -> Option<str> {
+    for field in t.parameters {
+        if field.key == key { return .Some(field.value.clone()) }
+    }
+    .None
+}
+
+priv fn limit_integer(raw: str) -> Option<i64> {
+    if raw.is_empty() { return .None }
+    let negative = raw.starts_with("-")
+    let start = if negative || raw.starts_with("+") { 1 } else { 0 }
+    if start == raw.len() { return .None }
+    for i in start..raw.len() {
+        let c = raw.byte(i)
+        if c < '0' || c > '9' { return .None }
+    }
+    let text = if negative { raw.clone() } else { raw[start..raw.len()].clone() }
+    let n = std.num.parse_i64(text) catch {
+        std.Malformed { .. } => return .None
+        std.Overflow { .. } => return .None
+    }
+    .Some(n)
+}
+
+priv fn query_limit(t: Target, field: str) -> u64 fails { LimitError } {
+    let .Some(raw) = first_parameter(t, field) else { return 50 }
+    if raw.is_empty() { return 50 }
+    let .Some(n) = limit_integer(raw) else { fail .InvalidInteger(raw) }
+    if n < 1 { fail .BelowMinimum(n) }
+    if n > 200 { fail .AboveMaximum(n) }
+    n.to_u64()
+}
+
+pub fn Target.page_limit(t: Target) -> u64 fails { LimitError } {
+    query_limit(t, "limit")?
+}
+
+pub fn Target.entity_limit(t: Target) -> u64 fails { LimitError } {
+    query_limit(t, "entity_limit")?
+}
+
+/// The endpoint owns the document schema, including unknown fields and filter binding.
+priv fn check_document(document: str) fails { RequestError } {
+    let _ = std.json.Value.parse(document) catch { std.json.Bad { .. } => fail .InvalidCursor }
+}
+
+pub fn encode_cursor(document: str) -> str fails { RequestError } {
+    check_document(document)?
+    std.enc.base64_str(document, .UrlNoPad)
+}
+
+pub fn decode_cursor(value: str) -> str fails { RequestError } {
+    if value.is_empty() { fail .InvalidCursor }
+    let bytes = std.enc.base64_decode_vec_with(value, .UrlNoPad, .Strict) catch {
+        std.Malformed { .. } => fail .InvalidCursor
+    }
+    if std.enc.base64_str(bytes, .UrlNoPad) != value { fail .InvalidCursor }
+    let document = std.text.from_utf8(bytes) catch { std.Malformed { .. } => fail .InvalidCursor }
+    check_document(document)?
+    document
+}

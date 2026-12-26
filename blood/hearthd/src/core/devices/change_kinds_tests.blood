@@ -1,0 +1,74 @@
+namespace hearthd.core.devices
+
+test "change selectors keep false, empty text and absent fields distinct" {
+    assert change_fields(.Sensor(.Binary(false))) == [change("", .Boolean(false))]
+    assert change_fields(.Sensor(sdk.SensorState.text("")?)) == [change("", .Text(""))]
+    assert change_fields(.Setting(.Lock(.Jammed))) == [change("", .Text("jammed"))]
+    assert change_fields(.Light(.Mode(.Temperature))) == [change("", .Text("color_temp"))]
+    assert change_fields(.Light(.Rgb { active: false, color: sdk.ColorRgb.new(3, 2, 1)? })) == [change("/active", .Boolean(false))]
+    assert change_fields(.Climate(sdk.ClimateState { mode: .HeatCool })) ==
+        [change("/activity", .Null), change("/fan_mode", .Null), change("/mode", .Text("heat_cool"))]
+    assert change_json(.Text("<a&b>")) == r#""\u003ca\u0026b\u003e""#
+}
+
+test "applied media and numeric settings seed missing fields then log only changed values" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("changes.db")?, .Create)?
+        defer db.close()?
+        db.batch("""
+            INSERT INTO observations(receive_order,observation_id,adapter_id,entity_id,disposition,state_value_json,adapter_received_at,observed_at)
+            VALUES (1,'obs_a','a','speaker','applied','{}','a','a'), (2,'obs_b','a','speaker','applied','{}','b','b'),
+                   (3,'obs_c','a','dial','applied','{}','c','c'), (4,'obs_d','a','dial','applied','{}','d','d')
+            """)?
+        let s = sdk.MediaSupport.new([], [])?
+        let first: sdk.StateValue = .Media(decode_media_state(s, r#"{"playback":"idle","grouping":"unknown","title":"A"}"#)?)
+        let second: sdk.StateValue = .Media(decode_media_state(s, r#"{"playback":"idle","grouping":"unknown","muted":false}"#)?)
+        record_state_changes(mut db, 1, .None, first)?
+        record_state_changes(mut db, 2, .Some(move first), second)?
+        let choice: sdk.StateValue = .Setting(.Choice(sdk.SettingLabel.new("auto")?))
+        record_state_changes(mut db, 3, .None, choice)?
+        record_state_changes(mut db, 4, .Some(move choice), .Setting(.Value(sdk.SettingNumber.new(3.0)?)))?
+        let rows: Vec<str> = []
+        db.query("SELECT receive_order || field_path || '=' || value_json FROM state_changes ORDER BY receive_order,field_path", []) { row =>
+            let .Text(text) = row[0] else { return .Err(.InvalidColumn) }
+            rows.push(text.clone())
+            .Ok(())
+        }?
+        assert rows == ["1/album=null", "1/artist=null", "1/artwork_url=null", "1/grouping=\"unknown\"", "1/muted=null",
+            "1/playback=\"idle\"", "1/position_anchored_at=null", "1/title=\"A\"", "2/muted=false", "2/title=null",
+            "3/choice=\"auto\"", "3/mode=\"choice\"", "4/choice=null", "4/mode=\"value\""]
+    }
+}
+
+test "typed predecessors suppress position-only transitions and distinguish prior null from absent" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("typed.db")?, .Create)?
+        defer db.close()?
+        db.batch("""
+            INSERT INTO observations(receive_order,observation_id,adapter_id,entity_id,disposition,state_value_json,adapter_received_at,observed_at)
+            VALUES (1,'obs_a','a','power','applied','false','a','a'), (2,'obs_b','a','cover','applied','{}','b','b'),
+                   (3,'obs_c','a','cover','applied','{}','c','c'), (4,'obs_d','a','heat','applied','{}','d','d'),
+                   (5,'obs_e','a','heat','applied','{}','e','e')
+            """)?
+        record_state_change(mut db, 1, .Present(.Control(.Power(true))), .Power(false))?
+        let start = sdk.CoverState { position: sdk.CoverPosition(10), motion: .Opening }
+        let middle = sdk.CoverState { position: sdk.CoverPosition(20), motion: .Opening }
+        let end = sdk.CoverState { position: sdk.CoverPosition(20), motion: .Idle }
+        record_state_change(mut db, 2, .Present(.Control(.Cover(start))), .Cover(middle))?
+        record_state_change(mut db, 3, .Present(.Control(.Cover(middle))), .Cover(end))?
+        let heat: sdk.StateValue = .Climate(sdk.ClimateState { mode: .Heat })
+        record_state_changes(mut db, 4, .Some(.Null), heat)?
+        record_state_changes(mut db, 5, .Some(move heat), .Null)?
+        let rows: Vec<str> = []
+        db.query("SELECT receive_order || field_path || '=' || value_json FROM state_changes ORDER BY receive_order,field_path", []) { row =>
+            let .Text(text) = row[0] else { return .Err(.InvalidColumn) }
+            rows.push(text.clone())
+            .Ok(())
+        }?
+        assert rows == ["1=false", "3/motion=\"idle\"", "4/mode=\"heat\"", "5/mode=null"]
+    }
+}

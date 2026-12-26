@@ -1,0 +1,85 @@
+namespace august
+
+@derive(Copy, Eq)
+priv enum Request { Login, Inventory, Detail, Status, Subscribe }
+
+@derive(Copy)
+priv struct Job { priv kind: Request, priv index: u64 = 0, priv retried: bool = false }
+
+priv linear struct Transfer {
+    priv handle: transport.Handle,
+    priv job: Job,
+    priv epoch: u64,
+    priv token: str,
+    priv expires: u64,
+}
+
+priv struct Completion {
+    priv job: Job,
+    priv epoch: u64,
+    priv token: str,
+    priv response: transport.Response,
+    priv received: std.time.Timestamp,
+}
+
+priv fn close_all(move transfers: Vec<Transfer>) needs { transport.Https } {
+    Vec.drain_with(move transfers) { move item =>
+        let Transfer { handle, .. } = move item
+        transport.Https.close(move handle)
+    }
+}
+
+priv fn expired() -> transport.Response {
+    transport.Response { status: 0, read_error: true, over_limit: false, body: [], retry_after: "" }
+}
+
+priv fn start(mut active: Vec<Transfer>, job: Job, epoch: u64, token: str, url: str,
+    request: transport.ProviderRequest, body: [u8], timeout: u64) -> bool
+needs { transport.ProviderHttp, transport.Https, std.sys.Clock } {
+    let handle = transport.Handle.new()
+    let expires = std.sys.Clock.now() + timeout * 1000000
+    transport.ProviderHttp.start(mut handle, request, url, body, 1048576, timeout) catch {
+        transport.StartError {} => {
+            transport.Https.close(move handle)
+            return false
+        }
+    }
+    active.push_linear(Transfer { handle: move handle, job, epoch, token: token.clone(), expires })
+    true
+}
+
+// Every live transfer gets one nonblocking turn. A stale handle is only closed.
+priv fn poll(mut active: Vec<Transfer>, epoch: u64, generation: u64) -> Vec<Completion>
+needs { transport.Https, std.sys.Clock, sdk.Turn } {
+    let done: Vec<Completion> = []
+    let old = std.mem.replace(mut active, Vec.new_linear<Transfer>())
+    Vec.drain_with(move old) { move item =>
+        let Transfer { handle, job, epoch: ticket, token, expires } = move item
+        let current = if job.kind == .Subscribe { generation } else { epoch }
+        if ticket != current || sdk.Turn.cancelled() {
+            transport.Https.close(move handle)
+        } else {
+            let result: Option<transport.Response> = if std.sys.Clock.now() >= expires { .Some(expired()) } else { transport.Https.poll(mut handle, 0) }
+            if result is .Some(response) {
+                transport.Https.close(move handle)
+                done.push(Completion { job, epoch: ticket, token, response, received: std.sys.Clock.wall() })
+            } else {
+                active.push_linear(Transfer { handle: move handle, job, epoch: ticket, token, expires })
+            }
+        }
+    }
+    done
+}
+
+priv fn retire(mut active: Vec<Transfer>, epoch: u64, generation: u64) needs { transport.Https } {
+    let old = std.mem.replace(mut active, Vec.new_linear<Transfer>())
+    Vec.drain_with(move old) { move item =>
+        let current = if item.job.kind == .Subscribe { generation } else { epoch }
+        if current == item.epoch {
+            active.push_linear(move item)
+        } else {
+            let Transfer { handle, .. } = move item
+            transport.Https.close(move handle)
+        }
+    }
+}

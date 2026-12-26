@@ -1,0 +1,28 @@
+namespace hearthd.core.automations
+
+test "pointer lookup distinguishes missing from explicit null and unescapes once" {
+    let vars = sdk.Object.parse("{\"x\":{\"a/b~\":[null,42]}}")?
+    let env = BindingSnapshot.new(sdk.Object.parse("{}")?, sdk.Object.parse("{}")?, move vars, sdk.Object.parse("{}")?)?
+    let name = VariableName.parse("x")?
+    let present = Reference.variable(name, Selector.pointer("/a~1b~0/0")?)
+    let .Some(value) = env.lookup(present) else { assert false; return }
+    assert value is .Null
+    for path in ["/a~1b~0/2", "/a~1b~0/01", "/a~1b~0/-", "/a~1b~0/0/x"] {
+        assert env.lookup(Reference.variable(name, Selector.pointer(path)?)).is_none()
+    }
+}
+
+test "expressions concatenate converted values and direct expressions preserve typed output" {
+    let vars = sdk.Object.parse("{\"target\":9007199254740993}")?
+    let steps = sdk.Object.parse("{\"sensor-a\":{\"output\":{\"x\":true}}}")?
+    let env = BindingSnapshot.new(sdk.Object.parse("{}")?, sdk.Object.parse("{}")?, move vars, move steps)?
+    let message = ValueBinding.expression("'Target: ' + string(vars.target) + ' C'", false)?
+    assert env.resolve_text(message)? == "Target: 9007199254740993 C"
+    let payload = ValueBinding.expression("steps['sensor-a'].output", false)?
+    assert env.resolve_payload(payload)?.normalized() == "{\"x\":true}"
+    assert (try env.resolve_text(payload)) is .Err(.WrongType)
+    assert env.resolve(ValueBinding.expression("vars.missing", false)?)? is .Null
+    let dynamic = ValueBinding.expression("{next: vars.target + 1, ok: steps['sensor-a'].output.x}", false)?
+    assert env.resolve_payload(dynamic)?.normalized() == r#"{"next":9007199254740994,"ok":true}"#
+    assert env.resolve_text(decode_binding("\"vars.target\"")?)? == "vars.target"
+}

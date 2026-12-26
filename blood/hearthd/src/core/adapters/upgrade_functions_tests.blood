@@ -1,0 +1,183 @@
+namespace hearthd.core.adapters
+
+priv const UPGRADE_FIXTURE_ADAPTER: str = "sim-functions"
+priv const UPGRADE_FIXTURE_RUNTIME: str = "run_01890f47-7a6b-7c4d-8e9f-0123456789ab"
+priv const UPGRADE_FIXTURE_REVISION: str = "afc_01980000-0000-7000-8000-000000000001"
+priv const UPGRADE_FIXTURE_FINGERPRINT: str = "sha256-v1:1e7e7e5ab787a0ff230c59ebad4a0448c8f4e237c55267340a7e647838b2debc"
+priv const UPGRADE_FIXTURE_TIMEOUT_FINGERPRINT: str = "sha256-v1:80e261c79f66f4bc27c1f9e10bb7199dcc8609153fd5121150e7af54ac844f0b"
+priv const UPGRADE_FIXTURE_CATALOG: str = r#"[{"key":"inspect","description":"Echo the invocation arguments as the successful result.","input_schema":{"additionalProperties":true,"type":"object"},"output_schema":{"additionalProperties":true,"type":"object"},"timeout_ms":1000}]"#
+priv const UPGRADE_FIXTURE_DESCRIPTOR: str = r#"{"key":"inspect","description":"Echo the invocation arguments as the successful result.","input_schema":{"additionalProperties":true,"type":"object"},"output_schema":{"additionalProperties":true,"type":"object"},"timeout_ms":1000}"#
+priv const UPGRADE_FIXTURE_ARGUMENTS: str = r#"{"n":42}"#
+
+priv fn upgrade_fixture_seed(mut db: hearthd.storage.Database)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    db.execute("""
+        INSERT INTO adapter_instances(adapter_id,active_runtime_id,health_runtime_id,health_status,
+            health_reason_code,health_source,health_since,health_evidence_at,
+            health_source_observed_at,health_revision,retired_at)
+        VALUES (?,NULL,NULL,'unhealthy','hearth.stopped','core',?,?,NULL,1,NULL)
+        """, [.Text(UPGRADE_FIXTURE_ADAPTER.clone()),
+            .Text("2026-12-26T03:57:03.281449000Z"),
+            .Text("2026-12-26T03:57:03.281449000Z")])?
+    db.execute("""
+        INSERT INTO adapter_runtimes(runtime_id,adapter_id,software_name,software_version,
+            claimed_at,ended_at,end_reason)
+        VALUES (?,?,'simulator','0.46.0',?,?,'stopped')
+        """, [.Text(UPGRADE_FIXTURE_RUNTIME.clone()), .Text(UPGRADE_FIXTURE_ADAPTER.clone()),
+            .Text("2026-12-26T03:57:03.275474000Z"),
+            .Text("2026-12-26T03:57:03.281449000Z")])?
+    db.execute("UPDATE adapter_instances SET health_runtime_id=? WHERE adapter_id=?",
+        [.Text(UPGRADE_FIXTURE_RUNTIME.clone()), .Text(UPGRADE_FIXTURE_ADAPTER.clone())])?
+    db.execute("""
+        INSERT INTO adapter_function_catalogs(adapter_id,catalog_revision,runtime_id,
+            registered_at,functions_json) VALUES (?,?,?,?,?)
+        """, [.Text(UPGRADE_FIXTURE_ADAPTER.clone()), .Text(UPGRADE_FIXTURE_REVISION.clone()),
+            .Text(UPGRADE_FIXTURE_RUNTIME.clone()),
+            .Text("2026-12-26T03:57:03.276367000Z"),
+            .Text(UPGRADE_FIXTURE_CATALOG.clone())])?
+    db.execute("""
+        INSERT INTO adapter_function_invocations(id,adapter_id,runtime_id,catalog_revision,
+            function_key,descriptor_json,arguments_json,started_at,deadline,status,
+            result_json,reason_code,completed_at)
+        VALUES (?,?,?,?,'inspect',?,?,?,?,'succeeded',?,NULL,?)
+        """, [.Text("afi_01a2b07e-b3b0-7274-80d6-26e7c448796f"),
+            .Text(UPGRADE_FIXTURE_ADAPTER.clone()), .Text(UPGRADE_FIXTURE_RUNTIME.clone()),
+            .Text(UPGRADE_FIXTURE_REVISION.clone()), .Text(UPGRADE_FIXTURE_DESCRIPTOR.clone()),
+            .Text(UPGRADE_FIXTURE_ARGUMENTS.clone()),
+            .Text("2026-12-26T03:57:03.280508000Z"),
+            .Text("2026-12-26T03:57:04.280508000Z"),
+            .Text(UPGRADE_FIXTURE_ARGUMENTS.clone()),
+            .Text("2026-12-26T03:57:03.280679000Z")])?
+}
+
+priv fn upgrade_total_changes(mut db: hearthd.storage.Database) -> i64
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let total: i64 = 0
+    db.query("SELECT total_changes()", []) { row =>
+        let .Integer(value) = row[0] else { return .Err(.InvalidColumn) }
+        total = value
+        .Ok(())
+    }?
+    total
+}
+
+priv fn upgrade_text(mut db: hearthd.storage.Database, sql: str) -> str
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let found = ""
+    db.query(sql, []) { row =>
+        let .Text(text) = row[0] else { return .Err(.InvalidColumn) }
+        found = text.clone()
+        .Ok(())
+    }?
+    found
+}
+
+priv fn upgrade_functions_rejected(mut db: hearthd.storage.Database) -> bool
+    needs { hearthd.storage.SQLite, hearthd.core.Digest } fails { hearthd.storage.StorageError } {
+    try {
+        validate_retained_functions(mut db)?
+        false
+    } catch {
+        hearthd.storage.StorageError.InvalidColumn => true,
+        _ => ?,
+    }
+}
+
+priv fn upgrade_invocation_mutation(mut db: hearthd.storage.Database, column: str, value: str)
+    needs { hearthd.storage.SQLite, hearthd.core.Digest } fails { hearthd.storage.StorageError } {
+    db.execute("UPDATE adapter_function_invocations SET $column=?", [.Text(value.clone())])?
+    assert upgrade_functions_rejected(mut db)?
+    db.execute("""
+        UPDATE adapter_function_invocations SET descriptor_json=?,function_key='inspect',
+            adapter_id=?,runtime_id=?,catalog_revision=?
+        """, [.Text(UPGRADE_FIXTURE_DESCRIPTOR.clone()),
+            .Text(UPGRADE_FIXTURE_ADAPTER.clone()),
+            .Text(UPGRADE_FIXTURE_RUNTIME.clone()),
+            .Text(UPGRADE_FIXTURE_REVISION.clone())])?
+}
+
+test "v0.46 fixture vectors preserve description order and timeout semantics" {
+    provide { hearthd.core.Digest } {
+        let first = r#"{"key":"inspect","description":"Echo the invocation arguments as the successful result.","input_schema":{"type":"object","additionalProperties":true},"output_schema":{"type":"object","additionalProperties":true},"timeout_ms":1000}"#
+        let second = r#"{"key":"inspect","description":"Inspect","input_schema":{"additionalProperties":true,"type":"object"},"output_schema":{"additionalProperties":true,"type":"object"},"timeout_ms":1000}"#
+        let third = r#"{"key":"inspect","description":"Echo the invocation arguments as the successful result.","input_schema":{"type":"object","additionalProperties":true},"output_schema":{"type":"object","additionalProperties":true},"timeout_ms":1001}"#
+        let a = fingerprint(decode_descriptor(first)?)?
+        let b = fingerprint(decode_descriptor(second)?)?
+        let c = fingerprint(decode_descriptor(third)?)?
+        assert a.as_str() == UPGRADE_FIXTURE_FINGERPRINT && b.as_str() == UPGRADE_FIXTURE_FINGERPRINT
+        assert c.as_str() == UPGRADE_FIXTURE_TIMEOUT_FINGERPRINT
+        assert a == b && a != c
+    }
+}
+
+test "valid fixture catalog and invocation survive validation without byte changes" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("functions.db")?, .Create)?
+        defer db.close()?
+        upgrade_fixture_seed(mut db)?
+        let changes = upgrade_total_changes(mut db)?
+        let catalog_sql = "SELECT adapter_id||'|'||catalog_revision||'|'||runtime_id||'|'||registered_at||'|'||functions_json FROM adapter_function_catalogs"
+        let invocation_sql = "SELECT id||'|'||adapter_id||'|'||runtime_id||'|'||catalog_revision||'|'||function_key||'|'||descriptor_json||'|'||arguments_json||'|'||started_at||'|'||deadline||'|'||status||'|'||result_json||'|'||completed_at FROM adapter_function_invocations"
+        let catalog = upgrade_text(mut db, catalog_sql)?
+        let invocation = upgrade_text(mut db, invocation_sql)?
+        validate_retained_functions(mut db)?
+        assert upgrade_total_changes(mut db)? == changes
+        assert upgrade_text(mut db, catalog_sql)? == catalog
+        assert upgrade_text(mut db, invocation_sql)? == invocation
+        // Retained invocations stay valid after catalog replacement or removal.
+        db.execute("DELETE FROM adapter_function_catalogs", [])?
+        validate_retained_functions(mut db)?
+    }
+}
+
+test "empty function retention tables validate" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("empty.db")?, .Create)?
+        defer db.close()?
+        validate_retained_functions(mut db)?
+    }
+}
+
+test "malformed catalogs and invocation evidence are rejected" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("invalid.db")?, .Create)?
+        defer db.close()?
+        upgrade_fixture_seed(mut db)?
+        let entry = UPGRADE_FIXTURE_CATALOG[1..UPGRADE_FIXTURE_CATALOG.len() - 1].clone()
+        let bad_catalogs = [
+            "[$entry,$entry]",
+            "[]",
+            UPGRADE_FIXTURE_CATALOG.replace("1000", "99"),
+            UPGRADE_FIXTURE_CATALOG.replace(r#""key":"inspect""#, r#""key":"_bad""#),
+            UPGRADE_FIXTURE_CATALOG.replace("Echo the invocation arguments as the successful result.", " "),
+        ]
+        for bad in bad_catalogs {
+            db.execute("UPDATE adapter_function_catalogs SET functions_json=?", [.Text(bad.clone())])?
+            assert upgrade_functions_rejected(mut db)?
+        }
+        db.execute("UPDATE adapter_function_catalogs SET functions_json=?",
+            [.Text(UPGRADE_FIXTURE_CATALOG.clone())])?
+        db.execute("UPDATE adapter_function_catalogs SET catalog_revision='afc_bad'", [])?
+        assert upgrade_functions_rejected(mut db)?
+        db.execute("UPDATE adapter_function_catalogs SET catalog_revision=?,registered_at='2026-01-01T00:00:00+01:00'",
+            [.Text(UPGRADE_FIXTURE_REVISION.clone())])?
+        assert upgrade_functions_rejected(mut db)?
+        db.execute("UPDATE adapter_function_catalogs SET catalog_revision=?,registered_at=?",
+            [.Text(UPGRADE_FIXTURE_REVISION.clone()),
+                .Text("2026-12-26T03:57:03.276367000Z")])?
+        upgrade_invocation_mutation(mut db, "descriptor_json", UPGRADE_FIXTURE_DESCRIPTOR.replace(
+            r#","output_schema":{"additionalProperties":true,"type":"object"}"#, ""))?
+        upgrade_invocation_mutation(mut db, "descriptor_json", UPGRADE_FIXTURE_DESCRIPTOR.replace("1000", "1001"))?
+        upgrade_invocation_mutation(mut db, "function_key", "other")?
+        upgrade_invocation_mutation(mut db, "adapter_id", "Bad")?
+        upgrade_invocation_mutation(mut db, "runtime_id", "run_01890f47-7a6b-7c4d-8e9f-0123456789ag")?
+        upgrade_invocation_mutation(mut db, "catalog_revision", "afc_bad")?
+        validate_retained_functions(mut db)?
+    }
+}

@@ -1,0 +1,261 @@
+namespace august
+
+priv struct Device {
+    priv fields: Vec<Field> = [],
+    priv membership: Membership = .Missing,
+    priv online: bool = false,
+    priv channel: str = "",
+    priv busy: bool = false,
+    priv recovery_used: bool = false,
+}
+
+priv fn recovering(d: Device) -> bool {
+    if !d.online || d.fields.len() != 3 { return true }
+    for f in d.fields {
+        if !f.available { return true }
+    }
+    false
+}
+
+@derive(Copy)
+priv struct Pending { priv event: Event, priv received: std.time.Timestamp }
+
+priv struct Monitor {
+    priv devices: Vec<Device>,
+    priv omitted: Vec<Field> = [],
+    priv session: Session = Session {},
+    priv revision: Option<sdk.HealthRevision> = .None,
+    priv epoch: u64 = 1,
+    priv pending: Vec<Job> = [],
+    priv authenticating: bool = false,
+    priv reading: u64 = 0,
+    priv reconnecting: bool = false,
+    priv refreshing: bool = false,
+    priv cycling: bool = false,
+    priv poll_at: u64 = 0,
+    priv inventory_at: u64 = 0,
+    priv generation: u64 = 1,
+    priv targets: Vec<Target> = [],
+    priv subscribed: bool = false,
+    priv token: str = "0",
+    priv shard: Option<u64> = .None,
+    priv queue: Vec<Pending> = [],
+    priv retry_at: Option<u64> = .None,
+    priv backoff: u64 = 1000000000,
+}
+
+priv fn load(s: Settings) -> Monitor needs { sdk.OwnedMappings, sdk.Turn, std.sys.Clock } fails { WorkerError } {
+    let m = Monitor { devices: Vec.filled(s.locks.len(), Device {}) }
+    let cursor: Option<sdk.MappingCursor> = .None
+    while !sdk.Turn.cancelled() {
+        let page = sdk.OwnedMappings.page(cursor, until()) ?? fail .Mapping
+        for row in page.items {
+            let f = Field { key: row.key.as_str().to_owned(), entity: row.entity.clone() }
+            let found = false
+            for i in 0..s.locks.len() {
+                if row.binding == s.locks[i].binding_key {
+                    m.devices[i].fields.push(f.clone())
+                    found = true
+                }
+            }
+            if !found { m.omitted.push(move f) }
+        }
+        if page.next.is_none() { break }
+        cursor = page.next.clone()
+    }
+    m
+}
+
+priv fn fence(mut m: Monitor) {
+    m.generation += 1
+    m.targets.clear()
+    m.queue.clear()
+    m.token = "0"
+    m.shard = .None
+    m.subscribed = false
+}
+
+priv fn reconnect(mut m: Monitor) needs { std.sys.Clock } {
+    fence(mut m)
+    m.retry_at = .Some(std.sys.Clock.now() + m.backoff)
+    m.backoff = std.num.min(m.backoff * 2, 60000000000)
+}
+
+priv fn reconcile(mut m: Monitor, s: Settings) {
+    let next: Vec<Target> = []
+    for i in 0..m.devices.len() {
+        let d = m.devices[i]
+        if d.online && d.membership is .Owner && channel_ok(d.channel) {
+            next.push(Target { index: i, channel: d.channel.clone(), id: s.locks[i].lock_id.clone() })
+        }
+    }
+    next.sort_by { a, b => a.id.cmp(b.id) }
+    if next != m.targets {
+        let changed = !m.targets.is_empty() && !next.is_empty()
+        fence(mut m)
+        if changed {
+            // Re-read the account before admitting a different set of channels.
+            m.retry_at = .Some(0)
+        } else { m.targets = move next }
+    }
+}
+
+priv fn reset(mut m: Monitor) {
+    fence(mut m)
+    m.epoch += 1
+    m.pending.clear()
+    m.reading = 0
+    m.refreshing = false
+    m.authenticating = false
+    m.revision = .None
+    m.inventory_at = 0
+    for d in mut m.devices {
+        d.online = false
+        d.busy = false
+        for f in mut d.fields { f.available = false }
+    }
+}
+
+priv fn offline(mut d: Device, revision: sdk.HealthRevision, why: str)
+needs { sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random } fails { WorkerError } {
+    d.online = false
+    withdraw(mut d.fields, revision, why)?
+}
+
+priv fn failure(mut m: Monitor, job: Job, f: Failure)
+needs { sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random } fails { WorkerError } {
+    if job.kind == .Login {
+        if f == .Auth || f == .Validation { m.session.blocked = .Some(f) }
+        else { m.session.next_login = std.sys.Clock.now() + 60000000000 }
+    }
+    if job.kind == .Login && f != .Auth && f != .Validation && m.revision.is_some() {
+        m.authenticating = false
+        let revision = m.revision ?? fail .Health
+        let waiting = std.mem.take(mut m.pending)
+        for read in waiting {
+            if read.kind == .Inventory {
+                reset(mut m)
+                let _ = health(.Unhealthy(reason(code(f))?))?
+                return
+            }
+            m.devices[read.index].busy = false
+            offline(mut m.devices[read.index], revision, code(f))?
+        }
+        return
+    }
+    if job.kind == .Login || job.kind == .Inventory || f == .Auth || f == .Expired || f == .Validation {
+        reset(mut m)
+        let _ = health(.Unhealthy(reason(code(f))?))?
+        return
+    }
+    let revision = m.revision ?? fail .Health
+    m.devices[job.index].busy = false
+    offline(mut m.devices[job.index], revision, code(f))?
+}
+
+priv fn acquire(mut m: Monitor, refresh: bool)
+needs { sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random } fails { WorkerError } {
+    let revision = m.revision ?? fail .Health
+    for i in 0..m.devices.len() {
+        if sdk.Turn.cancelled() { return }
+        m.devices[i].recovery_used = false
+        match m.devices[i].membership {
+            .Missing => offline(mut m.devices[i], revision, "device_missing")?,
+            .Guest => offline(mut m.devices[i], revision, "unsupported_role")?,
+            .Owner => {
+                let kind: Request = if refresh || recovering(m.devices[i]) { .Detail } else { .Status }
+                m.devices[i].busy = true
+                m.pending.push(Job { kind, index: i })
+            }
+        }
+    }
+}
+
+priv fn inventory_ready(mut m: Monitor, s: Settings, rows: Vec<Membership>)
+needs { sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random } fails { WorkerError } {
+    m.refreshing = false
+    let revision = health(.Healthy)?
+    if m.revision.is_none() {
+        withdraw(mut m.omitted, revision, "initializing")?
+        for d in mut m.devices { withdraw(mut d.fields, revision, "initializing")? }
+    }
+    withdraw(mut m.omitted, revision, "device_missing")?
+    m.revision = .Some(revision)
+    m.inventory_at = std.sys.Clock.now() + s.inventory_interval_ns
+    // Revoked membership invalidates the subscription before any queued batch
+    // can be delivered, even while other locks still await detail.
+    for i in 0..m.targets.len() {
+        if !(rows[m.targets[i].index] is .Owner) {
+            fence(mut m)
+            break
+        }
+    }
+    for i in 0..rows.len() { m.devices[i].membership = rows[i] }
+    acquire(mut m, true)?
+}
+
+priv fn device_ready(mut m: Monitor, s: Settings, c: Completion)
+needs { sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random } fails { WorkerError } {
+    let i = c.job.index
+    let revision = m.revision ?? fail .Health
+    m.devices[i].busy = false
+    if c.job.kind == .Detail {
+        let d = detail(c.response.body, s.locks[i].lock_id) catch { e => { failure(mut m, c.job, e)?; return } }
+        register(mut m.devices[i].fields, s.locks[i], d.name)?
+        m.devices[i].channel = d.channel.clone()
+        if d.report.online != .Some(true) { offline(mut m.devices[i], revision, "device_offline")?; return }
+        m.devices[i].online = true
+        publish(mut m.devices[i].fields, revision, d.report, c.received, .Detail)?
+        if !m.devices[i].recovery_used {
+            m.devices[i].busy = true
+            m.pending.push(Job { kind: .Status, index: i })
+        }
+    } else {
+        let doc = document(c.response.body) catch { e => { failure(mut m, c.job, e)?; return } }
+        let r = status(doc)
+        if !m.devices[i].online || r.online == .Some(false) { offline(mut m.devices[i], revision, "device_offline")?; return }
+        publish(mut m.devices[i].fields, revision, r, c.received, .Status)?
+    }
+}
+
+priv fn receive_push(mut m: Monitor, c: Completion) needs { std.sys.Clock } {
+    m.subscribed = false
+    let r = c.response
+    if r.status != 200 || r.read_error || r.timed_out || r.over_limit { reconnect(mut m); return }
+    let b = batch(r.body, m.targets) ?? { reconnect(mut m); return }
+    if b.events.len() + m.queue.len() > 128 { reconnect(mut m); return }
+    for event in b.events { m.queue.push(Pending { event, received: c.received }) }
+    m.token = b.token.clone()
+    m.shard = .Some(b.shard)
+}
+
+priv fn deliver(mut m: Monitor)
+needs { sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random } fails { WorkerError } {
+    let .Some(revision) = m.revision else { return }
+    // Hold ingress until the complete inventory has reconciled membership.
+    if m.refreshing { return }
+    let queue = std.mem.take(mut m.queue)
+    for pending in queue {
+        if sdk.Turn.cancelled() { return }
+        let i = pending.event.index
+        if m.devices[i].busy {
+            m.queue.push(pending)
+            continue
+        }
+        if !(m.devices[i].membership is .Owner) { continue }
+        let r = pending.event.report
+        if r.online == .Some(false) {
+            offline(mut m.devices[i], revision, "device_offline")?
+            continue
+        }
+        if recovering(m.devices[i]) && !m.devices[i].recovery_used {
+            m.devices[i].recovery_used = true
+            m.devices[i].busy = true
+            m.pending.push(Job { kind: .Detail, index: i })
+            m.queue.push(pending)
+        } else if m.devices[i].online {
+            publish(mut m.devices[i].fields, revision, r, pending.received, .Push)?
+            m.backoff = 1000000000
+        }
+    }
+}

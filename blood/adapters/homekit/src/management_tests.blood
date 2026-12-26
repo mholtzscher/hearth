@@ -1,0 +1,136 @@
+namespace homekit
+
+priv fn management_call(catalog: sdk.Catalog, key: str, args: str) -> sdk.Call
+    fails { sdk.IdentityError, sdk.ObjectError, sdk.SchemaError, sdk.CallError } {
+    let .Some(spec) = catalog.lookup(sdk.FunctionKey.parse(key)?) else { fail .InvalidInput }
+    let checked = spec.input().check(sdk.Object.parse(args)?)?
+    sdk.Call.new(sdk.InvocationId.parse("afi_01912345-1234-7123-8123-123456789abc")?,
+        sdk.Revision.parse("afc_01912345-1234-7123-8123-123456789abc")?, spec.to_owned(), move checked,
+        sdk.Deadline { monotonic_ns: 1000 })?
+}
+
+priv fn pairing_fixture(count: u64) -> PairingStatus {
+    .Ready { count, setup: Pairing { pin: "03145154", setup_id: "LD96", name: "", directory: "", epoch: 0 } }
+}
+
+priv fn exact_response(result: sdk.CallOutcome, expected: str) fails { sdk.ObjectError } {
+    let .Succeeded(value) = result else { fail .InvalidValue }
+    assert value.object().equivalent(sdk.Object.parse(expected)?)
+}
+
+test "empty list distinguishes no snapshot from empty Core" {
+    let catalog = functions()?
+    let call = management_call(catalog, "list_accessories", "{}")?
+    let missing = prepare(call, catalog, call.revision(), .None, Map.new(), .Busy)?
+    assert missing is .Reply(.NotExecuted(code)) && code.as_str() == "core_unreachable"
+    let inv = sdk.BridgeInventory { devices: [], entities: [], read_at: std.time.Timestamp { ns: 0 } }
+    let .Reply(result) = prepare(call, catalog, call.revision(), .Some(inv), Map.new(), pairing_fixture(0))? else {
+        fail sdk.ObjectError.InvalidValue
+    }
+    exact_response(result, r#"{"paired":false,"accessory_count":0,"accessory_limit":149,"accessories":[],"candidates":[],"truncated":false}"#)?
+}
+
+test "reset requires confirmation and returns fresh pairing credentials" {
+    let catalog = functions()?
+    let call = management_call(catalog, "reset_pairing", r#"{"confirm":"reset_all_homekit_pairings"}"#)?
+    assert prepare(call, catalog, call.revision(), .None, Map.new(), .Busy)? is .Reset
+    exact_response(finish(call, .None, .Reset(pairing_fixture(0)))?,
+        r#"{"paired":false,"setup_code":"031-45-154","setup_uri":"X-HM://0023ISYWYLD96"}"#)?
+}
+
+test "catalog retains five bounded legacy contracts and rejects invalid inputs at admission" {
+    let catalog = functions()?
+    let keys: Vec<str> = ["expose_device", "list_accessories", "pairing_info", "reset_pairing", "unexpose_device"]
+    assert catalog.entries().len() == keys.len()
+    for i in 0..keys.len() {
+        let spec = catalog.entries()[i]
+        assert spec.key().as_str() == keys[i]
+        let read = i == 1 || i == 2
+        assert spec.timeout_ms() == (if read { 10000 } else { 30000 })
+        assert spec.input().accepts(sdk.Object.parse("{}")?) == read
+        assert !spec.input().accepts(sdk.Object.parse(r#"{"unknown":true}"#)?)
+    }
+    let reset = catalog.entries()[3].input()
+    assert !reset.accepts(sdk.Object.parse(r#"{"confirm":"yes"}"#)?)
+    let expose = catalog.entries()[0].input()
+    let invalid: Vec<str> = [
+        r#"{"device_id":""}"#, r#"{"device_id":"dev","kind":"garage"}"#,
+        r#"{"device_id":"dev","entities":[{"role":"on"}]}"#,
+        r#"{"device_id":"dev","entities":[{"role":"on","entity_id":"e","inverted":1}]}"#,
+    ]
+    for args in invalid { assert !expose.accepts(sdk.Object.parse(args)?) }
+}
+
+test "pairing reads omit credentials while paired and distinguish busy from malformed setup" {
+    let catalog = functions()?
+    let call = management_call(catalog, "pairing_info", "{}")?
+    let .Reply(result) = prepare(call, catalog, call.revision(), .None, Map.new(), pairing_fixture(2))? else {
+        fail sdk.ObjectError.InvalidValue
+    }
+    exact_response(result, r#"{"paired":true,"controller_count":2}"#)?
+    assert pairing_info(call, .Busy)? is .NotExecuted(code) && code.as_str() == "bridge_busy"
+    let bad = Pairing { pin: "1", setup_id: "LD96", name: "", directory: "", epoch: 0 }
+    assert pairing_info(call, .Ready { count: 0, setup: bad })? is .Failed(code) && code.as_str() == "invalid_response"
+    let changed = sdk.Revision.parse("afc_01912345-1234-7123-8123-123456789abd")?
+    let stale = prepare(call, catalog, changed, .None, Map.new(), pairing_fixture(0))?
+    assert stale is .Reply(.NotExecuted(code)) && code.as_str() == "catalog_changed"
+}
+
+test "inferred exposure reserves no AID and reports the saved accessory with fallback name" {
+    let catalog = functions()?
+    let inv = plan_inventory(.Relay, [.Power])?
+    let id = inv.devices[0].id.as_str()
+    let call = management_call(catalog, "expose_device", "{\"device_id\":\"$id\"}")?
+    let .Expose(e) = prepare(call, catalog, call.revision(), .Some(inv.clone()), Map.new(), .Busy)? else {
+        fail sdk.ObjectError.InvalidValue
+    }
+    assert e.aid == 0 && e.name.is_empty() && e.kind == "switch"
+    e.aid = 9
+    exact_response(finish(call, .Some(inv.clone()), .Saved(e))?,
+        r#"{"device_id":"dev_01912345-6789-7abc-8def-0123456789ab","kind":"switch","name":"Ignored","aid":9,"status":"unreachable","entities":[{"entity_id":"ent_01912345-6789-7abc-8def-0123456789a1","role":"on"}]}"#)?
+    let missing = prepare(call, catalog, call.revision(), .None, Map.new(), .Busy)?
+    assert missing is .Reply(.NotExecuted(code)) && code.as_str() == "core_unreachable"
+    let args = "{\"device_id\":\"$id\",\"kind\":\"lock\"}"
+    let wrong = management_call(catalog, "expose_device", args)?
+    let response = prepare(wrong, catalog, wrong.revision(), .Some(inv), Map.new(), .Busy)?
+    assert response is .Reply(.NotExecuted(code)) && code.as_str() == "kind_incompatible"
+}
+
+test "manual inversion resolves binary classification and an explicit empty array never infers" {
+    let catalog = functions()?
+    let inv = plan_inventory(.Sensor, [.Sensor(.Binary(.None))])?
+    let id = inv.devices[0].id.as_str()
+    let args = "{\"device_id\":\"$id\",\"name\":\"Door\",\"entities\":[{\"entity_id\":\"${plan_id(1)}\",\"role\":\"contact\",\"inverted\":true}]}"
+    let call = management_call(catalog, "expose_device", args)?
+    let .Expose(e) = prepare(call, catalog, call.revision(), .Some(inv.clone()), Map.new(), .Busy)? else {
+        fail sdk.ObjectError.InvalidValue
+    }
+    assert e.name == "Door" && e.entities[0].inverted && e.entities[0].role == "contact"
+    let inferred = management_call(catalog, "expose_device", "{\"device_id\":\"$id\"}")?
+    let blocked = prepare(inferred, catalog, call.revision(), .Some(inv.clone()), Map.new(), .Busy)?
+    assert blocked is .Reply(.NotExecuted(code)) && code.as_str() == "roles_unresolved"
+    let empty = management_call(catalog, "expose_device", "{\"device_id\":\"$id\",\"entities\":[]}")?
+    let relay = plan_inventory(.Relay, [.Power])?
+    let response = prepare(empty, catalog, call.revision(), .Some(relay), Map.new(), .Busy)?
+    assert response is .Reply(.NotExecuted(code)) && code.as_str() == "roles_unresolved"
+}
+
+test "unexpose works offline and missing exposure is idempotent" {
+    let catalog = functions()?
+    let call = management_call(catalog, "unexpose_device", r#"{"device_id":"d"}"#)?
+    let request = prepare(call, catalog, call.revision(), .None, Map.new(), .Busy)?
+    assert request is .Unexpose(id) && id == "d"
+    exact_response(finish(call, .None, .Removed)?, r#"{"device_id":"d","status":"unexposed"}"#)?
+    exact_response(finish(call, .None, .Store(.MissingExposure))?, r#"{"device_id":"d","status":"not_exposed"}"#)?
+}
+
+test "mutation outcomes preserve certainty across storage and reload failures" {
+    let catalog = functions()?
+    let call = management_call(catalog, "expose_device", r#"{"device_id":"d"}"#)?
+    assert finish(call, .None, .Busy)? is .NotExecuted(c) && c.as_str() == "bridge_busy"
+    assert finish(call, .None, .Store(.CapacityReached))? is .NotExecuted(c) && c.as_str() == "capacity_reached"
+    assert finish(call, .None, .Store(.Unavailable))? is .NotExecuted(c) && c.as_str() == "store_write_failed"
+    assert finish(call, .None, .Store(.DurabilityUncertain))? is .Unknown(c) && c.as_str() == "store_write_failed"
+    assert finish(call, .None, .Interrupted)? is .Unknown(c) && c.as_str() == "bridge_mutation_interrupted"
+    assert finish(call, .None, .ReloadFailed)? is .Failed(c) && c.as_str() == "reload_failed"
+}

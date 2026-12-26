@@ -15,15 +15,26 @@ Keep tests with the behavior's owner. Use these five questions in review:
 | Level | Boundary | Fixtures |
 | --- | --- | --- |
 | Unit | One owner's decisions, conversions, handlers, or transitions | Real owner with narrow doubles; in-process routers/decoders and response recorders allowed |
-| Integration | Persistence, protocols, executable lifecycle, or selected assembly | Real SQLite, brokers, sockets, subprocesses, or hand-assembled systems |
-| E2E | Public journeys through production Core | HTTP/MCP or public Adapter SDK; simulated devices allowed |
+| Integration | Persistence, protocols, executable lifecycle, or selected assembly | Real SQLite, native libraries, loopback peers/sockets, subprocesses, or hand-assembled systems |
+| E2E | Public journeys through production `hearthd` | Built release or packaged runtime; HTTP/MCP, synthetic provider peers, and simulated Devices |
 | Frontend unit/component | Parsing, interaction, loading/error states, display contracts | Vitest in Node or jsdom with contract-shaped responses |
 
-Units may use temporary files, controlled goroutines/time, codecs, and plain
-fixtures, but must not start real databases, brokers, listeners, or applications.
-`httptest.NewServer` and generator/compiler execution are integration. A `Run`
-path that rejects invalid configuration or cancellation before infrastructure
-opens can remain unit. Hand-assembled Core is integration, not E2E.
+Units may use temporary files, controlled time, codecs, and plain fixtures, but
+must not start real databases, external peers, listeners, or applications. Keep
+real SQLite, native libraries, loopback sockets, subprocesses, and assembled Core
+at integration or higher boundaries; a `run` or `migrate` path that rejects
+invalid configuration or cancellation before infrastructure opens can remain
+unit. Hand-assembled Core is integration, not E2E.
+
+Blood keeps unit and integration tests in sibling `*_tests.blood` files without
+build tags. Classify a test by what it exercises: one that creates a real SQLite
+file, binds a loopback listener, calls native libraries, or starts a subprocess
+is integration even beside its owner. Whole-daemon runs use one native `hearthd`
+process with all twelve Adapters and in-process typed calls; Device Facts stream
+over SSE with gap signals. There is no broker, separate Adapter process, host
+sidecar, internal wire protocol, or historical replay in any test path. All
+fixtures are synthetic: do not use household data, real credentials, or provider
+messages.
 
 Keep complete decision matrices at their owner. Higher-level scenarios need a
 distinct persistence, delivery, assembly, recovery, or ordering guarantee—not a
@@ -32,47 +43,50 @@ prove; use service doubles for transport validation independent of persistence.
 Before moving or removing tests, identify the surviving assertions, including
 independent entry-point safety and error contracts.
 
-Adapter modules keep executable and provider behavior tests with their owners.
-Tests that assert what Core and an adapter do together live in the separate
-`tests/journeys` module. Keep root tests runnable without those directories.
+Adapter packages import the shared typed SDK, never Core internals, and keep
+provider and executable behavior tests with their owners. Assembled Core and
+Adapter tests live with `blood/hearthd`, and whole-daemon journeys live in
+`blood/tests` and run against the built release, instrumented builds, or
+packaged images. Keep the native Blood suite runnable without Docker.
 
 ## Files and helpers
 
-| File kind | Build constraint | Filename |
+| File kind | Location | Role |
 | --- | --- | --- |
-| Unit | None | Ordinary `_test.go` |
-| Integration | `//go:build integration` | `_integration_test.go` |
-| E2E | `//go:build integration` | `_e2e_test.go` |
-| Fixture-only | As dependencies require | Recognizable helper/fixture name; no behavior suffix required |
+| Unit and integration | Sibling `*_tests.blood` | Native Blood tests owned by the same package; test names state the behavior |
+| Whole-daemon journeys | `blood/tests/*.py` and `blood/tests/peers/` | Release or packaged runtime with synthetic peers and scripted Devices |
+| Shared fixture tests | `blood/tests/*.blood` | Copied into isolated workspaces or instrumented builds by parity and release scripts |
+| Fixture-only helpers | Sibling `*_fixture_tests.blood` or recognizable helper module | Compiled with owning tests; no behavior suffix required |
 
-- Split mixed files before tagging; preserve assertions and generated filenames.
-  Tests, benchmarks, and examples are behavior entry points; `TestMain` is setup.
-- Keep plain builders untagged. Use `//go:build integration` for helpers that
-  import infrastructure, reference tagged declarations, or start infrastructure
-  during initialization, whether used by integration tests, E2E tests, or both.
-  Go compiles unused helpers too, so separate plain builders from setup.
-- Lint checks declared tags and filename suffixes, not transitive behavior.
-  Inspect fixture chains and verify compilation both untagged and with
-  `-tags=integration`.
+- Blood has no build tags; `*_tests.blood` files run in the same native suite.
+  Keep builders plain and put fixture support in a recognizable helper or fixture
+  module. Separate setup from behavior. Fixture-only modules such as
+  `*_fixture_tests.blood` compile with the tests that import them and contain no
+  behavior entry points.
+- The parity and release scripts copy selected `blood/tests/*.blood` entries into
+  isolated workspaces; production packages do not depend on them.
+- Whole-daemon Python journeys under `blood/tests/` are run by the release and
+  package tasks, not by `blood test`.
 
 ## Fixtures and techniques
 
 - Build only what assertions need. Reuse immutable preparation, but isolate each
-  test's mutable state, database, connections, and cleanup. Plain NATS suffices
-  for request/reply; use file-backed JetStream for stream/recovery guarantees.
-- For current-schema SQLite tests, use `dbtest.OpenMigrated` for an open
-  database or `dbtest.MigratedPath` when production Core should open the file
-  and check its version. Fixtures that assemble their own files can copy
-  `dbtest.Image`. For an upgrade or rollback, use `dbtest.OpenAtVersion` for
-  the starting schema and run the transition under test. Start empty when
-  testing first startup or the full migration history.
+  test's mutable state, database, connections, and cleanup. Use the typed shared
+  SDK and in-process calls by default; use loopback peers when protocol behavior
+  requires them.
+- For current-schema SQLite tests, create fresh files in isolated temporary
+  directories and clean them up. For migration or upgrade tests, start from a
+  stopped synthetic Goose 36 original and run
+  `hearthd migrate --from SOURCE --to TARGET` into a new path. Assert the original
+  and the stopped rollback stack stay untouched. Normal startup refuses legacy or
+  unmarked existing files, and `--create` applies only to a fresh path.
 - Identify captured, sanitized, or synthetic fixtures and relevant upstream
   versions. Synthetic peers prove scripted contracts, not device compatibility.
   Golden updates need a reviewed contract/example, not regeneration to pass.
-- Synchronize with channels, barriers, or controlled time (`testing/synctest`
-  where suitable). Keep real time/sockets when contractual. Bound fixture
-  concurrency; diagnose failures instead of increasing deadlines or retrying
-  until green. Liveness deadlines are not performance targets.
+- Synchronize with channels, barriers, or controlled time. Keep real time/sockets
+  when contractual. Bound fixture concurrency; diagnose failures instead of
+  increasing deadlines or retrying until green. Liveness deadlines are not
+  performance targets.
 - Default to example/table tests with explicit outcomes. Property/model tests
   need an independent law/model, bounded generation, replay, shrinking where
   applicable, and non-vacuous assertions; no property library is required.
@@ -90,39 +104,65 @@ Tests that assert what Core and an adapter do together live in the separate
 
 ### Select packages and flags
 
-Set `GO_PACKAGES` to space-separated package patterns for the owner and affected
-consumers. Use `/...` to include subpackages within a module.
-Shared schema, codec, SDK, and module-contract changes require consumer checks.
+Run focused native tests through mise so it supplies the pinned Blood toolchain
+and native libraries. Target paths are relative to `blood/`, and flags follow
+`--`:
 
 ```sh
-GO_PACKAGES='./adapters/ecowitt/...' mise run test
-GO_PACKAGES='./adapters/ecowitt/...' mise run test-compile
-GO_PACKAGES='./adapters/ecowitt/... ./tests/journeys/ecowitt/...' mise run test:integration
-GO_PACKAGES='./tests/journeys/...' mise run test:integration
-GO_PACKAGES='./sdk/contracts/functionschema' mise run test
-GO_PACKAGES='./sdk/entitytypes' mise run test -- -run '^TestJSONCodec' -count=1
-GO_PACKAGES='./internal/modules/automations ./internal/app/hearthd' mise run test:integration
-GO_PACKAGES='./sdk/contracts/functionschema' mise run --skip-deps lint
-GO_PACKAGES='./sdk/contracts/functionschema' mise run --skip-deps vet
+mise run blood-test -- hearthd/src/household_tests.blood
+mise run blood-test -- hearthd/src/core/automations/uncertainty_tests.blood
+mise run blood-test -- hearthd/src/core/devices/availability_tests.blood
+mise run blood-test -- hearthd/src/household_tests.blood --timeout 20 --json
+mise run blood-test
+mise run blood-parity
+mise run blood-check
+mise run --skip-deps semguard
 ```
 
-- Local `test` defaults to untagged units, without race instrumentation or
-  preparation; normal Go caching applies. Flags follow `--`. Use `-- -race`
-  optionally and shuffle/repeat when scheduling or order matters.
-- `mise run test:integration` is an alias for `mise run test -- -tags=integration`.
-  It runs unit, integration, and E2E tests. Use `integration`, not `e2e`, as the build tag.
-- Units need neither Docker nor listeners.
-  Selected real-Mosquitto tests require Docker and fail without it.
-- `test-compile` compiles untagged tests without running them or keeping binaries,
-  even under `CI=true`. It catches unit tests and helpers that depend on
-  integration-only declarations.
-- Lint/vet analyze all levels, including focused runs. `CI=true` makes `test` run every
-  test level with race detection for the selected packages.
-- Focused Go tasks run independently, with or without `--skip-deps`. Run
-  `mise run generate` when needed, `mise run format` to format Go files,
-  and `mise run tidy` to update module metadata. Generated-code
-  changes need owning fixture/real-boundary checks; review generated diffs rather
-  than editing outputs by hand.
+- `mise run blood-test -- <target>` unsets `BLOOD_DB` and runs only
+  `blood test --engine native` for the selected targets and flags; use `-k TEXT`
+  to filter test names. It depends on `blood-native`.
+- A bare `mise run blood-test` verifies the standalone copied SDK declares empty
+  caps and no dependencies or FFI, runs the full Blood workspace suite with the
+  native engine and requires a nonzero pass count with zero failures, refusals,
+  omissions, or skips, runs `blood check` and `blood lint`, then runs the release
+  lifecycle check.
+- `mise run blood-native` checks pinned Blood 0.0.23, clang, Rust tools, and the
+  native C prerequisites (SQLite3 JSON, libcurl, libevent, libsodium, libmosquitto,
+  and platform crypto), then provisions llhttp, noise-c, and HAP under
+  `.data/blood-native`. `BLOOD_OFFLINE=1` refuses downloads and requires
+  `BLOOD_NATIVE_ARCHIVES` when provisioning is needed. An absolute `BLOOD_CC`
+  skips provisioning.
+- `mise run blood-build` builds `.data/blood-hearthd/bin/hearthd` in a fresh
+  workspace with bundled backend assets. `mise run blood-lifecycle` checks
+  startup, shutdown, and restart of that binary.
+- `mise run blood-parity` checks derived contracts, generated routes against the
+  OpenAPI snapshot, SDK examples against native device mappings, captured
+  expression cases, and view examples against native Core operations. Regenerate
+  derived contracts with `mise run blood-catalog -- --write`; `mise run generate`
+  regenerates the TypeScript dashboard view schema. Regenerate routes with
+  `mise run blood-routes -- --write` after route generator or OpenAPI snapshot
+  changes. Review generated diffs instead of editing outputs by hand.
+- `mise run blood-instrumented` runs focused
+  `hearthd/src/household_tests.blood` and
+  `hearthd/src/core/automations/uncertainty_tests.blood` tests, then builds release
+  and `--cut` entries and verifies the Devices commit cut and restart without
+  Automation replay. `mise run blood-journey-public` runs the public household
+  journey in an isolated Docker network; pass `-- --extended` or
+  `-- --case <adapter>` for provider journeys. `mise run blood-journey` runs it
+  before `blood-instrumented`.
+- `mise run blood-release-check` runs host loopback acceptance checks against
+  `.data/blood-hearthd/bin/hearthd`, covering public HTTP/MCP/OpenAPI/SSE
+  contracts, embedded backend assets, Agent, chat, dashboard, tool, simulator,
+  migration, telemetry, and packaging checks. The task does not build the
+  binary; run `mise run blood-build` or the full `mise run blood-test` first when
+  running it alone so `.data/blood-hearthd/bin/hearthd` exists.
+- `mise run blood-package-check` builds and verifies the runtime, fixture, and
+  `hearth-web` images. Pass `-- --platform linux/amd64|linux/arm64` to choose the
+  target, `--backend-only` for runtime and fixture packaging plus public journeys,
+  or `--browser-only` for the packaged browser smoke.
+- Docker-backed provider journeys and packaged image checks require a reachable
+  Docker daemon and fail without it.
 - Frontend: `mise run web-install` when needed, then
   `mise run --skip-deps web-check` for Ultracite lint and formatting,
   `mise run --skip-deps web-test -- <filter>` and
@@ -137,41 +177,44 @@ GO_PACKAGES='./sdk/contracts/functionschema' mise run --skip-deps vet
   fixtures, not production Core, and are not E2E tests. See
   [dashboard development with Storybook](storybook.md).
 
-The Testcontainers core dependency is pinned to an unreleased commit containing
-the [Ryuk lifecycle fix](https://github.com/testcontainers/testcontainers-go/pull/3868).
-Replace the pseudo-version with a tagged release once it includes that fix.
-
 ### Production dashboard browser journey
 
 Run `mise run browser-e2e` with Chromium installed as above. It builds the
-production dashboard, then runs `TestBrowserDashboardJourney` uncached against
-an isolated production Core with a scripted light using the public Adapter SDK.
-The journey is deterministic and uses no hosted model. The dedicated task sets
-`HEARTH_BROWSER_E2E=1`; ordinary tagged Go runs skip the browser journey.
-Both `validate` and the CI `web / browser` job require an explicit pass for
-`TestBrowserDashboardJourney`. A skipped or missing test fails the task.
+packaged `hearthd` runtime and separate `hearth-web` dashboard images, runs one
+`hearthd` daemon with a scripted `kind: simulator` Adapter, and drives the built
+dashboard in Chromium. The daemon serves the API, `/docs`, schema and OpenAPI
+endpoints, MCP, Agent SSE, and live Device Facts SSE; it does not serve the SPA.
+The journey is deterministic, uses no hosted model, and uses synthetic fixtures
+only. `BLOOD_PLATFORM` selects the target architecture; both `mise run validate`
+and the CI `web / browser` job require an explicit pass. A skipped or missing
+journey fails the task.
 
-## CI web checks
+## CI checks
 
-The required `web` check passes only when all three parallel jobs succeed:
-
-- `web / checks` runs `web-check` and `web-test`, then builds the dashboard image.
-- `web / browser` restores the shared Go caches, typechecks and builds the
-  production dashboard, then runs the Chromium journey with Go race detection.
+- `Blood / linux/amd64` and `Blood / linux/arm64` build the Debian trixie
+  `check-tools` image from `blood/Dockerfile` and run
+  `mise run --skip-tools blood-check` offline against a Git archive.
+  `blood/package.lock` must match the lock used to build the image before and
+  after the checks. The required `blood` check passes only when both native
+  architectures succeed.
+- `semguard` runs `mise run --skip-tools semguard`.
+- `Package / linux/amd64` and `Package / linux/arm64` run
+  `mise run --skip-tools blood-package-check -- --platform <platform> --backend-only`.
+- The required `backend` check requires both the aggregate `blood` check and
+  the `backend-package` matrix to succeed; it fails if either architecture or
+  category is skipped, failed, or cancelled.
+- `web / checks` runs `mise run web-check ::: web-test`, builds the `hearth-web`
+  dashboard image, runs `mise run generate`, then checks the clean working tree.
+- `Browser / linux/amd64` and `Browser / linux/arm64` install Chromium and run
+  `mise run --skip-tools --skip-deps browser-e2e`; the required `web / browser`
+  check passes only when both matrix jobs succeed.
 - `web / storybook` runs Chromium interaction and accessibility checks, then
   builds and uploads the `storybook` artifact for 14 days.
+- The required `web` check passes only when `web / checks`, `web / browser`, and
+  `web / storybook` all succeed.
 
-## CI Go caches
-
-On `main`, the workspace job saves shared Go dependencies. Core saves the Go
-build cache for all jobs except Journeys, which saves its own. Both build caches
-include race-instrumented artifacts and reusable test results. Only successful
-jobs save snapshots. After the backend passes, CI keeps the newest snapshot of
-each cache.
-
-PRs restore these Go caches without saving them, so PR-specific changes may
-rebuild on each push. The [CI workflow](../../.github/workflows/mise.yml) owns
-cache keys, retention, race detection, and concurrency settings.
+The web jobs fail if their commands leave tracked or untracked changes in the
+checkout.
 
 ## Repository PR reviews
 
@@ -192,55 +235,43 @@ GitHub's API without checking out or executing PR code.
 ## Completion gate
 
 Dashboard conformance examples in `contracts/views/v1/examples.json` run through
-the Go write boundary and frontend catalog parser. Keep compatibility reads and
-strict writes distinct in assertions. `views-cache.test.ts` checks shared refresh
-lifecycle; the non-temperature adapter fixture checks numeric-card reuse without
-expanding the production catalog. The production dashboard journey uses Core,
-public HTTP/MCP, the Adapter SDK, and a deterministic model. The Chromium
-journey exercises the built dashboard. Deterministic fixtures do not establish
-model selection quality.
+native Core operations in `blood-view-examples` and the frontend catalog parser in
+`views.test.ts`. Keep compatibility reads and strict writes distinct in
+assertions. `views-cache.test.ts` checks shared refresh lifecycle; the
+non-temperature adapter fixture checks numeric-card reuse without expanding the
+production catalog. Deterministic fixtures do not establish model selection
+quality.
 
-Unset `GO_PACKAGES` and run `mise run validate` after final integration. It covers
-generation, formatting, module tidying, lint, all default test levels, generated
-fixture execution, vet, frontend tests/build, the production browser journey,
-and Storybook tests/build. Storybook
-fixtures cover pending `compose_view` calls and new and legacy view history;
-they do not establish backend authoring or provider continuation. Install
-the Storybook browser before this gate. Local Go tests are non-race; CI enables
-race detection. Both `validate` and CI test shards run `test-compile` separately
-from the tagged suite. Each test runs only in the tagged suite.
+Run `mise run validate` after final integration. It runs the ordered host Blood
+gate (`blood-test`, `blood-parity`, `blood-release-check`, `blood-instrumented`),
+`semguard`, `web-check`, `web-test`, `web-build`, `storybook-test`,
+`storybook-build`, packaged backend checks for Linux amd64 and arm64, and
+`browser-e2e`. Install the Storybook browser before this gate.
 
-Both `validate` and the CI workspace job check that tracked `go.mod` files and
-`go.work` entries match in both directions.
-
-`mise run semguard` runs separate fixture checks for custom rules and the
-built-in Go pack. It then scans the repository once with both sets of rules
-enabled. Both `mise run validate` and CI run this task once. Broken fixtures,
-tool errors and forbidden imports fail the task. Warnings are advisory.
+`mise run semguard` runs separate fixture checks for the custom TypeScript rules
+with `packs = []`, then scans the repository once. Both `mise run validate` and
+CI run this task once. Broken fixtures, tool errors, and forbidden imports fail
+the task. Warnings are advisory.
 For a direct UI SDK import that may bypass a shared Hearth control, compare
 the controls and discuss any tradeoff before changing the UI.
 Cover both allowed and forbidden imports when changing the
 [UI SDK boundaries](../../CODING_STANDARDS.md#use-public-ui-sdk-entries).
 Semguard rejects Radix and Assistant UI imports, including scoped packages and
 subpaths. Check `web/.storybook` separately: Semguard 0.8 skips hidden source
-directories and Go `testdata` directories. For dependency changes, check
-`web/package.json`, `web/pnpm-lock.yaml`, and the full installed graph
+directories. For dependency changes, check `web/package.json`,
+`web/pnpm-lock.yaml`, and the full installed graph
 (`pnpm --dir web list --depth Infinity --json`) for both retired libraries,
 including transitive and development dependencies.
-
-The Go pack warns on `defer-in-loop`, `lock-without-unlock`,
-`no-empty-error-check`, `no-print` and `no-utility-package`. On each Semguard
-upgrade, review the pack defaults and update `off` in `semguard.toml` so new
-rules only run after review.
 
 Add custom rules under `.semguard/rules/` and register them in `semguard.toml`.
 Use `deny` for explicit dependency boundaries and `warn` when a match needs
 judgment. Cover allowed and flagged cases in `scripts/test-semguard` with
-the built-in pack disabled.
+`packs = []`.
 Test keyboard, pointer and accessibility behavior in the UI rather than
 inferring it from the presence of a handler or prop.
 
-Review the final diff, including generated/formatting/module changes. Revalidate
-later edits at the affected scope and rerun the full gate after final integration.
-Report failed, skipped, cached, and unavailable checks honestly; a passing retry
-does not explain a failure. Focused checks do not replace the completion gate.
+Review the final diff, including generated/formatting/lockfile changes.
+Revalidate later edits at the affected scope and rerun the full gate after
+final integration. Report failed, skipped, cached, and unavailable checks
+honestly; a passing retry does not explain a failure. Focused checks do not
+replace the completion gate.

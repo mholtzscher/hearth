@@ -1,0 +1,190 @@
+namespace homekit
+
+priv fn plan_id(n: u64) -> str { "ent_01912345-6789-7abc-8def-0123456789a$n" }
+
+priv fn plan_inventory(kind: sdk.DeviceKind, sources: Vec<sdk.Support>) -> sdk.BridgeInventory fails { sdk.IdentityError } {
+    let parent = sdk.DeviceId.parse("dev_01912345-6789-7abc-8def-0123456789ab")?
+    let entities: Vec<sdk.BridgeEntity> = []
+    for i in 0..sources.len() {
+        entities.push(sdk.BridgeEntity {
+            id: sdk.EntityId.parse(plan_id(sources.len() - i))?, device_id: parent.clone(),
+            name: "Ignored", support: sources[i].clone(), enabled: false, availability: .Unknown, state: .None,
+        })
+    }
+    sdk.BridgeInventory {
+        devices: [sdk.BridgeDevice { id: move parent, name: "Ignored", kind: kind }],
+        entities: move entities, read_at: std.time.Timestamp { ns: 0 },
+    }
+}
+
+priv fn plan_item(n: u64, role: str) -> RoleAssignment {
+    RoleAssignment { entity_id: plan_id(n), role: role.clone() }
+}
+
+priv fn selection(inv: sdk.BridgeInventory, kind: str, move items: Vec<RoleAssignment>) -> Exposure {
+    Exposure {
+        device_id: inv.devices[0].id.as_str().to_owned(), kind: kind.clone(), entities: move items,
+        aid: 2, slots: Map.new(), exposed_at: "",
+    }
+}
+
+priv fn rejection(e: Exposure, inv: sdk.BridgeInventory) -> str {
+    if (try validate_exposure(e, inv)) is .Err(err) { return err.reason }
+    ""
+}
+
+test "disabled relay still proposes all power sources in ID order and permits outlet" {
+    let inv = plan_inventory(.Relay, [.Power, .Power])?
+    let p = propose(inv.devices[0], inv, "")
+    assert p.kind == "switch" && p.assigned.len() == 2
+    assert p.assigned[0].entity_id == plan_id(1) && p.assigned[1].entity_id == plan_id(2)
+    validate_exposure(selection(inv, "outlet", p.assigned.clone()), inv)?
+    assert rejection(selection(inv, "lightbulb", []), inv) == "kind_incompatible"
+}
+
+test "switch requires local power even when selected explicitly" {
+    let inv = plan_inventory(.Speaker, [.Power, .Sensor(.Text)])?
+    assert propose(inv.devices[0], inv, "").kind == ""
+    let p = propose(inv.devices[0], inv, "switch")
+    assert p.assigned.len() == 1 && p.unmapped[0] == plan_id(1)
+    let e = selection(inv, "switch", p.assigned.clone())
+    validate_exposure(e, inv)?
+    inv.entities[0].device_id = sdk.DeviceId.parse("dev_01912345-6789-7abc-8def-0123456789ac")?
+    assert rejection(e, inv) == "kind_incompatible"
+    let missing = propose(inv.devices[0], inv, "switch")
+    assert missing.unresolved[0].role == "on" && missing.unresolved[0].reason == "missing_required"
+    assert missing.unmapped.len() == 1
+    inv.devices.clear()
+    assert rejection(e, inv) == "device_not_found"
+}
+
+test "binary sensors each need a class and only binary assignments allow inversion" {
+    let inv = plan_inventory(.Sensor, [.Sensor(.Binary(.None)), .Sensor(.Temperature), .Sensor(.Binary(.None))])?
+    let p = propose(inv.devices[0], inv, "")
+    assert p.unresolved.len() == 2 && p.unmapped.is_empty()
+    assert p.unresolved[0].role == "binary_sensor" && p.unresolved[0].reason == "class_required"
+    assert p.unresolved[0].candidates[0] == plan_id(1) && p.unresolved[1].candidates[0] == plan_id(3)
+    let classes: Vec<str> = ["motion", "occupancy", "leak", "contact"]
+    for role in classes {
+        let a = plan_item(1, role)
+        a.inverted = true
+        validate_exposure(selection(inv, "sensor", [a, plan_item(3, role)]), inv)?
+    }
+    let t = plan_item(2, "temperature")
+    t.inverted = true
+    assert rejection(selection(inv, "sensor", [t]), inv) == "entity_type_mismatch"
+    let e = selection(inv, "sensor", [plan_item(1, "motion"), plan_item(1, "contact")])
+    assert rejection(e, inv) == "duplicate_role"
+    inv.entities[2].device_id = sdk.DeviceId.parse("dev_01912345-6789-7abc-8def-0123456789ac")?
+    assert rejection(e, inv) == "entity_not_on_device"
+}
+
+test "light prefers HS then RGB then XY and leaves ties unresolved" {
+    let inv = plan_inventory(.Light, [.Power, .Light(.Hs), .Light(.Rgb), .Light(.Xy)])?
+    for n in 1..=3 {
+        let p = propose(inv.devices[0], inv, "")
+        assert p.kind == "lightbulb" && p.assigned[1].role == "color"
+        assert p.assigned[1].entity_id == plan_id(4 - n) && p.unmapped.len() == 2
+        validate_exposure(selection(inv, "lightbulb", [plan_item(4, "on"), plan_item(1, "color")]), inv)?
+        inv.entities[n].support = .Light(.Mode)
+    }
+    inv.entities[1].support = .Light(.Rgb)
+    inv.entities[2].support = .Light(.Rgb)
+    inv.entities[3].support = .Light(.Xy)
+    let p = propose(inv.devices[0], inv, "")
+    assert p.unresolved[0].reason == "ambiguous" && p.unresolved[0].candidates[0] == plan_id(2)
+    assert p.unmapped[0] == plan_id(1)
+    let e = selection(inv, "lightbulb", [plan_item(2, "color"), plan_item(3, "color")])
+    assert rejection(e, inv) == "duplicate_role"
+}
+
+priv fn plan_numeric(kind: sdk.QuantityKind, unit: str, standard: Option<sdk.StandardScale>)
+    -> sdk.Support fails { sdk.MeasurementError } {
+    let scale: Option<sdk.Scale> = if standard is .Some(s) { .Some(s.resolve(unit)?) } else { .None }
+    .Numeric(sdk.NumericSupport.sensor(.Some(kind), unit, 0.0, 1000.0, move scale)?)
+}
+
+test "purifier control claims overlap even with singleton candidates and battery inference excludes filter" {
+    let choices = sdk.SettingSupport.enumeration(["auto", "low"])?
+    let inv = plan_inventory(.AirPurifier, [
+        .Power, .Setting(choices), plan_numeric(.BatteryLevel, "%", .None)?,
+        plan_numeric(.ParticulateMatter, "µg/m³", .None)?,
+    ])?
+    let p = propose(inv.devices[0], inv, "")
+    assert p.kind == "air_purifier" && p.unresolved.len() == 4
+    assert p.unresolved[0].role == "active" && p.unresolved[3].role == "child_lock"
+    assert p.unresolved[1].role == "mode" && p.unresolved[2].role == "speed"
+    assert p.unresolved[1].candidates[0] == plan_id(3)
+    assert p.assigned.len() == 2 && p.assigned[0].role == "pm25" && p.assigned[1].role == "battery"
+    let e = selection(inv, p.kind, [plan_item(4, "active"), plan_item(3, "speed"), plan_item(2, "filter_life")])
+    validate_exposure(e, inv)?
+    e.entities.push(plan_item(3, "mode"))
+    assert rejection(e, inv) == "duplicate_role"
+    assert rejection(selection(inv, p.kind, [plan_item(3, "mode")]), inv) == "roles_unresolved"
+}
+
+test "ambiguous batteries precede unclaimed IDs once and battery alone cannot carry a sensor" {
+    let battery = plan_numeric(.BatteryLevel, "%", .None)?
+    let inv = plan_inventory(.Sensor, [battery.clone(), battery.clone(), .Sensor(.Text)])?
+    let p = propose(inv.devices[0], inv, "")
+    assert p.unmapped.len() == 3 && p.unmapped[0] == plan_id(2)
+    assert p.unmapped[1] == plan_id(3) && p.unmapped[2] == plan_id(1)
+    assert p.unresolved.len() == 1 && p.unresolved[0].reason == "missing_required"
+    assert rejection(selection(inv, "sensor", [plan_item(2, "battery")]), inv) == "roles_unresolved"
+    let relay = plan_inventory(.Relay, [battery, .Power])?
+    let roles = propose(relay.devices[0], relay, "")
+    assert roles.assigned[1].role == "battery"
+    validate_exposure(selection(relay, "switch", roles.assigned.clone()), relay)?
+}
+
+test "sensor metadata gates inference by quantity unit and standard while PM10 is explicit" {
+    let inv = plan_inventory(.Sensor, [
+        plan_numeric(.AirQualityIndex, "index", .Some(.USAQI))?,
+        plan_numeric(.AirQualityIndex, "index", .None)?,
+        plan_numeric(.ParticulateMatter, "µg/m³", .Some(.EPAPM25))?,
+        plan_numeric(.ParticulateMatter, "µg/m³", .None)?,
+        plan_numeric(.CarbonDioxide, "ppm", .None)?,
+        plan_numeric(.Illuminance, "lx", .None)?,
+        .Numeric(sdk.NumericSupport.sensor(.None, "ppm", 0.0, 1000.0, .None)?),
+    ])?
+    let p = propose(inv.devices[0], inv, "")
+    assert p.assigned.len() == 4 && p.unresolved.is_empty()
+    assert p.assigned[0].role == "illuminance" && p.assigned[1].role == "carbon_dioxide"
+    assert p.assigned[2].role == "pm25" && p.assigned[3].role == "aqi"
+    assert p.unmapped.len() == 3 && p.unmapped[0] == plan_id(1)
+    assert p.unmapped[1] == plan_id(4) && p.unmapped[2] == plan_id(6)
+    validate_exposure(selection(inv, "sensor", [plan_item(4, "pm10")]), inv)?
+    assert rejection(selection(inv, "sensor", [plan_item(4, "pm25")]), inv) == "entity_type_mismatch"
+}
+
+test "only supported presses qualify buttons once per source on sensor and switch" {
+    let released = sdk.EventName.parse("released")?
+    let names: Vec<str> = ["double", "held", "hold", "pressed", "pressed_2x", "single"]
+    for name in names {
+        let events = sdk.EventSupport.new([released.clone(), sdk.EventName.parse(name)?])?
+        assert supports_press(events)
+    }
+    let inv = plan_inventory(.Sensor, [
+        .EnumEvent(sdk.EventSupport.new([sdk.EventName.parse("hold")?, sdk.EventName.parse("double")?])?),
+        .EnumEvent(sdk.EventSupport.new([released])?), .Power,
+    ])?
+    let p = propose(inv.devices[0], inv, "")
+    assert p.assigned.len() == 1 && p.assigned[0].role == "button" && p.assigned[0].entity_id == plan_id(3)
+    assert rejection(selection(inv, "sensor", [plan_item(2, "button")]), inv) == "entity_type_mismatch"
+    assert propose(inv.devices[0], inv, "switch").assigned.len() == 2
+    assert propose(inv.devices[0], inv, "outlet").assigned.len() == 1
+}
+
+test "lock cover and climate defaults each require their own primary role" {
+    let inv = plan_inventory(.Lock, [.Setting(.Lock(false))])?
+    let lock = propose(inv.devices[0], inv, "")
+    assert lock.kind == "lock" && lock.assigned[0].role == "lock"
+    validate_exposure(selection(inv, lock.kind, lock.assigned.clone()), inv)?
+    inv.devices[0].kind = .Cover
+    let cover = propose(inv.devices[0], inv, "")
+    assert cover.kind == "window_covering" && cover.unresolved[0].role == "position"
+    assert rejection(selection(inv, "garage_door", []), inv) == "kind_incompatible"
+    inv.devices[0].kind = .Thermostat
+    let climate = propose(inv.devices[0], inv, "")
+    assert climate.kind == "thermostat" && climate.unresolved[0].role == "thermostat"
+}

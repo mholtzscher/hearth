@@ -1,0 +1,33 @@
+namespace hearthd.core.agent
+
+test "legacy user pins OpenAI by default and writes explicit provider" {
+    let m = decode_message("user", r#"{"role":"user","content":"Hi"}"#)?
+    assert encode_message(m)? == r#"{"role":"user","content":"Hi","extra":{"hearth_model_provider":"openai"}}"#
+}
+
+test "Eino tool result keeps modeled failure separate from content" {
+    let raw = r#"{"role":"tool","content":"error","tool_call_id":"x","tool_name":"compose_view","extra":{"hearth_mcp_modeled_failure":true}}"#
+    assert encode_message(decode_message("tool", raw)?)? == raw
+}
+
+test "role mismatch, unknown role and invalid provider are storage errors" {
+    assert (try decode_message("user", r#"{"role":"assistant"}"#)) is .Err(.InvalidColumn)
+    assert (try decode_message("system", r#"{"role":"system"}"#)) is .Err(.InvalidColumn)
+    assert (try decode_message("user", r#"{"role":"user","extra":{"hearth_model_provider":"bad"}}"#)) is .Err(.InvalidColumn)
+}
+
+
+test "user answer, pin and selected revision preserve independent Go fields" {
+    let raw = r#"{"role":"user","content":"Yes","extra":{"hearth_model_provider":"fireworks","hearth_view_context_v1":{"definition":{"schema_version":1,"catalog_version":"hearth.dashboard/v1","title":"Draft","spec":{"root":"n","elements":{"n":{"type":"Note","props":{"text":"Hello"}}}}},"source_dashboard_id":"dash_018f0f4a-7b29-7000-8000-000000000001","source_revision":9007199254740993},"hearth_question_answer_v1":{"call_id":"q","selected":["yes"]}}}"#
+    assert encode_message(decode_message("user", raw)?)? == raw
+    let future = raw.replace(r#""schema_version":1"#, r#""schema_version":2"#)
+    assert (try encode_message(decode_message("user", future)?)) is .Err(.InvalidInput)
+}
+
+test "invalid drafts, missing tool identities and malformed storage are distinguished" {
+    let raw = r#"{"role":"user","content":"ok","extra":{"hearth_view_context_v1":{},"hearth_automation_context_v1":{}}}"#
+    assert (try decode_message("user", raw)) is .Err(.InvalidColumn)
+    assert (try decode_message("tool", "{")) is .Err(.InvalidColumn)
+    let tool = decode_message("tool", r#"{"role":"tool","content":"ok"}"#)?
+    assert (try encode_message(tool)) is .Err(.InvalidInput)
+}

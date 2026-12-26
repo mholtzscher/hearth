@@ -1,0 +1,100 @@
+namespace hearthd
+
+pub enum AgentStep {
+    Progress, Pending, Closed,
+    Bridge { call_id: str, call: tools.Call },
+    Finished { reply: str, tool_calls: Vec<str>, artifacts: Vec<core.agent.Artifact> },
+    Failed(core.agent.TurnFailure),
+}
+
+@derive(Copy)
+priv enum TurnPhase { Starting, Generate, Poll, Dispatch, Waiting, Ended }
+
+pub linear struct AgentTurn {
+    priv input: core.agent.AdmittedTurn
+    priv settings: config.Agent
+    priv units: str
+    priv agent: AgentTools
+    priv trace: core.agent.TurnTrace
+    priv generations: Vec<core.agent.Generation>
+    priv phase: TurnPhase
+    priv remaining: u64
+    priv calls: Vec<core.agent.ToolCall> = []
+    priv index: u64 = 0
+    priv presented: bool = false
+    priv dispatched: Set<str>
+    priv failure: Option<AgentFailure> = .None
+    priv input_tokens: u64 = 0
+    priv output_tokens: u64 = 0
+}
+
+// Admission expands selected drafts into prompt text. Only the original
+// committed user row can grant edit access.
+pub fn AgentTurn.new(move input: core.agent.AdmittedTurn, settings: config.Agent,
+    assets: api.AgentAssets, catalog: str, units: str) -> AgentTurn
+    fails { core.agent.ModelError } {
+    if input.messages.is_empty() || input.messages[input.messages.len() - 1].role() != "user"
+        || settings.provider != input.provider || settings.model != input.model { fail .InvalidHistory }
+    let agent = AgentTools.new(assets, catalog, input.user, input.messages)?
+    AgentTurn { input: move input, settings: settings.clone(), units: units.clone(), agent: move agent,
+        trace: core.agent.TurnTrace.new(), generations: Vec.new_linear<core.agent.Generation>(),
+        remaining: settings.max_iterations, phase: .Starting, dispatched: Set.new() }
+}
+
+pub fn AgentTurn.close(move turn: AgentTurn) needs { transport.ModelIO } {
+    let AgentTurn { generations, .. } = move turn
+    Vec.drain_with(move generations) { move g => g.close() }
+}
+
+priv fn infer_agent_failure(phase: TurnPhase, events: Vec<core.agent.TurnEvent>) -> AgentFailure {
+    if phase is .Dispatch || phase is .Waiting {
+        for i in 0..events.len() {
+            if events[i] is .ToolFinished { .. } { return .ToolCall }
+        }
+        return .TracePersist
+    }
+    .Runner
+}
+
+priv fn terminate_agent(mut turn: AgentTurn, reason: core.agent.TurnFailure, mut events: Vec<core.agent.TurnEvent>)
+    -> AgentStep needs { transport.ModelIO } {
+    if turn.phase is .Ended { return .Closed }
+    let failure: Option<AgentFailure> = match reason {
+        .Cancelled => .None,
+        .Failed => match turn.failure {
+            .Some(detail) => .Some(detail),
+            .None => .Some(infer_agent_failure(turn.phase, events)),
+        },
+        other => .Some(agent_reason_failure(other)),
+    }
+    turn.failure = failure
+    turn.phase = .Ended
+    let active = std.mem.replace(mut turn.generations, Vec.new_linear<core.agent.Generation>())
+    Vec.drain_with(move active) { move g => g.close() }
+    events.push(.Failed(reason))
+    .Failed(reason)
+}
+
+priv fn terminate_agent_failed(mut turn: AgentTurn, failure: AgentFailure, mut events: Vec<core.agent.TurnEvent>)
+    -> AgentStep needs { transport.ModelIO, std.sys.Clock } {
+    if agent_expired(turn) { return terminate_agent(mut turn, .Deadline, mut events) }
+    turn.failure = .Some(failure)
+    terminate_agent(mut turn, .Failed, mut events)
+}
+
+pub fn AgentTurn.stop(mut turn: AgentTurn, mut events: Vec<core.agent.TurnEvent>) -> AgentStep
+    needs { transport.ModelIO } {
+    terminate_agent(mut turn, .Cancelled, mut events)
+}
+
+priv fn finish_agent(mut turn: AgentTurn, text: str, mut events: Vec<core.agent.TurnEvent>) -> AgentStep {
+    turn.phase = .Ended
+    let trace = std.mem.replace(mut turn.trace, core.agent.TurnTrace.new())
+    let (event, artifacts) = core.agent.TurnTrace.finish(move trace, text)
+    events.push(event.clone())
+    let .Finished { reply, tool_calls } = move event else {
+        turn.failure = .Some(.Runner)
+        return .Failed(.Failed)
+    }
+    .Finished { reply: move reply, tool_calls: move tool_calls, artifacts: move artifacts }
+}

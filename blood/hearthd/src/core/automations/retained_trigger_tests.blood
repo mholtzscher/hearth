@@ -1,0 +1,96 @@
+namespace hearthd.core.automations
+
+test "Event roots retain ordered matches and expose no observation fields" {
+    provide { hearthd.telemetry.Completion.Discard, std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("event.db")?, .Create)?
+        defer db.close()?
+        let site = hearthd.core.devices.garden(mut db, timer_at(0))?
+        provide { hearthd.storage.AdmissionCommit.Live } {
+            db.execute("UPDATE entities SET type_id='hearth.enumevent/v1',support_json=?",
+                [.Text(r#"{"state":{},"operations":{},"events":{"names":["press","hold"]}}"#)])?
+            let raw = """
+                {"name":"Button","enabled":true,"triggers":[
+                {"id":"z","kind":"entity_event","entity_id":"ENTITY","event_name":"press"},
+                {"id":"a","kind":"entity_event","entity_id":"ENTITY","event_name":"press"}],
+                "steps":[{"id":"send","kind":"notification","destination_id":"ndst_01950000-0000-7000-8000-000000000002","title":"","message":"ok"}]}
+                """
+            let _ = create(mut db, parse_create(raw.replace("ENTITY", site.entity.as_str()))?, timer_at(1))?
+            let support = sdk.EventSupport.new([sdk.EventName.parse("press")?])?
+            let event = support.event(sdk.EventId.parse("evt_01950000-0000-7000-8000-000000000001")?,
+                site.entity.clone(), sdk.EventName.parse("press")?, timer_at(2),
+                sdk.CorrelationId.parse("cor_01912345-6789-7abc-8def-0123456789ac")?)?
+            let projection = hearthd.core.devices.record_event(mut db, "home", site.runtime, move event, timer_at(3))?
+            let item = hearthd.core.devices.recorded_fact(move projection)?
+            let emitted = item.body().emitted_at()
+            let id = item.body().fact_id().as_str().to_owned()
+            let runs = admit(mut db, move item, emitted)?
+            assert runs.len() == 1
+            let roots = read_run_roots(mut db, runs[0].run)?
+            let time = std.time.format_rfc3339(emitted)
+            let entity = site.entity.as_str()
+            assert roots.trigger.normalized() == "{\"fact\":{\"emitted_at\":\"$time\",\"entity_id\":\"$entity\",\"event_id\":\"evt_01950000-0000-7000-8000-000000000001\",\"fact_id\":\"$id\",\"family\":\"entity_event\",\"name\":\"press\"},\"kind\":\"device_fact\",\"matched_trigger_ids\":[\"z\",\"a\"]}"
+        }
+    }
+}
+
+test "sequence roots retain the completed hold without projecting its starting Fact" {
+    provide { hearthd.telemetry.Completion.Discard, std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("timer.db")?, .Create)?
+        defer db.close()?
+        let site = hearthd.core.devices.garden(mut db, timer_at(0))?
+        provide { hearthd.storage.AdmissionCommit.Live } {
+            let raw = household().replace(HOME_TREE, site.entity.as_str())
+                .replace("\"observation\",", "\"sequence\",\"stages\":[{")
+                .replace("\"dispositions\":[\"applied\"]", "\"for_seconds\":2")
+                .replace("\"operand\":4}]}", "\"operand\":4}]}]}")
+            let _ = create(mut db, parse_create(raw)?, timer_at(0))?
+            provide { SequenceClock(timer_at(1)) } {
+                let first = hearthd.core.devices.report_tree(mut db, site, "1", 4.0)?
+                assert admit_since(mut db, move first, timer_at(1), timer_at(0))?.is_empty()
+            }
+            let runs = admit_due_sequences(mut db, timer_at(3), timer_at(4), 1)?
+            assert runs.len() == 1
+            let roots = read_run_roots(mut db, runs[0].run)?
+            assert roots.trigger.normalized() == r#"{"evidence":{"stages":[{"confirmed_at":"1970-01-01T00:00:04Z","due_at":"1970-01-01T00:00:03Z","started_at":"1970-01-01T00:00:01Z"}],"trigger_id":"tree-high"},"kind":"sequence","matched_trigger_ids":["tree-high"]}"#
+        }
+    }
+}
+
+test "schedule roots expose only kind and matched IDs" {
+    provide { hearthd.telemetry.Completion.Discard, std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("schedule.db")?, .Create)?
+        defer db.close()?
+        let _ = hearthd.core.devices.garden(mut db, timer_at(0))?
+        provide { hearthd.storage.AdmissionCommit.Live } {
+            let zone = ScheduleZone.parse(chicago_fixture())?
+            let raw = """
+                {"name":"Alarm","enabled":true,"triggers":[{"id":"alarm","kind":"cron","expression":"30 1 * * SUN"}],
+                "steps":[{"id":"send","kind":"notification","destination_id":"ndst_01950000-0000-7000-8000-000000000002","title":"","message":"ok"}]}
+                """
+            let _ = create(mut db, parse_create(raw)?, timer_at(1))?
+            recover_timers(mut db, std.time.parse_rfc3339("2026-11-01T06:29:00Z")?)?
+            let first = std.time.parse_rfc3339("2026-11-01T06:30:03Z")?
+            let runs = admit_schedule(mut db, first, zone)?
+            assert runs.len() == 1
+            let roots = read_run_roots(mut db, runs[0].run)?
+            assert roots.trigger.normalized() == r#"{"kind":"schedule","matched_trigger_ids":["alarm"]}"#
+        }
+    }
+}
+
+test "unrelated retained parent and sequence evidence cannot become manual roots" {
+    for i in 7..11 {
+        let row = root_row("manual", "[]")
+        row[i] = .Text("unexpected")
+        assert try {
+            let _ = roots_from_row(row)?
+            false
+        } catch { hearthd.storage.StorageError.InvalidColumn => true, _ => ? }
+    }
+}

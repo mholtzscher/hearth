@@ -1,0 +1,82 @@
+namespace hearthd
+
+test "native questions halt only on success and inline skills require a bundled name" {
+    provide { std.sys.Host, storage.SQLite, core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("native.db")?, .Create)?
+        defer db.close()?
+        let user = core.agent.user_message("Ask", .None, .None, .OpenAI)?
+        let agent = AgentTools.new(tool_assets(), agent_catalog(), user, [])?
+        let invalid = model_call("ask_user", "{}")
+        let .Immediate(retry) = agent.decide(mut db, invalid, "us") else { fail NotFound {} }
+        assert !retry.halt && retry.message is .Tool { modeled_failure: true, .. }
+        let question = model_call("ask_user", r#"{"question":"Which?","options":[{"id":"a","label":"A"},{"id":"b","label":"B"}]}"#)
+        let .Immediate(shown) = agent.decide(mut db, question, "us") else { fail NotFound {} }
+        assert shown.halt && shown.message is .Tool { content, .. } && content == core.agent.ASK_USER_RESULT
+        let skill = model_call("skill", r#"{"skill":"hearth-automations"}"#)
+        let .Immediate(body) = agent.decide(mut db, skill, "us") else { fail NotFound {} }
+        assert body.message is .Tool { content, .. } && content == "# Instructions"
+        let bad = model_call("skill", r#"{"skill":"../private"}"#)
+        let .Immediate(error) = agent.decide(mut db, bad, "us") else { fail NotFound {} }
+        assert error.message is .Tool { content, modeled_failure: true, .. } && !content.contains("private")
+        let array = model_call("list_devices", "[]")
+        let .Immediate(rejected) = agent.decide(mut db, array, "us") else { fail NotFound {} }
+        assert rejected.message is .Tool { content, .. } && content == "agent tool list_devices: invalid arguments: expected a JSON object"
+    }
+}
+
+test "compose uses committed discovery and closes its query-only snapshot" {
+    provide { std.sys.Host, storage.SQLite, core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("view.db")?, .Create)?
+        defer db.close()?
+        db.batch("PRAGMA query_only=ON")?
+        let user = core.agent.user_message("Show", .None, .None, .OpenAI)?
+        let agent = AgentTools.new(tool_assets(), agent_catalog(), user, [])?
+        let call = model_call("compose_view", r#"{"mode":"create","title":"Draft","layout":{"type":"Note","text":"Hello"}}"#)
+        let find = model_call("tool_search", r#"{"query":"select:compose_view","max_results":1}"#)
+        let .Immediate(found) = agent.decide(mut db, find, "us") else { fail NotFound {} }
+        let .Immediate(blocked) = agent.decide(mut db, call, "us") else { fail NotFound {} }
+        assert blocked.message is .Tool { modeled_failure: true, .. }
+        agent.adopt(found)
+        let .Immediate(view_result) = agent.decide(mut db, call, "us") else { fail NotFound {} }
+        assert core.agent.accepted_artifact(1, view_result.message) is .Some(item) && item.artifact is .View { .. }
+        assert view_result.next.is_none() && !db.transaction_open()
+    }
+}
+
+test "only selected Automation drafts chain after commit and failures leave the current base intact" {
+    provide { std.sys.Host, storage.SQLite, core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("draft.db")?, .Create)?
+        defer db.close()?
+        db.batch("PRAGMA query_only=ON")?
+        let body = r#"{"enabled":false,"name":"Manual","steps":[{"duration_ms":1000,"id":"wait","kind":"delay"}],"triggers":[]}"#
+        let raw = "{\"mode\":\"create\",\"definition_json\":${std.json.encode(body)}}"
+        let user = core.agent.user_message("Edit", .Some(.Automation(std.json.Value.parse(raw)?)), .None, .OpenAI)?
+        let plain = core.agent.user_message("Other", .None, .None, .OpenAI)?
+        let catalog = agent_catalog()
+        let disabled = AgentTools.new(tool_assets(), "[]", user, [])?
+        assert disabled.visible().len() == 3
+        let stale = AgentTools.new(tool_assets(), catalog, plain, [user.clone()])?
+        let agent = AgentTools.new(tool_assets(), catalog, user, [])?
+        assert agent.visible().len() == 9 && stale.visible().len() == 8
+        let edit = model_call("propose_automation_changes", r#"{"summary":"Wait longer","changes":[{"op":"set","target":"step:wait","pointer":"/duration_ms","value":5000}]}"#)
+        let rename = model_call(edit.name, r#"{"summary":"Rename","changes":[{"op":"set","target":"automation","pointer":"/name","value":"New"}]}"#)
+        let .Immediate(first) = agent.decide(mut db, edit, "us") else { fail NotFound {} }
+        assert first.next.is_some() && core.agent.accepted_artifact(1, first.message).is_some()
+        let .Immediate(before) = agent.decide(mut db, rename, "us") else { fail NotFound {} }
+        let hash = core.sha256_hex(body)?
+        assert before.message is .Tool { content, .. } && content.contains(hash)
+        agent.adopt(first)
+        let .Immediate(bad) = agent.decide(mut db, model_call(edit.name, "{}"), "us") else { fail NotFound {} }
+        assert bad.next.is_none() && bad.message is .Tool { modeled_failure: true, .. }
+        agent.adopt(bad)
+        let .Immediate(after) = agent.decide(mut db, rename, "us") else { fail NotFound {} }
+        assert after.message is .Tool { content, .. } && content.contains("5000") && !content.contains(hash)
+        assert after.next.is_some() && !db.transaction_open()
+    }
+}

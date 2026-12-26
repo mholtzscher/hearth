@@ -1,0 +1,41 @@
+namespace hearthd.tools
+
+priv fn presentation_input(p: Parameters) -> hearthd.core.automations.Presentation fails { ToolResult } {
+    let mode = p.text("mode") ?? fail failure("invalid_arguments", "invalid presentation mode", "{}")
+    let keys: Vec<str> = match mode {
+        "reference" => ["mode", "automation_id"],
+        "create" => ["mode", "definition"],
+        "replace" => ["mode", "automation_id", "expected_revision", "definition"],
+        _ => fail failure("invalid_arguments", "invalid presentation mode", "{}"),
+    }
+    if (try p.only(keys)) is .Err(e) { fail invalid_parameters(e) }
+    if mode == "reference" { return .Reference(write_target(p)?) }
+    let .Some(value) = p.lookup("definition") else { fail invalid_parameters(.MissingProperty("definition")) }
+    let .Object { .. } = value else {
+        fail failure("invalid_arguments", "definition must be a JSON object, not a JSON-encoded string", "{}")
+    }
+    let text = p.raw("definition") catch { e => fail invalid_parameters(e) }
+    if mode == "create" { return .Create(move text) }
+    .Replace { automation_id: write_target(p)?, expected_revision: write_revision(p)?, definition_json: move text }
+}
+
+pub fn present_automation(mut db: hearthd.storage.Database, p: Parameters) -> ToolResult
+    needs { hearthd.storage.SQLite, hearthd.core.Digest, std.sys.Clock, std.sys.Random } {
+    let input = presentation_input(p) catch { e => return move e }
+    let proposal = hearthd.core.automations.present_automation(mut db, input) catch {
+        hearthd.core.automations.PresentationError.InvalidDefinition(issues) => return definition_failure(issues),
+        hearthd.core.automations.PresentationError.NotFound => return missing_automation(),
+        hearthd.core.automations.PresentationError.InvalidArguments => return failure("invalid_automation", "invalid automation request", "{}"),
+        hearthd.storage.StorageError.Create(_) | hearthd.storage.StorageError.InvalidInput |
+        hearthd.storage.StorageError.SQLiteCode(_) | hearthd.storage.StorageError.Parameters |
+        hearthd.storage.StorageError.InvalidColumn | hearthd.storage.StorageError.Configuration => return internal_error(),
+    }
+    let uuid = std.Uuid.v7() ?? return internal_error()
+    let fields = match proposal {
+        .Reference(id) => "\"mode\":\"reference\",\"automation_id\":\"$id\"",
+        .Create(text) => "\"mode\":\"create\",\"definition_json\":${std.json.encode(text)}",
+        .Replace { automation_id, expected_revision, definition_json } =>
+            "\"mode\":\"replace\",\"automation_id\":\"$automation_id\",\"expected_revision\":$expected_revision,\"definition_json\":${std.json.encode(definition_json)}",
+    }
+    success_json("{\"kind\":\"hearth.automation\",\"artifact_id\":\"aart_$uuid\",\"schema_version\":1,$fields}")
+}

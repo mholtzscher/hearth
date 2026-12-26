@@ -1,0 +1,103 @@
+namespace hearthd.telemetry
+
+priv layer Stub(answer: bool): Collector {
+    fn post(endpoint: str, headers: [(str, str)], body: str, timeout_ms: u64) -> bool {
+        let _ = endpoint
+        let _ = headers
+        let _ = body
+        let _ = timeout_ms
+        answer
+    }
+}
+
+test "collector accepts only bounded external OTLP requests" {
+    assert valid_request("http://127.0.0.1:4318/v1/traces", [], "{}", 1)
+    assert valid_request("HTTPS://collector.example/v1/logs?x=1", [("Authorization", "Bearer abc"), ("X-Tenant", "a/b c")], "{}", 1000)
+    assert valid_request("https://[::1]:4318/v1/metrics", [("x-otel-header", "")], "", 250)
+    assert !valid_request("ftp://collector.example/v1/traces", [], "{}", 100)
+    assert !valid_request("http://user@collector.example/v1/traces", [], "{}", 100)
+    assert !valid_request("http://collector.example/v1/traces#fragment", [], "{}", 100)
+    assert !valid_request("http://collector.example/v1/traces\0", [], "{}", 100)
+    assert !valid_request("http://collector.example/%zz", [], "{}", 100)
+    assert valid_request("http://collector.example/v1/traces", [("X-Test", "a"), ("x-test", "b")], "{}", 100)
+    assert !valid_request("http://collector.example/v1/traces", [], "{}", 0)
+    assert !valid_request("http://collector.example/v1/traces", [], "{}", 1001)
+    assert !valid_request("http://collector.example/v1/traces", [("Host", "other")], "{}", 100)
+    assert !valid_request("http://collector.example/v1/traces", [("Content-Type", "text/plain")], "{}", 100)
+    assert !valid_request("http://collector.example/v1/traces", [("content-length", "1")], "{}", 100)
+    assert !valid_request("http://collector.example/v1/traces", [("Transfer-Encoding", "chunked")], "{}", 100)
+    assert !valid_request("http://collector.example/v1/traces", [("Authorization", "Bearer a"), ("authorization", "Bearer b")], "{}", 100)
+    assert !valid_request("http://collector.example/v1/traces", [("Authorization", "Bearer a"), ("AUTHORIZATION", "Bearer a")], "{}", 100)
+    assert !valid_request("http://collector.example/v1/traces", [("Authorization", "")], "{}", 100)
+    assert !valid_request("http://collector.example/v1/traces", [("Bad Name", "x")], "{}", 100)
+    assert !valid_request("http://collector.example/v1/traces", [("X-Test", "a\rb")], "{}", 100)
+    assert !valid_request("http://collector.example/v1/traces", [("X-Test", "a\nb")], "{}", 100)
+    assert !valid_request("http://collector.example/v1/traces", [("X-Test", "a\0b")], "{}", 100)
+    let many: Vec<(str, str)> = []
+    for _ in 0..33 { many.push(("X-Test", "1")) }
+    assert !valid_request("http://collector.example/v1/traces", many, "{}", 100)
+    let long_name = "a"
+    for _ in 0..7 { let copy = long_name.clone(); long_name.push(copy) }
+    long_name.push("a")
+    assert !valid_request("http://collector.example/v1/traces", [(long_name, "1")], "{}", 100)
+    let long_value = "a"
+    for _ in 0..12 { let copy = long_value.clone(); long_value.push(copy) }
+    long_value.push("a")
+    assert !valid_request("http://collector.example/v1/traces", [("X-Test", long_value)], "{}", 100)
+    let wide = "a"
+    for _ in 0..12 { let copy = wide.clone(); wide.push(copy) }
+    let total: Vec<(str, str)> = []
+    for _ in 0..5 { total.push(("X-Test", wide.clone())) }
+    assert !valid_request("http://collector.example/v1/traces", total, "{}", 100)
+    let body = "x"
+    for _ in 0..20 { let copy = body.clone(); body.push(copy) }
+    assert valid_request("http://collector.example/v1/traces", [], body, 100)
+    body.push("x")
+    assert !valid_request("http://collector.example/v1/traces", [], body, 100)
+}
+
+test "live collector rejects malformed requests without outward capabilities or network" {
+    provide { Collector.Live } {
+        assert !Collector.post("http://user@collector.example/v1/traces", [], "{}", 100)
+        assert !Collector.post("http://collector.example/v1/traces#fragment", [], "{}", 100)
+        assert !Collector.post("ftp://collector.example/v1/traces", [], "{}", 100)
+        assert !Collector.post("http://collector.example/%zz", [], "{}", 100)
+        assert !Collector.post("http://collector.example/v1/traces", [("Host", "other")], "{}", 100)
+        assert !Collector.post("http://collector.example/v1/traces", [("X-Test", "a\r\nb")], "{}", 100)
+        assert !Collector.post("http://collector.example/v1/traces", [("Authorization", "a"), ("Authorization", "b")], "{}", 100)
+        assert !Collector.post("http://collector.example/v1/traces", [], "{}", 0)
+        assert !Collector.post("http://collector.example/v1/traces", [], "{}", 1001)
+    }
+    provide { Stub(true) } { assert Collector.post("stub", [], "", 1) }
+    provide { Stub(false) } { assert !Collector.post("stub", [], "", 1) }
+}
+
+test "native binding rejects malformed flattened input before transport" {
+    provide { Native } {
+        let url = std.bytes.of_str("http://127.0.0.1:1/v1/traces")
+        let body = std.bytes.of_str("{}")
+        let none: Vec<u8> = []
+        assert Native.post(std.bytes.of_str("ftp://127.0.0.1:1/v1/traces"), none, body, 100) != 1
+        assert Native.post(std.bytes.of_str("http://user@127.0.0.1:1/v1/traces"), none, body, 100) != 1
+        assert Native.post(std.bytes.of_str("http://127.0.0.1:1/v1/traces#x"), none, body, 100) != 1
+        assert Native.post(std.bytes.of_str("http://127.0.0.1:1/v1/traces\0"), none, body, 100) != 1
+        assert Native.post(std.bytes.of_str("http://127.0.0.1:1/"), none, body, 0) != 1
+        assert Native.post(std.bytes.of_str("http://127.0.0.1:1/"), none, body, 1001) != 1
+        for bad in ["Host: x\n", "content-type: text/plain\n", "Transfer-Encoding: chunked\n",
+                    "Bad Name: x\n", "X-Test: a\rb\n", "X-Test: a\0b\n", "X-Test: a\u{7f}b\n",
+                    "Authorization: a\nAuthorization: b\n", "Authorization: \n", "X-Test: x"] {
+            assert Native.post(url, std.bytes.of_str(bad), body, 100) != 1
+        }
+        let many = std.bytes.Bytes.with_capacity(16384)
+        for _ in 0..33 { many.push_str("X-Test: 1\n") }
+        assert Native.post(url, many.view_of(), body, 100) != 1
+        let big = "a"
+        for _ in 0..12 { let copy = big.clone(); big.push(copy) }
+        big.push("a")
+        assert Native.post(url, std.bytes.of_str("X-Test: $big\n"), body, 100) != 1
+        let big_body = "x"
+        for _ in 0..20 { let copy = big_body.clone(); big_body.push(copy) }
+        big_body.push("x")
+        assert Native.post(url, none, std.bytes.of_str(big_body), 100) != 1
+    }
+}

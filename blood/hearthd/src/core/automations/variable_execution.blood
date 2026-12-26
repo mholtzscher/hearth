@@ -1,0 +1,40 @@
+namespace hearthd.core.automations
+
+pub enum AssignmentError {
+    Root(BindingError),
+    Field(str, BindingError),
+    Batch(BindingError),
+}
+
+pub fn initialize_values(move run: sdk.Object, move trigger: sdk.Object, batch: VariableBindings) -> ValueCandidate<sdk.Object> fails { AssignmentError } {
+    let run_data = match try run_root(run) { .Ok(o) => move o, .Err(e) => fail .Root(e) }
+    let trigger_data = match try run_root(trigger) { .Ok(o) => move o, .Err(e) => fail .Root(e) }
+    let values = RunValues { run: move run_data, trigger: move trigger_data, vars: Map.new(), steps: Map.new() }
+    prepare_assignments(values, batch, true)?
+}
+
+pub fn RunValues.assign(values: RunValues, batch: VariableBindings) -> ValueCandidate<sdk.Object> fails { AssignmentError } {
+    prepare_assignments(values, batch, false)?
+}
+
+priv fn prepare_assignments(values: RunValues, batch: VariableBindings, initial: bool) -> ValueCandidate<sdk.Object> fails { AssignmentError } {
+    let snapshot = match try binding_snapshot(values, initial) { .Ok(s) => move s, .Err(e) => fail .Root(e) }
+    let changes: Map<str, sdk.Value> = Map.new()
+    let vars = values.vars.clone()
+    for entry in batch.entries() {
+        let name = entry.name().as_str()
+        let value = match try resolve_typed(snapshot, entry.value()) {
+            .Ok(v) => move v,
+            .Err(e) => fail .Field(name.to_owned(), e),
+        }
+        changes.insert(name.to_owned(), value.to_sdk() ?? fail .Field(name.to_owned(), .Limit))
+        vars.insert(name.to_owned(), move value)
+    }
+    let evidence = sdk.Object.from_map(changes) ?? fail .Batch(.Limit)
+    let _ = typed_fragment(.Object(evidence.clone())) ?? fail .Batch(.Limit)
+    let next = checked_values(RunValues {
+        run: values.run.clone(), trigger: values.trigger.clone(), steps: values.steps.clone(),
+        vars: move vars,
+    }) ?? fail .Batch(.Limit)
+    ValueCandidate { next: move next, evidence: move evidence }
+}

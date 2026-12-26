@@ -1,0 +1,33 @@
+namespace hearthd.core.adapters
+
+// Read-only prepublication check for retained Function catalogs and
+// invocations. Stored rows go through the normal mappers and fingerprint
+// policy, never live registration, availability or current catalog access.
+pub fn validate_retained_functions(mut db: hearthd.storage.Database)
+    needs { hearthd.storage.SQLite, hearthd.core.Digest }
+    fails { hearthd.storage.StorageError } {
+    db.query("SELECT adapter_id FROM adapter_function_catalogs ORDER BY adapter_id", []) { row =>
+        let .Text(adapter) = row[0] else { return .Err(.InvalidColumn) }
+        if (try sdk.FunctionKey.parse(adapter)).is_err() { return .Err(.InvalidColumn) }
+        .Ok(())
+    }?
+    db.query("""
+        SELECT catalog_revision,runtime_id,registered_at,functions_json
+        FROM adapter_function_catalogs ORDER BY adapter_id
+        """, []) { row =>
+        let .Ok(stored) = try catalog_from_row(row) else { return .Err(.InvalidColumn) }
+        for spec in stored.catalog.entries() {
+            let _ = fingerprint(spec) catch { _ => return .Err(.InvalidColumn) }
+        }
+        .Ok(())
+    }?
+    db.query("""
+        SELECT id,adapter_id,runtime_id,catalog_revision,function_key,descriptor_json,arguments_json,
+            started_at,deadline,status,result_json,reason_code,completed_at
+        FROM adapter_function_invocations ORDER BY id
+        """, []) { row =>
+        let .Ok(invocation) = try invocation_from_row(row) else { return .Err(.InvalidColumn) }
+        let _ = fingerprint(invocation.descriptor) catch { _ => return .Err(.InvalidColumn) }
+        .Ok(())
+    }?
+}

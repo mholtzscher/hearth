@@ -1,0 +1,27 @@
+namespace hearthd.core.automations
+
+/// Sunday is zero. Historical offsets can leave a nonzero second.
+@derive(Copy)
+pub struct LocalClock {
+    priv weekday: u64,
+    priv hour: u64,
+    priv minute: u64,
+    priv second: u64,
+}
+
+pub struct ScheduleZone { priv zone: zones.Zone }
+
+pub fn ScheduleZone.utc() -> ScheduleZone { ScheduleZone { zone: zones.Zone.utc() } }
+
+pub fn ScheduleZone.parse(data: [u8]) -> ScheduleZone fails { ScheduleError } {
+    let zone = zones.Zone.parse(data) ?? fail .InvalidZone
+    ScheduleZone { zone: move zone }
+}
+
+pub fn ScheduleZone.local(zone: ScheduleZone, minute: ScheduleMinute) -> LocalClock {
+    let utc = minute.at().ns / 1000000000
+    let offset = zone.zone.offset(minute.at())
+    // Unix epoch was Thursday. Normalize negative remainders before splitting.
+    let week = (((utc + offset) % 604800 + 604800 + 345600) % 604800).to_u64()
+    LocalClock { weekday: week / 86400, hour: week / 3600 % 24, minute: week / 60 % 60, second: week % 60 }
+}

@@ -1,0 +1,151 @@
+namespace zigbee2mqtt
+
+priv fn unavailable_work(move work: sdk.AdapterWork) needs { std.sys.Clock } {
+    match move work {
+        .Command { request: _, reply } => reject(move reply, .EntityUnavailable),
+        .Function { request: _, reply } => refuse_refresh(move reply, "adapter_unavailable"),
+        .Notification { request: _, reply } => { let _ = sdk.discard_send(move reply) }
+    }
+}
+
+priv fn service_inbox(mut h: mqtt.BridgeHandle, mut d: Dispatch, mut replies: Vec<Waiter>,
+    s: Session, base: str, functions: Functions, idle: bool) -> bool
+needs { mqtt.Bridge, sdk.Inbox, sdk.Turn, std.sys.Clock } {
+    let delay: u64 = if idle { 5_000_000 } else { 100_000 }
+    let wake = sdk.Deadline { monotonic_ns: std.sys.Clock.now().saturating_add(delay) }
+    sdk.Turn.schedule(.Some(wake))
+    defer sdk.Turn.schedule(.None)
+    let work = sdk.Inbox.receive(wake) catch {
+        sdk.ReceiveError.Timeout => return true,
+        sdk.ReceiveError.Closed => return false,
+    }
+    if sdk.Turn.cancelled() || mqtt.Bridge.sealed(h) {
+        unavailable_work(move work)
+        return true
+    }
+    let .Some(routes) = s.active else { unavailable_work(move work); return true }
+    match move work {
+        .Command { request, reply } => queue_command(mut d, mut replies, routes, base, request, move reply),
+        .Function { request, reply } => refresh_call(mut h, mut d, mut replies, base, routes, functions, move request, move reply),
+        .Notification { request: _, reply } => { let _ = sdk.discard_send(move reply) }
+    }
+    true
+}
+
+@derive(Copy)
+priv enum Exit { Closed, Retry(bool) }
+
+priv fn generation(settings: Settings, client: str, functions: Functions) -> Exit
+needs { mqtt.Bridge, sdk.Inbox, sdk.Turn, sdk.OwnedMappings, sdk.CorePort, std.sys.Clock, std.sys.Random }
+fails { WorkerError } {
+    let h = mqtt.BridgeHandle.new()
+    defer mqtt.Bridge.close(move h)
+    mqtt.Bridge.open(mut h, settings.host, settings.port.to_u64(), client, settings.topic) catch {
+        mqtt.OpenError.Unavailable => return .Retry(false),
+        mqtt.OpenError.InvalidConfig | mqtt.OpenError.AlreadyOpen => fail .InvalidConfig,
+    }
+    let s = session()
+    let d = dispatch()
+    let replies = Vec.new_linear<Waiter>()
+    defer Vec.drain_with(move replies) { move item => abandon(move item) }
+    let establish = deadline()
+    let ready = false
+    let draining = false
+    let closed = false
+    let count: u64 = 0
+    while !sdk.Turn.cancelled() {
+        let now = std.sys.Clock.now()
+        let expired = !ready && now >= establish.monotonic_ns
+        for publication in d.outstanding {
+            if now >= publication.broker_deadline { expired = true }
+        }
+        if !draining && (expired || mqtt.Bridge.sealed(h)) {
+            if expired { mqtt.Bridge.stop(mut h) }
+            draining = true
+            expire(mut d, mut replies, true)?
+        }
+        let event = mqtt.Bridge.poll(mut h, 0)
+        if sdk.Turn.cancelled() { break }
+        let sealed = draining || mqtt.Bridge.sealed(h)
+        if sealed && !draining {
+            draining = true
+            expire(mut d, mut replies, true)?
+        }
+        let idle = event is .Idle
+        let ok = match move event {
+            .Idle => true,
+            .Ready => { ready = !sealed; true }
+            .Delivery { topic, message } => !ready || receive_delivery(mut s, mut d, mut replies,
+                settings.topic, topic, move message, sealed)?,
+            .Puback { ticket } => sealed || acknowledge(mut h, mut d, mut replies, ticket)?,
+            .Overflow | .Disconnected | .Stopped | .Rejected => { break }
+        }
+        for item in d.attempts {
+            if item.held.len() >= 128 { ok = false }
+        }
+        if !ok && !draining {
+            mqtt.Bridge.stop(mut h)
+            draining = true
+            expire(mut d, mut replies, true)?
+        }
+        if draining { continue }
+        count += 1
+        if !idle && count < 16 { continue }
+        count = 0
+        if ready { activate(mut s, h, mut d)? }
+        expire(mut d, mut replies, false)?
+        if sdk.Turn.cancelled() || mqtt.Bridge.sealed(h) { continue }
+        if !service_inbox(mut h, mut d, mut replies, s, settings.topic, functions, idle) {
+            closed = true
+            break
+        }
+        if s.active is .Some(routes) && !send_ready(mut h, mut d, routes, settings.topic) {
+            mqtt.Bridge.stop(mut h)
+        }
+    }
+    if closed || sdk.Turn.cancelled() { return .Closed }
+    expire(mut d, mut replies, true)?
+    .Retry(s.synchronized)
+}
+
+priv fn backoff(delay: u64) -> bool needs { sdk.Inbox, sdk.Turn, std.sys.Clock, std.sys.Random } {
+    let sample = std.sys.Random.bytes(1) ?? [255]
+    let ms = delay / 2 + sample[0].to_u64() * (delay / 2) / 255
+    let due = sdk.Deadline { monotonic_ns: std.sys.Clock.now() + ms * 1_000_000 }
+    sdk.Turn.schedule(.Some(due))
+    defer sdk.Turn.schedule(.None)
+    while !sdk.Turn.cancelled() && std.sys.Clock.now() < due.monotonic_ns {
+        let work = sdk.Inbox.receive(due) catch {
+            sdk.ReceiveError.Timeout => return true,
+            sdk.ReceiveError.Closed => return false,
+        }
+        unavailable_work(move work)
+    }
+    !sdk.Turn.cancelled()
+}
+
+pub fn run(adapter_id: str, move settings: Settings)
+needs { mqtt.Bridge, providerid.Native, sdk.Inbox, sdk.Turn, sdk.OwnedMappings, sdk.CorePort, std.sys.Clock, std.sys.Random }
+fails { WorkerError } {
+    if adapter_id.is_empty() { fail .InvalidConfig }
+    if sdk.Turn.cancelled() { return }
+    let digest = providerid.hex(adapter_id) ?? fail .InvalidConfig
+    let client = "hearth-z2m-${digest[0..12]}"
+    let catalog = refresh_catalog()?
+    let revision = sdk.CorePort.catalog(catalog.clone(), deadline()) catch { e => fail .Catalog(e) }
+    let functions = Functions { catalog: move catalog, revision: move revision }
+    let delay: u64 = 250
+    while !sdk.Turn.cancelled() {
+        let .Retry(synchronized) = generation(settings, client, functions)? else { return }
+        if sdk.Turn.cancelled() { return }
+        let checked = try health(.Unhealthy(reason("external_system_unavailable")?))
+        match checked {
+            .Ok(_) => {},
+            .Err(WorkerError.Health(sdk.HealthError.Closed)) => {},
+            .Err(e) => fail e,
+        }
+        if synchronized { delay = 250 }
+        if !backoff(delay) { return }
+        if !synchronized { delay = std.num.min(delay * 2, 5000) }
+    }
+}

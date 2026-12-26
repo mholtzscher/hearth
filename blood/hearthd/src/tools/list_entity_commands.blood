@@ -1,0 +1,5 @@
+namespace hearthd.tools
+
+pub fn list_entity_commands(mut db: hearthd.storage.Database, p: Parameters) -> ToolResult needs { hearthd.storage.SQLite } {
+    read_commands(mut db, p, true)
+}

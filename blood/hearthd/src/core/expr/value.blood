@@ -1,0 +1,82 @@
+namespace hearthd.core.expr
+
+@derive(Copy, Eq)
+pub enum EvalError { Limit, InvalidValue, Runtime }
+
+pub enum Value {
+    Nil
+    Boolean(bool)
+    Integer(i64)
+    Duration(i64)
+    Real(f64)
+    Text(str)
+    Array(Vec<Value>)
+    Object(Map<str, Value>)
+}
+
+pub fn Value.from_sdk(v: sdk.Value) -> Value fails { EvalError } {
+    let nodes: u64 = 0
+    let result = import_value(v, 1, mut nodes)?
+    result.validate()?
+    result
+}
+
+priv fn import_value(v: sdk.Value, depth: u64, mut nodes: u64) -> Value fails { EvalError } {
+    nodes += 1
+    if depth > 16 || nodes > 8192 { fail .Limit }
+    match v {
+        .Null => .Nil
+        .Boolean(b) => .Boolean(b)
+        .Text(s) => .Text(s.clone())
+        .Number(n) => decimal_number(n.as_str(), true)?
+        .Items(xs) => {
+            if xs.len() > 128 { fail .Limit }
+            let items: Vec<Value> = []
+            for x in xs { items.push(import_value(x, depth + 1, mut nodes)?) }
+            .Array(move items)
+        }
+        .Object(o) => {
+            if o.members().len() > 128 { fail .Limit }
+            let fields: Map<str, Value> = Map.new()
+            for m in o.members() {
+                fields.insert(m.key().to_owned(), import_value(m.value(), depth + 1, mut nodes)?)
+            }
+            .Object(move fields)
+        }
+    }
+}
+
+pub fn Value.to_sdk(v: Value) -> sdk.Value fails { EvalError } {
+    v.validate()?
+    export_value(v)?
+}
+
+priv fn export_value(v: Value) -> sdk.Value fails { EvalError } {
+    match v {
+        .Nil => .Null
+        .Boolean(b) => .Boolean(b)
+        .Duration(_) => fail .InvalidValue
+        .Integer(n) => sdk_number("$n")?
+        .Real(n) => {
+            let text = "$n"
+            if !real_token(text) { text.push(".0") }
+            sdk_number(text)?
+        }
+        .Text(s) => .Text(s.clone())
+        .Array(xs) => {
+            let items: Vec<sdk.Value> = []
+            for x in xs { items.push(export_value(x)?) }
+            .Items(move items)
+        }
+        .Object(fields) => {
+            let out: Map<str, sdk.Value> = Map.new()
+            for k in fields.keys_view() {
+                let .Some(x) = fields.get_view(k) else { fail .InvalidValue }
+                out.insert(k.clone(), export_value(x)?)
+            }
+            // Live real spellings can occupy more bytes than Go evidence.
+            let .Ok(o) = try sdk.Object.from_map(out) else { fail .Limit }
+            .Object(move o)
+        }
+    }
+}

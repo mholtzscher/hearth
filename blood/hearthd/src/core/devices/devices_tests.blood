@@ -1,0 +1,29 @@
+namespace hearthd.core.devices
+
+test "Device reads bound pages, preserve empty Devices and reject malformed stored times" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+        defer db.close()?
+        let id = sdk.DeviceId.parse("dev_01950000-0000-7000-8000-000000000001")?
+        assert get_device(mut db, id, .None, 50)?.is_none()
+        assert (try list_devices(mut db, .None, 0)) is .Err(.InvalidInput)
+        assert (try get_device(mut db, id, .None, 201)) is .Err(.InvalidInput)
+        db.batch("""
+            INSERT INTO devices(id,kind,name,created_at,updated_at)
+            VALUES('dev_01950000-0000-7000-8000-000000000001','sensor','Probe','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z');
+            """)?
+        let page = list_devices(mut db, .None, 200)?
+        assert !page.has_more && page.items.len() == 1 && page.items[0].id == id
+        let detail = get_device(mut db, id, .None, 1)?
+        assert detail.is_some()
+        if detail is .Some(item) {
+            assert item.entities.items.is_empty() && !item.entities.has_more
+            assert item.device.tags.is_empty() && item.device.area.is_none()
+        }
+        db.batch("UPDATE devices SET updated_at='bad'")?
+        assert (try get_device(mut db, id, .None, 1)) is .Err(.InvalidColumn)
+        assert (try list_devices(mut db, .None, 1)) is .Err(.InvalidColumn)
+    }
+}

@@ -1,0 +1,165 @@
+namespace levoit
+
+priv fn exchange(mut w: Worker, mut jobs: Vec<Job>, req: Request) -> Vec<u8>
+needs { sdk.CorePort, sdk.Inbox, sdk.Turn, transport.ProviderHttp, transport.Https, std.sys.Clock, std.sys.Random } fails { Fault } {
+    if sdk.Turn.cancelled() || w.stopped { fail .Stopped }
+    ready(w.client)?
+    let h = transport.Handle.new(200)
+    defer transport.Https.close(move h)
+    let cutoff = deadline(5000000000).monotonic_ns
+    start(mut h, req, 5000)?
+    while !sdk.Turn.cancelled() && !w.stopped {
+        if std.sys.Clock.now() >= cutoff { fail .Unknown }
+        if transport.Https.poll(mut h, 0) is .Some(r) {
+            return response(mut w.client, r, req.kind, req.token)?
+        }
+        service(mut w, mut jobs, std.num.min(cutoff, deadline(2000000).monotonic_ns))
+    }
+    fail .Stopped
+}
+
+priv fn authenticate(mut w: Worker, mut jobs: Vec<Job>) -> Session
+needs { sdk.CorePort, sdk.Inbox, sdk.Turn, transport.ProviderHttp, transport.Https, std.sys.Clock, std.sys.Random } fails { Fault } {
+    let first = auth(mut w.client, "")
+    let data = exchange(mut w, mut jobs, first)?
+    let code = authorization(std.json.Cursor.new(data))?
+    let second = auth(mut w.client, code)
+    let result = exchange(mut w, mut jobs, second)?
+    login(std.json.Cursor.new(result))?
+}
+
+priv fn session(mut w: Worker, mut jobs: Vec<Job>) -> Session
+needs { sdk.CorePort, sdk.Inbox, sdk.Turn, transport.ProviderHttp, transport.Https, std.sys.Clock, std.sys.Random } fails { Fault } {
+    ready(w.client)?
+    if w.client.session is .Some(s) { return s.clone() }
+    if std.sys.Clock.now() < w.client.next_login { fail .Unavailable }
+    let s = authenticate(mut w, mut jobs) catch {
+        f => {
+            if f == .Unsupported || f == .Rejected { w.client.blocked = .Some(f) }
+            else { w.client.next_login = deadline(60000000000).monotonic_ns }
+            fail f
+        }
+    }
+    w.client.session = .Some(s.clone())
+    s
+}
+
+// Only acquisition reads enter this refresh loop. Mutations never authenticate or retry.
+priv fn fetch(mut w: Worker, mut jobs: Vec<Job>, device: Option<Device>, index: i64) -> Vec<u8>
+needs { sdk.CorePort, sdk.Inbox, sdk.Turn, transport.ProviderHttp, transport.Https, std.sys.Clock, std.sys.Random } fails { Fault } {
+    for attempt in 0..2 {
+        let s = session(mut w, mut jobs)?
+        let req = match device {
+            .None => inventory_request(w.client, s, index),
+            .Some(d) => bypass(w.client, s, d, "getPurifierStatus", "{}"),
+        }
+        let result: Result<Vec<u8>, Fault> = try exchange(mut w, mut jobs, req)
+        match move result {
+            .Ok(bytes) => return bytes.clone(),
+            .Err(.Expired) if attempt == 0 => continue,
+            .Err(f) => fail f,
+        }
+    }
+    fail .Expired
+}
+
+priv fn inventory(mut w: Worker, mut jobs: Vec<Job>) -> Vec<Device>
+needs { providerid.Native, sdk.CorePort, sdk.Inbox, sdk.Turn, transport.ProviderHttp, transport.Https, std.sys.Clock, std.sys.Random } fails { Fault } {
+    let inv = Inventory { devices: [], seen: Set.new() }
+    for i in 1..=100 {
+        let bytes = fetch(mut w, mut jobs, .None, i.to_i64())?
+        if page(mut inv, std.json.Cursor.new(bytes), i.to_i64())? { return move inv.devices }
+    }
+    fail .Invalid
+}
+
+priv fn acquire(mut w: Worker, mut jobs: Vec<Job>, key: str)
+needs { sdk.CorePort, sdk.Inbox, sdk.Turn, transport.ProviderHttp, transport.Https, std.sys.Clock, std.sys.Random } fails { WorkerError } {
+    while w.busy.contains(key) {
+        if w.stopped || sdk.Turn.cancelled() { fail .Closed }
+        service(mut w, mut jobs, deadline(2000000).monotonic_ns)
+    }
+    if w.stopped || sdk.Turn.cancelled() { fail .Closed }
+}
+
+priv fn poll(mut w: Worker, mut jobs: Vec<Job>)
+needs { providerid.Native, sdk.CorePort, sdk.Inbox, sdk.Turn, transport.ProviderHttp, transport.Https, std.sys.Clock, std.sys.Random } fails { WorkerError } {
+    let devices = inventory(mut w, mut jobs) catch {
+        f => {
+            if w.stopped || sdk.Turn.cancelled() { return }
+            health(mut w, .Unhealthy(health_reason(reason(f))?))?
+            return
+        }
+    }
+    if w.stopped || sdk.Turn.cancelled() { return }
+    let present: Set<str> = Set.new()
+    for d in devices { let _ = present.insert(d.binding.clone()) }
+    let missing: Vec<str> = []
+    for key in w.sites.keys_view() {
+        if !present.contains(key) { missing.push(key.clone()) }
+    }
+    for key in missing {
+        let site = w.sites.remove(key) ?? fail .Mapping
+        site.device = .None
+        w.sites.insert(key.clone(), move site)
+    }
+    health(mut w, .Healthy)?
+    for key in missing {
+        acquire(mut w, mut jobs, key)?
+        unavailable(w, key, "device_missing")?
+    }
+    for d in devices {
+        acquire(mut w, mut jobs, d.binding)?
+        register(mut w, d)?
+        if !d.online {
+            unavailable(w, d.binding, "device_offline")?
+            continue
+        }
+        w.polling = d.binding.clone()
+        let result: Result<Vec<u8>, Fault> = try fetch(mut w, mut jobs, .Some(d.clone()), 0)
+        w.polling = ""
+        if w.stopped || sdk.Turn.cancelled() { return }
+        match move result {
+            .Err(f) => unavailable(w, d.binding, reason(f))?,
+            .Ok(bytes) => {
+                let values: Map<str, sdk.StateValue> = Map.new()
+                for f in w.plans {
+                    if read(f, std.json.Cursor.new(bytes)) is .Some(v) { values.insert(f.key.clone(), move v) }
+                }
+                publish(w, d.binding, values)?
+            }
+        }
+    }
+}
+
+/// Native identity services for the shell. Network access remains a separate layer.
+pub bundle Identity = { ClientIdentity, providerid.Native }
+
+pub fn run(move settings: Settings)
+needs { ClientIdentity, sdk.OwnedMappings, providerid.Native, sdk.CorePort, sdk.Inbox, sdk.Turn,
+    transport.ProviderHttp, transport.Https, std.sys.Clock, std.sys.Random }
+fails { WorkerError } {
+    let client = {
+        let terminal = terminal_id(settings.email) ?? fail .Identity
+        let digest = login_digest(settings.password) ?? fail .Identity
+        Client { settings, terminal, digest }
+    }
+    let w = Worker { client, plans: fields() ?? fail .Mapping, sites: Map.new(), busy: Set.new() }
+    restore(mut w) ?? fail .Mapping
+    let jobs = Vec.new_linear<Job>()
+    defer Vec.drain_with(move jobs) { move job => abandon(move job) }
+    let draining = false
+    while !w.stopped && !sdk.Turn.cancelled() {
+        let due = if draining { deadline(w.client.settings.poll_interval_ns).monotonic_ns }
+            else {
+                match try poll(mut w, mut jobs) {
+                    .Ok(_) | .Err(.Retry) => deadline(w.client.settings.poll_interval_ns).monotonic_ns,
+                    .Err(.Closed) => { draining = true; deadline(w.client.settings.poll_interval_ns).monotonic_ns }
+                    .Err(e) => fail e,
+                }
+            }
+        while !w.stopped && !sdk.Turn.cancelled() && std.sys.Clock.now() < due {
+            service(mut w, mut jobs, due)
+        }
+    }
+}

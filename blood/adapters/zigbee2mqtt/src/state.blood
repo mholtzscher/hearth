@@ -1,0 +1,121 @@
+namespace zigbee2mqtt
+
+priv fn published_bool(pair: Pair, raw: str) -> Option<bool> {
+    let value = scalar(raw) ?? return .None
+    if same_scalar(value, pair.on) { return .Some(true) }
+    if same_scalar(value, pair.off) { return .Some(false) }
+    .None
+}
+
+priv fn temperature(raw: str) -> Option<sdk.StateValue> {
+    let exact = sdk.NumberLiteral.parse(raw) ?? return .None
+    if !exact.is_multiple_of(sdk.NumberLiteral.parse("0.001") ?? return .None) { return .None }
+    let degrees = std.json.decode<f64>(raw) ?? return .None
+    if degrees < -273.15 || degrees > 1000.0 { return .None }
+    let milli = std.f64.round(degrees * 1000.0).to_i64()
+    .Some(.Sensor(sdk.SensorState.temperature(milli) ?? return .None))
+}
+
+priv fn reported_mode(raw: str) -> Option<sdk.ColorMode> {
+    match std.json.decode<str>(raw) ?? return .None {
+        "hs" => .Some(.Hs),
+        "xy" => .Some(.Xy),
+        "color_temp" => .Some(.Temperature),
+        _ => .None,
+    }
+}
+
+// Compare to exact decimal midpoints. Binary floating point would turn
+// 0.123449999999999999 and 0.12345 into the same XY coordinate.
+priv fn coordinate(raw: str, maximum: u64, xy: bool) -> Option<i64> {
+    let value = sdk.NumberLiteral.parse(raw) ?? return .None
+    let zero = sdk.NumberLiteral.parse("0") ?? return .None
+    let limit = sdk.NumberLiteral.parse("$maximum") ?? return .None
+    if value.compare(zero) is .Less || value.compare(limit) is .Greater { return .None }
+    let low: u64 = 0
+    let high: u64 = if xy { 10000 } else { maximum }
+    let exponent = if xy { "e-5" } else { "e-1" }
+    while low < high {
+        let mid = (low + high) / 2
+        let threshold = sdk.NumberLiteral.parse("${mid * 10 + 5}$exponent") ?? return .None
+        if value.compare(threshold) is .Less { high = mid } else { low = mid + 1 }
+    }
+    .Some(low.to_i64())
+}
+
+priv fn reported_color(raw: str, mode_raw: str, xy: bool) -> Option<sdk.StateValue> {
+    let mode = reported_mode(mode_raw) ?? return .None
+    let fields = std.json.Cursor.new(raw)
+    check_object(fields, true) ?? return .None
+    if xy {
+        let x = coordinate(raw_field(fields, "x"), 1, true) ?? return .None
+        let y = coordinate(raw_field(fields, "y"), 1, true) ?? return .None
+        let color = sdk.ColorXy.new(x, y) ?? return .None
+        return .Some(.Light(.Xy { active: mode == .Xy, color }))
+    }
+    let hue = coordinate(raw_field(fields, "hue"), 360, false) ?? return .None
+    let saturation = coordinate(raw_field(fields, "saturation"), 100, false) ?? return .None
+    let color = sdk.ColorHs.new(hue % 360, saturation) ?? return .None
+    .Some(.Light(.Hs { active: mode == .Hs, color }))
+}
+
+priv fn setting_state(plan: EntityPlan, raw: str) -> Option<sdk.StateValue> {
+    let .Setting(support) = plan.descriptor.support() else { return .None }
+    let state: sdk.SettingState = match plan.codec {
+        .EnumSetting => {
+            let label = std.json.decode<str>(raw) ?? return .None
+            .Enumeration(sdk.SettingLabel.new(label) ?? return .None)
+        }
+        .StartupTemperature => {
+            let n = integer_bound(raw) ?? return .None
+            if n == 65535 { .Choice(sdk.SettingLabel.new("previous") ?? return .None) }
+            else { .Value(sdk.SettingNumber.new(n.to_f64()) ?? return .None) }
+        }
+        .NumberSetting => {
+            let value = std.json.decode<f64>(raw) ?? return .None
+            .Value(sdk.SettingNumber.new(value) ?? return .None)
+        }
+        _ => return .None,
+    }
+    if !support.accepts(state) { return .None }
+    .Some(.Setting(move state))
+}
+
+// A cursor is scoped to exactly one complete publication. No axis or mode
+// can be supplied by a previous report, including one retained by the broker.
+priv fn decode_state(plan: EntityPlan, fields: std.json.Cursor) -> Option<sdk.StateValue> {
+    let raw = raw_field(fields, plan.property)
+    if raw.is_empty() { return .None }
+    match plan.codec {
+        .Power(pair) => .Some(.Power(published_bool(pair, raw) ?? return .None)),
+        .Binary(pair) => .Some(.Sensor(.Binary(published_bool(pair, raw) ?? return .None))),
+        .Temperature => temperature(raw),
+        .Numeric | .LinkQuality => {
+            let .Numeric(support) = plan.descriptor.support() else { return .None }
+            let n = if plan.codec is .LinkQuality { (integer_bound(raw) ?? return .None).to_f64() }
+                else { std.json.decode<f64>(raw) ?? return .None }
+            .Some(.Numeric(support.measure(n) ?? return .None))
+        }
+        .Brightness(maximum) => {
+            let n = std.json.decode<f64>(raw) ?? return .None
+            if n < 0.0 || n > maximum { return .None }
+            let percent = std.f64.floor(n * 100.0 / maximum + 0.5).to_i64()
+            .Some(.Light(.Brightness(sdk.Brightness.check(percent) ?? return .None)))
+        }
+        .ColorMode => .Some(.Light(.Mode(reported_mode(raw) ?? return .None))),
+        .ColorTemperature { mode, required } => {
+            let companion = raw_field(fields, mode)
+            let active = if companion.is_empty() && !required { true }
+                else { (reported_mode(companion) ?? return .None) == .Temperature }
+            let value = sdk.Mired.check((integer_bound(raw) ?? return .None).to_i64()) ?? return .None
+            let state: sdk.LightState = .Temperature { active, value }
+            let .Light(support) = plan.descriptor.support() else { return .None }
+            if !support.accepts(state) { return .None }
+            .Some(.Light(state))
+        }
+        .Xy(mode) => reported_color(raw, raw_field(fields, mode), true),
+        .Hs(mode) => reported_color(raw, raw_field(fields, mode), false),
+        .StartupTemperature | .EnumSetting | .NumberSetting => setting_state(plan, raw),
+        .Action | .Event => .None,
+    }
+}

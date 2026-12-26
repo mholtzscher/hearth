@@ -1,0 +1,24 @@
+namespace hearthd.tools
+
+priv fn entity_cursor(id: sdk.EntityId, filter: hearthd.core.devices.EntityFilter) -> str fails { ParameterError } {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    let version: i64 = 1
+    w.field("v", version)
+    w.field_str("resource", "entities")
+    w.field_str("id", id.as_str())
+    if filter.device is .Some(device) { w.field_str("device_id", device.as_str()) }
+    if !filter.labels.is_empty() { w.field("labels", filter.labels) }
+    if !filter.types.is_empty() { w.field("types", filter.types) }
+    w.end_object()
+    encode_cursor(w.finish())?
+}
+
+priv fn entity_position(token: str, filter: hearthd.core.devices.EntityFilter) -> sdk.EntityId fails { ParameterError } {
+    let fields = cursor_fields(token, "entities", filter.device)?
+    let labels = cursor_selection(fields, "labels")? ?? []
+    let types = cursor_selection(fields, "types")? ?? []
+    if labels != filter.labels || types != filter.types { fail .ConstraintViolation("cursor") }
+    let raw = fields.text("id")?
+    sdk.EntityId.parse(raw) ?? fail .ConstraintViolation("cursor")
+}

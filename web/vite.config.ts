@@ -5,13 +5,13 @@ import path from "node:path";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig, searchForWorkspaceRoot } from "vite";
+import type { Plugin } from "vite";
 
 // Proxies hearthd's HTTP API during development so the dashboard can use
 // relative URLs (same-origin, no CORS issues).
-// Run hearthd first, e.g. `go run ./cmd/hearthd --config configs/hearthd.yaml`
+// Run hearthd first, e.g. `hearthd --config configs/hearthd.yaml`
 // (default bind 127.0.0.1:8080), then `npm run dev`.
 const HEARTHD = process.env.HEARTHD_URL ?? "http://127.0.0.1:8080";
-const NATS_MONITOR = process.env.NATS_MONITOR_URL ?? "http://127.0.0.1:8222";
 
 /**
  * Hosts allowed to reach the dev server. Vite only answers `localhost` and
@@ -50,8 +50,44 @@ const resolveAllowedHosts = (): string[] => {
   return [...tailnetHosts(), ...configured];
 };
 
+// Keep the browser's original Host (including port) and Origin; loopback MCP
+// checks depend on Host. Disable proxy timeouts for 65s+ operations and
+// long-lived Facts/Agent SSE streams.
+const backendProxy = {
+  target: HEARTHD,
+  changeOrigin: false,
+  timeout: 0,
+  proxyTimeout: 0,
+};
+
+// Keep non-dashboard paths out of the SPA fallback in development, matching
+// the production frontend: unknown assets, private paths, and stray MCP paths
+// return a non-HTML 404.
+const blockPrivatePaths = (): Plugin => ({
+  name: "block-private-paths",
+  configureServer(server) {
+    server.middlewares.use((request, response, next) => {
+      const pathname = (request.url ?? "").split("?", 1)[0] ?? "";
+      const reserved =
+        pathname === "/assets" ||
+        pathname.startsWith("/assets/") ||
+        pathname === "/contracts" ||
+        pathname.startsWith("/contracts/") ||
+        pathname === "/mcp.json" ||
+        pathname.startsWith("/mcp.json/");
+      if (!reserved) {
+        next();
+        return;
+      }
+      response.statusCode = 404;
+      response.setHeader("Content-Type", "text/plain; charset=utf-8");
+      response.end("Not Found\n");
+    });
+  },
+});
+
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), blockPrivatePaths()],
   resolve: {
     alias: {
       "@": path.resolve(import.meta.dirname, "./src"),
@@ -65,6 +101,7 @@ export default defineConfig({
   },
   server: {
     port: Number(process.env.HEARTH_WEB_PORT ?? 5173),
+    cors: false,
     allowedHosts: resolveAllowedHosts(),
     // Generated contracts (readings catalog) live beside web/ at the repository root.
     fs: {
@@ -74,14 +111,16 @@ export default defineConfig({
       ],
     },
     proxy: {
-      "/v1": HEARTHD,
-      "/healthz": HEARTHD,
-      "/readyz": HEARTHD,
-      "/openapi.json": HEARTHD,
-      "/nats-monitor": {
-        target: NATS_MONITOR,
-        rewrite: (requestPath) => requestPath.replace(/^\/nats-monitor/u, ""),
-      },
+      "/v1": backendProxy,
+      "/mcp": backendProxy,
+      "/openapi.json": backendProxy,
+      "/openapi": backendProxy,
+      "/schemas": backendProxy,
+      "/healthz": backendProxy,
+      "/readyz": backendProxy,
+      "/docs": backendProxy,
+      "/api": backendProxy,
+      "/agent": backendProxy,
     },
   },
 });

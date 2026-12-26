@@ -1,0 +1,24 @@
+namespace ecowitt
+
+test "silence during healthy acknowledgement revokes queued pre-silence authority but preserves history" {
+    provide { Identity, mqtt.Live } { assert exercise(.Expired)? == 12 }
+}
+
+test "retained, malformed and wrong passkey reports do not displace the duplicate signature" {
+    provide { Identity } {
+        let s = new_station(routes(registered(.Gateway)?, registered(.OutdoorArray)?)?, 8)
+        let key = Passkey.parse("0123456789abcdef0123456789abcdef")?
+        let m = delivery(1)
+        assert accept(mut s, m, key).is_some()
+        m.payload = std.bytes.of_str("${sample_body()}&humidity=5")
+        m.retained = true
+        assert accept(mut s, m, key).is_none()
+        m.retained = false
+        assert accept(mut s, m, Passkey.parse("ffffffffffffffffffffffffffffffff")?).is_none()
+        m.payload = std.bytes.of_str("${sample_body()}&humidity=5&humidity=6")
+        assert accept(mut s, m, key).is_none()
+        assert accept(mut s, delivery(20), key).is_none()
+        m.payload = std.bytes.of_str("${sample_body().replace("14%3A30", "14%3A31")}&humidity=0&tempf=bad")
+        assert accept(mut s, m, key).is_some()
+    }
+}

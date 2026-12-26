@@ -1,0 +1,42 @@
+namespace hearthd.core.devices
+
+priv fn map_device(row: Vec<hearthd.storage.Value>, id: sdk.DeviceId) -> DeviceRead fails { hearthd.storage.StorageError } {
+    let _ = instant(row[3])?
+    let _ = instant(row[4])?
+    let area: Option<EntityArea> = .None
+    if !(row[5] is .Null) {
+        area = .Some(EntityArea { id: entity_text(row[5])?, name: entity_text(row[6])?, source: "device" })
+    }
+    DeviceRead {
+        id: id.clone(), kind: entity_text(row[0])?, adapter_name: entity_text(row[1])?,
+        name_override: if row[2] is .Null { .None } else { .Some(entity_text(row[2])?) },
+        area: move area, tags: [],
+    }
+}
+
+priv fn read_device(mut db: hearthd.storage.Database, id: sdk.DeviceId)
+    -> Option<DeviceRead> needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let result: Option<DeviceRead> = .None
+    let tags: Vec<EntityTag> = []
+    db.query("""
+        SELECT d.kind,d.name,d.name_override,d.created_at,d.updated_at,d.area_id,a.name,t.label_id,l.name
+        FROM devices d LEFT JOIN labels a ON a.id=d.area_id
+        LEFT JOIN device_tags t ON t.device_id=d.id LEFT JOIN labels l ON l.id=t.label_id
+        WHERE d.id=? ORDER BY l.name_key,l.id
+        """, [.Text(id.as_str().to_owned())]) { row =>
+        if result.is_none() {
+            match try map_device(row, id) {
+                .Ok(item) => result = .Some(move item),
+                .Err(error) => return .Err(error),
+            }
+        }
+        if row[7] is .Text(label) {
+            let .Text(name) = row[8] else { return .Err(.InvalidColumn) }
+            tags.push(EntityTag { id: label.clone(), name: name.clone() })
+        }
+        .Ok(())
+    }?
+    let .Some(item) = result else { return .None }
+    item.tags = move tags
+    .Some(move item)
+}

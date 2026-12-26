@@ -1,0 +1,34 @@
+namespace hearthd.tools
+
+test "destination pages use stable IDs and omit the cursor on an exactly full final page" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("destinations.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let run = hearthd.core.adapters.activate(mut db, "discord", "discord", "1", at)?
+        let batch = sdk.Destinations.new([
+            sdk.DestinationSpec.new(sdk.DestinationKey.parse("home")?, "Household alerts")?,
+            sdk.DestinationSpec.new(sdk.DestinationKey.parse("other")?, "Other")?,
+        ])?
+        let _ = hearthd.core.notifications.register(mut db, "discord", run, batch)?
+        let first = list_notification_destinations(mut db, Parameters.parse(r#"{"limit":1.0}"#)?)
+        let page = std.json.decode<DestinationPage>(first.text())?
+        let cursor = page.next_cursor ?? ""
+        let id = page.items[0].destination_id.clone()
+        let name = page.items[0].name.clone()
+        let expected = "{\"destination_id\":\"$id\",\"name\":\"$name\",\"available\":true}"
+        assert first.text() == "{\"items\":[$expected],\"next_cursor\":\"$cursor\"}"
+        assert decode_cursor(cursor)? == "{\"version\":1,\"kind\":\"destination\",\"id\":\"$id\",\"time\":\"\",\"filter\":\"\"}"
+        let params = Parameters.parse("{\"destination_id\":\"$id\"}")?
+        assert get_notification_destination(mut db, params).text() == expected
+        let next = Parameters.parse("{\"limit\":1,\"cursor\":\"$cursor\"}")?
+        let second = list_notification_destinations(mut db, next)
+        assert !second.text().contains("next_cursor") && !second.text().contains(id)
+        assert std.json.decode<DestinationPage>(second.text())?.items.len() == 1
+        assert list_notifications(mut db, next).is_error()
+        assert list_notification_destinations(mut db, params).is_error()
+        assert get_notification_destination(mut db, Parameters.parse(r#"{"destination_id":"bad"}"#)?).is_error()
+    }
+}

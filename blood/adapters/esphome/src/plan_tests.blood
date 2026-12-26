@@ -1,0 +1,296 @@
+namespace esphome
+
+priv fn sample_plan(items: Vec<EntityInfo>) -> DevicePlan needs { providerid.Native } fails { PlanError } {
+    let settings = Settings.new(.RequireKeyByDefault, [], []) ?? fail .Invalid
+    plan_device(settings, "0200000000A1", DeviceInfo { mac: "02-00-00-00-00-A1", name: "Room" }, items)?
+}
+
+test "discovery canonicalizes MAC and uses legacy power identity" {
+    provide { providerid.Native } {
+        let plan = sample_plan([EntityInfo { platform: .Switch, upstream_type: "switch", name: "Pump", key: 7 }])?
+        let key = sdk.EntityKey.parse("pump-ad2b7db4")?
+        assert prepare_command(plan, key, .PowerSet(true))?.command is .Switch(true)
+        let report = StateUpdate { key: 7, device_id: 0, missing: false, value: .Switch(false) }
+        assert project(plan, report) is .Readings(items) && items[0].value is .Some(.Power(false))
+        assert plan.binding.key().as_str() == "esphome-0200000000a1"
+        assert plan.binding.entities()[0].external_id() == "02:00:00:00:00:a1/0/switch/Pump#power"
+    }
+}
+
+test "static exposure honors excludes but cannot opt into assumed states or subdevices" {
+    provide { providerid.Native } {
+        let mac = "02:00:00:00:00:a1"
+        let .Some(device) = Device.new(mac, "node.local", .None, .None, true,
+            ["switch/Relay", "cover/Shade", "sensor/Missing"], ["sensor/Hidden"]) else { assert false; return }
+        let .Some(settings) = Settings.new(.Disabled, [device], []) else { assert false; return }
+        let items: Vec<EntityInfo> = [
+            EntityInfo { platform: .Switch, upstream_type: "switch", name: "Relay", disabled_by_default: true },
+            EntityInfo { platform: .Cover, upstream_type: "cover", name: "Shade", assumed_state: true, supports_position: true },
+            EntityInfo { platform: .Sensor, upstream_type: "sensor", name: "Hidden" },
+            EntityInfo { platform: .Other, upstream_type: "fan" },
+            EntityInfo { platform: .Sensor, upstream_type: "sensor", name: "Child", device_id: 1 },
+            EntityInfo { platform: .BinarySensor, upstream_type: "binary_sensor", name: "Diagnostic", category: 2 },
+            EntityInfo { platform: .Number, upstream_type: "number", number: .Some(NumberInfo { minimum: 2.0, maximum: 1.0 }) },
+            EntityInfo { platform: .Select, upstream_type: "select", options: ["a", "a"] },
+        ]
+        let p = plan_device(settings, mac, DeviceInfo { mac: mac.clone() }, items)?
+        assert p.targets.len() == 1 && p.targets[0].platform == .Switch
+        assert p.skipped.len() == 7 && p.skipped[0].reason is .Assumed && p.skipped[1].reason is .Excluded
+        assert p.unmatched.len() == 1 && p.unmatched[0] == "sensor/Missing"
+        assert (try plan_device(settings, "0200000000ab", DeviceInfo { mac: mac.clone() }, items)) is .Err(.Identity)
+        assert (try plan_device(settings, mac, DeviceInfo { mac: mac.clone(), has_deep_sleep: true }, items)) is .Err(.DeepSleep)
+        assert (try plan_device(settings, "0200000000ab", DeviceInfo { mac: "0200000000ab" }, items)) is .Err(.Blocked)
+    }
+}
+
+test "discovery refuses duplicate routes, ambiguous external identities and malformed MACs" {
+    provide { providerid.Native } {
+        let item = EntityInfo { platform: .Switch, upstream_type: "switch", name: "Pump", key: 1 }
+        let second = item.clone()
+        second.name = "Pump 2"
+        assert (try sample_plan([item.clone(), second.clone()])) is .Err(.Duplicate)
+        second.key = 2
+        second.name = "Pump"
+        assert (try sample_plan([item.clone(), second.clone()])) is .Err(.Duplicate)
+        second.assumed_state = true
+        assert (try sample_plan([second])) is .Err(.Empty)
+        let .Some(settings) = Settings.new(.AllowPlaintext, [], ["02:00:00:00:00:a1"]) else { assert false; return }
+        assert (try plan_device(settings, "bad", DeviceInfo { mac: "bad" }, [item.clone()])) is .Err(.Identity)
+        assert (try plan_device(settings, "0200000000a1", DeviceInfo { mac: "0200000000a1" }, [item])) is .Err(.Blocked)
+    }
+}
+
+priv fn update(key: u32, move value: NativeState) -> StateUpdate {
+    StateUpdate { key, device_id: 0, missing: false, value }
+}
+
+priv fn readings(p: DevicePlan, key: u32, move value: NativeState) -> Vec<Reading> {
+    let .Readings(items) = project(p, update(key, move value)) else { assert false; return [] }
+    items
+}
+
+test "measurements honor units, numeric bounds, missing values and platform-qualified routing" {
+    provide { providerid.Native } {
+        let p = sample_plan([
+            EntityInfo { platform: .Sensor, upstream_type: "sensor", key: 1, name: "Outside", device_class: "temperature", unit: "°F" },
+            EntityInfo { platform: .Sensor, upstream_type: "sensor", key: 2, name: "Air", device_class: "pressure", unit: "Pa" },
+            EntityInfo { platform: .Sensor, upstream_type: "sensor", key: 3, name: "Moisture", device_class: "humidity", unit: "%" },
+            EntityInfo { platform: .Sensor, upstream_type: "sensor", key: 4, name: "Dust", device_class: "pm25", unit: "µg/m³" },
+            EntityInfo { platform: .Sensor, upstream_type: "sensor", key: 5, name: "Counter" },
+            EntityInfo { platform: .BinarySensor, upstream_type: "binary_sensor", key: 1, name: "Trip" },
+            EntityInfo { platform: .TextSensor, upstream_type: "text_sensor", key: 1, name: "Status" },
+        ])?
+        assert p.binding.device().kind() == .Sensor
+        assert readings(p, 1, .Sensor(68.0))[0].value is .Some(.Sensor(.Temperature(t))) && t == 20000
+        assert readings(p, 2, .Sensor(100012.0))[0].value is .Some(.Sensor(.Number(r))) && r.value() == 1000.12
+        assert readings(p, 3, .Sensor(101.0))[0].value.is_none()
+        assert readings(p, 4, .Sensor(20.0))[0].value is .Some(.Numeric(m)) && m.support().scale() is .Some(scale) &&
+            scale.standard() == .Some(.EPAPM25)
+        assert readings(p, 4, .Sensor(1001.0))[0].value.is_none()
+        assert readings(p, 5, .Sensor(-5.0))[0].value is .Some(.Numeric(n)) && n.support().quantity().unit() == "1"
+        assert readings(p, 1, .BinarySensor(true))[0].value is .Some(.Sensor(.Binary(true)))
+        assert readings(p, 1, .TextSensor("online"))[0].value is .Some(.Sensor(.Text(text))) && text.value() == "online"
+        assert project(p, update(1, .Switch(true))) is .Ignored
+        assert project(p, update(1, .Sensor(std.f64.NAN))) is .Ignored
+        let missing = update(1, .BinarySensor(false))
+        missing.missing = true
+        assert project(p, missing) is .Ignored
+    }
+}
+
+test "only registered switch readings become observations and wrong commands cannot fall back" {
+    provide { providerid.Native } {
+        let plan = sample_plan([EntityInfo { platform: .Switch, upstream_type: "switch", name: "Pump", key: 7 }])?
+        let item = readings(plan, 7, .Switch(false))[0]
+        let id = sdk.ObservationId.parse("obs_01912345-6789-7abc-8def-0123456789ab")?
+        let entity = sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789ab")?
+        let reg = sdk.Registration { device: sdk.DeviceId.parse("dev_01912345-6789-7abc-8def-0123456789ab")?, entities: Map.new() }
+        let at = std.time.Timestamp { ns: 1700000000000000000 }
+        assert (try observation(item, reg, id.clone(), at)) is .Err(.Unregistered)
+        reg.entities.insert(item.key.clone(), sdk.Registered { id: entity.clone(), enabled: false })
+        let disabled = observation(item, reg, id.clone(), at)?
+        assert disabled.entity == entity && disabled.value is .Power(false)
+        reg.entities.insert(item.key.clone(), sdk.Registered { id: entity.clone(), enabled: true })
+        let obs = observation(item, reg, move id, at)?
+        assert obs.entity == entity && obs.value is .Power(false) && obs.adapter_received_at == at
+        assert (try prepare_command(plan, item.key, .CoverStop)) is .Err(.Unsupported)
+        assert (try prepare_command(plan, sdk.EntityKey.parse("missing")?, .PowerSet(false))) is .Err(.UnknownEntity)
+    }
+}
+
+test "light facets project independently, normalize RGB and withdraw removed capabilities" {
+    provide { providerid.Native } {
+        let lamp = EntityInfo { platform: .Light, upstream_type: "light", name: "Lamp", key: 4,
+            color_modes: [35], effects: ["Pulse"] }
+        let plan = sample_plan([lamp.clone()])?
+        assert plan.binding.device().kind() == .Light
+        let state = LightState { on: true, brightness: 0.001, color_mode: 35, color_brightness: 0.5,
+            rgb: RGB { red: 1.0, blue: 0.5 } }
+        let items = readings(plan, 4, .Light(state.clone()))
+        assert items.len() == 4 && items[0].value is .Some(.Power(true))
+        assert items[1].value is .Some(.Light(.Brightness(n))) && n == 1
+        assert items[2].value is .Some(.Light(.Rgb { active, color })) && active && color.red() == 128 && color.blue() == 64
+        assert items[3].value is .Some(.Setting(.Enumeration(e))) && e.value() == "None"
+        state.brightness = 1.5
+        state.effect = "Not supported"
+        let bad = readings(plan, 4, .Light(state.clone()))
+        assert bad[0].value.is_some() && bad[1].value.is_none() && bad[2].value.is_some() && bad[3].value.is_none()
+        state.on = false
+        state.rgb.green = -0.1
+        let off = readings(plan, 4, .Light(move state))
+        assert off[1].value is .Some(.Light(.Brightness(v))) && v == 0 && off[2].value.is_none()
+        assert prepare_command(plan, items[0].key, .PowerSet(false))?.command is .Light(a) && a.on == .Some(false)
+        assert prepare_command(plan, items[1].key, .Light(.Brightness(sdk.Brightness(75))))?.command is .Light(b) &&
+            b.brightness == .Some(0.75) && b.on == .Some(true)
+        assert prepare_command(plan, items[1].key, .Light(.Brightness(sdk.Brightness(0))))?.command is .Light(z) &&
+            z.brightness.is_none() && z.on == .Some(false)
+        assert prepare_command(plan, items[2].key, .Light(.Rgb(sdk.ColorRgb.new(128, 64, 0)?)))?.command is .Light(c) &&
+            c.rgb is .Some(rgb) && rgb.green == 64.0 / 255.0 && c.color_brightness == .Some(128.0 / 255.0)
+        let pulse: sdk.Operation = .Setting(.Enumeration(sdk.SettingLabel.new("Pulse")?))
+        assert prepare_command(plan, items[3].key, pulse)?.command is .Light(d) && d.effect == .Some("Pulse")
+        lamp.effects = []
+        lamp.color_modes = [1]
+        let changed = sample_plan([lamp])?
+        assert changed.targets.len() == 1 && changed.binding.entities()[0].key() == items[0].key
+        assert (try prepare_command(changed, items[3].key, pulse)) is .Err(.UnknownEntity)
+    }
+}
+
+test "cover and lock controls reflect position, stop, and code requirements" {
+    provide { providerid.Native } {
+        let cover = EntityInfo { platform: .Cover, upstream_type: "cover", key: 3, supports_position: true, supports_stop: true }
+        let lock = EntityInfo { platform: .Lock, upstream_type: "lock", key: 4 }
+        let p = sample_plan([cover.clone(), lock.clone()])?
+        let shade = readings(p, 3, .Cover { position: 0.425, operation: "closing" })[0]
+        let door = readings(p, 4, .Lock("jammed"))[0]
+        assert p.binding.device().kind() == .Cover
+        assert shade.value is .Some(.Cover(c)) && c.position == 43 && c.motion == .Closing
+        assert door.value is .Some(.Setting(.Lock(.Jammed)))
+        assert readings(p, 3, .Cover { position: 1.01, operation: "idle" })[0].value.is_none()
+        assert prepare_command(p, shade.key, .CoverStop)?.command is .CoverStop
+        assert prepare_command(p, shade.key, .CoverSet(sdk.CoverPosition(42)))?.command is .CoverPosition(n) && n == 0.42
+        assert prepare_command(p, door.key, .Setting(.Lock(.Unlocked)))?.command is .Lock(false)
+        cover.supports_stop = false
+        lock.requires_code = true
+        let changed = sample_plan([cover.clone(), lock])?
+        assert (try prepare_command(changed, shade.key, .CoverStop)) is .Err(.Unsupported)
+        assert (try prepare_command(changed, door.key, .Setting(.Lock(.Locked)))) is .Err(.Unsupported)
+        cover.supports_position = false
+        assert (try sample_plan([cover])) is .Err(.Empty)
+    }
+}
+
+test "numeric and select settings reject lossy and unavailable values before dispatch" {
+    provide { providerid.Native } {
+        let p = sample_plan([
+            EntityInfo { platform: .Number, upstream_type: "number", key: 9, unit: "V",
+                number: .Some(NumberInfo { minimum: 0.0, maximum: 3.3, step: 0.5 }) },
+            EntityInfo { platform: .Select, upstream_type: "select", key: 8, options: ["Auto", "Manual"] },
+        ])?
+        let n = readings(p, 9, .Number(3.3))[0]
+        let s = readings(p, 8, .Select("Auto"))[0]
+        assert n.value is .Some(.Setting(.Value(num))) && num.value() == 3.3
+        assert s.value is .Some(.Setting(.Enumeration(label))) && label.value() == "Auto"
+        assert readings(p, 9, .Number(3.31))[0].value.is_none()
+        assert readings(p, 8, .Select("auto"))[0].value.is_none()
+        assert project(p, update(9, .Number(std.f64.INFINITY))) is .Ignored
+        assert prepare_command(p, n.key, .Setting(.Value(sdk.SettingNumber.new(0.1)?)))?.command is .Number(x) && x == 0.1
+        assert (try prepare_command(p, n.key, .Setting(.Value(sdk.SettingNumber.new(0.100000001)?)))) is .Err(.Precision)
+        assert (try prepare_command(p, n.key, .Setting(.Value(sdk.SettingNumber.new(3.4)?)))) is .Err(.Unsupported)
+        let manual = sdk.SettingLabel.new("Manual")?
+        assert prepare_command(p, s.key, .Setting(.Enumeration(manual.clone())))?.command is .Select("Manual")
+        assert (try prepare_command(p, n.key, .Setting(.Choice(manual)))) is .Err(.Unsupported)
+        assert (try prepare_command(p, s.key, .Setting(.Enumeration(sdk.SettingLabel.new("Other")?)))) is .Err(.Unsupported)
+    }
+}
+
+test "thermostat bounds round inward and preserve exact decimal endpoints" {
+    let cases: Vec<(str, f64, f64, f64, i64)> = [("Cel", 10.0004, 20.0006, 20.001, 20001),
+        ("[degF]", 50.00072, 68.00108, 32.9, 500), ("K", 283.1504, 293.1506, 273.15, 0)]
+    for (unit, low, high, exact, milli) in cases {
+        assert bound(low, unit, true) is .Some(a) && a == 10001
+        assert bound(high, unit, false) is .Some(b) && b == 20000
+        assert bound(exact, unit, true) is .Some(c) && c == milli
+        assert bound(exact, unit, false) is .Some(d) && d == milli
+    }
+}
+
+test "climate capabilities determine evidence and all five operation shapes" {
+    provide { providerid.Native } {
+        let climate = ClimateInfo { modes: ["off", "heat", "cool"], standard_fan_modes: ["on", "auto"],
+            custom_fan_modes: ["Turbo"], temperature_unit: "[degF]", current_temperature: true,
+            minimum_temperature: 50.00072, maximum_temperature: 68.00108, two_point_target: true,
+            activity: true, current_humidity: true, target_humidity: true, minimum_humidity: 30.0, maximum_humidity: 60.0 }
+        let thermostat = EntityInfo { platform: .Climate, upstream_type: "climate", key: 11, climate: .Some(climate.clone()) }
+        let p = sample_plan([thermostat.clone()])?
+        assert p.binding.device().kind() == .Thermostat
+        let state = ClimateState { mode: "heat", activity: .Some("heating"), standard_fan_mode: .Some("on"),
+            current_temperature: .Some(32.9), target_temperature_low: .Some(59.0), target_temperature_high: .Some(68.0),
+            current_humidity: .Some(101.0), target_humidity: .Some(40.0) }
+        let item = readings(p, 11, .Climate(state.clone()))[0]
+        let .Some(.Climate(actual)) = item.value else { assert false; return }
+        assert actual.mode == .Heat && actual.activity == .Some(.Heating) && actual.fan_mode.is_none()
+        assert actual.current_temperature is .Some(t) && t == 500 && actual.target_temperature.is_none()
+        assert actual.target_temperature_low is .Some(lo) && lo == 15000 && actual.target_temperature_high is .Some(hi) && hi == 20000
+        assert actual.current_humidity.is_none() && actual.target_humidity is .Some(h) && h == 40.0
+        state.custom_fan_mode = .Some("Turbo")
+        assert readings(p, 11, .Climate(state))[0].value is .Some(.Climate(v)) && v.fan_mode is .Some(f) && f.as_str() == "Turbo"
+        assert prepare_command(p, item.key, .Climate(.Mode(.Cool)))?.command is .Climate(.Mode("cool"))
+        assert (try prepare_command(p, item.key, .Climate(.Mode(.Auto)))) is .Err(.Unsupported)
+        let turbo: sdk.Operation = .Climate(.FanMode(sdk.ClimateFanMode.new("Turbo")?))
+        assert prepare_command(p, item.key, turbo)?.command is .Climate(.CustomFan("Turbo"))
+        assert prepare_command(p, item.key, .Climate(.FanMode(sdk.ClimateFanMode.new("auto")?)))?.command is .Climate(.StandardFan("auto"))
+        assert (try prepare_command(p, item.key, .Climate(.FanMode(sdk.ClimateFanMode.new("on")?)))) is .Err(.Unsupported)
+        assert prepare_command(p, item.key, .Climate(.Humidity(sdk.ClimateHumidity(50.5))))?.command is .Climate(.Humidity(n)) && n == 50.5
+        assert (try prepare_command(p, item.key, .Climate(.Humidity(sdk.ClimateHumidity(50.0000001))))) is .Err(.Precision)
+        assert (try prepare_command(p, item.key, .Climate(.Humidity(sdk.ClimateHumidity(61.0))))) is .Err(.Unsupported)
+        let range = sdk.ClimateRange.new(sdk.MilliCelsius(15000), sdk.MilliCelsius(20000))?
+        assert prepare_command(p, item.key, .Climate(.Range(range)))?.command is .Climate(.Range { low, high }) && low == 59.0 && high == 68.0
+        let target: sdk.Operation = .Climate(.Target(sdk.MilliCelsius(15000)))
+        assert (try prepare_command(p, item.key, target)) is .Err(.Unsupported)
+        climate.two_point_target = false
+        climate.custom_fan_modes = ["Turbo", "Low"]
+        thermostat.climate = .Some(climate.clone())
+        let revised = sample_plan([thermostat.clone()])?
+        assert prepare_command(revised, item.key, target)?.command is .Climate(.Temperature(temp)) && temp == 59.0
+        assert (try prepare_command(revised, item.key, turbo)) is .Err(.Unsupported)
+        assert (try prepare_command(revised, item.key, .Climate(.Target(sdk.MilliCelsius(10000))))) is .Err(.Unsupported)
+        climate.maximum_temperature = 50.00073
+        thermostat.climate = .Some(climate)
+        let restricted = sample_plan([thermostat])?
+        assert (try prepare_command(restricted, item.key, target)) is .Err(.Unsupported)
+        assert prepare_command(restricted, item.key, .Climate(.Mode(.Off)))?.command is .Climate(.Mode("off"))
+    }
+}
+
+test "malformed platform identity and duplicate disabled wire targets cannot shadow active entities" {
+    provide { providerid.Native } {
+        let bad = EntityInfo { platform: .Switch, upstream_type: "sensor", key: 1, name: "Relay" }
+        assert (try sample_plan([bad])) is .Err(.Invalid)
+        let relay = EntityInfo { platform: .Switch, upstream_type: "switch", key: 1, name: "Relay" }
+        let hidden = EntityInfo { platform: .Switch, upstream_type: "switch", key: 1, name: "Hidden", disabled_by_default: true }
+        assert (try sample_plan([hidden, relay])) is .Err(.Duplicate)
+        let items: Vec<EntityInfo> = []
+        for i in 0..65 {
+            items.push(EntityInfo { platform: .Sensor, upstream_type: "sensor", name: "S$i", key: i.to_u32() })
+        }
+        assert (try sample_plan(items)) is .Err(.Limit)
+    }
+}
+
+test "sensor fallback preserves unknown units, Celsius ties round away from zero and pressure uses hPa" {
+    provide { providerid.Native } {
+        let p = sample_plan([
+            EntityInfo { platform: .Sensor, upstream_type: "sensor", key: 1, name: "Temp", device_class: "temperature", unit: "°C" },
+            EntityInfo { platform: .Sensor, upstream_type: "sensor", key: 2, name: "Pressure", device_class: "atmospheric_pressure", unit: "kPa" },
+            EntityInfo { platform: .Sensor, upstream_type: "sensor", key: 3, name: "Unknown", device_class: "temperature", unit: "raw" },
+            EntityInfo { platform: .Sensor, upstream_type: "sensor", key: 4, name: "Long", unit: "abcdefghijklmnopqrstuvwxyz1234567" },
+        ])?
+        assert p.skipped.len() == 1 && p.skipped[0].reason is .Unit
+        assert readings(p, 1, .Sensor(-0.0005))[0].value is .Some(.Sensor(.Temperature(t))) && t == -1
+        assert readings(p, 2, .Sensor(101.25))[0].value is .Some(.Sensor(.Number(v))) && v.value() == 1012.5
+        assert readings(p, 3, .Sensor(22.0))[0].value is .Some(.Numeric(m)) &&
+            m.support().quantity().kind().is_none() && m.support().quantity().unit() == "raw"
+        assert project(p, update(4, .Sensor(0.0))) is .Ignored
+    }
+}

@@ -1,0 +1,43 @@
+namespace hearthd.simulator
+
+@derive(Copy)
+pub enum NotificationOutcome {
+    Accepted,
+    Rejected(sdk.SendReason),
+    NotSent(sdk.NoSend),
+    Unknown(sdk.SendUncertainty),
+}
+
+@derive(Copy)
+pub struct NotificationBehavior { pub outcome: NotificationOutcome, pub hold: bool }
+
+priv fn evidence(outcome: NotificationOutcome) -> sdk.SendOutcome {
+    match outcome {
+        .Accepted => .Accepted(.None),
+        .Rejected(reason) => .Rejected(reason),
+        .NotSent(reason) => .NotSent(reason),
+        .Unknown(reason) => .Unknown(reason),
+    }
+}
+
+pub struct NotificationDestination {
+    pub adapter_id: str,
+    pub key: sdk.DestinationKey,
+    pub destination_id: sdk.DestinationId,
+    pub behavior: NotificationBehavior,
+}
+
+pub fn Notifications.destinations(owner: Notifications) -> Vec<NotificationDestination> {
+    owner.sites.clone()
+}
+
+pub fn Notifications.set_behavior(mut owner: Notifications, id: sdk.DestinationId, behavior: NotificationBehavior)
+    fails { NotificationError } {
+    for site in mut owner.sites {
+        if site.destination_id == id {
+            site.behavior = behavior
+            return
+        }
+    }
+    fail .UnknownDestination
+}

@@ -1,0 +1,112 @@
+namespace hearthd.api
+
+pub struct SimulatorReply { pub adapter_id: str, pub output: hearthd.simulator.Output }
+
+priv struct SimRow { adapter: str, key: str, body: str }
+
+priv fn sim_absent(input: hearthd.simulator.Input) -> Response {
+    match input {
+        .ReleaseAttempt(_) => sim_error(404, "unknown notification attempt"),
+        .ReleaseInvocation(_) => sim_error(404, "unknown scripted function invocation"),
+        .SetBehavior { destination: _, behavior: _ } => sim_error(404, "unknown notification destination"),
+        .Requests { after_sequence: _, limit: _ } => sim_error(400, "unknown adapter_id"),
+        _ => sim_missing(),
+    }
+}
+
+priv fn sim_mutation(input: hearthd.simulator.Input, reply: SimulatorReply) -> Response {
+    let adapter = reply.adapter_id
+    let bad = sim_error(503, "control channel stopping")
+    match reply.output {
+        .Entity(item) => {
+            match input {
+                .Pause(id) if id == item.id && item.paused => (),
+                .Resume(id) if id == item.id && !item.paused => (),
+                _ => return move bad,
+            }
+            json(200, "${sim_entity(adapter, item, .None)}\n")
+        },
+        .Published { entity, report } => {
+            let .Publish { entity: id, value } = input else { return move bad }
+            if entity.id != id || (value is .Some(.Event(_))) != (report is .Event(_)) { return move bad }
+            json(200, "${sim_entity(adapter, entity, .Some(report.clone()))}\n")
+        },
+        .Behavior(b) if input is .SetBehavior { destination: _, behavior: _ } => json(200, "${sim_behavior_json(b)}\n"),
+        .Released if input is .ReleaseInvocation(_) || input is .ReleaseAttempt(_) =>
+            Response { status: 204, content_type: "", body: "" },
+        _ => move bad,
+    }
+}
+
+/// Supply one result per active generation. UUID-scoped misses are expected.
+/// Never retry a mutation on an ambiguous response.
+pub fn simulator_response(plan: SimulatorPlan, replies: Vec<SimulatorReply>) -> Response {
+    let rows: Vec<SimRow> = []
+    let pages = SimPages {}
+    let result: Option<Response> = .None
+    let stopped = sim_error(503, "control channel stopping")
+    let unavailable = false
+    let answered = false
+    for reply in replies {
+        let adapter = reply.adapter_id
+        if plan.adapter_id is .Some(id) && adapter != id { continue }
+        if !(reply.output is .Unavailable) && !(reply.output is .NotFound) { answered = true }
+        match reply.output {
+            .NotFound => continue,
+            .Unavailable => { unavailable = true; continue },
+            .Indeterminate(_) => return sim_error(400, "publication outcome unknown"),
+            .Invalid => return sim_error(400, "invalid simulator request"),
+            .Entities(items) if plan.input is .Entities => {
+                for item in items {
+                    rows.push(SimRow { adapter: adapter.clone(), key: "", body: sim_entity(adapter, item, .None) })
+                }
+            },
+            .Invocations(ids) if plan.input is .Invocations => {
+                for id in ids {
+                    let key = id.as_str().to_owned()
+                    let body = "{\"adapter_id\":${std.json.encode(adapter)},\"invocation_id\":\"$key\"}"
+                    rows.push(SimRow { adapter: adapter.clone(), key, body })
+                }
+            },
+            .Destinations(sites) if plan.input is .Destinations => {
+                for site in sites {
+                    if adapter != site.adapter_id { return move stopped }
+                    let key = site.key.as_str().to_owned()
+                    let body = "{\"adapter_id\":${std.json.encode(adapter)},\"key\":${std.json.encode(key)}"
+                    body.push(",\"destination_id\":\"${site.destination_id.as_str()}\",\"behavior\":${sim_behavior_json(site.behavior)}}")
+                    rows.push(SimRow { adapter: adapter.clone(), key, body })
+                }
+            },
+            .Requests(page) if plan.input is .Requests { after_sequence: _, limit: _ } => {
+                if page.metadata.adapter_id != adapter { return move stopped }
+                pages.metadata.push(page.metadata.clone())
+                pages.more = pages.more || page.has_more
+                for item in page.items {
+                    if item.adapter_id != adapter { return move stopped }
+                    pages.items.push(item.clone())
+                }
+            },
+            _ => {
+                if result.is_some() { return move stopped }
+                result = .Some(sim_mutation(plan.input, reply))
+            }
+        }
+    }
+    if result is .Some(response) { return response.clone() }
+    if unavailable && !answered { return move stopped }
+    match plan.input {
+        .Requests { after_sequence: _, limit } => {
+            if plan.adapter_id.is_some() && pages.metadata.is_empty() { return sim_absent(plan.input) }
+            sim_page(move pages, limit)
+        },
+        .Entities | .Invocations | .Destinations => {
+            rows.sort_by { a, b =>
+                if a.adapter != b.adapter { a.adapter.cmp(b.adapter) } else { a.key.cmp(b.key) }
+            }
+            let items: Vec<str> = []
+            for row in rows { items.push(row.body.clone()) }
+            json(200, "[${std.text.join(items, ",")}]\n")
+        },
+        _ => sim_absent(plan.input),
+    }
+}

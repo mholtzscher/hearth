@@ -1,0 +1,106 @@
+namespace hearthd
+
+@derive(Copy)
+priv enum PublicResource {
+    Household, Devices, Device, Entity, Adapters, Adapter, AdapterHealth,
+    Labels, Label, Destination, History, Changes,
+}
+
+priv fn public_resource(path: Vec<str>) -> Option<PublicResource> {
+    if path.len() < 2 || path[0] != "v1" { return .None }
+    for part in path { if part.is_empty() { return .None } }
+    if path.len() == 2 {
+        return match path[1] {
+            "household" => .Some(.Household),
+            "devices" => .Some(.Devices),
+            "adapters" => .Some(.Adapters),
+            "labels" => .Some(.Labels),
+            _ => .None,
+        }
+    }
+    if path.len() == 3 {
+        return match path[1] {
+            "devices" => .Some(.Device),
+            "entities" => .Some(.Entity),
+            "adapters" => .Some(.Adapter),
+            "labels" => .Some(.Label),
+            "notification-destinations" => .Some(.Destination),
+            _ => .None,
+        }
+    }
+    if path.len() == 5 {
+        if path[1] == "adapters" && path[3] == "health" && path[4] == "history" { return .Some(.AdapterHealth) }
+        if path[1] == "entities" && path[3] == "state" {
+            if path[4] == "history" { return .Some(.History) }
+            if path[4] == "changes" { return .Some(.Changes) }
+        }
+    }
+    .None
+}
+
+priv fn public_allow(resource: PublicResource, method: api.Method) -> Option<str> {
+    match resource {
+        .Device | .Entity => if method == .Get || method == .Patch { .None } else { .Some("GET, PATCH") },
+        .Adapter => if method == .Get || method == .Delete { .None } else { .Some("GET, DELETE") },
+        .Labels | .History => if method == .Get || method == .Post { .None } else { .Some("GET, POST") },
+        .Label => if method == .Patch || method == .Delete { .None } else { .Some("PATCH, DELETE") },
+        .Changes => if method == .Post { .None } else { .Some("POST") },
+        .Household | .Devices | .Adapters | .AdapterHealth | .Destination => if method == .Get { .None } else { .Some("GET") },
+    }
+}
+
+priv fn route_public(mut server: api.Server, mut db: storage.Database, request: api.Request,
+    target: api.Target, resource: PublicResource, timezone: str, units: str, ready: bool)
+    needs { api.Http, storage.SQLite, std.sys.Clock, std.sys.Random } fails { api.HttpError } {
+    let method = request.method
+    let token = request.token
+    if public_allow(resource, method) is .Some(allow) {
+        server.header(token, "Allow", allow)?
+        return server.respond(token, api.problem(405, "method not allowed"))?
+    }
+    if method == .Patch { server.header(token, "Accept-Patch", "application/merge-patch+json")? }
+    if !ready && (method == .Patch || method == .Delete || (method == .Post && resource is .Labels)) {
+        return server.respond(token, api.problem(503, "service unavailable"))?
+    }
+    let media: Option<str> = if method == .Post || method == .Patch {
+        server.content_type(token) catch {
+            api.HttpError.Invalid => return server.respond(token, api.problem(415, "unsupported media type"))?,
+            _ => ?,
+        }
+    } else { .None }
+    let reply = match resource {
+        .Household => api.get_household(timezone, units),
+        .Devices => api.list_devices(mut db, target),
+        .Device => if method == .Get { api.get_device(mut db, target, units) }
+            else { api.update_device(mut db, target, media, request.body) },
+        .Entity => if method == .Get { api.get_entity(mut db, target, units) }
+            else { api.update_entity(mut db, target, media, request.body, units) },
+        .Adapters => api.list_adapters(mut db, target),
+        .Adapter => if method == .Get { api.get_adapter(mut db, target) }
+            else { api.retire_adapter(mut db, target) },
+        .AdapterHealth => api.list_adapter_health_history(mut db, target),
+        .Labels => if method == .Get { api.list_labels(mut db) }
+            else { api.create_label(mut db, media, request.body) },
+        .Label => if method == .Delete { api.delete_label(mut db, target) }
+            else { api.update_label(mut db, target, media, request.body) },
+        .Destination => api.get_notification_destination(mut db, target),
+        .History => if method == .Get { api.list_entity_state_history(mut db, target) }
+            else { post_state(mut server, mut db, request, target, media, .History, units, std.sys.Clock.wall())? },
+        .Changes => post_state(mut server, mut db, request, target, media, .Changes, units, std.sys.Clock.wall())?,
+    }
+    server.respond(token, move reply)?
+}
+
+@derive(Copy)
+priv enum StateQuery { History, Changes }
+
+priv fn post_state(mut server: api.Server, mut db: storage.Database, request: api.Request,
+    target: api.Target, media: Option<str>, query: StateQuery, units: str, now: std.time.Timestamp) -> api.Response
+    needs { api.Http, storage.SQLite } fails { api.HttpError } {
+    server.state_read(request.token, mut db) { mut reader =>
+        match query {
+            .History => api.query_entity_state_history(mut reader, target, media ?? "", request.body, now, units),
+            .Changes => api.query_entity_state_changes(mut reader, target, media, request.body, now),
+        }
+    }?
+}

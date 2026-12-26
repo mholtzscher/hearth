@@ -1,0 +1,85 @@
+namespace hearthd.simulator
+
+priv linear struct ScriptedWorker {
+    generation: u64,
+    healthy: bool,
+    devices: Devices,
+    notices: Option<Notifications>,
+    calls: Option<Functions>,
+}
+
+priv fn cut_notices(move notices: Option<Notifications>) needs { std.sys.Clock } {
+    match move notices { .Some(n) => Notifications.cut(move n), .None => {} }
+}
+
+priv fn stop_calls(move calls: Option<Functions>) needs { std.sys.Clock } {
+    match move calls { .Some(f) => Functions.stop(move f), .None => {} }
+}
+
+priv fn worker_stop(move worker: ScriptedWorker) needs { std.sys.Clock } {
+    let ScriptedWorker { generation: _, healthy: _, devices: _, notices, calls } = move worker
+    cut_notices(move notices)
+    stop_calls(move calls)
+}
+
+pub fn run(adapter_id: str, generation: u64, move profile: Profile)
+needs { Controls, sdk.CorePort, sdk.Inbox, sdk.Turn, std.sys.Clock, std.sys.Random } {
+    if sdk.Turn.cancelled() { return }
+    let Profile { devices, notifications, functions } = move profile
+    let healthy = aggregate_health(devices) is .Healthy
+    let registered = Devices.start(devices) ?? return
+    let worker = ScriptedWorker {
+        generation, healthy, devices: move registered, notices: .None, calls: .None,
+    }
+    defer worker_stop(move worker)
+    if !sdk.Turn.cancelled() && notifications is .Some(plan) {
+        let owner = plan.register(adapter_id, limit()) ?? return
+        cut_notices(std.mem.replace(mut worker.notices, .Some(move owner)))
+    }
+    if sdk.Turn.cancelled() { return }
+    if move functions is .Some(plan) {
+        let owner = FunctionPlan.register(move plan, limit(), FunctionLimit(1000)) ?? return
+        stop_calls(std.mem.replace(mut worker.calls, .Some(move owner)))
+    }
+    worker_serve(mut worker)
+}
+
+priv fn worker_handle(mut w: ScriptedWorker, move work: sdk.AdapterWork) -> bool
+needs { sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random } {
+    match move work {
+        .Command { request, reply } => {
+            if request.generation() != w.generation || sdk.Turn.cancelled() || std.sys.Clock.now() >= request.until().monotonic_ns {
+                let _ = sdk.discard_command(move reply)
+                return true
+            }
+            if !w.healthy { return reject_command(move reply, .EntityUnavailable) }
+            execute_command(mut w.devices, request, move reply)
+        }
+        .Notification { request, reply } => {
+            if sdk.Turn.cancelled() || std.sys.Clock.now() >= request.until().monotonic_ns {
+                let _ = sdk.discard_send(move reply)
+                return true
+            }
+            let slot = std.mem.replace(mut w.notices, .None)
+            match move slot {
+                .None => { let _ = sdk.discard_send(move reply) }
+                .Some(n) => {
+                    n.send(move request, move reply)
+                    cut_notices(std.mem.replace(mut w.notices, .Some(move n)))
+                }
+            }
+            true
+        }
+        .Function { request, reply } => {
+            let slot = std.mem.replace(mut w.calls, .None)
+            match move slot {
+                .None => { let _ = sdk.discard_call(move reply) }
+                .Some(f) => {
+                    f.invoke(request, move reply)
+                    stop_calls(std.mem.replace(mut w.calls, .Some(move f)))
+                }
+            }
+            true
+        }
+    }
+}

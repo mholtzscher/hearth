@@ -1,0 +1,177 @@
+namespace hearthd.core.agent
+
+priv fn rejected(code: u64) -> transport.ModelPoll {
+    .Done(transport.ModelEnd { status: code, read_error: code == 0, timed_out: false, over_limit: false,
+        retry_after: "3", retry_after_ms: "12" })
+}
+
+test "generation waits for retry-after-ms and retries transient failures only once" {
+    provide { transport.Live, std.sys.Clock.Test, std.sys.Random.Fixed } {
+        let settings = model_settings()?
+        settings.provider = .Fireworks
+        let now = std.sys.Clock.now()
+        let limit = sdk.Deadline { monotonic_ns: now + 1000000000 }
+        let codes: Vec<u64> = [408, 409, 429, 500, 599, 400, 401, 404, 307]
+        for code in codes {
+            provide { ModelPeer(rejected(code)) } {
+                let g = Generation.start(settings, "system", [], [], limit, "conv", false)?
+                defer g.close()
+                let events: Vec<Preparing> = []
+                if code == 400 || code == 401 || code == 404 || code == 307 {
+                    assert (try g.advance(now, mut events)) is .Err(.Status(c)) && c == code
+                } else {
+                    assert g.advance(now, mut events)?.is_none()
+                    assert g.advance(now + 11999999, mut events)?.is_none()
+                    assert g.advance(now + 12000000, mut events)?.is_none()
+                    assert (try g.advance(now + 12000000, mut events)) is .Err(.Status(c)) && c == code
+                }
+                assert g.advance(now + 13000000, mut events)?.is_none()
+            }
+        }
+    }
+}
+
+test "caller timeout wins during backoff and pending transfers can be cancelled" {
+    provide { transport.Live, std.sys.Clock.Test, std.sys.Random.Fixed } {
+        let settings = model_settings()?
+        let now = std.sys.Clock.now()
+        let limit = turn_deadline(settings, now, sdk.Deadline { monotonic_ns: now + 5000000 })
+        let events: Vec<Preparing> = []
+        provide { ModelPeer(.Pending) } {
+            let g = Generation.start(settings, "system", [], [], limit, "conv", false)?
+            defer g.close()
+            assert g.advance(now, mut events)?.is_none()
+        }
+        provide { ModelPeer(rejected(0)) } {
+            let g = Generation.start(settings, "system", [], [], limit, "conv", false)?
+            defer g.close()
+            assert g.advance(now, mut events)?.is_none()
+            std.sys.Clock.Test.advance(std.time.nanos(5000000))
+            assert (try g.advance(std.sys.Clock.now(), mut events)) is .Err(.Timeout)
+            assert g.advance(std.sys.Clock.now(), mut events)?.is_none()
+        }
+    }
+}
+
+test "stream evidence blocks retries but prior tool results and artifacts allow a new attempt" {
+    provide { transport.Live, std.sys.Clock.Test, std.sys.Random.Fixed } {
+        let settings = model_settings()?
+        let now = std.sys.Clock.now()
+        let limit = sdk.Deadline { monotonic_ns: now + 1000000000 }
+        let events: Vec<Preparing> = []
+        provide { ModelPeer(sse(r#"{"type":"response.output_item.added","item":{"type":"function_call","call_id":"a","name":"read"}}"#)) } {
+            let g = Generation.start(settings, "system", [], [], limit, "conv", false)?
+            defer g.close()
+            assert g.advance(now, mut events)?.is_none()
+            provide { ModelPeer(rejected(0)) } {
+                assert (try g.advance(now, mut events)) is .Err(.Transport)
+                assert events.len() == 1
+            }
+        }
+        provide { ModelPeer(rejected(503)) } {
+            let history: Vec<Message> = [.Tool { call_id: "a", name: "read", content: "ok", modeled_failure: false }]
+            let g = Generation.start(settings, "system", history, [], limit, "conv", true)?
+            defer g.close()
+            assert g.advance(now, mut events)?.is_none()
+            assert g.advance(now + 12000000, mut events)?.is_none()
+            assert (try g.advance(now + 12000000, mut events)) is .Err(.Status(503))
+        }
+    }
+}
+
+test "error bodies bypass the SSE decoder and malformed successful streams fail once" {
+    provide { transport.Live, std.sys.Clock.Test, std.sys.Random.Fixed } {
+        let settings = model_settings()?
+        let now = std.sys.Clock.now()
+        let limit = sdk.Deadline { monotonic_ns: now + 1000000000 }
+        let events: Vec<Preparing> = []
+        provide { ModelPeer(.Chunk { status: 403, bytes: std.bytes.of_str("data: private\n\n") }) } {
+            let g = Generation.start(settings, "system", [], [], limit, "conv", false)?
+            defer g.close()
+            assert g.advance(now, mut events)?.is_none()
+            provide { ModelPeer(rejected(403)) } {
+                assert (try g.advance(now, mut events)) is .Err(.Status(403))
+            }
+        }
+        provide { ModelPeer(sse("private")) } {
+            let g = Generation.start(settings, "system", [], [], limit, "conv", false)?
+            defer g.close()
+            assert (try g.advance(now, mut events)) is .Err(.Model(.MalformedResponse))
+            assert g.advance(now, mut events)?.is_none()
+        }
+        assert events.is_empty()
+    }
+}
+
+test "server delays accept fractional numbers and RFC1123 dates within two minutes" {
+    let wall = std.time.Timestamp { ns: 784_111_777_000_000_000 }
+    assert server_delay("+Inf", "0", wall) is .Wait(z) && z == 0
+    assert server_delay("0", "999", wall) is .Wait(a) && a == 0
+    assert server_delay("1.25", "3", wall) is .Wait(b) && b == 1250000
+    assert server_delay("-1", "0.125", wall) is .Wait(c) && c == 125000000
+    assert server_delay("", "120", wall) is .Wait(d) && d == 120000000000
+    assert server_delay("120000.01", "0", wall) is .Excessive
+    assert server_delay("", "120.0001", wall) is .Excessive
+    assert server_delay("1e999", "0", wall) is .Excessive
+    assert server_delay("", "1e309", wall) is .Excessive
+    assert server_delay("bad", "Sun, 06 Nov 1994 08:49:38 GMT", wall) is .Wait(e) && e == 1000000000
+    assert server_delay("", "Sun, 06 Nov 1994 08:49:36 GMT", wall) is .Wait(f) && f == 0
+    assert server_delay("", "Sun, 06 Nov 1994 08:51:38 GMT", wall) is .Excessive
+    assert server_delay("", "Sunday, 06-Nov-94 08:49:37 GMT", wall) is .Invalid
+}
+
+test "retry hints override error status only and cancellation closes a waiting generation" {
+    provide { transport.Live, std.sys.Clock.Test, std.sys.Random.Fixed } {
+        let settings = model_settings()?
+        let now = std.sys.Clock.now()
+        let limit = sdk.Deadline { monotonic_ns: now + 1000000000 }
+        let events: Vec<Preparing> = []
+        let end = transport.ModelEnd { status: 400, read_error: false, timed_out: false, over_limit: false,
+            retry_after: "bad", retry_after_ms: "-2", should_retry: .Some(true) }
+        assert retry_delay_ns(end) is .Some(ns) && ns > 375000000 && ns <= 500000000
+        provide { ModelPeer(.Done(end.clone())) } {
+            let g = Generation.start(settings, "system", [], [], limit, "conv", false)?
+            defer g.close()
+            assert g.advance(now, mut events)?.is_none()
+        }
+        end.status = 503
+        end.should_retry = .Some(false)
+        assert retry_delay_ns(end).is_none()
+        end.should_retry = .Some(true)
+        end.retry_after_ms = "120001"
+        assert retry_delay_ns(end).is_none()
+        end.retry_after_ms = "0"
+        end.status = 200
+        end.read_error = true
+        assert retry_delay_ns(end).is_none()
+        end.status = 503
+        end.over_limit = true
+        for timeout in [false, true] {
+            end.timed_out = timeout
+            provide { ModelPeer(.Done(end.clone())) } {
+                let g = Generation.start(settings, "system", [], [], limit, "conv", false)?
+                defer g.close()
+                let result = try g.advance(now, mut events)
+                if timeout { assert result is .Err(.Timeout) }
+                else { assert result is .Err(.TooLarge) }
+            }
+        }
+    }
+}
+
+test "empty successful response with a retry hint is terminal even before the first chunk" {
+    provide { transport.Live, std.sys.Clock.Test, std.sys.Random.Fixed } {
+        let settings = model_settings()?
+        let now = std.sys.Clock.now()
+        let limit = sdk.Deadline { monotonic_ns: now + 1000000000 }
+        let events: Vec<Preparing> = []
+        let end = transport.ModelEnd { status: 200, read_error: false, timed_out: false, over_limit: false,
+            retry_after: "0", retry_after_ms: "", should_retry: .Some(true) }
+        provide { ModelPeer(.Done(move end)) } {
+            let g = Generation.start(settings, "system", [], [], limit, "conv", false)?
+            defer g.close()
+            assert (try g.advance(now, mut events)) is .Err(.Model(.ResponseIncomplete))
+            assert g.advance(now, mut events)?.is_none()
+        }
+    }
+}

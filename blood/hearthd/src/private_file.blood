@@ -1,0 +1,22 @@
+namespace hearthd.config
+
+@derive(Copy)
+priv enum FilePolicy { LegacyScalar, OwnerOnly }
+
+priv fn bounded_file(path: str, policy: FilePolicy, limit: u64) -> str needs { std.sys.Fs } fails { Error } {
+    if path.trim().is_empty() || path.contains("://") { fail .SecretUnavailable }
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow) ?? fail .SecretUnavailable
+    defer std.sys.Fs.close_quiet(move fd)
+    let info = std.sys.Fs.stat_fd(fd) ?? fail .SecretUnavailable
+    if !(info.kind is .File) { fail .SecretUnavailable }
+    if policy is .OwnerOnly && (info.mode == 0 || (info.mode & 0o077) != 0) { fail .SecretUnavailable }
+    let bound = limit + 1
+    let buf = std.bytes.Bytes.with_capacity(bound)
+    while buf.len() < bound {
+        let offset = buf.len()
+        let n = std.sys.Fs.read_at(fd, offset, bound - offset, mut buf) ?? fail .SecretUnavailable
+        if n == 0 { break }
+    }
+    if buf.len() > limit { fail .SecretUnavailable }
+    buf.to_str() ?? fail .SecretUnavailable
+}

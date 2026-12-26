@@ -1,0 +1,29 @@
+namespace hearthd.tools
+
+priv fn missing_automation() -> ToolResult {
+    failure("automation_not_found", "automation resource not found", "{}")
+}
+
+priv fn stale_automation() -> ToolResult {
+    failure("revision_conflict", "automation revision conflict", "{}")
+}
+
+priv fn definition_failure(issues: hearthd.core.automations.DefinitionIssues) -> ToolResult {
+    let issue = issues.first
+    if issue.function_reference is .Some(_) {
+        let step = match issue.step_id { .Some(id) => id.clone(), .None => "" }
+        let reason = if issue.code.is_empty() { "invalid_definition" } else { issue.code.clone() }
+        let diagnostics = hearthd.presentation.definition_diagnostic_entries(issues, "/definition")
+        let details = "{\"step_id\":${std.json.encode(step)},\"reason_code\":${std.json.encode(reason)},\"diagnostics\":${diagnostics}}"
+        return failure("invalid_automation", "invalid automation Function reference", details)
+    }
+    if issue.reference is .Some(_) { return failure("invalid_automation", "invalid automation request", "{}") }
+    if issue.detail is .Unlocated { return failure("invalid_automation", "invalid automation request", "{}") }
+    match issue.error {
+        .Invalid => (),
+        _ => return failure("invalid_automation", "invalid automation request", "{}"),
+    }
+    let path = std.json.encode(issue.path)
+    let diagnostics = hearthd.presentation.definition_diagnostic_entries(issues, "/definition")
+    failure("invalid_automation", "invalid automation request", "{\"path\":${path},\"diagnostics\":${diagnostics}}")
+}

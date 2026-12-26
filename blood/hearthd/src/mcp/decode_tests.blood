@@ -1,0 +1,102 @@
+namespace hearthd.mcp
+
+test "integer IDs stay exact and floating IDs truncate within signed bounds" {
+    let inputs = ["1.5", "-1.9", "1e4", "9007199254740993", "9223372036854775808", "-1e25", "1e25"]
+    let ids = ["1", "-1", "10000", "9007199254740993", "9223372036854775807", "-9223372036854775808", "9223372036854775807"]
+    for i in 0..inputs.len() {
+        let r = response(legacy(), "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":${inputs[i]}}")
+        assert r.status == 200
+        assert r.body == "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":${ids[i]},\"result\":{}}\n\n"
+    }
+}
+
+test "absent method with ID acknowledges response, null method is unsupported" {
+    assert response(legacy(), r#"{"jsonrpc":"2.0","id":3}"#).status == 202
+    assert response(legacy(), r#"{"jsonrpc":"2.0"}"#).body == "malformed payload: invalid request\n"
+    assert response(legacy(), r#"{"jsonrpc":"2.0","method":null}"#).body == "JSON RPC not handled: \"\" unsupported\n"
+    assert response(legacy(), r#"{"jsonrpc":"2.0","method":"ping","id":true}"#).body == "malformed payload: parse error: invalid ID type bool\n"
+    assert response(legacy(), "null").body == "malformed payload: empty batch\n"
+}
+
+test "compatibility rejects duplicate and trailing input without reflecting values" {
+    for body in [
+        r#"{"jsonrpc":"2.0","method":"ping","id":1,"id":1.5}"#,
+        r#"{"jsonrpc":"2.0","method":"ping","id":1.5} trailing"#,
+        r#"{"jsonrpc":"2.0","method":{"secret":1},"id":1.5}"#,
+        r#"{"jsonrpc":"2.0","method":"https://secret","id":1}"#,
+    ] {
+        let r = response(legacy(), body)
+        assert r.status == 400
+        assert !r.body.contains("secret")
+    }
+}
+
+test "parameter errors distinguish missing null and wrong type after preflight" {
+    for method in ["initialize", "tools/call", "ping"] {
+        let prefix = "{\"jsonrpc\":\"2.0\",\"method\":\"$method\",\"id\":3"
+        let missing = response(legacy(), "$prefix}")
+        let empty = response(legacy(), "$prefix,\"params\":null}")
+        assert empty.status == 200
+        if method == "ping" {
+            assert missing.status == 200 && empty.body.contains("\"result\":{}")
+        } else {
+            assert missing.status == 400
+            assert empty.body.contains("\"code\":-32600")
+        }
+        for params in ["false", "[]", "4", "\"secret\""] {
+            let r = response(legacy(), "$prefix,\"params\":$params}")
+            assert r.status == 200 && r.content_type == "text/event-stream"
+            assert r.body.contains("\"code\":-32602") && !r.body.contains("secret")
+            assert response(legacy(), "{\"jsonrpc\":\"2.0\",\"method\":\"$method\",\"params\":$params}").body == "invalid request: missing id for \"$method\"\n"
+        }
+    }
+}
+
+test "wrong name type fails before lookup and arguments retain exact JSON" {
+    let prefix = r#"{"jsonrpc":"2.0","method":"tools/call","id":1.5,"params":"#
+    let bad = response(legacy(), "$prefix{\"name\":1}}")
+    assert bad.status == 200 && bad.body.contains("invalid params") && !bad.body.contains("unknown tool")
+    let args = r#"{"big":9007199254740993,"decimal":1.00001e3}"#
+    let .Call(request) = receive("POST", legacy(), "$prefix{\"name\":\"get_entity\",\"arguments\":$args}}", TOOLS) else {
+        assert false
+        return
+    }
+    assert request.arguments == args
+}
+
+test "tool argument type validation belongs to the tool handler" {
+    for args in ["[]", "\"x\""] {
+        let body = "{\"jsonrpc\":\"2.0\",\"method\":\"tools/call\",\"id\":3,\"params\":{\"name\":\"list_devices\",\"arguments\":$args}}"
+        let .Call(request) = receive("POST", legacy(), body, r#"[{"name":"list_devices"}]"#) else {
+            assert false
+            return
+        }
+        assert request.arguments == args
+    }
+}
+
+test "unfinished JSON reports EOF before dispatching any complete batch prefix" {
+    for body in [
+        "{",
+        r#"{"jsonrpc":"2.0","id":"#,
+        r#"[{"jsonrpc":"2.0","id":3,"method":"ping"},"#,
+    ] {
+        let reply = response(legacy(), body)
+        assert reply.status == 400
+        assert reply.body == "malformed payload: unmarshaling jsonrpc message: unexpected EOF\n"
+    }
+}
+
+test "invalid JSON and trailing data are distinct from truncation" {
+    for body in [
+        r#"{"jsonrpc":"2.0","id":1.5,"method":"ping"}{}"#,
+        r#"[{"jsonrpc":"2.0","id":3,"method":"ping"}] trailing"#,
+        r#"[{"jsonrpc":"2.0","id":3,"method":"ping"},]"#,
+        r#"{"jsonrpc":"2.0","id":1.5,"method":"ping","params":{"secret":"\uD800"}}"#,
+        r#"[{"jsonrpc":"2.0","id":3,"method":"ping","params":{"secret":"\uDC00"}}]"#,
+    ] {
+        let reply = response(legacy(), body)
+        assert reply.status == 400
+        assert reply.body == "malformed payload: invalid request\n"
+    }
+}

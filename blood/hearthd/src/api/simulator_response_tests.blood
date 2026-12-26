@@ -1,0 +1,17 @@
+namespace hearthd.api
+
+test "publication returns only the committed event id" {
+    let name = sdk.EventName.parse("press")?
+    let item = hearthd.simulator.EntityInfo {
+        binding: sdk.BindingKey.parse("a")?, key: sdk.EntityKey.parse("b")?, id: sdk.EntityId.parse(FIRST_ENTITY)?,
+        paused: true, current: .Some(.Event(name.clone())), support: .EnumEvent(sdk.EventSupport.new([name.clone()])?),
+    }
+    let plan = SimulatorPlan { input: .Publish { entity: item.id.clone(), value: .Some(.Event(move name)) } }
+    let id = sdk.EventId.parse("evt_01950000-0000-7000-8000-000000000001")?
+    let reply = SimulatorReply { adapter_id: "a", output: .Published { entity: move item, report: .Event(id.clone()) } }
+    let body = simulator_response(plan, [move reply]).body
+    assert std.json.Cursor.new(body).field("event_id")?.as_str()? == id.as_str()
+    assert !body.contains("observation_id")
+    let failed = SimulatorReply { adapter_id: "a", output: .Indeterminate(.Event(move id)) }
+    assert !simulator_response(plan, [move failed]).body.contains("event_id")
+}

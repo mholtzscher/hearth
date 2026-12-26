@@ -1,0 +1,70 @@
+namespace accuweather
+
+priv const MAX_COUNT: u64 = 1_000_000
+priv const OUTLOOK: str = "allergy-outlook"
+
+priv struct Item {
+    key: str,
+    field: str,
+    provider: str,
+    name: str,
+    counted: bool = true,
+}
+
+priv fn items() -> Vec<Item> {
+    [
+        Item { key: "tree-pollen", field: "tree_pollen", provider: "Tree", name: "Tree Pollen" },
+        Item { key: "grass-pollen", field: "grass_pollen", provider: "Grass", name: "Grass Pollen" },
+        Item { key: "ragweed-pollen", field: "ragweed_pollen", provider: "Ragweed", name: "Ragweed Pollen" },
+        Item { key: "mold", field: "mold", provider: "Mold", name: "Mold" },
+        Item { key: "air-quality", field: "air_quality", provider: "AirQuality", name: "Air Quality", counted: false },
+    ]
+}
+
+priv fn maximum(item: Item) -> u64 {
+    if item.counted { 5 } else { 6 }
+}
+
+priv fn count_quantity() -> sdk.Quantity fails { sdk.MeasurementError } {
+    sdk.Quantity.new(.Some(.AllergenConcentration), "/m³", 0.0, MAX_COUNT.to_f64())?
+}
+
+priv fn level_support(item: Item) -> sdk.NumericSupport fails { sdk.MeasurementError } {
+    let words: Vec<str> = if item.counted {
+        ["Low", "Moderate", "High", "Very high", "Extreme"]
+    } else {
+        ["Good", "Moderate", "Unhealthy for sensitive groups", "Unhealthy", "Very unhealthy", "Hazardous"]
+    }
+    let bands: Vec<sdk.Band> = []
+    for i in 0..words.len() {
+        let concern: sdk.Concern = if i == 0 { .Normal } else if i < 3 { .Elevated } else { .High }
+        bands.push(sdk.Band.new((i + 1).to_f64(), words[i], concern)?)
+    }
+    sdk.Category.new(1, maximum(item).to_i64())?.numeric(.Some(sdk.Scale.new(.Category, move bands)?))?
+}
+
+priv fn outlook_support() -> sdk.OutlookSupport fails { sdk.MeasurementError, sdk.OutlookError } {
+    let series: Vec<sdk.Series> = []
+    for item in items() {
+        let detail: Option<sdk.Detail> = if item.counted { .Some(sdk.Detail.new("Count", count_quantity()?)?) } else { .None }
+        series.push(sdk.Series.new(sdk.SeriesKey.parse(item.field)?, item.name, level_support(item)?, move detail)?)
+    }
+    sdk.OutlookSupport.new(move series)?
+}
+
+priv fn descriptor(key: str, name: str, move support: sdk.Support) -> sdk.EntitySpec fails { sdk.BindingError, sdk.IdentityError } {
+    sdk.EntitySpec.new(sdk.EntityKey.parse(key)?, "location/$key", name, move support, .None)?
+}
+
+priv fn location(name: str) -> sdk.Binding fails { sdk.BindingError, sdk.IdentityError, sdk.MeasurementError, sdk.OutlookError } {
+    let entities: Vec<sdk.EntitySpec> = []
+    for item in items() {
+        entities.push(descriptor("${item.key}-level", "${item.name} Level", .Numeric(level_support(item)?))?)
+        if item.counted {
+            let count = sdk.NumericSupport.new(count_quantity()?, .None)?
+            entities.push(descriptor("${item.key}-count", "${item.name} Count", .Numeric(move count))?)
+        }
+    }
+    entities.push(descriptor(OUTLOOK, "Allergy Outlook", .DailyOutlook(outlook_support()?))?)
+    sdk.binding(sdk.BindingKey.parse("location")?, sdk.DeviceSpec.new(name, .Some("location"))?, move entities)?
+}

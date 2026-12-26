@@ -1,0 +1,62 @@
+namespace hearthd.api
+
+pub fn send_fixture(id: u64, destination: str, body: str) -> Request {
+    Request {
+        token: Token { id }, method: .Post,
+        target: "/v1/notification-destinations/$destination/notifications",
+        body: std.bytes.of_str(body),
+    }
+}
+
+priv fn input(body: str) -> Request {
+    send_fixture(1, "ndst_01912345-6789-7abc-8def-0123456789ab", body)
+}
+
+test "send preserves exact title and message with the last decoded field winning" {
+    let request = input("{\"title\":\" 🍎 \",\"message\":null,\"mess\\u0061ge\":\"  hi \\ud83d\\ude00 \"}")
+    let send = send_notification(request)?
+    assert send.destination.as_str() == "ndst_01912345-6789-7abc-8def-0123456789ab"
+    assert send.title == " 🍎 " && send.message == "  hi 😀 "
+    let plain = send_notification(input("{\"message\":\"hi\"}"))?
+    assert plain.title == ""
+    let literal = send_notification(input("{\"message\":\"\\\\ud800\"}"))?
+    assert literal.message == "\\ud800"
+}
+
+test "public body excludes identities, malformed Unicode and invalid JSON" {
+    for bad in [
+        "{\"message\":\"\\ud800x\"}", "{\"message\":\"\\ud800\\ud800\"}", "{\"message\":\"\\udfff\\ud800\"}", "{\"message\":\"\\ud800\",\"message\":\"ok\"}",
+        "", "null", "[]", "{}", "{\"message\":false}", "{\"message\":null}",
+        "{\"message\":\"ok\",\"title\":null}", "{\"message\":\"ok\",\"attempt_id\":\"ntf_user\"}",
+        "{\"message\":\"ok\",\"extra\":\"hidden\"}", "{\"message\":\"\\ud800\"}",
+        "{\"message\":\"ok\",\"title\":\"\\udfff\"}", "{\"message\":\"\\u3000\\t\"}",
+        "{\"message\":\"x\"} {}", "{\"message\":\"x\",}", "{\"message\":\"x\",\"message\":42}",
+    ] {
+        assert (try send_notification(input(bad))) is .Err(.Invalid)
+    }
+    let broken = input("{\"message\":\"")
+    broken.body.push(255)
+    broken.body.push(34)
+    broken.body.push(125)
+    assert (try send_notification(broken)) is .Err(.Invalid)
+}
+
+test "send bounds count scalars, with exact route and method validation" {
+    let title = ""
+    let body = ""
+    for _ in 0..256 { title.push("🚪") }
+    for _ in 0..2000 { body.push("é") }
+    let ok = input("{\"title\":\"$title\",\"message\":\"$body\"}")
+    assert (try send_notification(ok)).is_ok()
+    assert (try send_notification(input("{\"title\":\"${title}x\",\"message\":\"ok\"}"))) is .Err(.Invalid)
+    assert (try send_notification(input("{\"message\":\"${body}x\"}"))) is .Err(.Invalid)
+    let wrong = input("{}")
+    wrong.method = .Get
+    assert (try send_notification(wrong)) is .Err(.Method)
+    wrong.target = "/v1/notifications"
+    assert (try send_notification(wrong)) is .Err(.NotFound)
+    assert (try send_notification(send_fixture(1, "bad", "{}"))) is .Err(.Invalid)
+    let large = input("")
+    large.body = Vec.filled<u8>(1048577, 32)
+    assert (try send_notification(large)) is .Err(.TooLarge)
+}

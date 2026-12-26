@@ -1,0 +1,250 @@
+namespace hearthd.upgrade
+
+priv fn expect(mut db: hearthd.storage.Database, sql: str, expected: hearthd.storage.Value)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let count: u64 = 0
+    db.query(sql, []) { row =>
+        assert row.len() == 1 && row[0] == expected
+        count += 1
+        .Ok(())
+    }?
+    assert count == 1
+}
+
+priv fn attach_legacy(mut db: hearthd.storage.Database)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    db.batch("""
+        ATTACH ':memory:' AS legacy;
+        CREATE TABLE legacy.labels(id, name, name_key, kind, created_at, updated_at);
+        CREATE TABLE legacy.devices(id, kind, name, created_at, updated_at, name_override, area_id);
+        CREATE TABLE legacy.entities(id, device_id, name, type_id, support_json, created_at, updated_at, enabled, name_override, area_id);
+        CREATE TABLE legacy.adapter_bindings(adapter_id, binding_key, device_id, external_device_id, created_at, updated_at);
+        CREATE TABLE legacy.adapter_entity_mappings(adapter_id, binding_key, entity_key, entity_id, external_entity_id, created_at, updated_at);
+        CREATE TABLE legacy.commands(id, entity_id, adapter_id, runtime_id, operation, parameters_json, correlation_id, status, requested_at, deadline_at, accepted_at, completed_at, outcome_observation_id, failure_code);
+        CREATE TABLE legacy.observations(receive_order INTEGER PRIMARY KEY AUTOINCREMENT, observation_id, adapter_id, runtime_id, entity_id, disposition, rejection_code, state_value_json, adapter_received_at, source_updated_at, observed_at);
+        CREATE TABLE legacy.entity_states(entity_id, observation_id, value_json, adapter_received_at, source_updated_at, observed_at, receive_order);
+        CREATE TABLE legacy.observation_rollups(entity_id, field_path, cell_start, sample_count, null_count, invalid_count, sum_value, min_value, max_value);
+        CREATE TABLE legacy.state_changes(entity_id, field_path, observed_at, receive_order, value_json);
+        CREATE TABLE legacy.entity_events(receive_order INTEGER PRIMARY KEY AUTOINCREMENT, event_id, adapter_id, runtime_id, entity_id, correlation_id, name, fingerprint, disposition, rejection_code, emitted_at, received_at, recorded_at);
+        CREATE TABLE legacy.health_transitions(receive_order INTEGER PRIMARY KEY AUTOINCREMENT, resource_kind, adapter_id, entity_id, runtime_id, status, source, reason_code, source_observed_at, observed_at, source_health_revision, source_health_update_id);
+        CREATE TABLE legacy.entity_availability_current(entity_id, adapter_id, runtime_id, status, reason_code, source_observed_at, evidence_at, current_since, health_revision);
+        CREATE TABLE legacy.entity_availability_receipts(request_id, fingerprint, reported_at);
+        CREATE TABLE legacy.device_tags(device_id, label_id);
+        CREATE TABLE legacy.entity_tags(entity_id, label_id);
+        CREATE TABLE legacy.automation_definition_revisions(automation_id, revision, definition_json);
+        CREATE TABLE legacy.automations(id, revision, created_at, updated_at);
+        CREATE TABLE legacy.automation_sequences(automation_id, revision, trigger_id, activated_at, completed_json, started_at, due_at, deadline, last_receive_order, rearming);
+        CREATE TABLE legacy.automation_schedule_watermarks(id, highwater_at);
+        CREATE TABLE legacy.automation_history(id, automation_id, automation_name, kind, revision, recorded_at, fact_id, fact_family, fact_entity_id, fact_variant, fact_causation_id, fact_value_json, fact_emitted_at, fact_previous_value_json, definition_revision, run_source, run_status, run_failure_code, run_started_at, run_completed_at, run_matched_trigger_ids_json, skip_matched_triggers_json, skip_reason, skip_source, condition_decision_json, condition_mode, condition_bypassed, condition_result, data_evidence, value_initialization_json, parent_automation_id, parent_run_id, parent_step_id, sequence_evidence_json);
+        CREATE TABLE legacy.automation_step_executions(run_id, step_id, sequence, kind, phase, started_at, completed_at, evidence_json);
+        CREATE TABLE legacy.dashboards(id, revision, definition_json, created_at, updated_at);
+        CREATE TABLE legacy.agent_conversations(id, created_at);
+        CREATE TABLE legacy.agent_messages(id INTEGER PRIMARY KEY AUTOINCREMENT, conversation_id, role, message_json, created_at);
+        CREATE TABLE legacy.notification_destinations(id, adapter_id, local_key, runtime_id, name);
+        CREATE TABLE legacy.notification_attempts(id, destination_id, destination_name, adapter_id, local_key, runtime_id, title, message, started_at, deadline, completed_at, outcome, reason_code, receipt);
+        CREATE TABLE legacy.adapter_function_catalogs(adapter_id, catalog_revision, runtime_id, registered_at, functions_json);
+        CREATE TABLE legacy.adapter_function_invocations(id, adapter_id, runtime_id, catalog_revision, function_key, descriptor_json, arguments_json, started_at, deadline, status, result_json, reason_code, completed_at);
+        """)?
+}
+
+priv fn begin_copy(mut db: hearthd.storage.Database)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    db.begin()?
+    db.batch("PRAGMA defer_foreign_keys=ON")?
+    db.create_unmarked()?
+    db.batch("""
+        INSERT INTO adapter_instances(adapter_id, active_runtime_id, health_runtime_id,
+            health_status, health_reason_code, health_source, health_since, health_evidence_at,
+            health_source_observed_at, health_revision, retired_at)
+        VALUES ('sim-a', NULL, NULL, 'healthy', NULL, 'core',
+            '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', NULL, 1, NULL);
+        INSERT INTO adapter_runtimes(runtime_id, adapter_id, software_name, software_version,
+            claimed_at, ended_at, end_reason)
+        VALUES ('run_00000000-0000-7000-8000-000000000001', 'sim-a', 'sim', '1',
+            '2026-01-01T00:00:00Z', NULL, NULL);
+        """)?
+}
+
+test "copy_retained copies all retained rows, automation facts and sequences" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let path = dir.join("copy.db")?
+        hearthd.storage.create_exclusive(path)?
+        let db = hearthd.storage.Database.open(path, .ReadWrite)?
+        defer db.close()?
+        db.initialize()?
+        attach_legacy(mut db)?
+        db.batch("""
+            INSERT INTO legacy.labels(id, name, name_key, kind, created_at, updated_at) VALUES
+              ('lbl_area', 'Area', 'area', 'area', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
+              ('lbl_tag', 'Tag', 'tag', 'tag', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+            INSERT INTO legacy.devices(id, kind, name, created_at, updated_at, name_override, area_id) VALUES
+              ('dev_00000000-0000-7000-8000-000000000001', 'sensor', 'Device', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', NULL, 'lbl_area');
+            INSERT INTO legacy.entities(id, device_id, name, type_id, support_json, created_at, updated_at, enabled, name_override, area_id) VALUES
+              ('ent_00000000-0000-7000-8000-000000000001', 'dev_00000000-0000-7000-8000-000000000001', 'Entity', 'hearth.binarysensor/v1', '{"state":{},"operations":{}}', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 1, NULL, 'lbl_area');
+            INSERT INTO legacy.adapter_bindings(adapter_id, binding_key, device_id, external_device_id, created_at, updated_at) VALUES
+              ('sim-a', 'binding', 'dev_00000000-0000-7000-8000-000000000001', NULL, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+            INSERT INTO legacy.adapter_entity_mappings(adapter_id, binding_key, entity_key, entity_id, external_entity_id, created_at, updated_at) VALUES
+              ('sim-a', 'binding', 'entity', 'ent_00000000-0000-7000-8000-000000000001', 'external.entity', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+            INSERT INTO legacy.commands(id, entity_id, adapter_id, runtime_id, operation, parameters_json, correlation_id, status, requested_at, deadline_at, accepted_at, completed_at, outcome_observation_id, failure_code) VALUES
+              ('cmd_a', 'ent_00000000-0000-7000-8000-000000000001', 'sim-a', 'run_00000000-0000-7000-8000-000000000001', 'set', '{}', 'cor_a', 'requested', '2026-01-01T00:00:00Z', '2026-01-01T00:00:10Z', NULL, NULL, NULL, NULL);
+            INSERT INTO legacy.observations(receive_order, observation_id, adapter_id, runtime_id, entity_id, disposition, rejection_code, state_value_json, adapter_received_at, source_updated_at, observed_at) VALUES
+              (1, 'obs_00000000-0000-7000-8000-000000000001', 'sim-a', 'run_00000000-0000-7000-8000-000000000001', 'ent_00000000-0000-7000-8000-000000000001', 'applied', NULL, 'true', '2026-01-01T00:00:00Z', NULL, '2026-01-01T00:00:00Z');
+            INSERT INTO legacy.entity_states(entity_id, observation_id, value_json, adapter_received_at, source_updated_at, observed_at, receive_order) VALUES
+              ('ent_00000000-0000-7000-8000-000000000001', 'obs_00000000-0000-7000-8000-000000000001', 'true', '2026-01-01T00:00:00Z', NULL, '2026-01-01T00:00:00Z', 1);
+            INSERT INTO legacy.observation_rollups(entity_id, field_path, cell_start, sample_count, null_count, invalid_count, sum_value, min_value, max_value) VALUES
+              ('ent_00000000-0000-7000-8000-000000000001', '/value', 60, 1, 0, 0, '1', 1, 1);
+            INSERT INTO legacy.state_changes(entity_id, field_path, observed_at, receive_order, value_json) VALUES
+              ('ent_00000000-0000-7000-8000-000000000001', '/value', '2026-01-01T00:00:00Z', 1, 'true');
+            INSERT INTO legacy.entity_events(receive_order, event_id, adapter_id, runtime_id, entity_id, correlation_id, name, fingerprint, disposition, rejection_code, emitted_at, received_at, recorded_at) VALUES
+              (1, 'evt_00000000-0000-7000-8000-000000000001', 'sim-a', 'run_00000000-0000-7000-8000-000000000001', 'ent_00000000-0000-7000-8000-000000000001', 'cor_00000000-0000-7000-8000-000000000001', 'double_press', X'0000000000000000000000000000000000000000000000000000000000000000', 'accepted', NULL, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+            INSERT INTO legacy.health_transitions(receive_order, resource_kind, adapter_id, entity_id, runtime_id, status, source, reason_code, source_observed_at, observed_at, source_health_revision, source_health_update_id) VALUES
+              (1, 'adapter', 'sim-a', NULL, 'run_00000000-0000-7000-8000-000000000001', 'healthy', 'adapter', NULL, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', NULL, NULL);
+            INSERT INTO legacy.entity_availability_current(entity_id, adapter_id, runtime_id, status, reason_code, source_observed_at, evidence_at, current_since, health_revision) VALUES
+              ('ent_00000000-0000-7000-8000-000000000001', 'sim-a', 'run_00000000-0000-7000-8000-000000000001', 'available', NULL, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 0);
+            INSERT INTO legacy.entity_availability_receipts(request_id, fingerprint, reported_at) VALUES
+              ('avl_a', '0000000000000000000000000000000000000000000000000000000000000000', '2026-01-01T00:00:00Z');
+            INSERT INTO legacy.device_tags(device_id, label_id) VALUES ('dev_00000000-0000-7000-8000-000000000001', 'lbl_tag');
+            INSERT INTO legacy.entity_tags(entity_id, label_id) VALUES ('ent_00000000-0000-7000-8000-000000000001', 'lbl_tag');
+            INSERT INTO legacy.automation_definition_revisions(automation_id, revision, definition_json) VALUES
+              ('aut_00000000-0000-7000-8000-000000000001', 1, '{"name":"A","enabled":true,"triggers":[{"id":"t","kind":"cron"}],"steps":[]}');
+            INSERT INTO legacy.automations(id, revision, created_at, updated_at) VALUES
+              ('aut_00000000-0000-7000-8000-000000000001', 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+            INSERT INTO legacy.automation_sequences(automation_id, revision, trigger_id, activated_at, completed_json, started_at, due_at, deadline, last_receive_order, rearming) VALUES
+              ('aut_00000000-0000-7000-8000-000000000001', 1, 't', '2026-01-01T00:00:00Z', '[]', NULL, NULL, NULL, NULL, 0);
+            INSERT INTO legacy.automation_schedule_watermarks(id, highwater_at) VALUES
+              ('global', '2026-01-01T00:00:00.000000000Z');
+            INSERT INTO legacy.automation_history(id, automation_id, automation_name, kind, revision, recorded_at, fact_id, fact_family, fact_entity_id, fact_variant, fact_causation_id, fact_value_json, fact_emitted_at, fact_previous_value_json, definition_revision, run_source, run_status, run_failure_code, run_started_at, run_completed_at, run_matched_trigger_ids_json, skip_matched_triggers_json, skip_reason, skip_source, condition_decision_json, condition_mode, condition_bypassed, condition_result, data_evidence, value_initialization_json, parent_automation_id, parent_run_id, parent_step_id, sequence_evidence_json) VALUES
+              ('arn_00000000-0000-7000-8000-000000000001', 'aut_00000000-0000-7000-8000-000000000001', 'A', 'run', 1, '2026-01-01T00:00:00Z', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 1, 'schedule', 'succeeded', NULL, '2026-01-01T00:00:00Z', '2026-01-01T00:00:01Z', '["t"]', NULL, NULL, NULL, '{"mode":"not_configured","bypass_requested":false}', 'not_configured', 0, NULL, 'recorded', NULL, NULL, NULL, NULL, NULL),
+              ('arn_00000000-0000-7000-8000-000000000002', 'aut_00000000-0000-7000-8000-000000000001', 'A', 'run', 1, '2026-01-01T00:00:02Z', 'fct_00000000-0000-7000-8000-000000000001', 'observation', 'ent_00000000-0000-7000-8000-000000000001', 'applied', 'obs_00000000-0000-7000-8000-000000000001', 'true', '2026-01-01T00:00:02Z', 'false', 1, 'device_fact', 'succeeded', NULL, '2026-01-01T00:00:02Z', '2026-01-01T00:00:03Z', '["t"]', NULL, NULL, NULL, '{"mode":"evaluated","bypass_requested":false}', 'evaluated', 0, 'true', 'recorded', '{"kind":"initialized"}', NULL, NULL, NULL, NULL);
+            INSERT INTO legacy.automation_step_executions(run_id, step_id, sequence, kind, phase, started_at, completed_at, evidence_json) VALUES
+              ('arn_00000000-0000-7000-8000-000000000001', 'wait', 0, 'delay', 'succeeded', '2026-01-01T00:00:00Z', '2026-01-01T00:00:01Z', '{}');
+            INSERT INTO legacy.dashboards(id, revision, definition_json, created_at, updated_at) VALUES
+              ('dash_a', 1, '{}', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+            INSERT INTO legacy.agent_conversations(id, created_at) VALUES
+              ('aconv_a', '2026-01-01T00:00:00Z');
+            INSERT INTO legacy.agent_messages(id, conversation_id, role, message_json, created_at) VALUES
+              (7, 'aconv_a', 'user', '{"role":"user","content":"hi"}', '2026-01-01T00:00:00Z');
+            INSERT INTO legacy.notification_destinations(id, adapter_id, local_key, runtime_id, name) VALUES
+              ('ndst_a', 'sim-a', 'home', 'run_00000000-0000-7000-8000-000000000001', 'Home');
+            INSERT INTO legacy.notification_attempts(id, destination_id, destination_name, adapter_id, local_key, runtime_id, title, message, started_at, deadline, completed_at, outcome, reason_code, receipt) VALUES
+              ('ntf_a', 'ndst_a', 'Home', 'sim-a', 'home', 'run_00000000-0000-7000-8000-000000000001', 'Title', 'Message', '2026-01-01T00:00:00Z', '2026-01-01T00:00:10Z', '2026-01-01T00:00:01Z', 'accepted', '', 'receipt-1');
+            INSERT INTO legacy.adapter_function_catalogs(adapter_id, catalog_revision, runtime_id, registered_at, functions_json) VALUES
+              ('sim-a', 'rev1', 'run_00000000-0000-7000-8000-000000000001', '2026-01-01T00:00:00Z', '[]');
+            INSERT INTO legacy.adapter_function_invocations(id, adapter_id, runtime_id, catalog_revision, function_key, descriptor_json, arguments_json, started_at, deadline, status, result_json, reason_code, completed_at) VALUES
+              ('afi_a', 'sim-a', 'run_00000000-0000-7000-8000-000000000001', 'rev1', 'echo', '{}', '{}', '2026-01-01T00:00:00Z', '2026-01-01T00:00:10Z', 'succeeded', '{}', NULL, '2026-01-01T00:00:01Z');
+            DELETE FROM legacy.sqlite_sequence;
+            INSERT INTO legacy.sqlite_sequence(name, seq) VALUES
+              ('observations', 5), ('entity_events', 3), ('health_transitions', 4), ('agent_messages', 9),
+              ('adapter_health_outbox', 42), ('device_facts_outbox', 7);
+            """)?
+        begin_copy(mut db)?
+        copy_retained(mut db)?
+        db.commit()?
+
+        let tables: Vec<str> = ["labels", "devices", "entities", "adapter_bindings",
+            "adapter_entity_mappings", "commands", "observations", "entity_states",
+            "observation_rollups", "state_changes", "entity_events", "health_transitions",
+            "entity_availability_current", "entity_availability_receipts", "device_tags",
+            "entity_tags", "automation_definition_revisions", "automations",
+            "automation_sequences", "automation_schedule_watermarks", "automation_history",
+            "automation_step_executions", "dashboards", "agent_conversations", "agent_messages",
+            "notification_destinations", "notification_attempts", "adapter_function_catalogs",
+            "adapter_function_invocations"]
+        for table in tables {
+            let expected: i64 = if table == "labels" || table == "automation_history" { 2 } else { 1 }
+            expect(mut db, "SELECT count(*) FROM main.${table}", .Integer(expected))?
+        }
+        expect(mut db, "SELECT receive_order FROM main.observations", .Integer(1))?
+        expect(mut db, "SELECT state_value_json FROM main.observations", .Text("true"))?
+        expect(mut db, "SELECT typeof(fingerprint) FROM main.entity_events", .Text("blob"))?
+        expect(mut db, "SELECT hex(fingerprint) FROM main.entity_events", .Text("0000000000000000000000000000000000000000000000000000000000000000"))?
+        expect(mut db, "SELECT id FROM main.agent_messages", .Integer(7))?
+        expect(mut db, "SELECT adapter_id FROM main.adapter_instances", .Text("sim-a"))?
+        expect(mut db, "SELECT count(*) FROM main.adapter_runtimes", .Integer(1))?
+        let run = "arn_00000000-0000-7000-8000-000000000002"
+        expect(mut db, "SELECT run_source FROM main.automation_history WHERE id='arn_00000000-0000-7000-8000-000000000001'", .Text("schedule"))?
+        expect(mut db, "SELECT fact_id FROM main.automation_history WHERE id='${run}'", .Text("fct_00000000-0000-7000-8000-000000000001"))?
+        expect(mut db, "SELECT fact_family FROM main.automation_history WHERE id='${run}'", .Text("observation"))?
+        expect(mut db, "SELECT fact_entity_id FROM main.automation_history WHERE id='${run}'", .Text("ent_00000000-0000-7000-8000-000000000001"))?
+        expect(mut db, "SELECT fact_variant FROM main.automation_history WHERE id='${run}'", .Text("applied"))?
+        expect(mut db, "SELECT fact_causation_id FROM main.automation_history WHERE id='${run}'", .Text("obs_00000000-0000-7000-8000-000000000001"))?
+        expect(mut db, "SELECT fact_value_json FROM main.automation_history WHERE id='${run}'", .Text("true"))?
+        expect(mut db, "SELECT fact_emitted_at FROM main.automation_history WHERE id='${run}'", .Text("2026-01-01T00:00:02Z"))?
+        expect(mut db, "SELECT fact_previous_value_json FROM main.automation_history WHERE id='${run}'", .Text("false"))?
+        expect(mut db, "SELECT count(*) FROM main.sqlite_sequence", .Integer(4))?
+        expect(mut db, "SELECT seq FROM main.sqlite_sequence WHERE name='observations'", .Integer(5))?
+        expect(mut db, "SELECT seq FROM main.sqlite_sequence WHERE name='entity_events'", .Integer(3))?
+        expect(mut db, "SELECT seq FROM main.sqlite_sequence WHERE name='health_transitions'", .Integer(4))?
+        expect(mut db, "SELECT seq FROM main.sqlite_sequence WHERE name='agent_messages'", .Integer(9))?
+        expect(mut db, "PRAGMA integrity_check", .Text("ok"))?
+        expect(mut db, "SELECT count(*) FROM pragma_foreign_key_check", .Integer(0))?
+    }
+}
+
+test "copy_retained preserves emptied high-water marks without creating zero rows" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let path = dir.join("empty.db")?
+        hearthd.storage.create_exclusive(path)?
+        let db = hearthd.storage.Database.open(path, .ReadWrite)?
+        defer db.close()?
+        db.initialize()?
+        attach_legacy(mut db)?
+        db.batch("""
+            INSERT INTO legacy.sqlite_sequence(name, seq) VALUES
+              ('observations', 5), ('entity_events', 3), ('adapter_health_outbox', 42);
+            """)?
+        begin_copy(mut db)?
+        copy_retained(mut db)?
+        db.commit()?
+
+        for table in ["observations", "entity_events", "health_transitions", "agent_messages"] {
+            expect(mut db, "SELECT count(*) FROM main.${table}", .Integer(0))?
+        }
+        expect(mut db, "SELECT seq FROM main.sqlite_sequence WHERE name='observations'", .Integer(5))?
+        expect(mut db, "SELECT seq FROM main.sqlite_sequence WHERE name='entity_events'", .Integer(3))?
+        expect(mut db, "SELECT count(*) FROM main.sqlite_sequence", .Integer(2))?
+        expect(mut db, "SELECT count(*) FROM main.sqlite_sequence WHERE name IN ('health_transitions','agent_messages','adapter_health_outbox')", .Integer(0))?
+        expect(mut db, "PRAGMA integrity_check", .Text("ok"))?
+        expect(mut db, "SELECT count(*) FROM pragma_foreign_key_check", .Integer(0))?
+    }
+}
+
+priv fn rejects_sequences(sequence_sql: str)
+    needs { std.sys.Host, hearthd.storage.SQLite }
+    fails { std.sys.IoError, hearthd.storage.StorageError } {
+    let dir = std.r#test.TempDir.new()?
+    defer dir.close()?
+    let path = dir.join("reject.db")?
+    hearthd.storage.create_exclusive(path)?
+    let db = hearthd.storage.Database.open(path, .ReadWrite)?
+    defer db.close()?
+    db.initialize()?
+    attach_legacy(mut db)?
+    db.batch("""
+        INSERT INTO legacy.observations(receive_order, observation_id, adapter_id, runtime_id,
+            entity_id, disposition, rejection_code, state_value_json, adapter_received_at,
+            source_updated_at, observed_at)
+        VALUES (1, 'obs_00000000-0000-7000-8000-000000000001', 'sim-a',
+            'run_00000000-0000-7000-8000-000000000001',
+            'ent_00000000-0000-7000-8000-000000000001', 'applied', NULL, 'true',
+            '2026-01-01T00:00:00Z', NULL, '2026-01-01T00:00:00Z');
+        """)?
+    db.batch(sequence_sql)?
+    begin_copy(mut db)?
+    assert (try copy_retained(mut db)) is .Err(.Configuration)
+    db.rollback()?
+}
+
+test "copy_retained rejects missing, non-integer, duplicate and below-max sequences" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        rejects_sequences("DELETE FROM legacy.sqlite_sequence")?
+        rejects_sequences("DELETE FROM legacy.sqlite_sequence; INSERT INTO legacy.sqlite_sequence(name,seq) VALUES ('observations','text')")?
+        rejects_sequences("INSERT INTO legacy.sqlite_sequence(name,seq) VALUES ('observations',2)")?
+        rejects_sequences("DELETE FROM legacy.sqlite_sequence; INSERT INTO legacy.sqlite_sequence(name,seq) VALUES ('observations',0)")?
+        rejects_sequences("DELETE FROM legacy.sqlite_sequence; INSERT INTO legacy.sqlite_sequence(name,seq) VALUES ('observations',-1)")?
+    }
+}

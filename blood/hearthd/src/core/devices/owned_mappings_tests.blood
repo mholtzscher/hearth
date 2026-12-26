@@ -1,0 +1,48 @@
+namespace hearthd.core.devices
+
+test "retained disabled mappings page within a binding and never cross adapter ownership" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-03-01T00:00:00Z")?
+        let run = hearthd.core.adapters.activate(mut db, "one", "weather", "1", at)?
+        let other = hearthd.core.adapters.activate(mut db, "two", "weather", "1", at)?
+        let foreign = register(mut db, "two", other, station("site-3", "3", [sensor("key-9", "3/9", false)?])?, at)?
+        let expected: Map<str, sdk.EntityId> = Map.new()
+        let devices: Map<str, sdk.DeviceId> = Map.new()
+        for i in 0..4 {
+            let items: Vec<sdk.EntitySpec> = []
+            for j in 0..52 { items.push(sensor("key-$j", "$i/$j", false)?) }
+            let site = station("site-$i", "$i", move items)?
+            let registered = register(mut db, "one", run, site, at)?
+            devices.insert("site-$i", registered.device.clone())
+            for j in 0..52 {
+                let actual = registered.entities.get(sdk.EntityKey.parse("key-$j")?)?
+                expected.insert("site-$i/key-$j", move actual.id)
+            }
+        }
+        hearthd.core.adapters.fence(mut db, "one", run, .Stopped, at)?
+        let fresh = hearthd.core.adapters.activate(mut db, "one", "weather", "2", at)?
+        assert (try owned_mappings(mut db, "one", run, .None)) is .Err(.StaleGeneration)
+        let first = owned_mappings(mut db, "one", fresh, .None)?
+        assert first.items.len() == 200 && first.next.is_some()
+        assert (try owned_mappings(mut db, "two", other, first.next)) is .Err(.InvalidCursor)
+        assert (try owned_mappings(mut db, "one", other, .None)) is .Err(.StaleGeneration)
+        let second = owned_mappings(mut db, "one", fresh, first.next)?
+        assert second.items.len() == 8 && second.next.is_none()
+        assert second.items[7].key.as_str() == "key-9"
+        for page in [move first, move second] {
+            for item in page.items {
+                let b = item.binding.as_str().to_owned()
+                assert item.device == devices.get(b)? && item.device != foreign.device
+                let .Some(id) = expected.remove("$b/${item.key.as_str()}") else { assert false; return }
+                assert item.entity == id
+            }
+        }
+        assert expected.len() == 0
+        db.execute("UPDATE adapter_entity_mappings SET entity_key='INVALID' WHERE adapter_id='two'", [])?
+        assert (try owned_mappings(mut db, "two", other, .None)) is .Err(.Storage)
+    }
+}

@@ -1,0 +1,30 @@
+namespace hearthd.core.automations
+
+priv fn root_row(source: str, ids: str) -> Vec<hearthd.storage.Value> {
+    [.Text("arn_01912345-6789-7abc-8def-0123456789ab"), .Text("aut_01912345-6789-7abc-8def-0123456789ac"),
+        .Integer(9007199254740993), .Integer(9007199254740993), .Text("2025-10-11T02:03:04.123400000Z"),
+        .Text(source.clone()), .Text(ids.clone()), .Null, .Null, .Null, .Null,
+        .Null, .Null, .Null, .Null, .Null, .Null, .Null, .Null]
+}
+
+test "manual Run pins exact revision and UTC start without Trigger evidence" {
+    let row = root_row("manual", "[]")
+    let roots = roots_from_row(row)?
+    assert roots.run.normalized() == r#"{"automation_id":"aut_01912345-6789-7abc-8def-0123456789ac","id":"arn_01912345-6789-7abc-8def-0123456789ab","revision":9007199254740993,"started_at":"2025-10-11T02:03:04.1234Z"}"#
+    assert roots.trigger.normalized() == r#"{"kind":"manual","matched_trigger_ids":[]}"#
+    let env = roots.snapshot(sdk.Object.from_map(Map.new())?, sdk.Object.from_map(Map.new())?)?
+    assert env.resolve_text(ValueBinding.expression("trigger.kind", true)?)? == "manual"
+    row[3] = .Integer(2)
+    let invalid: Option<RunRoots> = try roots_from_row(row)
+    assert invalid.is_none()
+}
+
+test "child invocation contains only parent identities and schedule retains match order" {
+    let row = root_row("invocation", "[]")
+    row[7] = .Text("aut_01912345-6789-7abc-8def-0123456789ad")
+    row[8] = .Text("arn_01912345-6789-7abc-8def-0123456789ae")
+    row[9] = .Text("child")
+    assert roots_from_row(row)?.trigger.normalized() == r#"{"evidence":{"parent_automation_id":"aut_01912345-6789-7abc-8def-0123456789ad","parent_run_id":"arn_01912345-6789-7abc-8def-0123456789ae","parent_step_id":"child"},"kind":"invocation","matched_trigger_ids":[]}"#
+    let schedule = roots_from_row(root_row("schedule", r#"["z","a"]"#))?
+    assert schedule.trigger.normalized() == r#"{"kind":"schedule","matched_trigger_ids":["z","a"]}"#
+}

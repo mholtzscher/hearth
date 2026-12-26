@@ -1,0 +1,113 @@
+namespace hearthd.core.agent
+
+@derive(std.Json)
+priv struct EinoMessage {
+    role: str
+    content: str = ""
+    @std.Json(omit_empty: true) tool_calls: Vec<EinoCall> = []
+    @std.Json(omit_empty: true) tool_call_id: str = ""
+    @std.Json(omit_empty: true) tool_name: str = ""
+    @std.Json(omit_empty: true) response_meta: Option<ResponseMeta> = .None
+    @std.Json(omit_empty: true) reasoning_content: str = ""
+    @std.Json(omit_empty: true) extra: Map<str, std.json.Value> = Map.new()
+}
+
+@derive(std.Json)
+priv struct EinoCall {
+    id: str
+    r#type: str = "function"
+    function: FunctionCall
+}
+
+@derive(std.Json)
+priv struct FunctionCall { name: str, arguments: str = "" }
+
+@derive(Copy, std.Json)
+priv struct ResponseMeta { usage: Option<Usage> }
+
+priv fn provider_name(provider: hearthd.config.Provider) -> str {
+    match provider {
+        .OpenAI => "openai",
+        .OpenCodeGo => "opencode-go",
+        .Fireworks => "fireworks",
+    }
+}
+
+pub fn stored_provider(name: str) -> hearthd.config.Provider fails { hearthd.storage.StorageError } {
+    match name {
+        "openai" => .OpenAI,
+        "opencode-go" => .OpenCodeGo,
+        "fireworks" => .Fireworks,
+        _ => fail .InvalidColumn,
+    }
+}
+
+priv fn extra_string(fields: Map<str, std.json.Value>, key: str) -> Option<str> fails { hearthd.storage.StorageError } {
+    let .Some(value) = fields.get_view(key) else { return .None }
+    if value is .Null { return .None }
+    let .Str(s) = value else { fail .InvalidColumn }
+    .Some(s.clone())
+}
+
+priv fn read_context(fields: Map<str, std.json.Value>) -> Option<Context> fails { hearthd.storage.StorageError } {
+    if fields.get_view("hearth_view_context_v1") is .Some(v) {
+        if fields.contains("hearth_automation_context_v1") { fail .InvalidColumn }
+        return .Some(.View(v.to_owned()))
+    }
+    if fields.get_view("hearth_automation_context_v1") is .Some(a) { return .Some(.Automation(a.to_owned())) }
+    .None
+}
+
+priv fn read_answer(fields: Map<str, std.json.Value>) -> Option<Answer> fails { hearthd.storage.StorageError } {
+    let .Some(a) = fields.lookup("hearth_question_answer_v1") else { return .None }
+    std.json.decode<Option<Answer>>(std.json.encode(a)) ?? fail .InvalidColumn
+}
+
+priv fn read_continuation(fields: Map<str, std.json.Value>) -> Option<Continuation> fails { hearthd.storage.StorageError } {
+    if extra_string(fields, "hearth_responses_output")? is .Some(raw) {
+        if fields.contains("hearth_go_chat_message") { fail .InvalidColumn }
+        return .Some(.Responses(raw.clone()))
+    }
+    if extra_string(fields, "hearth_go_chat_message")? is .Some(raw) { return .Some(.GoChat(raw.clone())) }
+    .None
+}
+
+priv fn modeled_failure(fields: Map<str, std.json.Value>) -> bool {
+    let .Some(.Bool(flag)) = fields.get_view("hearth_mcp_modeled_failure") else { return false }
+    flag
+}
+
+pub fn decode_message(role: str, raw: str) -> Message fails { hearthd.storage.StorageError } {
+    let row = std.json.decode<EinoMessage>(raw) ?? fail .InvalidColumn
+    if row.role != role { fail .InvalidColumn }
+    let extra = row.extra
+    match role {
+        "user" => .User {
+            text: row.content, context: read_context(extra)?, answer: read_answer(extra)?,
+            provider: stored_provider(extra_string(extra, "hearth_model_provider")? ?? "openai")?,
+        },
+        "assistant" => {
+            let calls: Vec<ToolCall> = []
+            for call in row.tool_calls {
+                if call.r#type != "" && call.r#type != "function" { fail .InvalidColumn }
+                calls.push(ToolCall { id: call.id.clone(), name: call.function.name.clone(), arguments: call.function.arguments.clone() })
+            }
+            let continuation = read_continuation(extra)?
+            if continuation is .Some(c) && !valid_continuation(c) { fail .InvalidColumn }
+            let usage: Option<Usage> = .None
+            if row.response_meta is .Some(meta) { usage = meta.usage }
+            let _ = extra.remove("hearth_responses_output")
+            let _ = extra.remove("hearth_go_chat_message")
+            let retained: Option<Retained> = .None
+            if !extra.is_empty() || !row.reasoning_content.is_empty() {
+                retained = .Some(Retained { reasoning: row.reasoning_content, fields: move extra })
+            }
+            .Assistant(Response {
+                text: row.content, calls: move calls, continuation: move continuation,
+                usage: move usage, retained: move retained,
+            })
+        },
+        "tool" => .Tool { call_id: row.tool_call_id, name: row.tool_name, content: row.content, modeled_failure: modeled_failure(extra) },
+        _ => fail .InvalidColumn,
+    }
+}

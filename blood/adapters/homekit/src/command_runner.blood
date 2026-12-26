@@ -1,0 +1,129 @@
+namespace homekit
+
+// One result per still-current serial. After a failed batch the worker must
+// force a notification even when the latest reachable value is unchanged.
+@derive(Copy)
+priv struct WriteResult {
+    address: HapAddress,
+    serial: u64,
+    failure: Option<hap.Status>,
+    had_pending: bool,
+}
+
+priv fn finish_writes(mut q: WriteQueue, batch: WriteBatch, mut results: Vec<WriteResult>) {
+    for receipt in batch.receipts {
+        let .Some(last) = q.latest.lookup(receipt.address) else { continue }
+        if last.serial != receipt.serial { continue }
+        let _ = q.latest.remove(receipt.address)
+        results.push(WriteResult { address: receipt.address, serial: receipt.serial,
+            failure: batch.failure, had_pending: last.pending.is_some() })
+    }
+}
+
+priv fn abandon_writes(mut q: WriteQueue) -> Vec<WriteResult> {
+    q.closed = true
+    let results: Vec<WriteResult> = []
+    for batch in move std.mem.take(mut q.batches) {
+        batch.failure = .Some(.Communication)
+        finish_writes(mut q, batch, mut results)
+    }
+    results
+}
+
+priv fn write_outcome(outcome: sdk.BridgeOutcome) -> Option<hap.Status> {
+    match outcome {
+        .Dispatched(_) | .Satisfied { .. } => .None,
+        .Refused(.MissingEntity) => .Some(.Missing),
+        .Refused(.UnsupportedOperation) => .Some(.Invalid),
+        .Refused(.Deadline) | .Failed { reason: .OutcomeTimeout, .. } => .Some(.Timeout),
+        .Refused(_) | .Failed { .. } | .Indeterminate(_) => .Some(.Communication),
+    }
+}
+
+priv fn write_admission(err: sdk.BridgeAdmissionError) -> hap.Status {
+    match err {
+        .Busy => .Busy,
+        .Deadline => .Timeout,
+        .StaleGeneration | .Closed => .Communication,
+    }
+}
+
+priv fn complete_write(mut q: WriteQueue, completion: sdk.BridgeCompletion, now: u64) {
+    for batch in mut q.batches {
+        let .Some(flight) = batch.flight else { continue }
+        if flight.ticket != completion.ticket { continue }
+        batch.flight = .None
+        batch.failure = if now >= flight.deadline { .Some(.Timeout) } else { write_outcome(completion.outcome) }
+        batch.next += 1
+        return
+    }
+}
+
+priv fn dispatch_write(step: WriteStep, inv: sdk.BridgeInventory, now: u64) -> WriteFlight
+    needs { sdk.BridgePort } fails { hap.Status } {
+    let entity = hap_entity(inv, step.assignment)?
+    if !write_reachable(entity) { fail .Communication }
+    let op = write_operation(step.intent, entity)?
+    let deadline = write_deadline(now, (op.policy().deadline_ms + 5000) * 1000000)
+    let until = sdk.Deadline { monotonic_ns: deadline }
+    match try sdk.BridgePort.execute(entity.id.clone(), move op, until) {
+        .Ok(ticket) => WriteFlight { ticket, deadline },
+        .Err(err) => fail write_admission(err),
+    }
+}
+
+priv fn write_blocked(batches: Vec<WriteBatch>, batch: WriteBatch) -> bool {
+    if batch.immediate { return false }
+    for prior in batches {
+        if prior.aid == batch.aid && !prior.immediate { return true }
+    }
+    false
+}
+
+// Rebuild the ordered live list in one pass. Only earlier unfinished batches
+// can block this accessory, and a failed step discards the entire suffix.
+priv fn dispatch_writes(mut q: WriteQueue, inv: sdk.BridgeInventory, now: u64) -> Vec<WriteResult>
+    needs { sdk.BridgePort } {
+    let results: Vec<WriteResult> = []
+    for batch in move std.mem.take(mut q.batches) {
+        if batch.flight is .Some(f) && now >= f.deadline { batch.failure = .Some(.Timeout) }
+        if batch.failure.is_none() && batch.next < batch.steps.len() && batch.flight.is_none()
+            && now >= batch.ready && !write_blocked(q.batches, batch) {
+            if batch.next == 0 { collapse_writes(mut batch) }
+            match try dispatch_write(batch.steps[batch.next], inv, now) {
+                .Ok(flight) => { batch.flight = .Some(flight) },
+                .Err(status) => { batch.failure = .Some(status) },
+            }
+        }
+        if batch.failure.is_some() || batch.next == batch.steps.len() {
+            finish_writes(mut q, batch, mut results)
+        } else { q.batches.push(move batch) }
+    }
+    results
+}
+
+// Call on port readiness and timer wakes. Never retry after handoff, including
+// when a completion has not arrived by the response deadline.
+priv fn advance_writes(mut q: WriteQueue, inv: sdk.BridgeInventory, now: u64) -> Vec<WriteResult>
+    needs { sdk.BridgePort } {
+    if q.closed { return [] }
+    for _ in 0..MAX_WRITE_BATCHES {
+        match try sdk.BridgePort.next_completion() {
+            .Ok(.Some(completion)) => complete_write(mut q, completion, now),
+            .Ok(.None) => break,
+            .Err(_) => return abandon_writes(mut q),
+        }
+    }
+    dispatch_writes(mut q, inv, now)
+}
+
+priv fn next_write_wake(q: WriteQueue) -> Option<u64> {
+    let wake: Option<u64> = .None
+    let seen = Set.new<u64>()
+    for batch in q.batches {
+        if !batch.immediate && !seen.insert(batch.aid) { continue }
+        let at = if batch.flight is .Some(f) { f.deadline } else { batch.ready }
+        wake = .Some(std.num.min(wake ?? at, at))
+    }
+    wake
+}

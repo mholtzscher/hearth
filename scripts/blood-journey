@@ -1,0 +1,263 @@
+#!/usr/bin/env python3
+"""Run the public household journey against a local Linux runtime image."""
+
+import argparse
+import json
+import os
+import platform
+import re
+import select
+import signal
+import subprocess
+import sys
+import uuid
+from contextlib import ExitStack
+from pathlib import Path
+from threading import Thread
+from time import monotonic
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(ROOT / "blood/tests"))
+from provider_case import CASES, DEFAULT, EXTENDED, MODULES
+
+GATEWAY_MODE = "com.docker.network.bridge.gateway_mode_ipv4"
+
+
+def verify_network(name):
+    try:
+        network, = json.loads(docker("network", "inspect", name))
+        configs = network["IPAM"]["Config"]
+        if (network["Name"] == name and network["Driver"] == "bridge"
+                and network["Internal"] is True and network["EnableIPv6"] is False
+                and network["Options"][GATEWAY_MODE] == "isolated"
+                and isinstance(configs, list) and configs
+                and all(isinstance(c, dict) and c.get("Subnet") and not c.get("Gateway")
+                        for c in configs)):
+            return
+    except (ValueError, TypeError, KeyError):
+        pass
+    raise SystemExit("Could not verify isolated household bridge")
+
+
+def diagnostics(stream, failure):
+    # Drain even long, unterminated Docker/OpenSSL output without retaining it.
+    modules = "|".join(map(re.escape, MODULES))
+    location = rf"(?:{modules})\.py:[1-9][0-9]{{0,4}}"
+    boundary = True
+    while chunk := stream.readline(512):
+        if boundary and re.fullmatch(
+                r"household failed: (assertion|timeout|invalid response|fixture error)"
+                r"(?: \(line [1-9][0-9]{0,4}\)|"
+                rf"(?: {location}){{1,6}})\n", chunk):
+            failure[:] = [chunk.rstrip()]
+        boundary = chunk.endswith("\n")
+
+
+def docker(*args, timeout=30):
+    # Never relay arbitrary container output or Docker configuration diagnostics.
+    command = ["docker", *args]
+    with subprocess.Popen(command, cwd=ROOT, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL) as proc:
+        deadline = monotonic() + timeout
+        output = bytearray()
+        try:
+            while True:
+                remaining = deadline - monotonic()
+                if remaining <= 0 or not select.select([proc.stdout], [], [], remaining)[0]:
+                    raise subprocess.TimeoutExpired(command, timeout)
+                chunk = os.read(proc.stdout.fileno(), 8192)
+                if not chunk:
+                    break
+                output.extend(chunk)
+                if len(output) > 65536:
+                    raise SystemExit("Docker output exceeded bounds")
+            status = proc.wait(timeout=max(0, deadline - monotonic()))
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+        if status:
+            raise subprocess.CalledProcessError(status, command)
+        return output.decode().strip()
+
+
+def cleanup(*args):
+    try:
+        docker(*args)
+    except (OSError, subprocess.SubprocessError):
+        print("Cleanup failed: docker", *args, file=sys.stderr)
+
+
+def remove_daemon(name):
+    if docker("ps", "-aq", "--filter", f"name=^/{name}$"):
+        cleanup("rm", "-f", name)
+
+
+def interrupt(signum, frame):
+    raise SystemExit("Household journey timed out" if signum == signal.SIGALRM
+                     else "Household journey interrupted")
+
+
+def journey(fixture, runtime, options, daemon):
+    running = False
+    passed = False
+    for line in iter(lambda: fixture.stdout.readline(64), ""):
+        command = line.rstrip("\n")
+        if passed:
+            raise SystemExit("Unexpected fixture output after PASS")
+        if command in ("START create", "START existing") and not running:
+            print(command, file=sys.stderr)
+            create = ["--create"] if command == "START create" else []
+            docker("run", "-d", *options, "--name", daemon,
+                   "-e", "HOME_WEATHER_KEY=test-weather-key",
+                   "-e", "HEARTH_OPENAI_API_KEY=test-model-key",
+                   "-e", "SSL_CERT_FILE=/case/ca.pem",
+                   runtime, "--config", "/case/hearthd.yaml", *create)
+            running = True
+        elif command in ("STOP", "KILL") and running:
+            print(command, file=sys.stderr)
+            sig, expected = ("TERM", "0") if command == "STOP" else ("KILL", "137")
+            docker("kill", "--signal", sig, daemon)
+            status = docker("wait", daemon)
+            if status != expected:
+                raise SystemExit(f"Unexpected hearthd exit after SIG{sig}")
+            docker("rm", daemon)
+            running = False
+        elif command == "PASS" and not running:
+            passed = True
+            continue
+        else:
+            raise SystemExit("Unexpected household fixture command or daemon state")
+        print("OK", file=fixture.stdin, flush=True)
+
+    if fixture.wait(timeout=10) != 0 or not passed:
+        raise SystemExit("Household fixture failed or omitted PASS")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--case", action="append", choices=tuple(CASES), help="run one provider case")
+    mode.add_argument("--extended", action="store_true",
+                      help="also run " + ", ".join(EXTENDED))
+    args = parser.parse_args()
+    if args.case:
+        if len(args.case) != 1:
+            parser.error("select only one --case")
+        args.case = args.case[0]
+    arch = {"x86_64": "amd64", "aarch64": "arm64"}.get(platform.machine(), platform.machine())
+    target = os.getenv("BLOOD_PLATFORM", f"linux/{arch}")
+    if target not in ("linux/arm64", "linux/amd64"):
+        raise SystemExit("BLOOD_PLATFORM must be linux/arm64 or linux/amd64")
+
+    def build(stage):
+        print(f"Building {stage} for {target}", file=sys.stderr)
+        return docker("build", "-q", "--load", "--platform", target, "--target", stage,
+                      "-f", "blood/Dockerfile", ".", timeout=1800)
+
+    runtime = os.getenv("BLOOD_IMAGE") or build("runtime")
+    image = build("fixture")
+    if args.case:
+        print(f"Running {args.case}", file=sys.stderr)
+        run_case(target, runtime, image, args.case)
+    else:
+        run_case(target, runtime, image)
+    if args.extended:
+        for case in EXTENDED:
+            print(f"Running {case}", file=sys.stderr)
+            run_case(target, runtime, image, case)
+    print("PASS")
+
+
+def peer_fixture(resources, target, image, name):
+    # Docker seeds a fresh volume from the packaged fixture, including its TLS
+    # startup script. Keep it separate from the daemon's shared case volume.
+    tools = name + "-tools"
+    print(f"Building peer tools for {target}", file=sys.stderr)
+    subprocess.run(["scripts/blood-peer-tools", tools], cwd=ROOT, check=True,
+                   env={**os.environ, "DOCKER_DEFAULT_PLATFORM": target},
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1800)
+    resources.callback(cleanup, "image", "rm", tools)
+    volume = name + "-scripts"
+    docker("volume", "create", volume)
+    resources.callback(cleanup, "volume", "rm", volume)
+    mount = volume + ":/fixture"
+    docker("run", "--rm", "--platform", target, "--pull=never", "--network", "none",
+           "-v", mount, "--entrypoint", "/bin/true", image)
+    # The fixture startup script sets ownership before launching the journey.
+    return ["-v", mount, "--workdir", "/fixture", "--user", "0:0",
+            "--entrypoint", "/bin/sh", tools, "/fixture/start"]
+
+
+def network_options(name, fixture, case):
+    aliases = CASES[case].aliases if case else DEFAULT
+    # The isolated bridge does not forward multicast between namespaces.
+    # Keep both processes on its single fixture endpoint for mDNS journeys.
+    if case in ("esphome", "homekit"):
+        aliases = (*aliases, "hearthd")
+        daemon = ["--network", "container:" + fixture]
+    else:
+        daemon = ["--network", name, "--network-alias", "hearthd"]
+    endpoint = ["--network", name]
+    for alias in aliases:
+        endpoint.extend(["--network-alias", alias])
+    return endpoint, daemon
+
+
+def run_case(target, runtime, image, case=None):
+    name = "household-" + uuid.uuid4().hex
+    daemon = name + "-daemon"
+    fixture = name + "-fixture"
+    fixture_net, daemon_net = network_options(name, fixture, case)
+    options = ["--platform", target, "--pull=never", "--log-driver=none",
+               "-v", name + ":/case"]
+    # Override automatic Docker client proxy injection on both containers.
+    for proxy in ("http_proxy", "https_proxy", "all_proxy", "ftp_proxy", "no_proxy"):
+        options.extend(["-e", proxy + "=", "-e", proxy.upper() + "="])
+
+    with ExitStack() as resources:
+        fixture_command = [image]
+        if case in ("esphome", "homekit"):
+            fixture_command = peer_fixture(resources, target, image, name)
+        docker("network", "create", "--internal", "--driver", "bridge",
+               "--opt", GATEWAY_MODE + "=isolated", name)
+        resources.callback(cleanup, "network", "rm", name)
+        verify_network(name)
+        docker("volume", "create", name)
+        resources.callback(cleanup, "volume", "rm", name)
+        resources.callback(cleanup, "rm", "-f", fixture)
+        resources.callback(remove_daemon, daemon)
+        proc = subprocess.Popen(
+            ["docker", "run", "-i", *options, *fixture_net, "--name", fixture,
+             "-e", "HEARTH_ISOLATED_FIXTURE=1", *fixture_command, *([case] if case else [])],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, encoding="utf-8", errors="replace",
+        )
+        failure = []
+        reader = Thread(target=diagnostics, args=(proc.stderr, failure), daemon=True)
+        reader.start()
+        passed = False
+        signal.alarm(300)
+        try:
+            journey(proc, runtime, [*options, *daemon_net], daemon)
+            passed = True
+        finally:
+            signal.alarm(0)
+            proc.kill()
+            proc.wait(timeout=10)
+            reader.join(timeout=2)
+            if not passed and failure:
+                print(failure[0], file=sys.stderr)
+
+
+if __name__ == "__main__":
+    for sig in (signal.SIGALRM, signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(sig, interrupt)
+    try:
+        main()
+    except subprocess.CalledProcessError as error:
+        sys.exit(f"docker {error.cmd[1]} failed with status {error.returncode}")
+    except subprocess.TimeoutExpired as error:
+        sys.exit(f"docker {error.cmd[1]} timed out")
+    except (OSError, UnicodeError):
+        sys.exit("Could not communicate with Docker or household fixture")

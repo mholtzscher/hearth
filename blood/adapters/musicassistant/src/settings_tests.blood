@@ -1,0 +1,10 @@
+namespace musicassistant
+
+test "artwork origin drops the root slash and bearer credentials stay single tokens" {
+    let s = Settings.new("https://speaker.local/", "x.1~-_") ?? { assert false; return }
+    assert s.origin == "https://speaker.local"
+    assert Settings.new("http://speaker:8095", "x\ny").is_none()
+    for url in ["https://user@host", "http://host/x", "https://host?", "http:///path"] {
+        assert Settings.new(url, "x").is_none()
+    }
+}

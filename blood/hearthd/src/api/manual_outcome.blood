@@ -1,0 +1,52 @@
+namespace hearthd.api
+
+/// Transfer launch to the application Runs owner before attempting any response,
+/// even if mapping failed or the requesting peer has already gone away.
+pub struct ManualOutcome {
+    pub response: Response,
+    pub launch: Option<hearthd.core.automations.Launch>,
+}
+
+priv fn no_launch(move response: Response) -> ManualOutcome {
+    ManualOutcome { response, launch: .None }
+}
+
+priv fn manual_accepted(mut db: hearthd.storage.Database, id: str, run: str) -> Response needs { hearthd.storage.SQLite } {
+    let entry = hearthd.core.automations.get_history(mut db, id, run) ?? return automation_problem(
+        500, "invalid_history_evidence", "automation history evidence is invalid")
+    let .Run(detail) = entry.detail else { return automation_failure() }
+    let .Some(at) = entry.summary.started_at else { return automation_failure() }
+    let name = std.json.encode(entry.summary.automation_name)
+    let snapshot = hearthd.core.automations.encode_definition(detail.snapshot)
+    let response = json(202, """
+        {"id":"$run","automation_id":"$id","automation_name":$name,"revision":${entry.summary.revision},
+        "cause":{"kind":"manual"},"matched_trigger_ids":[],"started_at":"${std.time.format_rfc3339(at)}",
+        "snapshot":$snapshot,"condition_decision":${entry.decision.json()},"executions":[],
+        "data_evidence":"recorded","value_initialization":null,"status":"running"}
+        """)
+    response.location = .Some("/v1/automations/$id/history/$run")
+    move response
+}
+
+priv fn manual_outcome(mut db: hearthd.storage.Database, parent: str, move result: hearthd.core.automations.ManualAdmission)
+    -> ManualOutcome needs { hearthd.storage.SQLite } {
+    match move result {
+        .Launch(item) => {
+            let response = manual_accepted(mut db, parent, item.run.as_str())
+            ManualOutcome { response, launch: .Some(move item) }
+        },
+        .Missing => no_launch(automation_problem(404, "not_found", "automation resource not found")),
+        .Busy => no_launch(automation_problem(409, "automation_busy", "automation already has a running run")),
+        .Skip { id, reason } => {
+            let code = match reason {
+                "conditions_false" | "conditions_unknown" => reason.clone(),
+                _ => "conditions_blocked",
+            }
+            let response = automation_problem(409, code, "automation conditions prevented manual admission")
+            let body = response.body[0..response.body.len() - 1].clone()
+            body.push(",\"history_id\":\"$id\",\"history_url\":\"/v1/automations/$parent/history/$id\"}")
+            response.body = move body
+            no_launch(move response)
+        },
+    }
+}

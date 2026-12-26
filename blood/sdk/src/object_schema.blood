@@ -1,0 +1,40 @@
+namespace sdk
+
+@derive(Copy)
+pub enum SchemaError { InvalidSchema, InvalidValue }
+
+// The validated document doubles as the execution plan. Sorted members
+// and exact NumberLiterals are prepared once.
+pub struct ObjectSchema { priv source: Object }
+pub struct CheckedObject {
+    priv data: Object
+    priv contract: SchemaId
+}
+
+// Preserve provenance including number spellings. Live calls still need
+// to check the pinned output schema.
+priv struct SchemaId { priv source: Object }
+
+pub fn ObjectSchema.parse(bytes: [u8]) -> ObjectSchema fails { SchemaError } {
+    let .Ok(doc) = try read_object(bytes, 48, 16384) else { fail .InvalidSchema }
+    let .Some(.Text(kind)) = doc.lookup("type") else { fail .InvalidSchema }
+    if kind != "object" { fail .InvalidSchema }
+    let nodes: u64 = 0
+    prepare_schema(doc, 1, mut nodes)?
+    ObjectSchema { source: move doc }
+}
+
+pub fn ObjectSchema.document(s: ObjectSchema) -> view Object { s.source }
+
+pub fn ObjectSchema.accepts(s: ObjectSchema, object: Object) -> bool {
+    // A cloned schema document is also an Object, with a larger depth budget.
+    object_depth_ok(object, 16) && matches_object(s.source, object)
+}
+
+pub fn ObjectSchema.check(s: ObjectSchema, move object: Object) -> CheckedObject fails { SchemaError } {
+    if !s.accepts(object) { fail .InvalidValue }
+    CheckedObject { data: move object, contract: SchemaId { source: s.source.clone() } }
+}
+
+pub fn CheckedObject.object(c: CheckedObject) -> view Object { c.data }
+pub fn CheckedObject.contract_document(c: CheckedObject) -> view Object { c.contract.source }

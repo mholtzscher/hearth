@@ -1,0 +1,49 @@
+namespace hearthd
+
+test "successful sends and refresh transfer response ownership to their actors" {
+    provide { telemetry.Completion.Discard, std.sys.Host, std.sys.Threads.Live, api.Http, storage.SQLite, transport.Live, StarterModel(false, false) } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("route.db")?, .Create)?
+        defer db.close()?
+        let s = api.Server.open("127.0.0.1", 0)?
+        defer s.close()
+        let cfg = cycle_settings()?
+        cfg.starter_questions = true
+        let q = AgentTurns.new()
+        defer q.close(mut s)
+        let c = StarterClients.new(cfg)
+        defer c.close()
+        let a = core.agent.create_conversation(mut db, std.sys.Clock.wall())?
+        let path = "/v1/agent/conversations/${a.id}/messages"
+        let addr = std.sys.SocketAddr.localhost(s.bound_port())
+        let first = std.sys.Net.connect(addr, .None)?
+        defer std.sys.Net.close_quiet(move first)
+        let second = std.sys.Net.connect(addr, .None)?
+        defer std.sys.Net.close_quiet(move second)
+        let third = std.sys.Net.connect(addr, .None)?
+        defer std.sys.Net.close_quiet(move third)
+        let body = r#"{"text":"hello"}"#
+        assert agent_dispatch(mut q, mut c, mut s, mut db, cfg, first, wire("POST", path, body, "application/json"), true)?
+        assert agent_dispatch(mut q, mut c, mut s, mut db, cfg, second, wire("POST", "$path/stream", body, "application/json"), true)?
+        assert agent_dispatch(mut q, mut c, mut s, mut db, cfg, third, wire("POST", "/v1/agent/starter-questions/refresh", "", ""), true)?
+        assert q.pending.len() == 2 && c.callers.len() == 1
+        assert core.agent.list_messages(mut db, a.id)?.is_empty()
+        let .Some(.Stream { token, .. }) = q.listeners.clients.get_view(2) else { fail NotFound {} }
+        drain(mut s, token)?
+        let headers = std.bytes.Bytes.new()
+        while !headers.to_str()?.contains("\r\n\r\n") {
+            assert std.sys.Net.recv_upto(second, mut headers, 4096)? > 0
+        }
+        assert headers.to_str()?.contains("Content-Type: text/event-stream")
+        q.stop(mut s)
+        c.shutdown(mut s)
+        drain(mut s, token)?
+        q.listeners.advance(mut s)
+        assert q.listeners.clients.is_empty()
+        let canceled = "event: turn.failed\ndata: {\"type\":\"turn.failed\",\"error\":\"agent turn canceled\"}\n\n"
+        assert agent_stream_end(mut s, second)? == "4f\r\n$canceled\r\n0\r\n\r\n"
+        assert response(mut s, first)?.contains("agent turn canceled")
+        assert response(mut s, third)?.contains("starter question refresh canceled")
+    }
+}

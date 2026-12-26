@@ -1,0 +1,29 @@
+namespace sdk
+
+test "schema and checked value retain their own documents across channels" {
+    let schemas = std.sync.Channel.new<ObjectSchema>(1)
+    defer std.sync.Channel.release(move schemas)
+    let values = std.sync.Channel.new<CheckedObject>(1)
+    defer std.sync.Channel.release(move values)
+    let source = r#"{"properties":{"x":{"const":1.0}},"type":"object"}"#
+    let bytes = std.bytes.of_str(source)
+    let schema = ObjectSchema.parse(bytes)?
+    bytes[0] = 0
+    assert schemas.try_send(move schema).is_ok()
+    let .Ok(s) = schemas.try_recv() else {
+        assert false
+        return
+    }
+    assert s.document().normalized() == source
+    let checked = s.check(Object.parse(r#"{"x":1e0}"#)?)?
+    assert values.try_send(move checked).is_ok()
+    let .Ok(c) = values.try_recv() else {
+        assert false
+        return
+    }
+    assert c.object().normalized() == r#"{"x":1e0}"#
+    assert c.contract_document().normalized() == source
+    let pinned = ObjectSchema.parse(r#"{"type":"object","additionalProperties":false}"#)?
+    assert !pinned.accepts(c.object())
+    assert (try pinned.check(c.object().to_owned())) is .Err(.InvalidValue)
+}

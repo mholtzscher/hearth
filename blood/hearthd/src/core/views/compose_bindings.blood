@@ -1,0 +1,70 @@
+namespace hearthd.core.views
+
+priv fn record_resource(mut c: Compiler, id: str, path: str) fails { ComposeError } {
+    if c.resources.contains(id) { return }
+    if c.resources.len() >= 16 { fail argument(path, "a view references at most 16 distinct Entities and Devices") }
+    c.resources.push(id.clone())
+}
+
+priv fn resolve_entity(mut c: Compiler, entities: [ComposeEntity], id: str, path: str) -> u64 fails { ComposeError } {
+    let parsed = sdk.EntityId.parse(id) ?? fail argument(path, "entity_id must be a canonical Entity ID")
+    record_resource(mut c, id, path)?
+    for i in 0..entities.len() {
+        if entities[i].id == parsed { return i }
+    }
+    fail argument(path, "an entity_id names no Entity")
+}
+
+priv fn source_value(entity: ComposeEntity, field: str, window_name: str) -> sdk.Value fails { ComposeError } {
+    let source: Map<str, sdk.Value> = Map.new()
+    source.insert("entity_id", .Text(entity.id.as_str().to_owned()))
+    source.insert("entity_type", .Text(entity.entity_type.clone()))
+    if !field.is_empty() { source.insert("field", .Text(field.clone())) }
+    if window_name.is_empty() {
+        source.insert("kind", .Text("entity-state"))
+    } else {
+        source.insert("kind", .Text("entity-series"))
+        source.insert("window", .Text(window_name.clone()))
+    }
+    packed(source)?
+}
+
+priv struct Scalar {
+    priv index: u64
+    priv field: str
+    priv unit: str
+}
+
+priv fn scalar_source(mut c: Compiler, entities: [ComposeEntity], o: sdk.Object, path: str, fallback: str) -> Scalar fails { ComposeError } {
+    let i = resolve_entity(mut c, entities, author_text(o, "entity_id")?, "$path/entity_id")?
+    let field = author_text(o, "field")?
+    if field.is_empty() { field = fallback.clone() }
+    let info = state_field(entities[i].entity_type, field) ?? fail argument("$path/field", "choose a State field of the selected Entity; omit field for a scalar root")
+    Scalar { index: i, field: move field, unit: info.unit.clone() }
+}
+
+priv fn thresholds(o: sdk.Object, entity: ComposeEntity, field: str, path: str) -> sdk.Value fails { ComposeError } {
+    let reason = "TimeInRange thresholds must be finite and strictly ascending"
+    let values = items(o, "thresholds", 0, 1024) ?? fail .Definition(.Schema)
+    let result: Vec<sdk.Value> = []
+    let previous: Option<f64> = .None
+    for v in values {
+        let .Number(n) = v else { fail .Definition(.Schema) }
+        let x = std.num.parse_f64(n.as_str()) ?? fail argument(path, reason.clone())
+        for transform in entity.display {
+            if transform.field != field { continue }
+            if !transform.scale.is_finite() || transform.scale <= 0.0 { fail argument(path, reason.clone()) }
+            x = x * (1.0 / transform.scale) - transform.offset / transform.scale
+            break
+        }
+        x = std.f64.round(x * 1000000.0) / 1000000.0
+        if !x.is_finite() { fail argument(path, reason.clone()) }
+        if previous is .Some(last) {
+            if x <= last { fail argument(path, reason.clone()) }
+        }
+        previous = .Some(x)
+        let literal = sdk.NumberLiteral.parse("$x") ?? fail argument(path, reason.clone())
+        result.push(.Number(move literal))
+    }
+    .Items(move result)
+}

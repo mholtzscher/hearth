@@ -1,0 +1,22 @@
+namespace hearthd.core.agent
+
+@derive(Copy, std.Json)
+pub struct Usage {
+    pub prompt_tokens: u64 = 0
+    pub prompt_token_details: PromptDetails = PromptDetails {}
+    pub completion_tokens: u64 = 0
+    pub total_tokens: u64 = 0
+    pub completion_token_details: CompletionDetails = CompletionDetails {}
+}
+
+@derive(Copy, std.Json)
+pub struct PromptDetails {
+    pub cached_tokens: u64 = 0
+    pub cache_write_tokens: u64 = 0
+}
+
+@derive(Copy, std.Json)
+pub struct CompletionDetails {
+    @std.Json(omit_empty: true) pub reasoning_tokens: Option<u64> = .None
+}
+

@@ -1,0 +1,77 @@
+namespace hearthd.core.automations
+
+priv const HOME_TREE: str = "ent_01950000-0000-7000-8000-000000000001"
+
+priv fn pollen(n: f64) -> sdk.StateValue fails { sdk.MeasurementError } {
+    .Numeric(sdk.Category.new(1, 5)?.numeric(.None)?.measure(n)?)
+}
+
+test "each fresh applied level qualifies independently and all matching IDs retain definition order" {
+    provide { std.sys.Host } {
+        let d = parse_create("{\"name\":\"Tree\",\"enabled\":true,\"triggers\":[{\"id\":\"high\",\"kind\":\"observation\",\"entity_id\":\"ent_01950000-0000-7000-8000-000000000001\",\"dispositions\":[\"applied\"],\"comparisons\":[{\"value_pointer\":\"\",\"operator\":\"gte\",\"operand\":4}],\"previous_comparisons\":[]},{\"id\":\"rise\",\"kind\":\"observation\",\"entity_id\":\"ent_01950000-0000-7000-8000-000000000001\",\"dispositions\":[\"applied\"],\"comparisons\":[{\"value_pointer\":\"\",\"operator\":\"gt\",\"operand\":4},{\"value_pointer\":\"\",\"operator\":\"lte\",\"operand\":5}],\"previous_comparisons\":[{\"value_pointer\":\"\",\"operator\":\"eq\",\"operand\":4},{\"value_pointer\":\"\",\"operator\":\"lt\",\"operand\":5}]},{\"id\":\"missing\",\"kind\":\"observation\",\"entity_id\":\"ent_01950000-0000-7000-8000-000000000001\",\"dispositions\":[\"applied\"],\"comparisons\":[{\"value_pointer\":\"/value\",\"operator\":\"ne\",\"operand\":1}],\"previous_comparisons\":[]},{\"id\":\"prior\",\"kind\":\"observation\",\"entity_id\":\"ent_01950000-0000-7000-8000-000000000001\",\"dispositions\":[\"applied\"],\"comparisons\":[{\"value_pointer\":\"\",\"operator\":\"ne\",\"operand\":3}],\"previous_comparisons\":[{\"value_pointer\":\"\",\"operator\":\"ne\",\"operand\":5}]},{\"id\":\"same\",\"kind\":\"observation\",\"entity_id\":\"ent_01950000-0000-7000-8000-000000000001\",\"dispositions\":[\"unchanged\"],\"comparisons\":[],\"previous_comparisons\":[]}],\"steps\":[{\"id\":\"notify\",\"kind\":\"notification\",\"destination_id\":\"ndst_01950000-0000-7000-8000-000000000002\",\"title\":\"Tree\",\"message\":\"High\"}]}")?
+        let first = hearthd.core.devices.matching_reading(HOME_TREE, pollen(4.0)?, .Absent, .Applied)?
+        assert matched_triggers(d, first) == ["high"]
+        let next = hearthd.core.devices.matching_reading(HOME_TREE, pollen(5.0)?, .Present(.Numeric(4.0)), .Applied)?
+        assert matched_triggers(d, next) == ["high", "rise", "prior"]
+        let same = hearthd.core.devices.matching_reading(HOME_TREE, pollen(5.0)?, .Present(.Numeric(5.0)), .Unchanged)?
+        assert matched_triggers(d, same) == ["same"]
+        let unknown = hearthd.core.devices.matching_reading(HOME_TREE, pollen(5.0)?, .Present(.Null), .Applied)?
+        assert matched_triggers(d, unknown) == ["high"]
+        let north = hearthd.core.devices.matching_reading("ent_01950000-0000-7000-8000-000000000003", pollen(5.0)?, .Present(.Numeric(4.0)), .Applied)?
+        assert matched_triggers(d, north).is_empty()
+    }
+}
+
+test "daily outlook pointers select numeric series and reject missing or noncanonical paths even for ne" {
+    let key = sdk.SeriesKey.parse("tree")?
+    let count = sdk.Detail.new("Count", sdk.Quantity.new(.Some(.AllergenConcentration), "/m³", 0.0, 1000.0)?)?
+    let bands: Vec<sdk.Band> = [sdk.Band.new(1.0, "Low", .Normal)?, sdk.Band.new(2.0, "High", .High)?]
+    let series = sdk.Series.new(key.clone(), "Tree", sdk.Category.new(1, 2)?.numeric(.Some(sdk.Scale.new(.Category, move bands)?))?, .Some(move count))?
+    let support = sdk.OutlookSupport.new([move series])?
+    let values: Map<sdk.SeriesKey, f64> = Map.new()
+    let details: Map<sdk.SeriesKey, f64> = Map.new()
+    values.insert(key.clone(), 2.0)
+    details.insert(move key, 120.0)
+    let day = support.period(sdk.Date.parse("2026-10-01")?, move values, move details)?
+    let state: sdk.StateValue = .DailyOutlook(support.forecast([move day])?)
+    assert number_is(selected_scalar(state, "/periods/0/values/tree"), "2.0")?
+    assert number_is(selected_scalar(state, "/periods/0/details/tree"), "120.0")?
+    for path in ["", "/periods/0/date", "/periods/00/values/tree", "/periods/1/values/tree", "/periods/0/details/missing"] {
+        let filter = ScalarComparison.new(path, .Ne, decode_scalar("0")?)?
+        assert !matches_comparisons([move filter], { pointer => selected_scalar(state, pointer) })
+    }
+}
+
+test "only Cover position is a numeric control leaf" {
+    let c = sdk.CoverState { position: sdk.CoverPosition(25), motion: .Closing }
+    let cover: sdk.StateValue = .Cover(c)
+    assert number_is(previous_scalar(.Control(.Cover(c)), "/position"), "25.0")?
+    assert !(previous_scalar(.Control(.Cover(c)), "/motion") is .Some(.Number(_)))
+    assert !(previous_scalar(.Control(.Power(false)), "") is .Some(.Number(_)))
+    assert number_is(selected_scalar(cover, "/position"), "25.0")?
+    assert !(selected_scalar(cover, "") is .Some(.Number(_)))
+    assert !(selected_scalar(cover, "/motion") is .Some(.Number(_)))
+    assert !(selected_scalar(.Power(true), "") is .Some(.Number(_)))
+    assert !(selected_scalar(.Power(false), "/position") is .Some(.Number(_)))
+}
+
+test "previous comparisons can select retired outlook series but cannot match a missing detail" {
+    provide { std.sys.Host } {
+        let reading = hearthd.core.devices.replaced_outlook(HOME_TREE)?
+        let definition = parse_create("""
+            {"name":"Tree","enabled":true,"triggers":[
+            {"id":"old","kind":"observation","entity_id":"ent_01950000-0000-7000-8000-000000000001","dispositions":["applied"],
+             "comparisons":[{"value_pointer":"/periods/0/values/tree_pollen","operator":"eq","operand":5}],
+             "previous_comparisons":[{"value_pointer":"/periods/0/values/retired","operator":"eq","operand":4},{"value_pointer":"/periods/0/details/retired","operator":"eq","operand":120}]},
+            {"id":"missing","kind":"observation","entity_id":"ent_01950000-0000-7000-8000-000000000001","dispositions":["applied"],
+             "comparisons":[],"previous_comparisons":[{"value_pointer":"/periods/2/details/retired","operator":"ne","operand":0}]}],
+            "steps":[{"id":"notify","kind":"notification","destination_id":"ndst_01950000-0000-7000-8000-000000000002","title":"Tree","message":"High"}]}
+            """)?
+        assert matched_triggers(definition, reading) == ["old"]
+    }
+}
+
+priv fn number_is(actual: Option<Scalar>, expected: str) -> bool fails { ComparisonError, ConditionPayloadError } {
+    let .Some(value) = actual else { return false }
+    ScalarComparison.new("", .Eq, decode_scalar(expected)?)?.compare(value) == .Some(true)
+}
