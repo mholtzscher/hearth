@@ -1,41 +1,7 @@
-import type {
-  DeviceFact,
-  DeviceFactFamily,
-  DeviceFactSnapshot,
-  ObservationFactData,
-  EntityEventFactData,
-} from "../../api/device-facts.ts";
 import type { Entity } from "../../api/types.ts";
-import type { SnapshotState } from "./use-fact-snapshot.ts";
 
-export type StatusTone = "default" | "success" | "warning" | "error" | "info";
-
-/** HH:MM:SS.mmm from an ISO timestamp; leaves anything unparseable alone. */
-export const clockTime = (iso: string): string =>
-  iso.length >= 23 && iso[10] === "T" ? iso.slice(11, 23) : iso;
-
-const formatDuration = (ms: number): string => {
-  const abs = Math.abs(ms);
-  if (abs < 1000) {
-    return `${Math.round(abs)}ms`;
-  }
-  if (abs < 60_000) {
-    return `${(abs / 1000).toFixed(abs < 10_000 ? 1 : 0)}s`;
-  }
-  return `${(abs / 60_000).toFixed(1)}m`;
-};
-
-/** Signed gap between two payload timestamps, or "" when either is unparseable. */
-export const deltaLabel = (fromIso: string, toIso: string): string => {
-  const from = Date.parse(fromIso);
-  const to = Date.parse(toIso);
-  if (Number.isNaN(from) || Number.isNaN(to)) {
-    return "";
-  }
-  const ms = to - from;
-  return `${ms >= 0 ? "+" : "-"}${formatDuration(ms)}`;
-};
-
+export const clockTime = (iso: string) =>
+  new Date(iso).toISOString().slice(11, 23);
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
@@ -175,41 +141,3 @@ export const entityUnit = (entity: Entity): string | undefined => {
   const { unit } = state;
   return typeof unit === "string" && unit.length > 0 ? unit : undefined;
 };
-
-export const sourceTimeOf = (fact: DeviceFact): string =>
-  fact.family === "observation"
-    ? (fact.data as ObservationFactData).adapter_received_at
-    : (fact.data as EntityEventFactData).reported_at;
-
-export const snapshotChipText = (
-  state: SnapshotState,
-  meta: DeviceFactSnapshot | null,
-  retained: number
-): string => {
-  if (state === "reading") {
-    return "reading…";
-  }
-  if (state === "error") {
-    return "error";
-  }
-  if (!meta) {
-    return "not read";
-  }
-  return `${clockTime(meta.readAt)} · ${retained} retained`;
-};
-
-export const snapshotTone = (state: SnapshotState): StatusTone => {
-  if (state === "error") {
-    return "error";
-  }
-  if (state === "reading") {
-    return "warning";
-  }
-  if (state === "ready") {
-    return "success";
-  }
-  return "default";
-};
-
-export const familyTone = (family: DeviceFactFamily): StatusTone =>
-  family === "entity-event" ? "info" : "default";

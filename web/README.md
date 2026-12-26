@@ -8,16 +8,17 @@ Install [Mise](https://mise.jdx.dev/), then:
 
 ```sh
 mise install
-mise run web-install
-mise run simulator-start
+HEARTH_OPENAI_API_KEY=synthetic mise run simulator-start
 ```
 
-Use the printed worktree-local web URL. This starts Core, NATS, and simulated Devices; it requires the simulator's selected model-provider credential. The checked-in simulator selects OpenCode Go (`HEARTH_OPENCODE_GO_API_KEY`). Standalone Core defaults to OpenAI (`HEARTH_OPENAI_API_KEY`). Supply the selected key through a supervisor or secret manager, never the browser. See [Core setup](../README.md#try-it-with-simulated-devices) and [provider compatibility](../docs/reference/agent-skills.md). Stop the managed stack with `mise run simulator-stop`.
+`mise run simulator-start` builds `hearthd` and starts the `sim-core` and `sim-web` daemons on loopback. `sim-core` runs `configs/scripted.simulator.yaml` with scripted Devices; `sim-web` serves the dashboard and proxies Core through `HEARTHD_URL`. Use the printed worktree-local web URL.
 
-To use an already running Core and NATS monitor, set the proxy targets to their local or remote URLs:
+`configs/scripted.simulator.yaml` sets the Agent base URL to loopback `https://127.0.0.1:1` and configures no model, so the stack does not contact a model provider. Core still requires its default OpenAI provider credential at startup; set `HEARTH_OPENAI_API_KEY` to a synthetic value such as `synthetic` before starting. Keep real credentials out of the browser. See [Core setup](../README.md#try-it-with-simulated-devices) and [provider compatibility](../docs/reference/agent-skills.md). Stop the managed stack with `mise run simulator-stop`.
+
+To use an already running Core, set the proxy target to its URL:
 
 ```sh
-HEARTHD_URL=http://127.0.0.1:8080 NATS_MONITOR_URL=http://127.0.0.1:8222 mise run web-dev
+HEARTHD_URL=http://127.0.0.1:8080 mise run web-dev
 ```
 
 Open `http://127.0.0.1:5173`. Leave the toolbar's base URL empty to use Vite's same-origin proxy for `/v1`, `/healthz`, `/readyz`, and `/openapi.json`. The Core API has no authentication or CORS headers. Keep it on loopback or a trusted private network. A toolbar override is stored in `localStorage`, but cross-origin browser reads fail without CORS; an override needs a same-origin deployment, not merely a reachable Core.
@@ -54,17 +55,15 @@ Failed saves keep the draft. Conflicts offer reload or explicit save-as-new; amb
 
 ## Container deployment
 
-Releases publish `ghcr.io/mholtzscher/hearth/hearth-web:<tag>`, matching the Go release tag. The static nginx image proxies Core and NATS monitoring server-side:
+Releases publish `ghcr.io/mholtzscher/hearth/hearth-web:<tag>`. The separate `hearth-web` static nginx image serves the dashboard and proxies Core server-side; `hearthd` does not serve the SPA:
 
 ```sh
 mise run web-docker-build
 docker run --rm -p 8081:80 -e HEARTHD_URL=http://hearthd:8080 hearth-web:dev
 ```
 
-Set `HEARTHD_URL` and `NATS_MONITOR_URL` for the deployment. Their hostnames must resolve when nginx starts. The NATS WebSocket URL remains browser-side and editable in the NATS page; it is not proxied.
+Nginx renders its configuration when the container starts. Set `HEARTHD_URL` to the Core URL (default `http://127.0.0.1:8080`); its hostname must resolve when nginx starts. The image proxies `/v1`, `/mcp`, `/openapi`, `/schemas`, `/docs`, `/api`, `/agent`, `/healthz`, and `/readyz`, and returns 404 for `/mcp.json` and `/contracts`.
 
-## NATS debugging
+## Device Facts
 
-The simulator supplies `VITE_NATS_WS_URL` and `NATS_MONITOR_URL` from worktree-local listeners in [its NATS configuration](../configs/nats.simulator.conf). For separate NATS, supply both URLs when starting Vite. The WebSocket override is stored in `localStorage`; diagnostics pages share a refcounted connection per URL. Restart the simulator stack after changing its NATS configuration.
-
-Wire and Device Fact viewers are diagnostic, not durable recovery consumers. Retained snapshots and live tails use page-owned ephemeral consumers, deleted on completion or disable with an inactivity timeout for orphan cleanup. Use [Device Fact delivery](../docs/architecture/architecture.md#device-fact-delivery-and-recovery) and durable Core APIs for evidence rather than inferring outcomes from missing browser traffic.
+Open `/device-facts` to watch live server-sent events from `GET /v1/debug/device-facts/stream`. Core sends a gap on every connection and when the stream buffer overflows. The stream resumes with new facts only. Missed facts are never replayed.

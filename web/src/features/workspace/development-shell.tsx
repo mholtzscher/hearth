@@ -28,7 +28,6 @@ const NAV_ITEMS = [
   { to: "/commands", label: "Commands" },
   { to: "/notification-destinations", label: "Destinations" },
   { to: "/notifications", label: "Notifications" },
-  { to: "/nats", label: "NATS" },
   { to: "/device-facts", label: "Device facts" },
 ];
 

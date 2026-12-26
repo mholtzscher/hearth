@@ -9,6 +9,13 @@ const adapter = {
   health: {
     status: "healthy",
     source: "runtime",
+    runtime: {
+      id: "run_01890f47-7a6b-7c4d-8e9f-0123456789ab",
+      status: "online",
+      software_name: "hearth-simulator",
+      software_version: "1.2.3",
+      claimed_at: "2025-12-31T23:59:58Z",
+    },
     since: "2026-01-01T00:00:00Z",
     evidence_at: "2026-01-01T00:00:00Z",
   },
@@ -36,6 +43,10 @@ export const SelectAdapter: Story = {
     await userEvent.click(await canvas.findByText("runtime"));
     await expect(
       await canvas.findByRole("table", { name: "Adapter health history" })
+    ).toBeVisible();
+    await expect(canvas.getByText("Activated")).toBeVisible();
+    await expect(
+      canvas.getByText(adapter.health.runtime.claimed_at)
     ).toBeVisible();
     await userEvent.click(canvas.getByRole("button", { name: "Reset" }));
     await expect(

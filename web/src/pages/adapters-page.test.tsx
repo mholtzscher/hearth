@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { setBaseUrl } from "../api/client";
 import { HearthQueryProvider } from "../api/query-provider";
+import type { AdapterRuntime } from "../api/types";
 import AdaptersPage from "./adapters-page";
 
 const health = {
@@ -104,6 +105,34 @@ describe("adapters", () => {
         detail,
         second,
       ].toSorted()
+    );
+  });
+
+  it("shows the active runtime and its activation time in detail", async () => {
+    const runtime: AdapterRuntime = {
+      id: "run_01890f47-7a6b-7c4d-8e9f-0123456789ab",
+      status: "online",
+      software_name: "hearth-simulator",
+      software_version: "1.2.3",
+      claimed_at: "2025-12-31T23:59:58Z",
+    };
+    const adapter = { id: "kitchen", health: { ...health, runtime } };
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(Response.json({ items: [adapter] }))
+      .mockResolvedValueOnce(Response.json(adapter))
+      .mockResolvedValueOnce(Response.json({ items: [] }));
+    render(<AdaptersPage />, { wrapper: HearthQueryProvider });
+    fireEvent.click(await screen.findByRole("button", { name: "kitchen" }));
+    const runtimeLabel = await screen.findByText("Runtime");
+    expect(runtimeLabel.nextElementSibling).toBe(screen.getByText(runtime.id));
+    expect(screen.getByText("Status").nextElementSibling).toBe(
+      screen.getByText(runtime.status)
+    );
+    expect(screen.getByText("Software").nextElementSibling).toBe(
+      screen.getByText("hearth-simulator 1.2.3")
+    );
+    expect(screen.getByText("Activated").nextElementSibling).toBe(
+      screen.getByText(runtime.claimed_at)
     );
   });
 

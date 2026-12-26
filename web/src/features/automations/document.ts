@@ -1,6 +1,6 @@
 import Ajv2020 from "ajv/dist/2020";
 
-import schema from "../../../../internal/modules/automations/automation-definition.schema.json";
+import schema from "../../../../contracts/automations/v1/automation-definition.schema.json";
 import {
   automationJsonSource,
   editJsonSequence,
