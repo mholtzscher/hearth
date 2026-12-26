@@ -40,16 +40,23 @@ pub fn cleanup_unlaunched(mut db: hearthd.storage.Database, runs: [RunId], at: s
     let start = std.sys.Clock.now()
     let now = hearthd.core.storage_time(at)
     let reports = RunReports.new()
-    db.begin()?
-    defer { if db.transaction_open() { db.rollback()? } }
-    for run in runs {
+    try {
+        db.arm_write_budget(start + 5_000_000_000)?
+        defer db.clear_write_budget()
+        db.begin()?
+        defer { if db.transaction_open() { db.rollback()? } }
+        for run in runs {
+            if std.sys.Clock.now() - start >= 5000000000 { fail .Unresolved }
+            let _ = update_terminal_runs(mut reports, mut db, """
+                UPDATE automation_history SET run_status='interrupted',run_completed_at=?,run_failure_code='executor_fault'
+                WHERE id=? AND kind='run' AND run_status='running'
+                  AND NOT EXISTS (SELECT 1 FROM automation_step_executions WHERE run_id=automation_history.id)
+                """, [.Text(now.clone()), .Text(run.text.clone())])?
+        }
         if std.sys.Clock.now() - start >= 5000000000 { fail .Unresolved }
-        let _ = update_terminal_runs(mut reports, mut db, """
-            UPDATE automation_history SET run_status='interrupted',run_completed_at=?,run_failure_code='executor_fault'
-            WHERE id=? AND kind='run' AND run_status='running'
-              AND NOT EXISTS (SELECT 1 FROM automation_step_executions WHERE run_id=automation_history.id)
-            """, [.Text(now.clone()), .Text(run.text.clone())])?
+        commit_execution(mut db, move reports)?
+    } catch {
+        hearthd.storage.StorageError.SQLiteCode(9) => fail .Unresolved,
+        _ => ?,
     }
-    if std.sys.Clock.now() - start >= 5000000000 { fail .Unresolved }
-    commit_execution(mut db, move reports)?
 }

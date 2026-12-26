@@ -83,10 +83,10 @@ Entity's baseline from that rule.
 
 `DELETE /v1/adapters/{adapter_id}` (operation `retire-adapter`) and MCP
 `retire_adapter` set `retired_at`. Nothing is deleted: runtimes, health
-transitions, health heads, the Function catalog and invocations stay as they
-are, and Function invocations still expire under the existing thirty-day
-retention. The Hearth Agent can discover `retire_adapter` through `tool_search`
-like any other management tool and calls it without a confirmation step.
+transitions, the Function catalog and invocations stay as they are, and
+Function invocations still expire under the existing thirty-day retention. The
+Hearth Agent can discover `retire_adapter` through `tool_search` like any other
+management tool and calls it without a confirmation step.
 
 Retirement succeeds only when the Adapter exists, is offline, owns nothing and
 has no running Function invocation. All checks and the `retired_at` update run

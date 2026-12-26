@@ -95,7 +95,7 @@ authoritative Adapter record and an eligible report:
 
 | Authoritative evidence | Effective availability |
 | --- | --- |
-| Adapter health `unknown` with reason R | `unknown` with reason R, such as `hearth.awaiting_health` or `hearth.core_restarted` |
+| Adapter health `unknown` with reason R | `unknown` with reason R, such as `hearth.awaiting_health` |
 | Adapter health `unhealthy` with reason R | `unavailable` with reason R, such as `hearth.stopped`, `hearth.worker_stalled`, `hearth.worker_exited`, `hearth.core_restarted` or an `adapter.` reason |
 | Adapter health `healthy`, report matches active runtime, health runtime and current health revision | Reported `available` or `unavailable` with its reason |
 | Adapter health `healthy`, no matching report | `unknown` with `hearth.awaiting_entity_report` |

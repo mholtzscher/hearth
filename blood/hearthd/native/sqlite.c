@@ -16,7 +16,10 @@ struct read_probe {
 
 int hearth_sqlite_watch(uint64_t db, uint64_t raw) {
     const struct read_probe *probe = (void *)raw;
-    if (!probe->check) return 0;
+    if (!probe || !probe->check) {
+        sqlite3_progress_handler((sqlite3 *)db, 0, NULL, NULL);
+        return 0;
+    }
     sqlite3_progress_handler((sqlite3 *)db, 256, probe->check, probe->context);
     return 1;
 }

@@ -76,6 +76,9 @@ pub fn controllers(dir: &Path) -> Result<Vec<(String, Pairing)>> {
             .file_name()
             .into_string()
             .map_err(|_| Error::Storage)?;
+        if file.starts_with(".tmp-") {
+            continue;
+        }
         if file.starts_with("extra-") && !file.ends_with(".pairing") {
             read(dir, &file)?;
             continue;

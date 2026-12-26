@@ -20,7 +20,7 @@ Add `--create` only when `sqlite_path` names a fresh database. The process runs 
 
 Startup and assembly diagnostics use the `hearthd: <message>` prefix. Completion events and some boundary diagnostics use `key=value` fields, beginning with `level=` and `event=`. Field values are fixed codes, canonical IDs, counts, or booleans, not free-form error text.
 
-The five durable completion events are `command.completed`, `automation.run_completed`, `function.invocation_completed`, `notification.attempt_completed`, and `agent.turn_completed`. Their exact fields, allowed statuses, and counters are in [Telemetry](telemetry.md#completion-events). Each writes one Info line after its terminal state commits, only for rows the transaction changed. The owning module supplies the committed record to its transaction completion hook. A rollback, failed commit, or idempotent replay writes no completion event.
+The four durable completion events are `command.completed`, `automation.run_completed`, `function.invocation_completed`, and `notification.attempt_completed`. Their exact fields, allowed statuses, and counters are in [Telemetry](telemetry.md#completion-events). Each writes one Info line after its terminal state commits, only for rows the transaction changed. The owning module supplies the committed record to its transaction completion hook. A rollback, failed commit, or idempotent replay writes no completion event.
 
 The Agent service owns `agent.turn_completed` because a live turn has no durable row. It reports `completed`, `failed`, or `cancelled` on every path. Failure metadata is on that event as `stage` and `failure_code`. Provider, tool, and persistence error text never appears in the record.
 

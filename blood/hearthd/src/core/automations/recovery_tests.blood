@@ -1,5 +1,23 @@
 namespace hearthd.core.automations
 
+priv struct CleanupBudget { calls: Shared<Atomic<u64>> }
+
+priv fn release_cleanup_budget(move budget: CleanupBudget) {
+    let CleanupBudget { calls } = move budget
+    Shared.release_atomic(move calls)
+}
+
+priv layer CleanupBudgetClock(move budget: CleanupBudget, early: u64, late: u64): std.sys.Clock {
+    defer release_cleanup_budget(move budget)
+    fn now() -> u64 {
+        let n = budget.calls.with { a => a.fetch_add(1, .Release) }
+        if n == 0 { early } else { late }
+    }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: 0 } }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 { 0 }
+    fn sleep(_d: std.time.Duration) { assert false }
+}
+
 priv fn initialization(at: std.time.Timestamp) -> str {
     "{\"kind\":\"initialized\",\"recorded_at\":\"${std.time.format_rfc3339(at)}\",\"values\":{}}"
 }
@@ -41,6 +59,39 @@ test "shutdown is scoped and restart interrupts without replay or replacing reta
               AND (run_failure_code='core_stopping' OR (run_failure_code='core_restarted' AND json_extract(evidence_json,'$.attempt_id')='$key'))
             """, 2)?
         expect_count(mut db, "SELECT count(*) FROM notification_attempts", 1)?
+    }
+}
+
+test "expired cleanup budget maps to unresolved, rolls back and clears the handler" {
+    provide { hearthd.telemetry.Completion.Discard, std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("budget.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:01Z")?
+        let run = execution_fixture(mut db, "20", household())?
+        let ids = [run]
+        let calls = CleanupBudget { calls: Shared.new_atomic(0) }
+        provide { CleanupBudgetClock(move calls, 0, 5_000_000_000) } {
+            let unresolved = try {
+                cleanup_unlaunched(mut db, ids, at)?
+                false
+            } catch { ExecutionError.Unresolved => true, _ => ? }
+            assert unresolved && !db.transaction_open()
+        }
+        expect_count(mut db, "SELECT count(*) FROM automation_history WHERE run_status='running'", 1)?
+        let expired = CleanupBudget { calls: Shared.new_atomic(0) }
+        provide { CleanupBudgetClock(move expired, 0, 4_999_999_999) } {
+            let unresolved = try {
+                cleanup_unlaunched(mut db, ids, at)?
+                false
+            } catch { ExecutionError.Unresolved => true, _ => ? }
+            assert unresolved && !db.transaction_open()
+        }
+        expect_count(mut db, "SELECT count(*) FROM automation_history WHERE run_status='running'", 1)?
+        cleanup_unlaunched(mut db, ids, at)?
+        expect_count(mut db, "SELECT count(*) FROM automation_history WHERE run_status='running'", 0)?
+        expect_count(mut db, "SELECT count(*) FROM automation_history WHERE run_failure_code='executor_fault'", 1)?
     }
 }
 

@@ -76,8 +76,8 @@ mix.
 ## Entities
 
 One Device of kind `sensor` contains a level Entity for each item, a count Entity
-for each pollen and mold item, and an outlook Entity for every forecast day (see
-[Allergy outlook](#allergy-outlook)):
+for each pollen and mold item, and one allergy-outlook Entity holding up to five
+daily periods (see [Allergy outlook](#allergy-outlook)):
 
 | Item | Level (`numericsensor/v1`) | Count (`numericsensor/v1`) |
 | --- | --- | --- |

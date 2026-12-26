@@ -37,6 +37,17 @@ static int directory(const uint8_t *raw, size_t len, int create) {
     return -1;
 }
 
+static int staging(const char *name) {
+    if (strncmp(name, ".bridge-", 8)) return 0;
+    const char *p = name + 8;
+    if (*p < '0' || *p > '9') return 0;
+    while (*p >= '0' && *p <= '9') p++;
+    if (*p++ != '-') return 0;
+    if (*p < '0' || *p > '9') return 0;
+    while (*p >= '0' && *p <= '9') p++;
+    return !strcmp(p, ".tmp");
+}
+
 static int empty(int dir) {
     int fd = dup(dir);
     if (fd < 0) return 0;
@@ -44,10 +55,18 @@ static int empty(int dir) {
     if (!entries) { close(fd); return 0; }
     errno = 0;
     struct dirent *entry;
-    while ((entry = readdir(entries))) {
-        if (strcmp(entry->d_name, ".") && strcmp(entry->d_name, "..")) break;
+    int ok = 1;
+    for (;;) {
+        entry = readdir(entries);
+        if (!entry) {
+            if (errno) ok = 0;
+            break;
+        }
+        if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
+        if (staging(entry->d_name)) continue;
+        ok = 0;
+        break;
     }
-    int ok = !entry && !errno;
     closedir(entries);
     return ok;
 }

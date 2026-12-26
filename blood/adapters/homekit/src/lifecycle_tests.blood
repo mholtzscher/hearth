@@ -91,6 +91,28 @@ test "reset stops before rotation and serves the new epoch only after cleaning t
     }
 }
 
+test "failed cleanup during reset keeps the server stopped and refuses the new epoch" {
+    provide { std.sys.Host, PrivateFiles, hap.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let b = sample_bridge(fixture(dir.join("bridge")?)?)?
+        let old = b.store.pairing().directory
+        std.sys.Fs.make_dir_all("$old/nested")?
+        mode(old, 0o700)?
+        let step: Shared<Atomic<u64>> = Shared.new_atomic(1)
+        defer Shared.release_atomic(move step)
+        provide { Listener(CallbackScript { count: step.share() }, false) } {
+            let server = hap.Server.new()
+            defer { assert (try hap.Hap.close(move server)).is_ok() }
+            stop_server(mut server, mut b)?
+            b.store.rotate_pairing()?
+            assert after_rotation(mut server, mut b, .Ok(()))? is .ReloadFailed
+            assert !b.active && !b.watch.published && callback_count(step) == 2
+            assert b.store.pairing().epoch == 1
+        }
+    }
+}
+
 test "uncertain reset leaves the server stopped and skips cleanup" {
     provide { std.sys.Host, PrivateFiles, hap.Live } {
         let dir = std.r#test.TempDir.new()?

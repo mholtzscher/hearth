@@ -87,6 +87,7 @@ priv fn after_rotation(mut server: hap.Server, mut b: Bridge, rotated: Result<()
     needs { hap.Hap, PrivateFiles, std.sys.Clock } fails { RuntimeError } {
     if rotated is .Err(.DurabilityUncertain) { return .Store(.DurabilityUncertain) }
     let cleaned = rotated.is_err() || (try b.store.clean_retired()).is_ok()
+    if rotated.is_ok() && !cleaned { return .ReloadFailed }
     if !restart(mut server, mut b)? || !cleaned { return .ReloadFailed }
     if rotated is .Err(e) { return .Store(e) }
     let status = pairing_status(mut server, b)

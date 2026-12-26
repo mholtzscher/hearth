@@ -149,6 +149,32 @@ test "orphaned, unsafe or invalid stores never trigger replacement" {
     }
 }
 
+test "startup ignores only leftover first-creation staging files" {
+    provide { std.sys.Host, PrivateFiles } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let root = dir.join("bridge")?
+        let settings = fixture(root)?
+        std.sys.Fs.make_dir_all(root)?
+        mode(root, 0o700)?
+        std.sys.write_text("$root/.bridge-4242-0.tmp", "partial")?
+        mode("$root/.bridge-4242-0.tmp", 0o600)?
+        let s = Store.open(settings)?
+        assert s.pairing().epoch == 0 && std.sys.Fs.exists("$root/bridge.json")?
+        assert std.sys.Fs.read_text("$root/.bridge-4242-0.tmp")? == "partial"
+        let rejected = [".bridge-1-x.tmp", ".bridge--1-0.tmp", ".bridge-1-0.tmp.bak", "other", ".bridge-1.tmp"]
+        for i in 0..rejected.len() {
+            let bad = dir.join("bad-$i")?
+            std.sys.Fs.make_dir_all(bad)?
+            mode(bad, 0o700)?
+            let name = rejected[i]
+            std.sys.write_text("$bad/$name", "keep")?
+            mode("$bad/$name", 0o600)?
+            assert (try Store.open(fixture(bad)?)).is_err()
+        }
+    }
+}
+
 test "explicit cleanup removes only canonical older HAP generations" {
     provide { std.sys.Host, PrivateFiles } {
         let dir = std.r#test.TempDir.new()?
