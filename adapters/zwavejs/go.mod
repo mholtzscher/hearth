@@ -7,10 +7,10 @@ replace github.com/mholtzscher/hearth/internal/process => ../../internal/process
 replace github.com/mholtzscher/hearth/sdk => ../../sdk
 
 require (
-	github.com/coder/websocket v1.8.16
+	github.com/coder/websocket v1.8.17
 	github.com/mholtzscher/hearth/internal/process v0.0.0-00010101000000-000000000000
 	github.com/mholtzscher/hearth/sdk v0.0.0-00010101000000-000000000000
-	github.com/urfave/cli/v3 v3.15.2
+	github.com/urfave/cli/v3 v3.16.2
 )
 
 require (

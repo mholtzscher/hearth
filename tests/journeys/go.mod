@@ -3,7 +3,7 @@ module github.com/mholtzscher/hearth/tests/journeys
 go 1.27.3
 
 require (
-	github.com/coder/websocket v1.8.16
+	github.com/coder/websocket v1.8.17
 	github.com/eclipse/paho.mqtt.golang v1.5.2
 	github.com/mholtzscher/hearth v0.0.0
 	github.com/mholtzscher/hearth/adapters/accuweather v0.0.0

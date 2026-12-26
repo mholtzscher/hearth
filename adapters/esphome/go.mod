@@ -12,7 +12,7 @@ require (
 	github.com/mholtzscher/hearth/sdk v0.0.0-00010101000000-000000000000
 	github.com/miekg/dns v1.1.74
 	github.com/stretchr/testify v1.12.1
-	github.com/urfave/cli/v3 v3.15.2
+	github.com/urfave/cli/v3 v3.16.2
 	golang.org/x/net v0.65.0
 	google.golang.org/protobuf v1.36.12
 )
