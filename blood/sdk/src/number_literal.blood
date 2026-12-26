@@ -1,7 +1,7 @@
 namespace sdk
 
 @derive(Copy)
-pub enum NumberError { InvalidLiteral, OutOfRange, InvalidCardinality }
+pub enum NumberError { InvalidLiteral, NotInteger, OutOfRange, InvalidCardinality }
 
 /// Magnitude is digits * 10^power. No leading or trailing zeros.
 /// Zero has an empty coefficient, no sign and power zero.
@@ -89,6 +89,41 @@ pub fn NumberLiteral.as_str(n: NumberLiteral) -> view str { n.text }
 
 pub fn NumberLiteral.is_integer(n: NumberLiteral) -> bool { n.power >= 0 }
 
+priv const DECIMAL_DIGITS: str = "0123456789"
+
+/// Exact canonical decimal spelling for an integral literal, without leading zeros.
+pub fn NumberLiteral.canonical_integer(n: NumberLiteral) -> str fails { NumberError } {
+    if !n.is_integer() { fail .NotInteger }
+    if n.digits.is_empty() { return "0" }
+    let out = if n.negative { "-" } else { "" }
+    for d in n.digits {
+        let i = d.to_u64()
+        out.push(DECIMAL_DIGITS[i..i + 1])
+    }
+    for _ in 0..n.power.to_u64() {
+        out.push("0")
+    }
+    out
+}
+
+pub fn NumberLiteral.to_i64(n: NumberLiteral) -> i64 fails { NumberError } {
+    let text = n.canonical_integer()?
+    std.num.parse_i64(text) ?? fail .OutOfRange
+}
+
+pub fn NumberLiteral.to_u64(n: NumberLiteral) -> u64 fails { NumberError } {
+    if !n.is_integer() { fail .NotInteger }
+    if n.negative { fail .OutOfRange }
+    let text = n.canonical_integer()?
+    std.num.parse_u64(text) ?? fail .OutOfRange
+}
+
+pub fn NumberLiteral.to_f64(n: NumberLiteral) -> f64 fails { NumberError } {
+    let value = std.num.parse_f64(n.text) ?? fail .InvalidLiteral
+    if !finite(value) { fail .OutOfRange }
+    value
+}
+
 pub fn NumberLiteral.cardinality(n: NumberLiteral) -> u64 fails { NumberError } {
     if n.negative || !n.is_integer() { fail .InvalidCardinality }
     if n.digits.len().to_i64() + n.power > 5 { return 65537 }
@@ -125,8 +160,9 @@ pub fn NumberLiteral.compare(n: NumberLiteral, other: NumberLiteral) -> Ordering
     magnitude_order(n, other)
 }
 
-// Cancel tens without expanding the dividend. A normalized divisor
-// cannot contain both a factor of two and one of five.
+// Cancel decimal shifts without expanding the dividend. A normalized
+// divisor has no trailing zero, so it cannot contain both a factor of
+// two and a factor of five.
 priv fn cancel_tens(mut divisor: Vec<u8>, shift: i64) -> u64 {
     let end = divisor.len() - 1
     let start: u64 = 0

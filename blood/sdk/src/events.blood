@@ -61,4 +61,4 @@ pub fn EntityEvent.receipt(e: EntityEvent, decision: EventDecision) -> EventRece
 pub fn EventReceipt.id(r: EventReceipt) -> view EventId { r.id }
 pub fn EventReceipt.decision(r: EventReceipt) -> EventDecision { r.decision }
 
-pub enum EventError { Busy, Closed, Storage, Indeterminate(EventId) }
+pub enum EventError { Busy, Closed, StaleGeneration, Deadline, Storage, Indeterminate(EventId) }

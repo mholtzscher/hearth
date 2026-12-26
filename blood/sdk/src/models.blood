@@ -3,15 +3,6 @@ namespace sdk
 @derive(Copy)
 pub enum BindingError { InvalidName, InvalidExternalId, EntityCount, DuplicateKey, DuplicateExternalId }
 
-priv fn fits(text: str, limit: u64) -> bool {
-    let n: u64 = 0
-    for _ in text.chars() {
-        n += 1
-        if n > limit { return false }
-    }
-    n > 0
-}
-
 @derive(Copy, Eq)
 pub enum DeviceKind { Light, Relay, Sensor, AirPurifier, Lock, Cover, Thermostat, Speaker }
 
@@ -36,37 +27,11 @@ pub fn DeviceSpec.name(item: DeviceSpec) -> view str { item.name }
 pub fn DeviceSpec.external_id(item: DeviceSpec) -> view Option<str> { item.external_id }
 
 pub fn DeviceSpec.new(name: str, move external_id: Option<str>, kind: DeviceKind = .Sensor) -> DeviceSpec fails { BindingError } {
-    if !fits(name, 128) { fail .InvalidName }
+    if !bounded_nonempty(name, 128) { fail .InvalidName }
     if external_id is .Some(id) {
-        if !fits(id, 256) { fail .InvalidExternalId }
+        if !bounded_nonempty(id, 256) { fail .InvalidExternalId }
     }
     DeviceSpec { name: name.clone(), external_id: move external_id, kind }
-}
-
-@derive(Copy)
-pub enum MeasurementError { InvalidBounds, InvalidUnit, InvalidScale, OutOfRange }
-
-/// Integer category_level support (unit "1") for hearth.numericsensor/v1.
-@derive(Copy, Eq)
-pub struct Category { priv minimum: i64, priv maximum: i64 }
-
-pub fn Category.minimum(item: Category) -> i64 { item.minimum }
-pub fn Category.maximum(item: Category) -> i64 { item.maximum }
-
-pub fn Category.new(minimum: i64, maximum: i64) -> Category fails { MeasurementError } {
-    if minimum >= maximum { fail .InvalidBounds }
-    Category { minimum, maximum }
-}
-
-@derive(Copy)
-pub struct CategoryReading { priv support: Category, priv level: i64 }
-
-pub fn CategoryReading.support(item: CategoryReading) -> Category { item.support }
-pub fn CategoryReading.level(item: CategoryReading) -> i64 { item.level }
-
-pub fn Category.measure(c: Category, level: i64) -> CategoryReading fails { MeasurementError } {
-    if level < c.minimum || level > c.maximum { fail .OutOfRange }
-    CategoryReading { support: c, level }
 }
 
 pub enum Support {
@@ -79,15 +44,69 @@ pub enum Support {
     Forecast(ForecastSupport),
     EnumEvent(EventSupport),
 }
+
+pub fn Support.type_id(s: Support) -> str {
+    match s {
+        .Numeric(_) => "hearth.numericsensor/v1",
+        .DailyOutlook(_) => "hearth.dailyoutlook/v1",
+        .Power => "hearth.power/v1",
+        .Cover(_) => "hearth.cover/v1",
+        .Light(support) => support.type_id(),
+        .Climate(support) => support.type_id(),
+        .Media(support) => support.type_id(),
+        .Setting(support) => support.type_id(),
+        .Sensor(support) => support.type_id(),
+        .Forecast(support) => support.type_id(),
+        .EnumEvent(_) => "hearth.enumevent/v1",
+    }
+}
+
+pub fn Support.compatible(a: Support, b: Support) -> bool {
+    match a {
+        .Light(x) => b is .Light(y) && x.compatible(y),
+        .Climate(x) => b is .Climate(y) && x.compatible(y),
+        .Media(x) => b is .Media(y) && x.compatible(y),
+        .Setting(x) => b is .Setting(y) && x.compatible(y),
+        .Sensor(x) => b is .Sensor(y) && x.compatible(y),
+        .Forecast(x) => b is .Forecast(y) && x.compatible(y),
+        .EnumEvent(_) => b is .EnumEvent(_),
+        .Power => b is .Power,
+        .Cover(_) => b is .Cover(_),
+        .Numeric(x) => {
+            let .Numeric(y) = b else { return false }
+            let old = x.quantity()
+            let next = y.quantity()
+            old.unit() == next.unit() && (old.kind().is_none() || old.kind() == next.kind())
+        },
+        .DailyOutlook(_) => b is .DailyOutlook(_),
+    }
+}
+
+pub fn Support.accepts(s: Support, value: StateValue) -> bool {
+    match s {
+        .Numeric(n) => value is .Numeric(m) && n.accepts(m.value()),
+        .DailyOutlook(_) => value is .DailyOutlook(_),
+        .Power => value is .Power(_),
+        .Cover(_) => value is .Cover(_),
+        .Light(support) => value is .Light(state) && support.accepts(state),
+        .Climate(support) => value is .Climate(state) && support.accepts(state),
+        .Media(support) => value is .Media(state) && support.accepts(state),
+        .Setting(support) => value is .Setting(state) && support.accepts(state),
+        .Sensor(support) => value is .Sensor(state) && support.accepts(state),
+        .Forecast(support) => value is .Forecast(state) && support.accepts(state),
+        .EnumEvent(_) => false,
+    }
+}
+
+@derive(Eq)
 pub enum StateValue {
-    Null, Numeric(Measurement), DailyOutlook(DailyOutlook), Power(bool), Cover(CoverState),
+    Numeric(Measurement), DailyOutlook(DailyOutlook), Power(bool), Cover(CoverState),
     Light(LightState),
     Climate(ClimateState),
     Media(MediaState),
     Setting(SettingState),
     Sensor(SensorState),
     Forecast(ForecastState),
-    EnumEvent,
 }
 
 pub struct EntitySpec {
@@ -106,8 +125,8 @@ pub fn EntitySpec.initially_enabled(item: EntitySpec) -> bool { item.initially_e
 
 pub fn EntitySpec.new(move key: EntityKey, external_id: str, name: str, move support: Support,
     initially_enabled: Option<bool>) -> EntitySpec fails { BindingError } {
-    if !fits(external_id, 256) { fail .InvalidExternalId }
-    if !fits(name, 128) { fail .InvalidName }
+    if !bounded_nonempty(external_id, 256) { fail .InvalidExternalId }
+    if !bounded_nonempty(name, 128) { fail .InvalidName }
     EntitySpec {
         key: move key, external_id: external_id.clone(), name: name.clone(),
         support: move support, initially_enabled: initially_enabled ?? true,

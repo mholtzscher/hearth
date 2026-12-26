@@ -1,11 +1,5 @@
 namespace sdk
 
-priv fn copies(s: str, count: u64) -> str {
-    let out = ""
-    for i in 0..count { out.push(s) }
-    out
-}
-
 test "only one strict UTF-8 object with unique decoded keys" {
     for s in ["", "[]", "null", "1", "{}{}", "{} ,", "{,}", "{\"x\":\"\n\"}", r#"{"x":1,"x":2}"#, r#"{"�":0,"\ud800":1}"#, r#"{"a":"\u0000","\u0061":true}"#, r#"{"a":"\u123"}"#, r#"{"x":[{"a":0,"\u0061":1}]}"#, r#"{"a":1,}"#, r#"{"a":[0,]}"#, r#"{"a":01}"#, r#"{"a":NaN}"#, r#"{"a":1e400}"#, r#"{"a":1e-10001}"#, r#"{"a":"\q"}"#, r#"{"a":"\u00g0"}"#] {
         assert (try Object.parse(s)) is .Err(.InvalidValue)
@@ -28,20 +22,35 @@ test "Go replaces unpaired UTF-16 escapes and combines valid pairs" {
 
 test "charge normalized bytes including HTML escapes but excluding whitespace" {
     let s = copies("x", 65528)
-    let exact = "{\"x\":\"$s\"}"
-    assert Object.parse("${copies(" ", 70000)}$exact")?.normalized() == exact
-    assert (try Object.parse("{\"x\":\"${s}x\"}")).is_err()
-    assert (try Object.parse("{\"x\":\"${copies("<", 10922)}\"}")).is_err()
+    let exact = "{\"x\":\"${s}\"}"
+    assert exact.len() == 65536
+    assert Object.parse("${copies(" ", 70000)}${exact}")?.normalized() == exact
+    assert (try Object.parse("{\"x\":\"${s}x\"}")) is .Err(.InvalidValue)
+    assert (try Object.parse("{\"x\":\"${copies("<", 10922)}\"}")) is .Err(.InvalidValue)
     assert Object.parse("{\"x\":\"${copies(r"\u0061", 65528)}\"}")?.normalized().len() == 65536
-    assert read_object("{\"x\":\"${copies("x", 16376)}\"}", 48, 16384)?.normalized().len() == 16384
-    assert (try read_object("{\"x\":\"${copies("x", 16377)}\"}", 48, 16384)).is_err()
+    let overhead = r#"{"type":"object","const":""}"#.len()
+    let exact_schema = "{\"type\":\"object\",\"const\":\"${copies("x", 16384 - overhead)}\"}"
+    assert ObjectSchema.parse(exact_schema)?.document().normalized().len() == 16384
+    let larger_schema = "{\"type\":\"object\",\"const\":\"${copies("x", 16385 - overhead)}\"}"
+    assert (try ObjectSchema.parse(larger_schema)) is .Err(.InvalidSchema)
 }
 
 test "depth counts containers including root but excludes leaves" {
-    for n in [15u64, 16, 47, 48] {
+    for n in [15u64, 16] {
         let doc = "{\"x\":${copies("[", n)}0${copies("]", n)}}"
-        assert (try Object.parse(doc)).is_ok() == (n <= 15)
-        assert (try read_object(doc, 48, 16384)).is_ok() == (n <= 47)
+        if n <= 15 {
+            assert Object.parse(doc)?.normalized().len() > 0
+        } else {
+            assert (try Object.parse(doc)) is .Err(.InvalidValue)
+        }
+    }
+    for n in [47u64, 48] {
+        let doc = "{\"type\":\"object\",\"const\":${copies("[", n)}0${copies("]", n)}}"
+        if n == 47 {
+            assert ObjectSchema.parse(doc)?.document().normalized().len() > 0
+        } else {
+            assert (try ObjectSchema.parse(doc)) is .Err(.InvalidSchema)
+        }
     }
 }
 
@@ -50,10 +59,15 @@ test "each object and array permits exactly 1024 entries" {
         let fields = "{"
         for i in 0..n {
             if i > 0 { fields.push(",") }
-            fields.push("\"p$i\":0")
+            fields.push("\"p${i}\":0")
         }
         fields.push("}")
-        assert (try Object.parse(fields)).is_ok() == (n == 1024)
-        assert (try Object.parse("{\"x\":[${copies("0,", n - 1)}0]}")).is_ok() == (n == 1024)
+        if n == 1024 {
+            assert Object.parse(fields)?.normalized().len() > 0
+            assert Object.parse("{\"x\":[${copies("0,", n - 1)}0]}")?.normalized().len() > 0
+        } else {
+            assert (try Object.parse(fields)) is .Err(.InvalidValue)
+            assert (try Object.parse("{\"x\":[${copies("0,", n - 1)}0]}")) is .Err(.InvalidValue)
+        }
     }
 }

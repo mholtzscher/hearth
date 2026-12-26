@@ -22,7 +22,6 @@ test "schema and checked value retain their own documents across channels" {
         return
     }
     assert c.object().normalized() == r#"{"x":1e0}"#
-    assert c.contract_document().normalized() == source
     let pinned = ObjectSchema.parse(r#"{"type":"object","additionalProperties":false}"#)?
     assert !pinned.accepts(c.object())
     assert (try pinned.check(c.object().to_owned())) is .Err(.InvalidValue)

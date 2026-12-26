@@ -1,16 +1,30 @@
 namespace sdk
 
+priv fn full_state() -> MediaState fails { MediaError } {
+    MediaState.new(.Known(.Playing), .Grouped, .Some(MediaVolume(35)), .Some(false),
+        .Some("Title"), .Some("Artist"), .Some("Album"), .Some(MediaDuration(180)),
+        .Some(MediaPosition.new(MediaSeconds(30), "2026-11-21T20:15:03Z")?),
+        .Some("https://music.example/art"))?
+}
+
 test "media commands require advertised targets but reports remain interpretable" {
     let s = MediaSupport.new([.SetPlayback, .SetVolume, .SetMuted], [.Idle, .Playing])?
     let monitor = MediaSupport.new([], [])?
     assert s.type_id() == "hearth.mediaplayer/v1"
+    assert monitor.type_id() == "hearth.mediaplayer/v1"
     assert s.compatible(monitor)
+    assert monitor.compatible(s)
+    assert s.actions().len() == 3 && s.targets().len() == 2
     let paused = MediaState.new(.Known(.Paused), .Grouped, .Some(MediaVolume(0)), .Some(false),
         .None, .None, .None, .None, .None, .None)?
     let missing = MediaState.new(.Unknown, .Unknown, .None, .None, .None, .None, .None, .None, .None, .None)?
     assert s.accepts(paused)
+    assert monitor.accepts(missing)
     assert !s.supports(.SetPlayback(.Paused))
     assert s.supports(.SetPlayback(.Idle))
+    assert s.supports(.SetVolume(MediaVolume(0)))
+    assert s.supports(.SetMuted(true))
+    assert !s.supports(.NextTrack)
     let observed: Vec<MediaOperation> = [.SetPlayback(.Paused), .SetVolume(MediaVolume(0)), .SetMuted(false)]
     for op in observed {
         assert op.policy() == OperationPolicy { outcome: .Observed, deadline_ms: 10000 }
@@ -18,8 +32,16 @@ test "media commands require advertised targets but reports remain interpretable
         assert !op.satisfies(missing)
         assert !monitor.supports(op)
     }
+    let playback: MediaOperation = .SetPlayback(.Paused)
+    assert playback.satisfies(paused)
+    let volume: MediaOperation = .SetVolume(MediaVolume(0))
+    assert volume.satisfies(paused)
+    let muted: MediaOperation = .SetMuted(false)
+    assert muted.satisfies(paused)
     let louder: MediaOperation = .SetVolume(MediaVolume(1))
     assert !louder.satisfies(paused)
+    let mute_on: MediaOperation = .SetMuted(true)
+    assert !mute_on.satisfies(paused)
     let dispatched: Vec<MediaOperation> = [.NextTrack, .PreviousTrack, .Seek(MediaSeconds(0))]
     for op in dispatched {
         assert op.policy() == OperationPolicy { outcome: .Dispatched, deadline_ms: 10000 }
@@ -28,21 +50,39 @@ test "media commands require advertised targets but reports remain interpretable
     }
 }
 
+test "media operation names and action mapping cover every variant" {
+    let ops: Vec<MediaOperation> = [.SetPlayback(.Idle), .SetVolume(MediaVolume(1)), .SetMuted(true),
+        .NextTrack, .PreviousTrack, .Seek(MediaSeconds(1))]
+    let names: Vec<str> = ["set_playback", "set_volume", "set_muted", "next_track", "previous_track", "seek"]
+    let actions: Vec<MediaAction> = [.SetPlayback, .SetVolume, .SetMuted, .NextTrack, .PreviousTrack, .Seek]
+    for i in 0..ops.len() {
+        assert ops[i].name() == names[i]
+        assert ops[i].action() == actions[i]
+        assert actions[i].name() == names[i]
+    }
+}
+
 test "media positions require canonical UTC seconds and real dates" {
     let p = MediaPosition.new(MediaSeconds(86400), "2026-11-21T20:15:03Z")?
     assert p.anchor() == "2026-11-21T20:15:03Z"
+    assert p.seconds() == 86400
     for bad in ["2026-02-29T20:15:03Z", "2026-11-21T20:15:03.0Z", "2026-11-21T20:15:03+00:00"] {
-        assert (try MediaPosition.new(MediaSeconds(0), bad)).is_err()
+        assert (try MediaPosition.new(MediaSeconds(0), bad)) is .Err(.InvalidState)
     }
     assert MediaDuration.check(0).is_none()
+    assert MediaDuration.check(86401).is_none()
     assert MediaSeconds.check(86401).is_none()
+    assert MediaSeconds.check(-1).is_none()
     assert MediaVolume.check(101).is_none()
+    assert MediaVolume.check(-1).is_none()
+    assert MediaDuration.check(1) is .Some(_)
 }
 
 test "media metadata limits count characters and support rejects contradictory advertisements" {
-    assert (try MediaSupport.new([.Seek, .Seek], [])).is_err()
-    assert (try MediaSupport.new([], [.Idle])).is_err()
-    assert (try MediaSupport.new([.SetPlayback], [])).is_err()
+    assert (try MediaSupport.new([.Seek, .Seek], [])) is .Err(.InvalidSupport)
+    assert (try MediaSupport.new([], [.Idle])) is .Err(.InvalidSupport)
+    assert (try MediaSupport.new([.SetPlayback], [])) is .Err(.InvalidSupport)
+    assert (try MediaSupport.new([.SetPlayback], [.Idle, .Idle])) is .Err(.InvalidSupport)
     let title = ""
     for _ in 0..200 { title.push("é") }
     let valid = MediaState.new(.Unknown, .Unknown, .None, .None, .Some(title.clone()), .None,
@@ -50,9 +90,71 @@ test "media metadata limits count characters and support rejects contradictory a
     assert valid.title() is .Some(t) && t == title
     title.push("x")
     assert (try MediaState.new(.Unknown, .Unknown, .None, .None, .Some(move title), .None,
-        .None, .None, .None, .None)).is_err()
+        .None, .None, .None, .None)) is .Err(.InvalidState)
+    let artist = ""
+    for _ in 0..200 { artist.push("é") }
+    assert MediaState.new(.Unknown, .Unknown, .None, .None, .None, .Some(artist), .None,
+        .None, .None, .None)?.artist() is .Some(_)
+    let overlong = ""
+    for _ in 0..201 { overlong.push("é") }
+    assert (try MediaState.new(.Unknown, .Unknown, .None, .None, .None, .None, .Some(overlong),
+        .None, .None, .None)) is .Err(.InvalidState)
+    let long_artist = ""
+    for _ in 0..201 { long_artist.push("é") }
+    assert (try MediaState.new(.Unknown, .Unknown, .None, .None, .None, .Some(long_artist), .None,
+        .None, .None, .None)) is .Err(.InvalidState)
     for url in ["http:///art", "https://a b/path", "http://host/path with spaces", "https://host", "imageproxy/abc"] {
         assert (try MediaState.new(.Unknown, .Unknown, .None, .None, .None, .None,
-            .None, .None, .None, .Some(url.clone()))).is_err()
+            .None, .None, .None, .Some(url.clone()))) is .Err(.InvalidState)
     }
+}
+
+test "media state equality covers every field and comparison state" {
+    let base = full_state()?
+    assert base == base.clone()
+    assert base.playback() == .Known(.Playing)
+    assert base.grouping() == .Grouped
+    assert base.volume() is .Some(v) && v == 35
+    assert base.muted() == .Some(false)
+    assert base.title() is .Some(_) && base.artist() is .Some(_) && base.album() is .Some(_)
+    assert base.duration() is .Some(d) && d == 180
+    assert base.position() is .Some(_)
+    assert base.artwork() is .Some(_)
+    let zero = MediaState.new(.Unknown, .Unknown)?
+    assert zero == MediaState.new(.Unknown, .Unknown, .None, .None, .None, .None, .None, .None, .None, .None)?
+    assert base != MediaState.new(.Known(.Paused), .Grouped, .Some(MediaVolume(35)), .Some(false),
+        .Some("Title"), .Some("Artist"), .Some("Album"), .Some(MediaDuration(180)),
+        .Some(MediaPosition.new(MediaSeconds(30), "2026-11-21T20:15:03Z")?),
+        .Some("https://music.example/art"))?
+    assert base != MediaState.new(.Known(.Playing), .Standalone, .Some(MediaVolume(35)), .Some(false),
+        .Some("Title"), .Some("Artist"), .Some("Album"), .Some(MediaDuration(180)),
+        .Some(MediaPosition.new(MediaSeconds(30), "2026-11-21T20:15:03Z")?),
+        .Some("https://music.example/art"))?
+    assert base != MediaState.new(.Known(.Playing), .Grouped, .Some(MediaVolume(36)), .Some(false),
+        .Some("Title"), .Some("Artist"), .Some("Album"), .Some(MediaDuration(180)),
+        .Some(MediaPosition.new(MediaSeconds(30), "2026-11-21T20:15:03Z")?),
+        .Some("https://music.example/art"))?
+    assert base != MediaState.new(.Known(.Playing), .Grouped, .None, .Some(false),
+        .Some("Title"), .Some("Artist"), .Some("Album"), .Some(MediaDuration(180)),
+        .Some(MediaPosition.new(MediaSeconds(30), "2026-11-21T20:15:03Z")?),
+        .Some("https://music.example/art"))?
+    assert base != MediaState.new(.Known(.Playing), .Grouped, .Some(MediaVolume(35)), .Some(true),
+        .Some("Title"), .Some("Artist"), .Some("Album"), .Some(MediaDuration(180)),
+        .Some(MediaPosition.new(MediaSeconds(30), "2026-11-21T20:15:03Z")?),
+        .Some("https://music.example/art"))?
+    assert base != MediaState.new(.Known(.Playing), .Grouped, .Some(MediaVolume(35)), .Some(false),
+        .Some("Other"), .Some("Artist"), .Some("Album"), .Some(MediaDuration(180)),
+        .Some(MediaPosition.new(MediaSeconds(30), "2026-11-21T20:15:03Z")?),
+        .Some("https://music.example/art"))?
+    assert base != MediaState.new(.Known(.Playing), .Grouped, .Some(MediaVolume(35)), .Some(false),
+        .Some("Title"), .Some("Artist"), .Some("Album"), .None,
+        .Some(MediaPosition.new(MediaSeconds(30), "2026-11-21T20:15:03Z")?),
+        .Some("https://music.example/art"))?
+    assert base != MediaState.new(.Known(.Playing), .Grouped, .Some(MediaVolume(35)), .Some(false),
+        .Some("Title"), .Some("Artist"), .Some("Album"), .Some(MediaDuration(180)),
+        .None, .Some("https://music.example/art"))?
+    assert base != MediaState.new(.Known(.Playing), .Grouped, .Some(MediaVolume(35)), .Some(false),
+        .Some("Title"), .Some("Artist"), .Some("Album"), .Some(MediaDuration(180)),
+        .Some(MediaPosition.new(MediaSeconds(30), "2026-11-21T20:15:03Z")?),
+        .None)?
 }

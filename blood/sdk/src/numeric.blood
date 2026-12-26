@@ -1,5 +1,25 @@
 namespace sdk
 
+@derive(Copy)
+pub enum MeasurementError { InvalidBounds, InvalidUnit, InvalidScale, OutOfRange }
+
+/// Integer category_level support (unit "1") for hearth.numericsensor/v1.
+@derive(Copy, Eq)
+pub struct Category { priv minimum: i64, priv maximum: i64 }
+
+pub fn Category.minimum(item: Category) -> i64 { item.minimum }
+pub fn Category.maximum(item: Category) -> i64 { item.maximum }
+
+pub fn Category.new(minimum: i64, maximum: i64) -> Category fails { MeasurementError } {
+    if minimum >= maximum { fail .InvalidBounds }
+    Category { minimum, maximum }
+}
+
+pub fn Category.numeric(c: Category, move scale: Option<Scale>) -> NumericSupport fails { MeasurementError } {
+    let q = Quantity.new(.Some(.CategoryLevel), "1", c.minimum().to_f64(), c.maximum().to_f64())?
+    NumericSupport.new(move q, move scale)?
+}
+
 @derive(Copy, Eq)
 pub enum QuantityKind {
     Temperature,
@@ -71,41 +91,22 @@ pub fn QuantityKind.as_str(kind: QuantityKind) -> str {
     }
 }
 
+pub fn quantity_kinds() -> Vec<QuantityKind> {
+    [
+        .Temperature, .AtmosphericPressure, .Speed, .PrecipitationDepth, .PrecipitationRate,
+        .RelativeHumidity, .WindDirection, .PrecipitationProbability, .CloudCover, .UVIndex,
+        .SolarIrradiance, .Brightness, .Illuminance, .ColorHue, .ColorSaturation,
+        .ColorTemperature, .Chromaticity, .BatteryLevel, .LinkQuality, .Frequency,
+        .ElectricalPower, .PowerFactor, .Energy, .ElectricCurrent, .Voltage, .Duration,
+        .CarbonDioxide, .ParticulateMatter, .AirQualityIndex, .CategoryLevel, .AllergenConcentration,
+    ]
+}
+
 pub fn QuantityKind.parse(name: str) -> QuantityKind fails { MeasurementError } {
-    match name {
-        "temperature" => .Temperature,
-        "atmospheric_pressure" => .AtmosphericPressure,
-        "speed" => .Speed,
-        "precipitation_depth" => .PrecipitationDepth,
-        "precipitation_rate" => .PrecipitationRate,
-        "relative_humidity" => .RelativeHumidity,
-        "wind_direction" => .WindDirection,
-        "precipitation_probability" => .PrecipitationProbability,
-        "cloud_cover" => .CloudCover,
-        "uv_index" => .UVIndex,
-        "solar_irradiance" => .SolarIrradiance,
-        "brightness" => .Brightness,
-        "illuminance" => .Illuminance,
-        "color_hue" => .ColorHue,
-        "color_saturation" => .ColorSaturation,
-        "color_temperature" => .ColorTemperature,
-        "chromaticity" => .Chromaticity,
-        "battery_level" => .BatteryLevel,
-        "link_quality" => .LinkQuality,
-        "frequency" => .Frequency,
-        "electrical_power" => .ElectricalPower,
-        "power_factor" => .PowerFactor,
-        "energy" => .Energy,
-        "electric_current" => .ElectricCurrent,
-        "voltage" => .Voltage,
-        "duration" => .Duration,
-        "carbon_dioxide" => .CarbonDioxide,
-        "particulate_matter" => .ParticulateMatter,
-        "air_quality_index" => .AirQualityIndex,
-        "category_level" => .CategoryLevel,
-        "allergen_concentration" => .AllergenConcentration,
-        _ => fail .InvalidUnit,
+    for value in quantity_kinds() {
+        if value.as_str() == name { return value }
     }
+    fail .InvalidUnit
 }
 
 priv fn accepts_unit(kind: QuantityKind, unit: str) -> bool {
@@ -150,10 +151,11 @@ pub enum Concern { Neutral, Normal, Elevated, High }
 @derive(Copy, Eq)
 pub enum ScaleKind { Category, Continuous }
 
+@derive(Eq)
 pub struct Band { priv start: f64, priv words: str, priv concern: Concern }
 
 pub fn Band.new(start: f64, words: str, concern: Concern) -> Band fails { MeasurementError } {
-    if !finite(start) || !fits(words, 40) || words.trim().is_empty() { fail .InvalidScale }
+    if !finite(start) || !bounded_nonempty(words, 40) || blank(words) { fail .InvalidScale }
     Band { start, words: words.clone(), concern }
 }
 
@@ -168,6 +170,7 @@ priv fn whole(n: f64) -> bool {
     n >= 4503599627370496.0 || n <= -4503599627370496.0 || n.to_i64().to_f64() == n
 }
 
+@derive(Eq)
 pub struct Scale { priv standard: Option<StandardScale>, priv kind: ScaleKind, priv bands: Vec<Band> }
 
 pub fn Scale.new(kind: ScaleKind, move bands: Vec<Band>) -> Scale fails { MeasurementError } {
@@ -195,6 +198,7 @@ pub fn Scale.band_at(s: Scale, value: f64) -> view Band fails { MeasurementError
 pub fn Scale.kind(s: Scale) -> ScaleKind { s.kind }
 pub fn Scale.bands(s: Scale) -> [Band] { s.bands.view_of() }
 
+@derive(Eq)
 pub struct Quantity {
     priv kind: Option<QuantityKind>
     priv unit: str
@@ -217,7 +221,7 @@ pub fn NumericSupport.sensor(kind: Option<QuantityKind>, unit: str, minimum: f64
 priv fn bounded_quantity(kind: Option<QuantityKind>, unit: str, minimum: f64, maximum: f64)
     -> Quantity fails { MeasurementError } {
     if !finite(minimum) || !finite(maximum) || minimum > maximum { fail .InvalidBounds }
-    if !fits(unit, 32) { fail .InvalidUnit }
+    if !bounded_nonempty(unit, 32) { fail .InvalidUnit }
     if kind is .Some(k) {
         if !accepts_unit(k, unit) { fail .InvalidUnit }
     }
@@ -231,13 +235,17 @@ pub fn Quantity.maximum(q: Quantity) -> f64 { q.maximum }
 
 pub fn Quantity.contains(q: Quantity, n: f64) -> bool { n >= q.minimum && n <= q.maximum }
 
+@derive(Eq)
 pub struct NumericSupport { priv quantity: Quantity, priv scale: Option<Scale> }
 
 pub fn NumericSupport.new(move quantity: Quantity, move scale: Option<Scale>)
     -> NumericSupport fails { MeasurementError } {
     if scale is .Some(s) {
         if s.standard is .Some(standard) {
-            if standard.unit() != quantity.unit { fail .InvalidUnit }
+            if standard.unit() != quantity.unit() { fail .InvalidUnit }
+            if quantity.kind is .Some(kind) {
+                if kind != standard.quantity_kind() { fail .InvalidUnit }
+            }
         } else {
             for band in s.bands {
                 if !quantity.contains(band.start) { fail .InvalidScale }
@@ -255,6 +263,7 @@ pub fn NumericSupport.accepts(s: NumericSupport, n: f64) -> bool {
     s.quantity.contains(n)
 }
 
+@derive(Eq)
 pub struct Measurement { priv support: NumericSupport, priv value: f64 }
 
 pub fn Measurement.support(m: Measurement) -> view NumericSupport { m.support }
@@ -263,9 +272,4 @@ pub fn Measurement.value(m: Measurement) -> f64 { m.value }
 pub fn NumericSupport.measure(s: NumericSupport, value: f64) -> Measurement fails { MeasurementError } {
     if !s.accepts(value) { fail .OutOfRange }
     Measurement { support: s.clone(), value }
-}
-
-pub fn Category.numeric(c: Category, move scale: Option<Scale>) -> NumericSupport fails { MeasurementError } {
-    let q = Quantity.new(.Some(.CategoryLevel), "1", c.minimum().to_f64(), c.maximum().to_f64())?
-    NumericSupport.new(move q, move scale)?
 }

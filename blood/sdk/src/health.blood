@@ -7,7 +7,8 @@ pub enum HealthValueError { InvalidReason, InvalidRevision }
 pub struct HealthReason { priv code: str }
 
 pub fn HealthReason.parse(code: str) -> HealthReason fails { HealthValueError } {
-    if !fits(code, 128) || !(code.starts_with("adapter.") || code.starts_with("hearth.")) {
+    if !bounded_nonempty(code, 128) { fail .InvalidReason }
+    if !(code.starts_with("adapter.") || code == "hearth.external_system_unavailable") {
         fail .InvalidReason
     }
     let first = true
@@ -29,6 +30,10 @@ pub fn HealthReason.parse(code: str) -> HealthReason fails { HealthValueError } 
 
 pub fn HealthReason.as_str(reason: HealthReason) -> view str { reason.code }
 
+pub fn HealthReason.external_system_unavailable() -> HealthReason {
+    HealthReason { code: "hearth.external_system_unavailable" }
+}
+
 /// Source instants are mandatory UTC wall times. Timestamp's signed Unix
 /// nanoseconds cannot represent the legacy year-one missing-time sentinel.
 pub enum HealthStatus { Healthy, Unhealthy(HealthReason) }
@@ -45,7 +50,7 @@ pub fn HealthRevision.new(revision: i64) -> HealthRevision fails { HealthValueEr
 pub fn HealthRevision.value(item: HealthRevision) -> i64 { item.revision }
 
 @derive(Copy)
-pub enum HealthError { Busy, Closed, StaleGeneration, Storage, Indeterminate }
+pub enum HealthError { Busy, Closed, StaleGeneration, Deadline, Storage, Indeterminate }
 
 @derive(Eq)
 pub struct AvailabilityId { priv text: str }
@@ -93,5 +98,5 @@ pub fn AvailabilityReceipt.reported_at(receipt: AvailabilityReceipt) -> std.time
 pub fn AvailabilityReceipt.count(receipt: AvailabilityReceipt) -> u64 { receipt.count }
 
 pub enum AvailabilityError {
-    Busy, Closed, StaleGeneration, StaleRevision, UnknownEntity(EntityId), Conflict(AvailabilityId), Storage, Indeterminate(AvailabilityId)
+    Busy, Closed, StaleGeneration, Deadline, StaleRevision, UnknownEntity(EntityId), Conflict(AvailabilityId), Storage, Indeterminate(AvailabilityId)
 }

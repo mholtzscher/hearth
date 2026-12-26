@@ -18,6 +18,23 @@ test "catalog sorts unique keys and preserves descriptors on channel transfer" {
     assert read.same_descriptors(Catalog.new([move a, move b])?)
 }
 
+test "catalog lookup and descriptor comparison distinguish missing and changed entries" {
+    let s = ObjectSchema.parse(r#"{"type":"object"}"#)?
+    let other = ObjectSchema.parse(r#"{"type":"object","properties":{"x":{"type":"string"}}}"#)?
+    let a = FunctionSpec.new(FunctionKey.parse("a")?, "First", s.clone(), s.clone(), 100)?
+    let a_changed = FunctionSpec.new(FunctionKey.parse("a")?, "Changed", s.clone(), s.clone(), 100)?
+    let b = FunctionSpec.new(FunctionKey.parse("b")?, "Second", s.clone(), other.clone(), 200)?
+    let catalog = Catalog.new([move b, move a])?
+    assert catalog.lookup(FunctionKey.parse("a")?) is .Some(found) && found.key().as_str() == "a"
+    assert catalog.lookup(FunctionKey.parse("missing")?).is_none()
+    assert catalog.same_descriptors(catalog)
+    let b2 = FunctionSpec.new(FunctionKey.parse("b")?, "Second", s.clone(), other.clone(), 200)?
+    assert !catalog.same_descriptors(Catalog.new([move a_changed, move b2])?)
+    let a3 = FunctionSpec.new(FunctionKey.parse("a")?, "First", s, other, 100)?
+    let b3 = FunctionSpec.new(FunctionKey.parse("b")?, "Second", ObjectSchema.parse(r#"{"type":"object"}"#)?, ObjectSchema.parse(r#"{"type":"object"}"#)?, 200)?
+    assert !catalog.same_descriptors(Catalog.new([move a3, move b3])?)
+}
+
 test "catalog caps count and escaped descriptor bytes" {
     let s = ObjectSchema.parse(r#"{"type":"object"}"#)?
     let text = ""

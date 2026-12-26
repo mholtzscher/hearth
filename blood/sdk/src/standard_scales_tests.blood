@@ -31,6 +31,28 @@ test "published standards select the new band exactly at each cutoff" {
     }
 }
 
+test "standard scales declare the quantity kind they interpret" {
+    assert StandardScale.parse("us_aqi")?.quantity_kind() == .AirQualityIndex
+    assert StandardScale.parse("epa_pm25_2024")?.quantity_kind() == .ParticulateMatter
+    assert StandardScale.parse("who_uv")?.quantity_kind() == .UVIndex
+    let aqi = StandardScale.parse("us_aqi")?.resolve("index")?
+    let aqi_q = Quantity.new(.Some(.AirQualityIndex), "index", 0.0, 500.0)?
+    assert NumericSupport.new(move aqi_q, .Some(aqi))?.quantity().kind() == .Some(.AirQualityIndex)
+    let uv_q = Quantity.new(.Some(.UVIndex), "index", 0.0, 20.0)?
+    let aqi_again = StandardScale.parse("us_aqi")?.resolve("index")?
+    assert (try NumericSupport.new(move uv_q, .Some(aqi_again))) is .Err(.InvalidUnit)
+    let pm = StandardScale.parse("epa_pm25_2024")?.resolve("µg/m³")?
+    let pm_q = Quantity.new(.Some(.ParticulateMatter), "µg/m³", 0.0, 1000.0)?
+    assert NumericSupport.new(move pm_q, .Some(pm))?.quantity().kind() == .Some(.ParticulateMatter)
+    assert (try Quantity.new(.Some(.AirQualityIndex), "µg/m³", 0.0, 1000.0)) is .Err(.InvalidUnit)
+    let uv = StandardScale.parse("who_uv")?.resolve("index")?
+    let pm_uv = Quantity.new(.None, "index", 0.0, 20.0)?
+    assert NumericSupport.new(move pm_uv, .Some(uv))?.quantity().kind().is_none()
+    let unclassified = Quantity.new(.None, "index", 0.0, 20.0)?
+    let aqi_third = StandardScale.parse("us_aqi")?.resolve("index")?
+    assert NumericSupport.new(move unclassified, .Some(aqi_third))?.quantity().kind().is_none()
+}
+
 test "standard bands may exceed sensor bounds but must match its unit" {
     assert (try StandardScale.parse("nz_aqi")) is .Err(.InvalidScale)
     let pm = StandardScale.parse("epa_pm25_2024")?

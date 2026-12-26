@@ -3,6 +3,10 @@ namespace sdk
 test "binary classification can be assigned once without invalidating retained readings" {
     let generic: SensorSupport = .Binary(.None)
     let contact: SensorSupport = .Binary(.Some(.Contact))
+    assert generic.type_id() == "hearth.binarysensor/v1"
+    assert contact.type_id() == "hearth.binarysensor/v1"
+    assert generic.quantity_kind().is_none()
+    assert contact.quantity_kind().is_none()
     assert generic.compatible(contact)
     assert contact.compatible(contact)
     assert !contact.compatible(generic)
@@ -16,13 +20,68 @@ test "fixed readings retain quantity even when numeric ranges overlap" {
     let speed: SensorSupport = .Speed
     let pressure: SensorSupport = .Pressure
     assert speed.type_id() == "hearth.speed/v1"
+    assert pressure.type_id() == "hearth.pressure/v1"
     assert pressure.quantity_kind() is .Some(.AtmosphericPressure)
     let reading = SensorState.number(speed, 0.44704)?
+    assert reading is .Number(r) && r.value() == 0.44704 && r.support() == .Speed
     assert speed.accepts(reading)
     assert !pressure.accepts(reading)
     assert !pressure.compatible(speed)
     assert (try SensorState.number(.Temperature, 21.5)) is .Err(.InvalidUnit)
+    assert (try SensorState.number(.Text, 21.5)) is .Err(.InvalidUnit)
     assert (try SensorState.number(.RelativeHumidity, 100.0000001)) is .Err(.OutOfRange)
+    assert (try SensorState.number(.RelativeHumidity, -0.1)) is .Err(.OutOfRange)
+    if SensorState.number(.RelativeHumidity, 0.0)? is .Number(r) {
+        assert r.support() == .RelativeHumidity && r.value() == 0.0
+    } else { assert false }
+    if SensorState.number(.Pressure, 2000.0)? is .Number(r) {
+        assert r.value() == 2000.0 && r.support() == .Pressure
+    } else { assert false }
+    assert (try SensorState.number(.Pressure, 2000.1)) is .Err(.OutOfRange)
+    assert (try SensorState.number(.Speed, 200.1)) is .Err(.OutOfRange)
+}
+
+test "every sensor support names its type and accepts only its state" {
+    let supports: Vec<SensorSupport> = [.Binary(.Some(.Contact)), .Pressure, .RelativeHumidity, .Speed, .Temperature, .Text]
+    let ids: Vec<str> = ["hearth.binarysensor/v1", "hearth.pressure/v1", "hearth.relativehumidity/v1",
+        "hearth.speed/v1", "hearth.temperature/v1", "hearth.textsensor/v1"]
+    let kinds: Vec<Option<QuantityKind>> = [.None, .Some(.AtmosphericPressure), .Some(.RelativeHumidity),
+        .Some(.Speed), .Some(.Temperature), .None]
+    let states: Vec<SensorState> = [.Binary(true), SensorState.number(.Pressure, 1000.0)?,
+        SensorState.number(.RelativeHumidity, 50.0)?, SensorState.number(.Speed, 2.0)?,
+        SensorState.temperature(21500)?, SensorState.text("ready")?]
+    for i in 0..supports.len() {
+        assert supports[i].type_id() == ids[i]
+        assert supports[i].quantity_kind() == kinds[i]
+        assert supports[i].accepts(states[i])
+        assert supports[i].compatible(supports[i])
+        for j in 0..supports.len() {
+            if i != j {
+                assert !supports[i].accepts(states[j])
+                assert !supports[i].compatible(supports[j])
+            }
+        }
+    }
+}
+
+test "temperature and text states enforce derived bounds and preserve text" {
+    if SensorState.temperature(-273150)? is .Temperature(v) {
+        assert v == -273150
+    } else { assert false }
+    if SensorState.temperature(1000000)? is .Temperature(v) {
+        assert v == 1000000
+    } else { assert false }
+    assert (try SensorState.temperature(-273151)) is .Err(.OutOfRange)
+    assert (try SensorState.temperature(1000001)) is .Err(.OutOfRange)
+    if SensorState.text("")? is .Text(t) { assert t.value() == "" } else { assert false }
+    let value = ""
+    for i in 0..128 { value.push("🌦") }
+    let text: SensorSupport = .Text
+    assert text.accepts(SensorState.text(value.clone())?)
+    value.push("x")
+    assert (try SensorState.text(move value)) is .Err(.OutOfRange)
+    let sample = SensorState.text("hello")?
+    if sample is .Text(v) { assert v.value() == "hello" } else { assert false }
 }
 
 test "text allows 128 Unicode scalars including supplementary characters" {

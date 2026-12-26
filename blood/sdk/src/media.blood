@@ -30,7 +30,7 @@ pub fn MediaPosition.seconds(p: MediaPosition) -> MediaSeconds { p.seconds }
 pub fn MediaPosition.anchor(p: MediaPosition) -> view str { p.anchor }
 
 priv fn media_artwork(url: str) -> bool {
-    if !fits(url, 2048) { return false }
+    if !bounded_nonempty(url, 2048) { return false }
     let start: u64 = if url.starts_with("https://") { 8 } else if url.starts_with("http://") { 7 } else { return false }
     let end = url.find_from("/", start) ?? return false
     if end == start || url.byte(start) == ':' { return false }
@@ -55,16 +55,34 @@ pub struct MediaState {
     priv artwork: Option<str>
 }
 
-pub fn MediaState.new(playback: MediaPlayback, grouping: MediaGrouping, volume: Option<MediaVolume>,
-    muted: Option<bool>, move title: Option<str>, move artist: Option<str>, move album: Option<str>,
-    duration: Option<MediaDuration>, move position: Option<MediaPosition>, move artwork: Option<str>)
-    -> MediaState fails { MediaError } {
-    if title is .Some(t) && !fits(t, 200) { fail .InvalidState }
-    if artist is .Some(a) && !fits(a, 200) { fail .InvalidState }
-    if album is .Some(b) && !fits(b, 200) { fail .InvalidState }
+pub fn MediaState.new(playback: MediaPlayback, grouping: MediaGrouping,
+    volume: Option<MediaVolume> = .None, muted: Option<bool> = .None,
+    move title: Option<str> = .None, move artist: Option<str> = .None, move album: Option<str> = .None,
+    duration: Option<MediaDuration> = .None, move position: Option<MediaPosition> = .None,
+    move artwork: Option<str> = .None) -> MediaState fails { MediaError } {
+    if title is .Some(t) && !bounded_nonempty(t, 200) { fail .InvalidState }
+    if artist is .Some(a) && !bounded_nonempty(a, 200) { fail .InvalidState }
+    if album is .Some(b) && !bounded_nonempty(b, 200) { fail .InvalidState }
     if artwork is .Some(url) && !media_artwork(url) { fail .InvalidState }
     MediaState { playback, grouping, volume, muted, title: move title, artist: move artist,
         album: move album, duration, position: move position, artwork: move artwork }
+}
+
+impl Eq for MediaState {
+    fn eq(a: MediaState, b: MediaState) -> bool {
+        a.playback == b.playback && a.grouping == b.grouping && a.muted == b.muted &&
+            a.title == b.title && a.artist == b.artist && a.album == b.album &&
+            a.position == b.position && a.artwork == b.artwork &&
+            same_volume(a.volume, b.volume) && same_duration(a.duration, b.duration)
+    }
+}
+
+priv fn same_volume(a: Option<MediaVolume>, b: Option<MediaVolume>) -> bool {
+    if a is .Some(x) { b is .Some(y) && x == y } else { b.is_none() }
+}
+
+priv fn same_duration(a: Option<MediaDuration>, b: Option<MediaDuration>) -> bool {
+    if a is .Some(x) { b is .Some(y) && x == y } else { b.is_none() }
 }
 
 pub fn MediaState.playback(s: MediaState) -> MediaPlayback { s.playback }

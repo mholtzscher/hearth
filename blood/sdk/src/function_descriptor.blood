@@ -3,7 +3,7 @@ namespace sdk
 @derive(Copy)
 pub enum FunctionSpecError { InvalidDescription, InvalidTimeout }
 
-pub type TimeoutMs = u64 where self >= 100 && self <= 60000
+priv type TimeoutMs = u64 where self >= 100 && self <= 60000
 
 pub struct FunctionSpec {
     priv key: FunctionKey
@@ -21,7 +21,7 @@ pub fn FunctionSpec.timeout_ms(s: FunctionSpec) -> u64 { s.timeout_ms }
 
 pub fn FunctionSpec.new(move key: FunctionKey, description: str, move input: ObjectSchema,
     move output: ObjectSchema, timeout_ms: u64) -> FunctionSpec fails { FunctionSpecError } {
-    if !fits(description, 2000) || blank(description) { fail .InvalidDescription }
+    if !bounded_nonempty(description, 2000) || blank(description) { fail .InvalidDescription }
     let .Some(timeout) = TimeoutMs.check(timeout_ms) else { fail .InvalidTimeout }
     FunctionSpec { key: move key, description: description.clone(), input: move input, output: move output, timeout_ms: timeout }
 }

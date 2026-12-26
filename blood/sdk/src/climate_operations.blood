@@ -34,6 +34,18 @@ pub enum ClimateOperation {
     Target(MilliCelsius),
 }
 
+impl Eq for ClimateOperation {
+    fn eq(a: ClimateOperation, b: ClimateOperation) -> bool {
+        match a {
+            .Mode(x) => b is .Mode(y) && x == y,
+            .FanMode(x) => b is .FanMode(y) && x == y,
+            .Humidity(x) => b is .Humidity(y) && x == y,
+            .Range(x) => b is .Range(y) && x == y,
+            .Target(x) => b is .Target(y) && x == y,
+        }
+    }
+}
+
 priv fn ClimateOperation.control(op: ClimateOperation) -> ClimateControl {
     match op {
         .FanMode(_) => .FanMode,

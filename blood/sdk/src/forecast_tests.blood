@@ -2,9 +2,41 @@ namespace sdk
 
 test "forecast starts require calendar days and UTC whole seconds" {
     assert ForecastStart.parse("2024-02-29T23:59:59Z")?.as_str() == "2024-02-29T23:59:59Z"
+    assert ForecastStart.parse("2026-11-09T19:00:00Z")?.as_str() == "2026-11-09T19:00:00Z"
     for bad in ["2025-02-29T00:00:00Z", "2026-11-09T24:00:00Z", "2026-11-09T23:60:00Z",
         "2026-11-09T23:59:60Z", "2026-11-09T19:00:00+00:00", "2026-11-0é19:00:00Z"] {
         assert (try ForecastStart.parse(bad)) is .Err(.InvalidTime)
+    }
+}
+
+test "forecast supports and metrics expose canonical names and limits" {
+    assert ForecastSupport.Daily.type_id() == "hearth.dailyforecast/v1"
+    assert ForecastSupport.Hourly.type_id() == "hearth.hourlyforecast/v1"
+    assert ForecastSupport.Daily.limit() == 8
+    assert ForecastSupport.Hourly.limit() == 48
+    let metrics: Vec<ForecastMetric> = [.PrecipitationProbability, .PrecipitationRate, .Humidity,
+        .Pressure, .WindSpeed, .WindGust, .WindDirection, .CloudCover, .UvIndex]
+    let names: Vec<str> = ["precipitation_probability", "precipitation_rate", "humidity", "pressure",
+        "wind_speed", "wind_gust", "wind_direction", "cloud_cover", "uv_index"]
+    let listed = forecast_metrics()
+    assert listed.len() == metrics.len()
+    for i in 0..metrics.len() {
+        assert metrics[i].as_str() == names[i]
+        assert listed[i] == metrics[i]
+        assert ForecastMetric.parse(names[i])? == metrics[i]
+    }
+    assert (try ForecastMetric.parse("rain")) is .Err(.InvalidMetric)
+    assert (try ForecastMetric.parse("")) is .Err(.InvalidMetric)
+}
+
+test "sky condition parser accepts the published vocabulary only" {
+    let names: Vec<str> = ["clear-day", "clear-night", "partly-cloudy-day", "partly-cloudy-night",
+        "cloudy", "rain", "snow", "sleet", "thunderstorm", "wind", "fog"]
+    for name in names {
+        assert SkyCondition.parse(name)?.as_str() == name
+    }
+    for bad in ["sunny", "clear", "RAIN", "rain "] {
+        assert (try SkyCondition.parse(bad)) is .Err(.InvalidCondition)
     }
 }
 
@@ -28,18 +60,31 @@ test "forecast measurements enforce inclusive metric limits" {
     values.insert(.WindDirection, 360.0)
     values.insert(.PrecipitationRate, 10000.0)
     let weather = ForecastWeather.new(start.clone(), .None, .None, values.clone())?
+    assert weather.measurements().len() == 2
     let date = Date.parse("2026-11-09")?
     let day = DailyPeriod.new(weather.clone(), date.clone(), .Some(-273.15), .Some(1000.0))?
     assert day.temperature_max() is .Some(high) && high == 1000.0
-    assert (try DailyPeriod.new(move weather, move date, .Some(-273.151), .None)) is .Err(.InvalidMeasurement)
+    assert day.temperature_min() is .Some(low) && low == -273.15
+    assert (try DailyPeriod.new(weather.clone(), date.clone(), .Some(-273.151), .None)) is .Err(.InvalidMeasurement)
+    assert (try DailyPeriod.new(weather.clone(), date.clone(), .Some(10.0), .Some(9.999))) is .Err(.InvalidMeasurement)
+    let equal = DailyPeriod.new(weather.clone(), date.clone(), .Some(10.0), .Some(10.0))?
+    if equal.temperature_max() is .Some(value) { assert value == 10.0 } else { assert false }
+    let min_only = DailyPeriod.new(weather.clone(), date.clone(), .Some(10.0), .None)?
+    if min_only.temperature_min() is .Some(value) { assert value == 10.0 } else { assert false }
+    let max_only = DailyPeriod.new(weather.clone(), date.clone(), .None, .Some(10.0))?
+    if max_only.temperature_max() is .Some(value) { assert value == 10.0 } else { assert false }
     values.insert(.Humidity, 100.0001)
     assert (try ForecastWeather.new(move start, .None, .None, move values)) is .Err(.InvalidMeasurement)
+    let start2 = ForecastStart.parse("2026-11-09T06:00:00Z")?
+    let negative: Map<ForecastMetric, f64> = Map.new()
+    negative.insert(.CloudCover, -0.1)
+    assert (try ForecastWeather.new(move start2, .None, .None, move negative)) is .Err(.InvalidMeasurement)
 }
 
 test "forecast horizons include the eighth day and forty-eighth hour only" {
     let days: Vec<DailyPeriod> = []
     for d in 10..19 {
-        let date = Date.parse("2026-11-$d")?
+        let date = Date.parse("2026-11-${d}")?
         let start = ForecastStart.parse("2026-11-${d}T06:00:00Z")?
         let weather = ForecastWeather.new(move start, .None, .None, Map.new())?
         days.push(DailyPeriod.new(move weather, move date, .None, .None)?)
@@ -50,13 +95,32 @@ test "forecast horizons include the eighth day and forty-eighth hour only" {
     for i in 0..49 {
         let d = 10 + i / 24
         let h = i % 24
-        let hour = if h < 10 { "0$h" } else { "$h" }
+        let hour = if h < 10 { "0${h}" } else { "${h}" }
         let start = ForecastStart.parse("2026-11-${d}T${hour}:00:00Z")?
         let weather = ForecastWeather.new(move start, .None, .None, Map.new())?
         hours.push(HourlyPeriod.new(move weather, .None, .None)?)
         if hours.len() == 48 { assert HourlyForecast.new(hours.clone())?.periods().len() == 48 }
     }
     assert (try HourlyForecast.new(move hours)) is .Err(.InvalidPeriods)
+}
+
+test "daily forecast rejects unordered dates and starts while hourly rejects repeated starts" {
+    let day1 = Date.parse("2026-11-10")?
+    let day2 = Date.parse("2026-11-11")?
+    let start1 = ForecastStart.parse("2026-11-10T06:00:00Z")?
+    let start2 = ForecastStart.parse("2026-11-11T06:00:00Z")?
+    let weather1 = ForecastWeather.new(start1, .None, .None, Map.new())?
+    let weather2 = ForecastWeather.new(start2, .None, .None, Map.new())?
+    let p1 = DailyPeriod.new(weather1, day1.clone(), .None, .None)?
+    let p2 = DailyPeriod.new(weather2, day2.clone(), .None, .None)?
+    assert (try DailyForecast.new([p2.clone(), p1.clone()])) is .Err(.InvalidPeriods)
+    let weather_same_day = ForecastWeather.new(ForecastStart.parse("2026-11-10T07:00:00Z")?, .None, .None, Map.new())?
+    let p_same_date = DailyPeriod.new(weather_same_day, day1, .None, .None)?
+    assert (try DailyForecast.new([p1.clone(), p_same_date])) is .Err(.InvalidPeriods)
+    let h1 = HourlyPeriod.new(ForecastWeather.new(ForecastStart.parse("2026-11-10T06:00:00Z")?, .None, .None, Map.new())?, .None, .None)?
+    let h2 = HourlyPeriod.new(ForecastWeather.new(ForecastStart.parse("2026-11-10T06:00:00Z")?, .None, .None, Map.new())?, .Some(1.0), .None)?
+    assert (try HourlyForecast.new([h1, h2])) is .Err(.InvalidPeriods)
+    assert DailyForecast.new([p1, p2])?.periods().len() == 2
 }
 
 test "forecast summary length counts Unicode characters" {
@@ -67,4 +131,57 @@ test "forecast summary length counts Unicode characters" {
     assert weather.summary() is .Some(value) && value == summary
     summary.push("雪")
     assert (try ForecastWeather.new(move start, .None, .Some(move summary), Map.new())) is .Err(.InvalidSummary)
+}
+
+test "forecast weather equality ignores measurement insertion order and checks every field" {
+    let start = ForecastStart.parse("2026-11-09T06:00:00Z")?
+    let condition = SkyCondition.parse("rain")?
+    let first: Map<ForecastMetric, f64> = Map.new()
+    first.insert(.Humidity, 50.0)
+    first.insert(.WindSpeed, 4.0)
+    let second: Map<ForecastMetric, f64> = Map.new()
+    second.insert(.WindSpeed, 4.0)
+    second.insert(.Humidity, 50.0)
+    let a = ForecastWeather.new(start.clone(), .Some(condition.clone()), .Some("Rain"), first)?
+    let b = ForecastWeather.new(start.clone(), .Some(condition.clone()), .Some("Rain"), second)?
+    assert a == b
+    assert a != ForecastWeather.new(start.clone(), .None, .Some("Rain"), Map.new())?
+    assert a != ForecastWeather.new(start.clone(), .Some(condition), .None, Map.new())?
+    assert a != ForecastWeather.new(ForecastStart.parse("2026-11-09T07:00:00Z")?, .None, .Some("Rain"), Map.new())?
+    let other: Map<ForecastMetric, f64> = Map.new()
+    other.insert(.Humidity, 50.0)
+    other.insert(.WindSpeed, 5.0)
+    assert a != ForecastWeather.new(start.clone(), .Some(SkyCondition.parse("rain")?), .Some("Rain"), other)?
+}
+
+test "forecast states compare with derived equality and distinguish fields" {
+    let start1 = ForecastStart.parse("2026-11-09T19:00:00Z")?
+    let start2 = ForecastStart.parse("2026-11-09T20:00:00Z")?
+    let weather1 = ForecastWeather.new(start1, .None, .None, Map.new())?
+    let weather2 = ForecastWeather.new(start2, .None, .None, Map.new())?
+    let h1 = HourlyPeriod.new(weather1.clone(), .Some(1.0), .None)?
+    let h2 = HourlyPeriod.new(weather1, .Some(2.0), .None)?
+    let h3 = HourlyPeriod.new(weather2, .Some(1.0), .None)?
+    let first: ForecastState = .Hourly(HourlyForecast.new([h1.clone()])?)
+    let same: ForecastState = .Hourly(HourlyForecast.new([h1])?)
+    assert first == same
+    let different_temp: ForecastState = .Hourly(HourlyForecast.new([h2])?)
+    assert first != different_temp
+    let different_weather: ForecastState = .Hourly(HourlyForecast.new([h3])?)
+    assert first != different_weather
+    let date1 = Date.parse("2026-11-10")?
+    let date2 = Date.parse("2026-11-11")?
+    let s1 = ForecastStart.parse("2026-11-10T06:00:00Z")?
+    let s2 = ForecastStart.parse("2026-11-11T06:00:00Z")?
+    let w1 = ForecastWeather.new(s1, .None, .None, Map.new())?
+    let w2 = ForecastWeather.new(s2, .None, .None, Map.new())?
+    let d1 = DailyPeriod.new(w1.clone(), date1.clone(), .Some(1.0), .Some(2.0))?
+    let d1_same = DailyPeriod.new(w1, date1, .Some(1.0), .Some(2.0))?
+    let d2 = DailyPeriod.new(w2, date2.clone(), .Some(1.0), .Some(2.0))?
+    let daily1: ForecastState = .Daily(DailyForecast.new([d1])?)
+    let daily_same: ForecastState = .Daily(DailyForecast.new([d1_same])?)
+    let daily_diff: ForecastState = .Daily(DailyForecast.new([d2])?)
+    assert daily1 == daily_same
+    assert daily1 != daily_diff
+    assert daily1 != first
 }

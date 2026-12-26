@@ -4,17 +4,58 @@ namespace sdk
 @derive(Copy)
 pub struct Deadline { pub monotonic_ns: u64 }
 
+pub fn Deadline.after_ns(ns: u64) -> Deadline needs { std.sys.Clock } {
+    Deadline { monotonic_ns: std.sys.Clock.now().saturating_add(ns) }
+}
+
+pub fn Deadline.after_ms(ms: u64) -> Deadline needs { std.sys.Clock } {
+    let add = if ms > std.u64.MAX / 1_000_000 { std.u64.MAX } else { ms * 1_000_000 }
+    Deadline { monotonic_ns: std.sys.Clock.now().saturating_add(add) }
+}
+
+pub fn Deadline.expired(d: Deadline) -> bool needs { std.sys.Clock } {
+    std.sys.Clock.now() >= d.monotonic_ns
+}
+
+pub fn Deadline.remaining_ns(d: Deadline) -> u64 needs { std.sys.Clock } {
+    d.monotonic_ns.saturating_sub(std.sys.Clock.now())
+}
+
+pub fn Deadline.remaining_ms_ceil(d: Deadline) -> u64 needs { std.sys.Clock } {
+    let rem = d.remaining_ns()
+    if rem == 0 { 0 } else { (rem - 1) / 1_000_000 + 1 }
+}
+
+pub fn Deadline.earlier(a: Deadline, b: Deadline) -> Deadline {
+    if a.monotonic_ns <= b.monotonic_ns { a } else { b }
+}
+
 @derive(Copy)
-pub enum RegistrationError { InvalidMapping, Busy, Closed, Storage, Indeterminate }
-pub struct Registered { pub id: EntityId, pub enabled: bool }
-pub struct Registration { pub device: DeviceId, pub entities: Map<EntityKey, Registered> }
+pub enum RegistrationError { InvalidMapping, Busy, Closed, StaleGeneration, Deadline, Storage, Indeterminate }
+
+pub struct Registered { priv id: EntityId }
+
+pub fn Registered.new(move id: EntityId) -> Registered { Registered { id: move id } }
+pub fn Registered.id(item: Registered) -> view EntityId { item.id }
+
+pub struct Registration { priv device: DeviceId, priv entities: Map<EntityKey, Registered> }
+
+pub fn Registration.new(move device: DeviceId, move entities: Map<EntityKey, Registered>) -> Registration {
+    Registration { device: move device, entities: move entities }
+}
+
+pub fn Registration.device(r: Registration) -> view DeviceId { r.device }
+pub fn Registration.entities(r: Registration) -> view Map<EntityKey, Registered> { r.entities }
+
+@derive(Copy)
+pub enum ObservationError { UnsupportedValue }
 
 pub struct Observation {
-    pub id: ObservationId
-    pub entity: EntityId
-    pub value: StateValue
-    pub adapter_received_at: std.time.Timestamp
-    pub source_updated_at: Option<std.time.Timestamp>
+    priv id: ObservationId
+    priv entity: EntityId
+    priv value: StateValue
+    priv adapter_received_at: std.time.Timestamp
+    priv source_updated_at: Option<std.time.Timestamp>
     priv proof: Option<Evidence>
 }
 
@@ -23,7 +64,27 @@ pub fn Observation.new(move id: ObservationId, move entity: EntityId, move value
     Observation { id: move id, entity: move entity, value: move value, adapter_received_at, source_updated_at, proof: .None }
 }
 
+pub fn Observation.id(reading: Observation) -> view ObservationId { reading.id }
+pub fn Observation.entity(reading: Observation) -> view EntityId { reading.entity }
+pub fn Observation.value(reading: Observation) -> view StateValue { reading.value }
+pub fn Observation.adapter_received_at(reading: Observation) -> std.time.Timestamp { reading.adapter_received_at }
+pub fn Observation.source_updated_at(reading: Observation) -> Option<std.time.Timestamp> { reading.source_updated_at }
 pub fn Observation.evidence(reading: Observation) -> view Option<Evidence> { reading.proof }
+
+pub fn Observation.with_normalized_value(move reading: Observation, move value: StateValue) -> Observation {
+    let Observation { id, entity, value: _, adapter_received_at, source_updated_at, proof } = move reading
+    Observation {
+        id: move id, entity: move entity, value: move value,
+        adapter_received_at, source_updated_at, proof: move proof,
+    }
+}
+
+pub fn Support.observation(support: Support, move id: ObservationId, move entity: EntityId,
+    move value: StateValue, adapter_received_at: std.time.Timestamp,
+    source_updated_at: Option<std.time.Timestamp>) -> Observation fails { ObservationError } {
+    if !support.accepts(value) { fail .UnsupportedValue }
+    Observation.new(move id, move entity, move value, adapter_received_at, source_updated_at)
+}
 
 @derive(Copy)
 pub enum RejectionCode { UnknownEntity, WrongAdapter, Disabled, UnsupportedValue, StaleRuntime }
@@ -39,7 +100,7 @@ pub fn Receipt.id(receipt: Receipt) -> view ObservationId { receipt.id }
 pub fn Receipt.decision(receipt: Receipt) -> Decision { receipt.decision }
 
 /// Busy means no handoff; Indeterminate preserves the identity after a lost reply.
-pub enum ReportError { Busy, Closed, Storage, Indeterminate(ObservationId) }
+pub enum ReportError { Busy, Closed, StaleGeneration, Deadline, Storage, Indeterminate(ObservationId) }
 
 /// The consumer supplies one layer bound to the current adapter generation.
 pub service CorePort {

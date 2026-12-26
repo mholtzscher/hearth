@@ -14,6 +14,10 @@ test "concentration includes zero and the declared maximum" {
 
 test "bands require words and ordered starts within the declared range" {
     assert (try Band.new(1.0, "   ", .Normal)) is .Err(.InvalidScale)
+    assert (try Band.new(1.0, "　 \t", .Normal)) is .Err(.InvalidScale)
+    assert (try Band.new(1.0, " ", .Normal)) is .Err(.InvalidScale)
+    assert (try Band.new(1.0, "", .Normal)) is .Err(.InvalidScale)
+    assert Band.new(1.0, "Low", .Normal)?.words() == "Low"
     let a = Band.new(1.0, "Low", .Normal)?
     let b = Band.new(2.5, "High", .High)?
     assert (try Scale.new(.Category, [a.clone()])) is .Err(.InvalidScale)
@@ -56,8 +60,17 @@ test "category cutoffs beyond signed integer range remain whole" {
         Band.new(1.0e30, "Last", .Normal)?,
     ])?
     assert scale.standard().is_none()
+    assert scale.kind() == .Category
+    assert scale.bands().len() == 2
+    assert scale.bands()[0].start() == -1.0e30
+    assert scale.bands()[0].concern() == .Neutral
     assert scale.band_at(0.5)?.words() == "First"
     assert scale.band_at(1.0e30)?.words() == "Last"
+    let large = 1.0e300
+    let inf = large * large
+    assert (try scale.band_at(inf)) is .Err(.OutOfRange)
+    assert (try scale.band_at(-inf)) is .Err(.OutOfRange)
+    assert (try scale.band_at(inf - inf)) is .Err(.OutOfRange)
 }
 
 test "nonfinite numbers cannot become bounds, bands or measurements" {

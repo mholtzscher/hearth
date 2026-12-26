@@ -10,6 +10,7 @@ pub fn LockTarget.state(target: LockTarget) -> LockState {
     }
 }
 
+@derive(Eq)
 pub enum SettingOperation {
     Value(SettingNumber),
     Choice(SettingLabel),

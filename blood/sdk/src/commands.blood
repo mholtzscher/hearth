@@ -36,27 +36,29 @@ pub enum CommandAnswer { Rejected(CommandReason), Accepted }
 pub enum AnswerError { Late, Stopped }
 pub enum Acceptance { Complete, Observe(Evidence) }
 
-pub struct Evidence { priv request: Command }
+pub struct Evidence { priv request: Command, priv token: u64 }
 pub fn Evidence.command(proof: Evidence) -> view Command { proof.request }
+pub fn Evidence.token(proof: Evidence) -> u64 { proof.token }
 
 pub linear struct CommandReply {
-    priv sink: std.sync.Sink<Option<CommandAnswer>>,
+    priv sink: std.sync.Sink<Published<CommandAnswer>>,
     priv request: Command,
+    priv token: u64,
 }
 
-pub fn command(move request: Command, move sink: std.sync.Sink<Option<CommandAnswer>>) -> AdapterWork {
-    let reply = CommandReply { sink: move sink, request: request.clone() }
+pub fn command(move request: Command, token: u64, move sink: std.sync.Sink<Published<CommandAnswer>>) -> AdapterWork {
+    let reply = CommandReply { sink: move sink, request: request.clone(), token }
     .Command { request: move request, reply: move reply }
 }
 
 pub fn answer(move reply: CommandReply, result: CommandAnswer) -> Acceptance needs { std.sys.Clock } fails { AnswerError } {
-    let CommandReply { sink, request } = move reply
+    let CommandReply { sink, request, token } = move reply
     match publish(move sink, request.until, .Some(result)) {
         .Late => fail .Late,
         .Stopped => fail .Stopped,
         .Submitted => {
             if result is .Accepted && request.operation.policy().outcome is .Observed {
-                return .Observe(Evidence { request: move request })
+                return .Observe(Evidence { request: move request, token })
             }
             .Complete
         },
@@ -64,7 +66,7 @@ pub fn answer(move reply: CommandReply, result: CommandAnswer) -> Acceptance nee
 }
 
 pub fn discard_command(move reply: CommandReply) -> Delivery needs { std.sys.Clock } {
-    let CommandReply { sink, request } = move reply
+    let CommandReply { sink, request, token: _ } = move reply
     publish(move sink, request.until, .None)
 }
 

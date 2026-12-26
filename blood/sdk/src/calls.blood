@@ -32,7 +32,7 @@ pub fn Call.output(c: Call) -> view ObjectSchema { c.spec.output() }
 
 // Numeric equivalence is weaker than exact schema identity.
 priv fn checked_against(value: CheckedObject, schema: ObjectSchema) -> bool {
-    value.contract_document().normalized() == schema.document().normalized() && schema.accepts(value.object())
+    value.contract.source.normalized() == schema.document().normalized() && schema.accepts(value.object())
 }
 
 pub fn Call.new(move id: InvocationId, move revision: Revision, move spec: FunctionSpec,
@@ -72,6 +72,12 @@ pub fn NoCall.parse(text: str) -> NoCall fails { CallError } {
     NoCall { code: call_reason(text)? }
 }
 
+pub fn NoCall.adapter_busy() -> NoCall { NoCall { code: "adapter_busy" } }
+pub fn NoCall.adapter_unavailable() -> NoCall { NoCall { code: "adapter_unavailable" } }
+pub fn NoCall.deadline_expired() -> NoCall { NoCall { code: "deadline_expired" } }
+pub fn NoCall.catalog_changed() -> NoCall { NoCall { code: "catalog_changed" } }
+pub fn NoCall.function_unavailable() -> NoCall { NoCall { code: "function_unavailable" } }
+
 pub fn NoCall.as_str(reason: NoCall) -> view str { reason.code }
 
 pub struct CallUncertainty { priv code: str }
@@ -79,6 +85,12 @@ pub struct CallUncertainty { priv code: str }
 pub fn CallUncertainty.parse(text: str) -> CallUncertainty fails { CallError } {
     CallUncertainty { code: call_reason(text)? }
 }
+
+pub fn CallUncertainty.outcome_timeout() -> CallUncertainty { CallUncertainty { code: "outcome_timeout" } }
+pub fn CallUncertainty.transport_error() -> CallUncertainty { CallUncertainty { code: "transport_error" } }
+pub fn CallUncertainty.invalid_response() -> CallUncertainty { CallUncertainty { code: "invalid_response" } }
+pub fn CallUncertainty.core_restarted() -> CallUncertainty { CallUncertainty { code: "core_restarted" } }
+pub fn CallUncertainty.provider_error() -> CallUncertainty { CallUncertainty { code: "provider_error" } }
 
 pub fn CallUncertainty.as_str(reason: CallUncertainty) -> view str { reason.code }
 
@@ -90,7 +102,7 @@ pub enum CallOutcome {
 }
 
 priv fn invalid_response() -> CallOutcome {
-    .Unknown(CallUncertainty { code: "invalid_response" })
+    .Unknown(CallUncertainty.invalid_response())
 }
 
 pub fn Call.result(c: Call, move value: Object) -> CallOutcome {
@@ -102,4 +114,24 @@ pub fn Call.result(c: Call, move value: Object) -> CallOutcome {
 pub fn Call.normalize(c: Call, move outcome: CallOutcome) -> CallOutcome {
     if outcome is .Succeeded(value) && !checked_against(value, c.output()) { return invalid_response() }
     move outcome
+}
+
+pub linear struct CallReply {
+    priv sink: std.sync.Sink<Published<CallOutcome>>,
+    priv pinned: Call,
+}
+
+pub fn call(move request: Call, move sink: std.sync.Sink<Published<CallOutcome>>) -> AdapterWork {
+    let reply = CallReply { sink: move sink, pinned: request.clone() }
+    .Function { request: move request, reply: move reply }
+}
+
+pub fn finish_call(move reply: CallReply, move result: CallOutcome) -> Delivery needs { std.sys.Clock } {
+    let CallReply { sink, pinned } = move reply
+    publish(move sink, pinned.until(), .Some(pinned.normalize(move result)))
+}
+
+pub fn discard_call(move reply: CallReply) -> Delivery needs { std.sys.Clock } {
+    let CallReply { sink, pinned } = move reply
+    publish(move sink, pinned.until(), .None)
 }

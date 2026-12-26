@@ -135,6 +135,32 @@ test "singleton sensor ranges cannot become outlook series or details" {
     assert (try Series.new(move key, "UV", move sensor, .None)) is .Err(.InvalidSeries)
 }
 
+test "outlook details and series reject missing typing and invalid names" {
+    let quantity = Quantity.new(.Some(.AllergenConcentration), "/m³", 0.0, 1000000.0)?
+    assert (try Detail.new("", quantity.clone())) is .Err(.InvalidDetail)
+    let long_name = ""
+    for _ in 0..65 { long_name.push("é") }
+    assert (try Detail.new(long_name, quantity.clone())) is .Err(.InvalidDetail)
+    let untyped = Quantity.new(.None, "x", 0.0, 1.0)?
+    assert (try Detail.new("Count", move untyped)) is .Err(.InvalidDetail)
+    let count = NumericSupport.new(quantity, .None)?
+    let key = SeriesKey.parse("count")?
+    assert (try Series.new(key.clone(), "", move count, .None)) is .Err(.InvalidSeries)
+    let count2 = NumericSupport.new(Quantity.new(.Some(.AllergenConcentration), "/m³", 0.0, 1000000.0)?, .None)?
+    assert (try Series.new(key.clone(), long_name, move count2, .None)) is .Err(.InvalidSeries)
+    let untyped_support = NumericSupport.sensor(.None, "x", 0.0, 1.0, .None)?
+    assert (try Series.new(key.clone(), "Untyped", move untyped_support, .None)) is .Err(.InvalidSeries)
+    let unscaled = NumericSupport.new(Quantity.new(.Some(.AllergenConcentration), "/m³", 0.0, 1000000.0)?, .None)?
+    assert (try Series.new(key.clone(), "Unscaled", move unscaled, .None)) is .Err(.InvalidSeries)
+    let ok_detail = Detail.new("Count", Quantity.new(.Some(.AllergenConcentration), "/m³", 0.0, 1000000.0)?)?
+    assert ok_detail.name() == "Count" && ok_detail.quantity().maximum() == 1000000.0
+    let scaled = Category.new(1, 2)?.numeric(.Some(Scale.new(.Category, [Band.new(1.0, "Low", .Normal)?, Band.new(2.0, "High", .High)?])?))?
+    let series = Series.new(key, "Count", scaled, .Some(ok_detail))?
+    assert series.key().as_str() == "count" && series.name() == "Count"
+    assert series.detail() is .Some(d) && d.name() == "Count"
+    assert series.support().scale() is .Some(_)
+}
+
 test "only category outlook values require whole levels, including when a forecast reuses a period" {
     let series = series_sample("level", true)?
     assert series.support().measure(1.5)?.value() == 1.5

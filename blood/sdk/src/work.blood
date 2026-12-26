@@ -1,0 +1,37 @@
+namespace sdk
+
+@derive(Copy)
+pub enum Delivery { Submitted, Late, Stopped }
+@derive(Copy)
+pub enum ReceiveError { Timeout, Closed }
+
+pub service Inbox {
+    fn receive(until: Deadline) -> AdapterWork fails { ReceiveError };
+}
+
+pub enum AdapterWork {
+    Notification { request: Send, reply: SendReply },
+    Function { request: Call, reply: CallReply },
+    Command { request: Command, reply: CommandReply },
+}
+
+/// Timeliness witness recorded by the adapter when it accepts the reply.
+@derive(Copy)
+pub struct Published<T: std.Portable> {
+    pub value: Option<T>,
+    pub submitted_ns: u64,
+    pub submitted_at: std.time.Timestamp,
+}
+
+pub fn publish<T: std.Portable>(move sink: std.sync.Sink<Published<T>>, until: Deadline,
+    move value: Option<T>) -> Delivery needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let at = std.sys.Clock.wall()
+    if now >= until.monotonic_ns {
+        std.sync.Sink.release(move sink)
+        return .Late
+    }
+    let sent = sink.try_send(Published { value: move value, submitted_ns: now, submitted_at: at }).is_ok()
+    std.sync.Sink.release(move sink)
+    if sent { .Submitted } else { .Stopped }
+}

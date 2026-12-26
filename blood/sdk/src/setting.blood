@@ -29,7 +29,7 @@ pub enum SettingSupport {
 priv fn setting_choices(values: Vec<str>, minimum: u64, maximum: u64) fails { SettingError } {
     if values.len() < minimum || values.len() > maximum { fail .InvalidChoices }
     for i in 0..values.len() {
-        if !fits(values[i], 128) { fail .InvalidChoices }
+        if !bounded_nonempty(values[i], 128) { fail .InvalidChoices }
         for j in 0..i {
             if values[i] == values[j] { fail .InvalidChoices }
         }
@@ -40,7 +40,7 @@ pub fn SettingSupport.numeric(minimum: f64, maximum: f64, kind: Option<QuantityK
     move unit: Option<str>, move choices: Vec<str>) -> SettingSupport fails { SettingError } {
     if !finite(minimum) || !finite(maximum) || minimum > maximum { fail .InvalidBounds }
     if unit is .Some(u) {
-        if !fits(u, 32) || (kind is .Some(k) && !accepts_unit(k, u)) { fail .InvalidUnit }
+        if !bounded_nonempty(u, 32) || (kind is .Some(k) && !accepts_unit(k, u)) { fail .InvalidUnit }
     } else if kind.is_some() { fail .InvalidUnit }
     setting_choices(choices, 0, 64)?
     .Numeric(NumericSetting { minimum, maximum, kind, unit: move unit, choices: move choices })
@@ -95,7 +95,7 @@ pub fn SettingNumber.new(value: f64) -> SettingNumber fails { SettingError } {
 }
 
 pub fn SettingLabel.new(value: str) -> SettingLabel fails { SettingError } {
-    if !fits(value, 128) { fail .InvalidValue }
+    if !bounded_nonempty(value, 128) { fail .InvalidValue }
     SettingLabel { value: value.clone() }
 }
 
@@ -107,16 +107,15 @@ pub enum SettingState {
     Value(SettingNumber),
     Choice(SettingLabel),
     Enumeration(SettingLabel),
-    Stateless,
     Lock(LockState),
 }
 
 pub fn SettingSupport.accepts(s: SettingSupport, state: SettingState) -> bool {
+    if s is .Action(_) { return false }
     match state {
         .Value(v) => s is .Numeric(n) && v.value >= n.minimum && v.value <= n.maximum,
         .Choice(c) => s is .Numeric(n) && n.choices.contains(c.value),
         .Enumeration(c) => s is .Enumeration(e) && e.values.contains(c.value),
-        .Stateless => s is .Action(_),
         .Lock(_) => s is .Lock(_),
     }
 }

@@ -84,8 +84,8 @@ pub struct BridgeCompletion { pub ticket: BridgeTicket, pub outcome: BridgeOutco
 /// Install the generation-local watch before provider entry. Start with Gap;
 /// coalesce refreshes, never occurrences. On 64-entry overflow discard the
 /// backlog, signal Gap and resume live. Gap requires a fresh snapshot.
-/// All next_* calls drain local cells without ingress or waiting. None means
-/// empty. Fencing closes the generation and releases outstanding reservations.
+/// The next_* operations drain local cells without ingress or waiting; .None
+/// means empty. Fencing closes the generation and releases outstanding reservations.
 pub service BridgePort {
     fn next_change() -> Option<BridgeChange> fails { BridgeClosed };
     /// Nonblocking admission. One snapshot outstanding until collected.

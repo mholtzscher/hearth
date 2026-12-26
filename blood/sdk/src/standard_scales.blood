@@ -28,6 +28,14 @@ pub fn StandardScale.unit(s: StandardScale) -> str {
     }
 }
 
+pub fn StandardScale.quantity_kind(s: StandardScale) -> QuantityKind {
+    match s {
+        .USAQI => .AirQualityIndex,
+        .EPAPM25 => .ParticulateMatter,
+        .WHOUVIndex => .UVIndex,
+    }
+}
+
 /// EPA AQI categories and 2024 24-hour PM2.5 breakpoints share labels.
 priv fn air_bands(moderate: f64, sensitive: f64, unhealthy: f64, very: f64, hazardous: f64)
     -> Vec<Band> fails { MeasurementError } {

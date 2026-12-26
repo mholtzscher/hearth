@@ -8,7 +8,7 @@ test "power requires exact boolean evidence" {
     assert on.policy() == OperationPolicy { outcome: .Observed, deadline_ms: 10000 }
     assert on.satisfies(.Power(true))
     assert !on.satisfies(.Power(false))
-    assert !on.satisfies(.Null)
+    assert !on.satisfies(.Setting(.Lock(.Locked)))
     let off: Operation = .PowerSet(false)
     assert off.satisfies(.Power(false))
     assert !off.satisfies(.Cover(CoverState { position: CoverPosition(0), motion: .Idle }))
@@ -43,13 +43,47 @@ test "cover position rejects out of range and includes one percent either way" {
          }
         let op: Operation = .CoverSet(target)
         assert !op.satisfies(.Power(true))
-        assert !op.satisfies(.Null)
+        assert !op.satisfies(.Setting(.Lock(.Locked)))
         for delta in deltas {
             let .Some(position) = CoverPosition.check(raw + delta) else { continue }
             let motion: CoverMotion = if delta == -1 { .Closing } else if delta == 1 { .Opening } else { .Idle }
             assert op.satisfies(.Cover(CoverState { position, motion })) == (delta >= -1 && delta <= 1)
         }
     }
+}
+
+test "reportable state values compare equal within matching variants" {
+    assert StateValue.Power(true) == .Power(true)
+    assert StateValue.Power(true) != .Power(false)
+    let covered = StateValue.Cover(CoverState { position: CoverPosition(1), motion: .Idle })
+    let same = StateValue.Cover(CoverState { position: CoverPosition(1), motion: .Idle })
+    let moved = StateValue.Cover(CoverState { position: CoverPosition(2), motion: .Idle })
+    assert covered == same && covered != moved && covered != .Power(true)
+    let numeric = StateValue.Numeric(Category.new(1, 5)?.numeric(.None)?.measure(3.0)?)
+    let numeric_same = StateValue.Numeric(Category.new(1, 5)?.numeric(.None)?.measure(3.0)?)
+    let numeric_other = StateValue.Numeric(Category.new(1, 5)?.numeric(.None)?.measure(4.0)?)
+    assert numeric == numeric_same && numeric != numeric_other
+    let forever = StateValue.Setting(.Value(SettingNumber.new(0.0)?))
+    let negative_zero = StateValue.Setting(.Value(SettingNumber.new(-0.0)?))
+    assert forever == negative_zero
+    assert forever != StateValue.Setting(.Value(SettingNumber.new(1.0)?))
+    assert covered != numeric
+}
+
+test "state value equality covers wrapped media, climate and forecast states" {
+    let media_state = MediaState.new(.Unknown, .Unknown)?
+    let media = StateValue.Media(media_state.clone())
+    assert media == StateValue.Media(media_state)
+    assert media != StateValue.Power(true)
+    let climate = StateValue.Climate(ClimateState { mode: .Heat })
+    assert climate == StateValue.Climate(ClimateState { mode: .Heat })
+    assert climate != StateValue.Climate(ClimateState { mode: .Off })
+    let weather = ForecastWeather.new(ForecastStart.parse("2026-11-09T19:00:00Z")?, .None, .None, Map.new())?
+    let hour = HourlyPeriod.new(weather, .Some(1.0), .None)?
+    let forecast = StateValue.Forecast(.Hourly(HourlyForecast.new([hour.clone()])?))
+    assert forecast == StateValue.Forecast(.Hourly(HourlyForecast.new([hour])?))
+    let hotter = HourlyPeriod.new(ForecastWeather.new(ForecastStart.parse("2026-11-09T19:00:00Z")?, .None, .None, Map.new())?, .Some(2.0), .None)?
+    assert forecast != StateValue.Forecast(.Hourly(HourlyForecast.new([hotter])?))
 }
 
 test "operation equality compares exact normalized targets within a variant" {

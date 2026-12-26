@@ -37,6 +37,53 @@ test "cardinality saturates only nonnegative integers" {
     }
 }
 
+test "canonical integer spelling normalizes exact integral literals" {
+    let cases: Vec<str> = ["0", "-0.0", "1.0", "1e2", "10e-1", "-1.200E+02", "9007199254740993"]
+    let expected: Vec<str> = ["0", "0", "1", "100", "1", "-120", "9007199254740993"]
+    for i in 0..cases.len() {
+        assert NumberLiteral.parse(cases[i])?.canonical_integer()? == expected[i]
+    }
+    let huge = NumberLiteral.parse("1e20")?
+    assert huge.canonical_integer()? == "100000000000000000000"
+    let max_finite = NumberLiteral.parse("1e308")?
+    assert max_finite.canonical_integer()?.len() == 309
+    for bad in ["0.5", "1.5", "-0.0001", "1e-10000"] {
+        let n = NumberLiteral.parse(bad)?
+        assert (try n.canonical_integer()) is .Err(.NotInteger)
+    }
+}
+
+test "exact numeric conversions reject fractional and out-of-range values" {
+    assert NumberLiteral.parse("9223372036854775807")?.to_i64()? == std.i64.MAX
+    assert NumberLiteral.parse("-9223372036854775808")?.to_i64()? == std.i64.MIN
+    assert NumberLiteral.parse("1e18")?.to_i64()? == 1000000000000000000
+    assert NumberLiteral.parse("1.0")?.to_i64()? == 1
+    assert NumberLiteral.parse("-0.0")?.to_i64()? == 0
+    assert NumberLiteral.parse("9007199254740993")?.to_i64()? == 9007199254740993
+    for bad in ["9223372036854775808", "-9223372036854775809", "1e20", "1e308"] {
+        assert (try NumberLiteral.parse(bad)?.to_i64()) is .Err(.OutOfRange)
+    }
+    for bad in ["0.5", "1.5", "-0.0001"] {
+        let n = NumberLiteral.parse(bad)?
+        assert (try n.to_i64()) is .Err(.NotInteger)
+        assert (try n.to_u64()) is .Err(.NotInteger)
+    }
+    assert NumberLiteral.parse("0")?.to_u64()? == 0
+    assert NumberLiteral.parse("-0.0")?.to_u64()? == 0
+    assert NumberLiteral.parse("18446744073709551615")?.to_u64()? == std.u64.MAX
+    assert NumberLiteral.parse("1e19")?.to_u64()? == 10000000000000000000
+    for bad in ["18446744073709551616", "1e20", "-1", "-1e20"] {
+        assert (try NumberLiteral.parse(bad)?.to_u64()) is .Err(.OutOfRange)
+    }
+    assert NumberLiteral.parse("0.5")?.to_f64()? == 0.5
+    assert NumberLiteral.parse("-0.0")?.to_f64()? == 0.0
+    assert NumberLiteral.parse("1e-10000")?.to_f64()? == 0.0
+    assert NumberLiteral.parse("9007199254740993")?.to_f64()? == 9007199254740992.0
+    let large = NumberLiteral.parse("1.7976931348623158e308")?.to_f64()?
+    assert large > 1.0e300 && large - large == 0.0
+    assert (try NumberLiteral.parse("-1")?.to_u64()) is .Err(.OutOfRange)
+}
+
 test "multipleOf uses exact decimals and positive divisors" {
     let one = NumberLiteral.parse("1")?
     assert one.is_multiple_of(NumberLiteral.parse("0.125")?)

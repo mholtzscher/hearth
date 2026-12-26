@@ -18,10 +18,11 @@ pub fn SeriesKey.parse(text: str) -> SeriesKey fails { OutlookError } {
 
 pub fn SeriesKey.as_str(k: SeriesKey) -> view str { k.text }
 
+@derive(Eq)
 pub struct Detail { priv name: str, priv quantity: Quantity }
 
 pub fn Detail.new(name: str, move quantity: Quantity) -> Detail fails { OutlookError } {
-    if !fits(name, 64) || quantity.kind().is_none() { fail .InvalidDetail }
+    if !bounded_nonempty(name, 64) || quantity.kind().is_none() { fail .InvalidDetail }
     if quantity.minimum() >= quantity.maximum() { fail .InvalidDetail }
     Detail { name: name.clone(), quantity: move quantity }
 }
@@ -29,6 +30,7 @@ pub fn Detail.new(name: str, move quantity: Quantity) -> Detail fails { OutlookE
 pub fn Detail.name(d: Detail) -> view str { d.name }
 pub fn Detail.quantity(d: Detail) -> view Quantity { d.quantity }
 
+@derive(Eq)
 pub struct Series {
     priv key: SeriesKey
     priv name: str
@@ -38,7 +40,7 @@ pub struct Series {
 
 pub fn Series.new(move key: SeriesKey, name: str, move support: NumericSupport, move detail: Option<Detail>)
     -> Series fails { OutlookError } {
-    if !fits(name, 64) || support.quantity().kind().is_none() || support.scale().is_none() { fail .InvalidSeries }
+    if !bounded_nonempty(name, 64) || support.quantity().kind().is_none() || support.scale().is_none() { fail .InvalidSeries }
     if support.quantity().minimum() >= support.quantity().maximum() { fail .InvalidSeries }
     Series { key: move key, name: name.clone(), support: move support, detail: move detail }
 }
@@ -48,6 +50,7 @@ pub fn Series.name(s: Series) -> view str { s.name }
 pub fn Series.support(s: Series) -> view NumericSupport { s.support }
 pub fn Series.detail(s: Series) -> view Option<Detail> { s.detail }
 
+@derive(Eq)
 pub struct OutlookSupport { priv series: Vec<Series> }
 
 pub fn OutlookSupport.new(move series: Vec<Series>) -> OutlookSupport fails { OutlookError } {
@@ -62,6 +65,7 @@ pub fn OutlookSupport.new(move series: Vec<Series>) -> OutlookSupport fails { Ou
 
 pub fn OutlookSupport.series(s: OutlookSupport) -> [Series] { s.series.view_of() }
 
+@derive(Eq)
 pub struct Date { priv text: str }
 
 pub fn Date.parse(text: str) -> Date fails { OutlookError } {
@@ -87,6 +91,7 @@ pub fn Date.parse(text: str) -> Date fails { OutlookError } {
 
 pub fn Date.as_str(d: Date) -> view str { d.text }
 
+@derive(Eq)
 pub struct Period {
     priv date: Date
     priv values: Map<SeriesKey, f64>
@@ -126,6 +131,7 @@ pub fn OutlookSupport.period(s: OutlookSupport, move date: Date, move values: Ma
     p
 }
 
+@derive(Eq)
 pub struct DailyOutlook { priv support: OutlookSupport, priv periods: Vec<Period> }
 
 pub fn DailyOutlook.support(o: DailyOutlook) -> view OutlookSupport { o.support }

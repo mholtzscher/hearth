@@ -1,12 +1,36 @@
 namespace sdk
 
 @derive(Copy)
-pub enum SendError { InvalidDestination, InvalidTitle, InvalidMessage, InvalidReceipt }
+pub enum SendError { InvalidDestination, InvalidTitle, InvalidMessage, InvalidReceipt, InvalidDeadline }
 
 pub struct DestinationKey { priv text: str }
 pub struct Title { priv text: str }
 pub struct Message { priv text: str }
 pub struct ProviderReceipt { priv text: str }
+
+pub struct SendContent {
+    priv destination: DestinationKey,
+    priv title: Title,
+    priv message: Message,
+}
+
+pub fn SendContent.new(destination: str, title: str, message: str) -> SendContent fails { SendError } {
+    check_key(destination) catch {
+        IdentityError.InvalidKey | IdentityError.InvalidId => fail .InvalidDestination
+    }
+    if !title.is_empty() && !bounded_nonempty(title, 256) { fail .InvalidTitle }
+    if !bounded_nonempty(message, 2000) || blank(message) { fail .InvalidMessage }
+    SendContent {
+        destination: DestinationKey { text: destination.clone() },
+        title: Title { text: title.clone() },
+        message: Message { text: message.clone() },
+    }
+}
+
+pub fn SendContent.destination(item: SendContent) -> view str { item.destination.text }
+pub fn SendContent.title(item: SendContent) -> view str { item.title.text }
+pub fn SendContent.message(item: SendContent) -> view str { item.message.text }
+
 pub struct Send {
     priv id: AttemptId,
     priv content: SendContent,
@@ -16,6 +40,7 @@ pub struct Send {
 
 pub fn Send.new(id: AttemptId, destination: str, title: str, message: str, until: Deadline,
     recorded_deadline: std.time.Timestamp) -> Send fails { SendError } {
+    if until.monotonic_ns == 0 { fail .InvalidDeadline }
     Send { id: id.clone(), content: SendContent.new(destination, title, message)?, until, recorded_deadline }
 }
 
@@ -29,7 +54,7 @@ pub fn Send.until(item: Send) -> Deadline { item.until }
 pub fn Send.recorded_deadline(item: Send) -> std.time.Timestamp { item.recorded_deadline }
 
 pub fn ProviderReceipt.parse(text: str) -> ProviderReceipt fails { SendError } {
-    if !fits(text, 256) { fail .InvalidReceipt }
+    if !bounded_nonempty(text, 256) { fail .InvalidReceipt }
     ProviderReceipt { text: text.clone() }
 }
 
@@ -48,42 +73,14 @@ pub enum SendOutcome {
     Unknown(SendUncertainty),
 }
 
-@derive(Copy)
-pub enum Delivery { Submitted, Late, Stopped }
-@derive(Copy)
-pub enum ReceiveError { Timeout, Closed }
-
-pub service Inbox {
-    fn receive(until: Deadline) -> AdapterWork fails { ReceiveError };
-}
-
-pub enum AdapterWork {
-    Notification { request: Send, reply: SendReply },
-    Function { request: Call, reply: CallReply },
-    Command { request: Command, reply: CommandReply },
-}
-
 pub linear struct SendReply {
-    priv sink: std.sync.Sink<Option<SendOutcome>>,
+    priv sink: std.sync.Sink<Published<SendOutcome>>,
     priv until: Deadline,
 }
 
-pub fn notification(move request: Send, move sink: std.sync.Sink<Option<SendOutcome>>) -> AdapterWork {
+pub fn notification(move request: Send, move sink: std.sync.Sink<Published<SendOutcome>>) -> AdapterWork {
     let reply = SendReply { sink: move sink, until: request.until() }
     .Notification { request: move request, reply: move reply }
-}
-
-priv fn publish<T: std.Portable>(move sink: std.sync.Sink<Option<T>>, until: Deadline,
-    move result: Option<T>) -> Delivery needs { std.sys.Clock } {
-    let delivery: Delivery = if std.sys.Clock.now() >= until.monotonic_ns {
-        .Late
-    } else if sink.try_send(move result).is_ok() {
-        .Submitted
-    } else {
-        .Stopped
-    }
-    std.sync.Sink.release(move sink)
-    delivery
 }
 
 pub fn finish_send(move reply: SendReply, move result: SendOutcome) -> Delivery needs { std.sys.Clock } {

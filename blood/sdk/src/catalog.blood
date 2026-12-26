@@ -11,14 +11,15 @@ pub fn Revision.parse(text: str) -> Revision fails { IdentityError } {
 pub fn Revision.as_str(value: Revision) -> view str { value.text }
 
 @derive(Copy)
-pub enum CatalogError { EntryCount, DuplicateKey, TooLarge, Conflict, Busy, Closed, Storage, Indeterminate }
+pub enum CatalogError { EntryCount, DuplicateKey, TooLarge, Conflict, Busy, Closed, StaleGeneration, Deadline, Storage, Indeterminate }
 
 pub struct Catalog { priv entries: Vec<FunctionSpec> }
 
 pub fn Catalog.new(move entries: Vec<FunctionSpec>) -> Catalog fails { CatalogError } {
     if entries.is_empty() || entries.len() > 64 { fail .EntryCount }
     entries.sort_by { a, b => a.key.as_str().cmp(b.key.as_str()) }
-    // Normalized descriptor array: opening bracket, 72 fixed bytes per entry and a comma or closing bracket.
+    // Normalized catalog array: opening bracket plus 72 fixed bytes and one comma
+    // or closing bracket per entry before the variable key, description and schemas.
     let size: u64 = 1
     for i in 0..entries.len() {
         let s = entries[i]

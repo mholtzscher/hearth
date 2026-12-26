@@ -1,0 +1,7 @@
+namespace sdk
+
+priv fn copies(s: str, count: u64) -> str {
+    let out = ""
+    for i in 0..count { out.push(s) }
+    out
+}

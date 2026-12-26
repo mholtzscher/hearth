@@ -63,27 +63,3 @@ pub fn Operation.satisfies(op: Operation, state: StateValue) -> bool {
         .Setting(action) => state is .Setting(value) && action.satisfies(value),
     }
 }
-
-impl Eq for ClimateOperation {
-    fn eq(a: ClimateOperation, b: ClimateOperation) -> bool {
-        match a {
-            .Mode(x) => b is .Mode(y) && x == y,
-            .FanMode(x) => b is .FanMode(y) && x == y,
-            .Humidity(x) => b is .Humidity(y) && x == y,
-            .Range(x) => b is .Range(y) && x == y,
-            .Target(x) => b is .Target(y) && x == y,
-        }
-    }
-}
-
-impl Eq for SettingOperation {
-    fn eq(a: SettingOperation, b: SettingOperation) -> bool {
-        match a {
-            .Value(x) => b is .Value(y) && x.value() == y.value(),
-            .Choice(x) => b is .Choice(y) && x.value() == y.value(),
-            .Enumeration(x) => b is .Enumeration(y) && x.value() == y.value(),
-            .Trigger(x) => b is .Trigger(y) && x.value() == y.value(),
-            .Lock(x) => b is .Lock(y) && x == y,
-        }
-    }
-}

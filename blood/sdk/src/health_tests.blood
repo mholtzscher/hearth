@@ -23,9 +23,14 @@ test "unhealthy evidence requires a checked provider reason and positive revisio
 
 test "reasons require bounded lowercase segments in a supported namespace" {
     for text in ["", "vendor.offline", "adapter", "adapter.", "adapter..a", "adapter.-down",
-        "adapter._bad", "hearth.bad.", "adapter.UP", "adapter.a b", "hearth.é"] {
+        "adapter._bad", "hearth.bad.", "hearth.stopped", "hearth.worker_stalled", "hearth.core_restarted",
+        "adapter.UP", "adapter.a b", "hearth.é"] {
         assert (try HealthReason.parse(text)) is .Err(.InvalidReason)
     }
+    let external = HealthReason.external_system_unavailable()
+    assert external.as_str() == "hearth.external_system_unavailable"
+    assert HealthReason.parse("hearth.external_system_unavailable")?.as_str() == "hearth.external_system_unavailable"
+    assert HealthReason.parse("adapter.weather.offline")?.as_str() == "adapter.weather.offline"
     let code = "adapter."
     for _ in 0..120 { code.push("x") }
     assert HealthReason.parse(code)?.as_str() == code

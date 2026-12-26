@@ -3,6 +3,13 @@ namespace sdk
 test "registration can narrow settings and add an interpretation but cannot lose it" {
     let old = SettingSupport.numeric(0.0, 100.0, .None, .Some("%"), ["previous"])?
     let next = SettingSupport.numeric(10.0, 10.0, .Some(.Brightness), .Some("%"), [])?
+    assert old.type_id() == "hearth.numericsetting/v1"
+    assert next.type_id() == "hearth.numericsetting/v1"
+    if old is .Numeric(n) {
+        assert n.minimum() == 0.0 && n.maximum() == 100.0
+        assert n.kind().is_none() && n.unit() is .Some(u) && u == "%"
+        assert n.choices().len() == 1 && n.choices()[0] == "previous"
+    } else { assert false }
     assert old.compatible(next)
     assert !next.compatible(old)
     assert !old.compatible(SettingSupport.numeric(0.0, 100.0, .None, .None, [])?)
@@ -16,10 +23,49 @@ test "registration can narrow settings and add an interpretation but cannot lose
 test "invalid descriptors and empty labels cannot enter the catalog" {
     assert (try SettingSupport.numeric(1.0, 0.0, .None, .None, [])) is .Err(.InvalidBounds)
     assert (try SettingSupport.numeric(0.0, 1.0, .Some(.Brightness), .None, [])) is .Err(.InvalidUnit)
-    assert (try SettingSupport.numeric(0.0, 1.0, .Some(.Brightness), .Some("mired"), [])) is .Err(.InvalidUnit)
+    assert (try SettingSupport.numeric(0.0, 100.0, .Some(.Brightness), .Some("mired"), [])) is .Err(.InvalidUnit)
+    assert (try SettingSupport.numeric(0.0, 1.0, .None, .Some(""), [])) is .Err(.InvalidUnit)
     assert (try SettingSupport.enumeration([])) is .Err(.InvalidChoices)
+    assert (try SettingSupport.enumeration(["a", "a"])) is .Err(.InvalidChoices)
     assert (try SettingSupport.action(["a", "a"])) is .Err(.InvalidChoices)
     assert (try SettingLabel.new("")) is .Err(.InvalidValue)
+    let label = ""
+    for _ in 0..128 { label.push("é") }
+    assert SettingLabel.new(label)?.value() == label
+    label.push("x")
+    assert (try SettingLabel.new(label)) is .Err(.InvalidValue)
+    assert SettingNumber.new(0.5)?.value() == 0.5
+}
+
+test "setting support types expose distinct type ids and acceptance rules" {
+    let numeric = SettingSupport.numeric(0.0, 10.0, .Some(.Brightness), .Some("%"), ["off"])?
+    let enumeration = SettingSupport.enumeration(["quiet", "normal"])?
+    let action = SettingSupport.action(["press"])?
+    let lock: SettingSupport = .Lock(true)
+    assert enumeration.type_id() == "hearth.enumsetting/v1"
+    assert action.type_id() == "hearth.enumaction/v1"
+    assert lock.type_id() == "hearth.lock/v1"
+    if numeric is .Numeric(n) {
+        assert n.choices().len() == 1
+    } else { assert false }
+    if enumeration is .Enumeration(e) {
+        assert e.values().len() == 2 && e.values()[0] == "quiet"
+    } else { assert false }
+    if action is .Action(a) {
+        assert a.values().len() == 1 && a.values()[0] == "press"
+    } else { assert false }
+    assert numeric.accepts(.Choice(SettingLabel.new("off")?))
+    assert !numeric.accepts(.Choice(SettingLabel.new("other")?))
+    assert enumeration.accepts(.Enumeration(SettingLabel.new("quiet")?))
+    assert !enumeration.accepts(.Enumeration(SettingLabel.new("loud")?))
+    assert lock.accepts(.Lock(.Locked))
+    assert lock.accepts(.Lock(.Unlocked))
+    assert lock.accepts(.Lock(.Jammed))
+    assert lock.accepts(.Lock(.Unknown))
+    assert !action.accepts(.Value(SettingNumber.new(1.0)?))
+    assert !action.accepts(.Choice(SettingLabel.new("press")?))
+    assert !action.accepts(.Enumeration(SettingLabel.new("press")?))
+    assert !action.accepts(.Lock(.Locked))
 }
 
 test "numeric evidence requires exact value and matching mode" {
@@ -29,4 +75,44 @@ test "numeric evidence requires exact value and matching mode" {
     assert !op.satisfies(.Choice(SettingLabel.new("250.5")?))
     assert op.policy() == OperationPolicy { outcome: .Observed, deadline_ms: 10000 }
     assert op.name() == "set"
+}
+
+test "setting operations advertise support and policy across every variant" {
+    let numeric = SettingSupport.numeric(0.0, 100.0, .None, .Some("%"), ["previous"])?
+    let enumeration = SettingSupport.enumeration(["quiet", "normal"])?
+    let action = SettingSupport.action(["press"])?
+    let lock: SettingSupport = .Lock(true)
+    let monitor: SettingSupport = .Lock(false)
+    let value: SettingOperation = .Value(SettingNumber.new(50.0)?)
+    let choice: SettingOperation = .Choice(SettingLabel.new("previous")?)
+    let enum_op: SettingOperation = .Enumeration(SettingLabel.new("quiet")?)
+    let trigger: SettingOperation = .Trigger(SettingLabel.new("press")?)
+    let lock_op: SettingOperation = .Lock(.Locked)
+    assert numeric.supports(value)
+    assert !numeric.supports(.Value(SettingNumber.new(101.0)?))
+    assert numeric.supports(choice)
+    assert !numeric.supports(.Choice(SettingLabel.new("unknown")?))
+    assert enumeration.supports(enum_op)
+    assert !enumeration.supports(.Enumeration(SettingLabel.new("loud")?))
+    assert action.supports(trigger)
+    assert !action.supports(.Trigger(SettingLabel.new("other")?))
+    assert lock.supports(lock_op)
+    assert !monitor.supports(lock_op)
+    assert trigger.name() == "trigger"
+    assert trigger.policy() == OperationPolicy { outcome: .Dispatched, deadline_ms: 10000 }
+    assert lock_op.name() == "set"
+    assert lock_op.policy() == OperationPolicy { outcome: .Observed, deadline_ms: 30000 }
+    assert value.policy() == OperationPolicy { outcome: .Observed, deadline_ms: 10000 }
+    assert choice.policy() == OperationPolicy { outcome: .Observed, deadline_ms: 10000 }
+    assert enum_op.policy() == OperationPolicy { outcome: .Observed, deadline_ms: 10000 }
+    assert value.satisfies(.Value(SettingNumber.new(50.0)?))
+    assert !value.satisfies(.Value(SettingNumber.new(50.1)?))
+    assert choice.satisfies(.Choice(SettingLabel.new("previous")?))
+    assert !choice.satisfies(.Enumeration(SettingLabel.new("previous")?))
+    assert enum_op.satisfies(.Enumeration(SettingLabel.new("quiet")?))
+    assert !enum_op.satisfies(.Enumeration(SettingLabel.new("normal")?))
+    assert lock_op.satisfies(.Lock(.Locked))
+    assert !lock_op.satisfies(.Lock(.Unlocked))
+    assert !trigger.satisfies(.Lock(.Locked))
+    assert trigger.name() != "set"
 }

@@ -9,6 +9,18 @@ test "map construction preserves sorted lookup and null membership" {
     assert o.lookup("z") is .Some(.Null)
 }
 
+test "map construction permits exactly 1024 fields" {
+    for n in 1024..=1025 {
+        let fields: Map<str, Value> = Map.new()
+        for i in 0..n { fields.insert("k${i}", .Null) }
+        if n == 1024 {
+            assert Object.from_map(fields)?.members().len() == 1024
+        } else {
+            assert (try Object.from_map(fields)) is .Err(.InvalidValue)
+        }
+    }
+}
+
 test "map construction enforces the parsed object byte and depth limits" {
     let fields: Map<str, Value> = Map.new()
     let s = ""

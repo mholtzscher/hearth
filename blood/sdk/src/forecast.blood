@@ -23,7 +23,7 @@ pub fn ForecastSupport.limit(s: ForecastSupport) -> u64 {
 }
 
 @derive(Copy, Eq)
-pub enum ForecastError { InvalidTime, InvalidCondition, InvalidSummary, InvalidMeasurement, InvalidPeriods }
+pub enum ForecastError { InvalidTime, InvalidCondition, InvalidSummary, InvalidMeasurement, InvalidPeriods, InvalidMetric }
 
 @derive(Eq)
 pub struct ForecastStart { priv text: str }
@@ -90,6 +90,13 @@ pub fn forecast_metrics() -> Vec<ForecastMetric> {
     [.PrecipitationProbability, .PrecipitationRate, .Humidity, .Pressure, .WindSpeed, .WindGust, .WindDirection, .CloudCover, .UvIndex]
 }
 
+pub fn ForecastMetric.parse(name: str) -> ForecastMetric fails { ForecastError } {
+    for metric in forecast_metrics() {
+        if metric.as_str() == name { return metric }
+    }
+    fail .InvalidMetric
+}
+
 priv fn ForecastMetric.maximum(m: ForecastMetric) -> f64 {
     match m {
         .PrecipitationProbability => 100.0,
@@ -111,9 +118,20 @@ pub struct ForecastWeather {
     priv measurements: Map<ForecastMetric, f64>
 }
 
+impl Eq for ForecastWeather {
+    fn eq(a: ForecastWeather, b: ForecastWeather) -> bool {
+        if a.starts_at != b.starts_at || a.condition != b.condition || a.summary != b.summary ||
+            a.measurements.len() != b.measurements.len() { return false }
+        for key in a.measurements.keys_view() {
+            if a.measurements.lookup(key) != b.measurements.lookup(key) { return false }
+        }
+        true
+    }
+}
+
 pub fn ForecastWeather.new(move starts_at: ForecastStart, move condition: Option<SkyCondition>,
     move summary: Option<str>, move measurements: Map<ForecastMetric, f64>) -> ForecastWeather fails { ForecastError } {
-    if summary is .Some(value) && !fits(value, 512) { fail .InvalidSummary }
+    if summary is .Some(value) && !bounded_nonempty(value, 512) { fail .InvalidSummary }
     for metric in measurements.keys_view() {
         let n = measurements.get(metric) ?? fail .InvalidMeasurement
         if !(n >= 0.0 && n <= metric.maximum()) { fail .InvalidMeasurement }
@@ -131,6 +149,7 @@ priv fn forecast_temperature(n: Option<f64>) -> bool {
     value >= -273.15 && value <= 1000.0
 }
 
+@derive(Eq)
 pub struct DailyPeriod {
     priv weather: ForecastWeather
     priv date: Date
@@ -141,6 +160,7 @@ pub struct DailyPeriod {
 pub fn DailyPeriod.new(move weather: ForecastWeather, move date: Date,
     temperature_min: Option<f64>, temperature_max: Option<f64>) -> DailyPeriod fails { ForecastError } {
     if !forecast_temperature(temperature_min) || !forecast_temperature(temperature_max) { fail .InvalidMeasurement }
+    if temperature_min is .Some(low) && temperature_max is .Some(high) && low > high { fail .InvalidMeasurement }
     DailyPeriod { weather: move weather, date: move date, temperature_min, temperature_max }
 }
 
@@ -149,6 +169,7 @@ pub fn DailyPeriod.date(p: DailyPeriod) -> view Date { p.date }
 pub fn DailyPeriod.temperature_min(p: DailyPeriod) -> Option<f64> { p.temperature_min }
 pub fn DailyPeriod.temperature_max(p: DailyPeriod) -> Option<f64> { p.temperature_max }
 
+@derive(Eq)
 pub struct DailyForecast { priv periods: Vec<DailyPeriod> }
 
 pub fn DailyForecast.new(move periods: Vec<DailyPeriod>) -> DailyForecast fails { ForecastError } {
@@ -163,6 +184,7 @@ pub fn DailyForecast.new(move periods: Vec<DailyPeriod>) -> DailyForecast fails 
 
 pub fn DailyForecast.periods(f: DailyForecast) -> [DailyPeriod] { f.periods.view_of() }
 
+@derive(Eq)
 pub struct HourlyPeriod {
     priv weather: ForecastWeather
     priv temperature: Option<f64>
@@ -179,6 +201,7 @@ pub fn HourlyPeriod.weather(p: HourlyPeriod) -> view ForecastWeather { p.weather
 pub fn HourlyPeriod.temperature(p: HourlyPeriod) -> Option<f64> { p.temperature }
 pub fn HourlyPeriod.apparent_temperature(p: HourlyPeriod) -> Option<f64> { p.apparent_temperature }
 
+@derive(Eq)
 pub struct HourlyForecast { priv periods: Vec<HourlyPeriod> }
 
 pub fn HourlyForecast.new(move periods: Vec<HourlyPeriod>) -> HourlyForecast fails { ForecastError } {
@@ -192,4 +215,5 @@ pub fn HourlyForecast.new(move periods: Vec<HourlyPeriod>) -> HourlyForecast fai
 
 pub fn HourlyForecast.periods(f: HourlyForecast) -> [HourlyPeriod] { f.periods.view_of() }
 
+@derive(Eq)
 pub enum ForecastState { Daily(DailyForecast), Hourly(HourlyForecast) }
