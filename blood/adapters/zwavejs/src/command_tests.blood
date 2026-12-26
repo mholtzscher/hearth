@@ -61,3 +61,28 @@ test "canonical decimal includes the full unsigned range" {
     let frame = r#"{"messageId":"18446744073709551615"}"#
     assert result_id(std.json.Cursor.new(frame))? == std.u64.MAX
 }
+
+test "disabled route snapshot still enqueues because Core owns live command enablement" {
+    provide { std.sys.Clock.Test } {
+        let base = std.sys.Clock.now()
+        let cell = std.sync.Channel.new<Option<sdk.CommandAnswer>>(1)
+        defer std.sync.Channel.release(move cell)
+        let id = sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789a0")?
+        let plan = Plan { node: 12, ep: 0, cc: 37, key: sdk.EntityKey.parse("power")?,
+            brightness: false, initial: "", scene: "", names: Map.new() }
+        let route = Route { id: id.clone(), plan: move plan, enabled: false }
+        let s = session(4, [move route])
+        let writes = Vec.new_linear<Write>()
+        defer abandon(move writes)
+        let request = sdk.Command.new(sdk.CommandId.parse("cmd_01912345-6789-7abc-8def-0123456789a4")?,
+            sdk.CorrelationId.parse("cor_01912345-6789-7abc-8def-0123456789aa")?, move id, .PowerSet(true), 7,
+            sdk.Deadline { monotonic_ns: base + 1_000_000_000 }, std.sys.Clock.wall())?
+        let work = sdk.command(move request, cell.sink())
+        match move work {
+            .Command { request, reply } => enqueue(mut s, mut writes, request, move reply),
+            .Function { request: _, reply } => { let _ = sdk.discard_call(move reply); assert false }
+            .Notification { request: _, reply } => { let _ = sdk.discard_send(move reply); assert false }
+        }
+        assert writes.len_linear() == 1 && cell.try_recv().is_err()
+    }
+}

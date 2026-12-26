@@ -96,7 +96,7 @@ needs { sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random } fails { WorkerEr
 
 priv fn report(entry: sdk.Registered, move value: sdk.StateValue, at: std.time.Timestamp, proof: Option<sdk.Evidence>)
 needs { sdk.CorePort, std.sys.Clock, std.sys.Random } fails { WorkerError } {
-    if !entry.enabled { return }
+    let linked = proof.is_some()
     let uuid = std.Uuid.v7() ?? fail .Retry
     let id = sdk.ObservationId.parse("obs_$uuid") ?? fail .Mapping
     let obs = sdk.Observation.new(id.clone(), entry.id.clone(), move value, at, .None)
@@ -111,6 +111,7 @@ needs { sdk.CorePort, std.sys.Clock, std.sys.Random } fails { WorkerError } {
     }
     if receipt.id() != id { fail .Mapping }
     if receipt.decision() is .Rejected(.StaleRuntime) { fail .Closed }
+    if receipt.decision() is .Rejected(.Disabled) && !linked { return }
     if receipt.decision() is .Rejected(_) { fail .Retry }
 }
 

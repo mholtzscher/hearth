@@ -146,6 +146,10 @@ priv layer Core(s: view Scenario): sdk.CorePort {
                 return sdk.Receipt.observation(move other, .Applied)
             }
             if s.mode is .Reject { return sdk.Receipt.observation(move reading.id, .Rejected(.WrongAdapter)) }
+        } else if reading.entity.as_str().ends_with("a1") {
+            // Core rejects the Entity disabled at registration; siblings stay publishable.
+            if reading.value is .Numeric(m) { assert m.value() == 120.0 } else { assert false }
+            return sdk.Receipt.observation(move reading.id, .Rejected(.Disabled))
         } else {
             s.advance(9)
             assert reading.entity.as_str().ends_with("a9")
@@ -160,7 +164,7 @@ priv layer Core(s: view Scenario): sdk.CorePort {
     }
 }
 
-test "worker honors registration policy and stops at a rejected observation without repeating it" {
+test "worker reports siblings after a disabled rejection and stops at another rejected observation without repeating it" {
     let modes: Vec<Mode> = [.Recover, .Success, .Reject, .Lost, .WrongReceipt, .Cancel, .WrongLocation]
     for mode in modes {
         let s = Scenario { step: Shared.new_atomic(0), mode }

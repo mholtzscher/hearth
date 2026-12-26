@@ -83,7 +83,7 @@ priv fn enqueue(mut s: Session, mut writes: Vec<Write>, request: sdk.Command, mo
 needs { std.sys.Clock } {
     for i in 0..s.routes.len() {
         let route = s.routes[i]
-        if route.id != request.entity() || !route.enabled { continue }
+        if route.id != request.entity() { continue }
         let .Some(value) = target(route.plan, request.operation()) else { break }
         s.admitted += 1
         writes.push_linear(Write { reply: move reply, route: i, value: value.clone(),

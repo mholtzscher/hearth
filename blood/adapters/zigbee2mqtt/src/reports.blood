@@ -3,9 +3,17 @@ namespace zigbee2mqtt
 priv fn submit_reading(move reading: sdk.Observation)
 needs { sdk.CorePort, std.sys.Clock } fails { WorkerError } {
     let id = reading.id.clone()
-    let ack = sdk.CorePort.report(move reading, deadline()) catch { e => fail .Report(move e) }
+    let linked = reading.evidence().is_some()
+    let ack = sdk.CorePort.report(move reading, deadline()) catch {
+        sdk.ReportError.Closed if !linked => return,
+        e => fail .Report(move e),
+    }
     if ack.id() != id { fail .WrongReceipt }
-    if ack.decision() is .Rejected(code) { fail .ObservationRejected(code) }
+    match ack.decision() {
+        .Rejected(.Disabled) if !linked => {}
+        .Rejected(code) => fail .ObservationRejected(code),
+        _ => {}
+    }
 }
 
 priv fn publish_occurrence(route: Route, fields: std.json.Cursor, received: std.time.Timestamp)
@@ -18,10 +26,13 @@ needs { sdk.CorePort, std.sys.Clock, std.sys.Random } fails { WorkerError } {
     let id = sdk.EventId.parse("evt_$uuid") ?? fail .InvalidEvidence
     let correlation = sdk.CorrelationId.parse("cor_$uuid") ?? fail .InvalidEvidence
     let event = choices.event(id.clone(), route.entity.clone(), move name, received, move correlation) ?? fail .InvalidEvidence
-    let ack = sdk.CorePort.event(move event, deadline()) catch { e => fail .Event(move e) }
+    let ack = sdk.CorePort.event(move event, deadline()) catch {
+        sdk.EventError.Closed => return,
+        e => fail .Event(move e),
+    }
     if ack.id() != id { fail .WrongReceipt }
     match ack.decision() {
-        .Recorded | .Duplicate => {}
+        .Recorded | .Duplicate | .Rejected(.EntityDisabled) => {}
         .Conflict => fail .WrongReceipt,
         .Rejected(code) => fail .EventRejected(code),
     }
@@ -35,7 +46,7 @@ needs { sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random } fails { WorkerEr
     check_object(fields, true) ?? return
     for item in items {
         if sdk.Turn.cancelled() { return }
-        if item.friendly != input.friendly || !item.enabled { continue }
+        if item.friendly != input.friendly { continue }
         if item.plan.codec is .Event {
             if !msg.retained { publish_occurrence(item, fields, msg.received_at)? }
             continue

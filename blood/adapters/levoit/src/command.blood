@@ -25,7 +25,7 @@ needs { std.sys.Clock } {
         if site.device.is_none() { continue }
         for f in w.plans {
             let .Some(entry) = site.ids.get_view(f.key) else { continue }
-            if !entry.enabled || entry.id != request.entity() { continue }
+            if entry.id != request.entity() { continue }
             let .Some(action) = mutation(f, request.operation()) else { break }
             jobs.push_linear(Job { reply, handle: transport.Handle.new(200), request: request.clone(),
                 binding: key.clone(), field: f.key.clone(), action })
@@ -41,7 +41,7 @@ priv fn dispatch(mut w: Worker, mut job: Job) needs { transport.ProviderHttp, st
     let site = w.sites.get(job.binding) ?? fail .Unavailable
     let .Some(d) = site.device else { fail .Unavailable }
     let entry = site.ids.get(job.field) ?? fail .Unavailable
-    if !entry.enabled || entry.id != job.request.entity() { fail .Unavailable }
+    if entry.id != job.request.entity() { fail .Unavailable }
     ready(w.client)?
     let .Some(session) = w.client.session else { fail .Expired }
     let req = bypass(w.client, session, d, job.action.method, job.action.data)

@@ -1,23 +1,27 @@
 namespace pirateweather
 
-priv fn periodic(mapped: Routes, disabled: Set<str>, interval: std.time.Duration, outcome: Outcome)
+priv fn periodic(mapped: Routes, interval: std.time.Duration, outcome: Outcome) -> bool
 needs { sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { WorkerError } {
-    if sdk.Turn.cancelled() { return }
+    if sdk.Turn.cancelled() { return false }
     let until = deadline(30_000_000_000)
-    publish_outcome(mapped, disabled, interval, outcome, until) catch {
+    publish_outcome(mapped, interval, outcome, until) catch {
         e => {
             // An elapsed publication budget ends this cycle only. Never replay a handoff.
             match e {
                 .Health(.Busy) | .Health(.Storage) | .Health(.Indeterminate) |
                 .Availability(.Busy) | .Availability(.Storage) | .Availability(.Indeterminate(_)) |
-                .Report(.Busy) | .Report(.Storage) | .Report(.Indeterminate(_)) => { return }
+                .Report(.Busy) | .Report(.Storage) | .Report(.Indeterminate(_)) => { return true }
+                // Core has closed ordinary publication during drain. Stop scheduling
+                // periodic polls while the worker drains active Functions.
+                .Health(.Closed) | .Availability(.Closed) | .Report(.Closed) => { return false }
                 _ => fail move e
             }
         }
     }
+    !sdk.Turn.cancelled()
 }
 
-priv fn publish_outcome(mapped: Routes, disabled: Set<str>, interval: std.time.Duration, outcome: Outcome,
+priv fn publish_outcome(mapped: Routes, interval: std.time.Duration, outcome: Outcome,
     until: sdk.Deadline)
 needs { sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { WorkerError } {
     let reason = match outcome {
@@ -26,7 +30,7 @@ needs { sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random, std.sys.Fs } fail
             if (try provider_document(body)) is .Ok(root) {
                 if (try decode_current(root, received, interval)) is .Ok(current) {
                     let evidence = routes_evidence(mapped, current, hourly_state(root), daily_state(root)) ?? fail .InvalidEvidence
-                    publish(evidence, disabled, received, until)?
+                    publish(evidence, received, until)?
                     return
                 }
             }

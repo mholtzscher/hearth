@@ -14,7 +14,11 @@ priv layer Registry: sdk.CorePort needs { std.sys.Clock } {
     fn register(move site: sdk.Binding, until: sdk.Deadline) -> sdk.Registration fails { sdk.RegistrationError } {
         assert site.device().name() == "Home" && site.entities().len() == 13
         tick(0)
-        registered_site() ?? fail .InvalidMapping
+        let reg = registered_site() ?? fail .InvalidMapping
+        let key = sdk.EntityKey.parse("temperature") ?? fail .InvalidMapping
+        let .Some(entry) = reg.entities.remove(key.clone()) else { fail .InvalidMapping }
+        reg.entities.insert(key, sdk.Registered { id: entry.id, enabled: false })
+        reg
     }
     fn catalog(move catalog: sdk.Catalog, until: sdk.Deadline) -> sdk.Revision fails { sdk.CatalogError } {
         assert catalog.entries().len() == 2
@@ -45,15 +49,15 @@ priv layer Registry: sdk.CorePort needs { std.sys.Clock } {
         update.receipt(std.sys.Clock.wall())
     }
     fn report(move reading: sdk.Observation, until: sdk.Deadline) -> sdk.Receipt fails { sdk.ReportError } {
-        if std.sys.Clock.now() == 10 {
+        if reading.entity.as_str().ends_with("910") {
             tick(10)
             assert reading.value is .Sensor(.Temperature(t)) && t == 2500
             assert reading.source_updated_at.is_some()
-        } else {
-            tick(11)
-            assert reading.value is .Forecast(.Daily(_))
-            assert reading.source_updated_at.is_none()
+            return sdk.Receipt.observation(move reading.id, .Rejected(.Disabled))
         }
+        tick(11)
+        assert reading.value is .Forecast(.Daily(_))
+        assert reading.source_updated_at.is_none()
         sdk.Receipt.observation(move reading.id, .Applied)
     }
 }
@@ -112,7 +116,7 @@ priv layer ForecastHttp: transport.Https needs { transport.Https, std.sys.Clock 
     fn close(move handle: transport.Handle) { transport.cancel(move handle) }
 }
 
-test "fresh hourly Function completes during periodic acquisition without publishing its own State or health" {
+test "fresh hourly Function completes during periodic acquisition while disabled reading is rejected without its own State or health" {
     provide { std.sys.Host, transport.Live } {
         provide { std.sys.Clock.Test, std.sys.Random.Fixed } {
             let cell = std.sync.Channel.new<Option<sdk.CallOutcome>>(1)
@@ -135,6 +139,91 @@ test "stop while periodic and forecast handles are pending discards the reply wi
             }
             assert std.sys.Clock.now() == 4
             assert cell.try_recv() is .Ok(.None)
+        }
+    }
+}
+
+priv layer DrainCore: sdk.CorePort {
+    fn register(move site: sdk.Binding, until: sdk.Deadline) -> sdk.Registration fails { sdk.RegistrationError } {
+        assert site.device().name() == "Home" && site.entities().len() == 13
+        registered_site() ?? fail .InvalidMapping
+    }
+    fn catalog(move catalog: sdk.Catalog, until: sdk.Deadline) -> sdk.Revision fails { sdk.CatalogError } {
+        assert catalog.entries().len() == 2
+        sdk.Revision.parse("afc_01912345-1234-7123-8123-123456789abc") ?? fail .Storage
+    }
+    fn health(move status: sdk.Health, until: sdk.Deadline) -> sdk.HealthRevision fails { sdk.HealthError } {
+        assert status.status is .Healthy
+        fail .Closed
+    }
+    fn availability(revision: sdk.HealthRevision, move update: sdk.Availability, until: sdk.Deadline)
+    -> sdk.AvailabilityReceipt fails { sdk.AvailabilityError } { fail .Closed }
+    fn report(move reading: sdk.Observation, until: sdk.Deadline) -> sdk.Receipt fails { sdk.ReportError } { fail .Closed }
+    fn event(move event: sdk.EntityEvent, until: sdk.Deadline) -> sdk.EventReceipt fails { sdk.EventError } { fail .Closed }
+    fn destinations(move entries: sdk.Destinations, until: sdk.Deadline)
+    -> sdk.DestinationMap fails { sdk.DestinationError } { fail .Closed }
+}
+
+priv fn release_drain(move step: Shared<Atomic<u64>>) { Shared.release_atomic(move step) }
+
+priv layer DrainHttp(move step: Shared<Atomic<u64>>): transport.Https needs { transport.Https, std.sys.Clock } {
+    defer release_drain(move step)
+    fn start(mut handle: transport.Handle, method: transport.Method, url: str, bearer: str, json: [u8], max_bytes: u64, timeout_ms: u64)
+    fails { transport.StartError } {
+        assert method is .Forecast && bearer == "fixture" && json.len() == 0 && max_bytes == 1048576
+        if url.contains("currently") {
+            assert timeout_ms == 1
+        } else {
+            assert timeout_ms == 10000
+        }
+    }
+    fn poll(mut handle: transport.Handle, max_wait_ms: u64) -> Option<transport.Response> {
+        assert max_wait_ms == 0
+        let n = step.with { a => a.fetch_add(1, .Release) }
+        if n == 0 || n == 1 || n == 3 { return .None }
+        let r = synthetic(200)
+        if n == 2 {
+            let seconds = std.sys.Clock.wall().ns / 1000000000
+            r.body = std.bytes.of_str("{\"currently\":{\"time\":$seconds,\"temperature\":2.5},\"flags\":{\"units\":\"si\"},\"timezone\":\"UTC\"}")
+            return .Some(move r)
+        }
+        if n == 4 {
+            r.body = std.bytes.of_str(r#"{"flags":{"units":"si"},"timezone":"UTC","hourly":{"data":[{"time":0,"temperature":21}]}}"#)
+            return .Some(move r)
+        }
+        assert false
+        .None
+    }
+    fn close(move handle: transport.Handle) { transport.cancel(move handle) }
+}
+
+priv layer DrainRequests(step: view Shared<Atomic<u64>>, cell: view std.sync.Channel<Option<sdk.CallOutcome>>): sdk.Inbox
+needs { std.sys.Clock } {
+    fn receive(until: sdk.Deadline) -> sdk.AdapterWork fails { sdk.ReceiveError } {
+        let n = step.with { a => a.fetch_add(1, .Release) }
+        if n == 0 {
+            let catalog = functions() ?? fail .Closed
+            let request = forecast_call(catalog, "get_hourly_forecast", r#"{"hours":1}"#) ?? fail .Closed
+            return sdk.call(move request, cell.sink())
+        }
+        if n == 1 || n == 2 { fail .Timeout }
+        fail .Closed
+    }
+}
+
+test "periodic Core Closed during drain preserves an active Function completion" {
+    provide { std.sys.Host, transport.Live } {
+        provide { std.sys.Clock.Test, std.sys.Random.Fixed } {
+            let cell = std.sync.Channel.new<Option<sdk.CallOutcome>>(1)
+            defer std.sync.Channel.release(move cell)
+            let polls = Shared.new_atomic<u64>(0)
+            defer Shared.release_atomic(move polls)
+            let inbox = Shared.new_atomic<u64>(0)
+            defer Shared.release_atomic(move inbox)
+            provide { DrainCore, WorkerControl(20), DrainHttp(polls.share()), DrainRequests(inbox, cell) } {
+                run("Home", 1.0, 2.0, 900000000000, "fixture")?
+            }
+            assert cell.try_recv() is .Ok(.Some(.Succeeded(result))) && result.object().lookup("location_name") is .Some(.Text(name)) && name == "Home"
         }
     }
 }

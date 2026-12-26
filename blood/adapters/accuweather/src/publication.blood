@@ -21,15 +21,13 @@ needs { sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random } fails { WorkerEr
         let key = sdk.EntityKey.parse(state.key) ?? fail .InvalidMapping
         let .Some(entry) = registered.entities.get_view(key) else { fail .InvalidMapping }
         let status: sdk.AvailabilityStatus = if state.value is .Some(value) {
-            if entry.enabled {
-                let uuid = std.Uuid.v7() ?? fail .InvalidEvidence
-                let id = sdk.ObservationId.parse("obs_$uuid") ?? fail .InvalidEvidence
-                readings.push(sdk.Observation.new(
-                    move id,
-                    entry.id.clone(), value.clone(),
-                    received, .None,
-                ))
-            }
+            let uuid = std.Uuid.v7() ?? fail .InvalidEvidence
+            let id = sdk.ObservationId.parse("obs_$uuid") ?? fail .InvalidEvidence
+            readings.push(sdk.Observation.new(
+                move id,
+                entry.id.clone(), value.clone(),
+                received, .None,
+            ))
             .Available
         } else {
             .Unavailable(reason_code("level_unavailable")?)
@@ -53,6 +51,7 @@ needs { sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random } fails { WorkerEr
         match receipt.decision() {
             .Applied | .Unchanged => {}
             .Duplicate => fail .WrongReceipt
+            .Rejected(.Disabled) => {}
             .Rejected(code) => fail .Rejected(code)
         }
     }

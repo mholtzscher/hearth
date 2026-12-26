@@ -148,12 +148,16 @@ fails { WorkerError } {
     restore(mut w) ?? fail .Mapping
     let jobs = Vec.new_linear<Job>()
     defer Vec.drain_with(move jobs) { move job => abandon(move job) }
+    let draining = false
     while !w.stopped && !sdk.Turn.cancelled() {
-        let due = match try poll(mut w, mut jobs) {
-            .Ok(_) | .Err(.Retry) => deadline(w.client.settings.poll_interval_ns).monotonic_ns,
-            .Err(.Closed) => return,
-            .Err(e) => fail e,
-        }
+        let due = if draining { deadline(w.client.settings.poll_interval_ns).monotonic_ns }
+            else {
+                match try poll(mut w, mut jobs) {
+                    .Ok(_) | .Err(.Retry) => deadline(w.client.settings.poll_interval_ns).monotonic_ns,
+                    .Err(.Closed) => { draining = true; deadline(w.client.settings.poll_interval_ns).monotonic_ns }
+                    .Err(e) => fail e,
+                }
+            }
         while !w.stopped && !sdk.Turn.cancelled() && std.sys.Clock.now() < due {
             service(mut w, mut jobs, due)
         }

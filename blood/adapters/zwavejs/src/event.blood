@@ -20,7 +20,6 @@ priv fn reading(plan: Plan, data: str) -> Option<sdk.StateValue> {
 
 priv fn publish(route: Route, data: str, proof: Option<sdk.Evidence>) -> bool
 needs { sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random } fails { Fault } {
-    if !route.enabled { return false }
     let .Some(value) = reading(route.plan, data) else { return false }
     check_turn()?
     let uuid = std.Uuid.v7() ?? fail .Core
@@ -47,7 +46,6 @@ needs { sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random } fails { Fault } 
 
 priv fn tap(route: Route, code: i64)
 needs { sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random } fails { Fault } {
-    if !route.enabled { return }
     let name = route.plan.names.get(code) ?? return
     check_turn()?
     let uuid = std.Uuid.v7() ?? fail .Core

@@ -231,21 +231,144 @@ test "unrelated Entity report remains unlinked while command holds readings" {
     }
 }
 
-test "read-only and disabled routes cannot enqueue an MQTT write" {
+priv layer FlowTurn: sdk.Turn {
+    fn cancelled() -> bool { false }
+    fn schedule(next: Option<sdk.Deadline>) {}
+}
+
+@derive(Copy)
+priv enum FlowReply { Applied, ReportDisabled, EventDisabled, Closed, Storage }
+
+priv layer FlowCore(reply: FlowReply, reports: view std.sync.Channel<bool>,
+    events: view std.sync.Channel<bool>): sdk.CorePort {
+    fn register(move site: sdk.Binding, until: sdk.Deadline) -> sdk.Registration fails { sdk.RegistrationError } {
+        fail .Closed
+    }
+    fn report(move reading: sdk.Observation, until: sdk.Deadline) -> sdk.Receipt fails { sdk.ReportError } {
+        assert reports.try_send(reading.evidence().is_some()).is_ok()
+        let id = reading.id.clone()
+        match reply {
+            .Closed => fail .Closed,
+            .Storage => fail .Storage,
+            .ReportDisabled => sdk.Receipt.observation(move id, .Rejected(.Disabled)),
+            _ => sdk.Receipt.observation(move id, .Applied),
+        }
+    }
+    fn event(move event: sdk.EntityEvent, until: sdk.Deadline) -> sdk.EventReceipt fails { sdk.EventError } {
+        assert events.try_send(true).is_ok()
+        match reply {
+            .Closed => fail .Closed,
+            .EventDisabled => event.receipt(.Rejected(.EntityDisabled)),
+            _ => event.receipt(.Recorded),
+        }
+    }
+    fn availability(revision: sdk.HealthRevision, move update: sdk.Availability, until: sdk.Deadline)
+        -> sdk.AvailabilityReceipt fails { sdk.AvailabilityError } {
+        fail .Closed
+    }
+    fn catalog(move catalog: sdk.Catalog, until: sdk.Deadline) -> sdk.Revision fails { sdk.CatalogError } {
+        fail .Closed
+    }
+    fn health(move status: sdk.Health, until: sdk.Deadline) -> sdk.HealthRevision fails { sdk.HealthError } {
+        fail .Closed
+    }
+    fn destinations(move entries: sdk.Destinations, until: sdk.Deadline)
+        -> sdk.DestinationMap fails { sdk.DestinationError } {
+        fail .Closed
+    }
+}
+
+priv fn button_event_route() -> Route fails { DiscoveryError, sdk.IdentityError } {
+    let device = inventory(button_sample())?.devices[0].clone()
+    Route { ieee: device.ieee, friendly: device.friendly_name, entity: sample_id()?, enabled: false,
+        plan: device.entities[2].clone() }
+}
+
+test "disabled observations and events are non-fatal but linked evidence still requires exact acceptance" {
+    let reports = std.sync.Channel.new<bool>(4)
+    defer std.sync.Channel.release(move reports)
+    let events = std.sync.Channel.new<bool>(4)
+    defer std.sync.Channel.release(move events)
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, FlowCore(.ReportDisabled, reports, events) } {
+        submit_reading(test_reading(true)?)?
+        assert reports.try_recv() is .Ok(false)
+        publish_occurrence(button_event_route()?, std.json.Cursor.new(r#"{"action":"single"}"#),
+            std.time.Timestamp { ns: 1 })?
+        assert reports.try_recv().is_err() && events.try_recv() is .Ok(true)
+        let cell = std.sync.Channel.new<Option<sdk.CommandAnswer>>(1)
+        defer std.sync.Channel.release(move cell)
+        let request = sdk.Command.new(sdk.CommandId.parse("cmd_01912345-6789-7abc-8def-0123456789ab")?,
+            sdk.CorrelationId.parse("cor_01912345-6789-7abc-8def-0123456789ab")?, sample_id()?, .PowerSet(true), 1,
+            sdk.Deadline { monotonic_ns: std.sys.Clock.now() + 10_000_000_000 }, std.time.Timestamp { ns: 1 })?
+        let work = sdk.command(move request, cell.sink())
+        match move work {
+            .Command { request: _, reply } => {
+                let .Observe(proof) = sdk.answer(move reply, .Accepted)? else { assert false; return }
+                let linked = sdk.linked(proof, test_reading(true)?)?
+                let result = try submit_reading(move linked)
+                assert result is .Err(.ObservationRejected(.Disabled))
+                assert reports.try_recv() is .Ok(true)
+            }
+            .Function { request: _, reply } => { let _ = sdk.discard_call(move reply); assert false }
+            .Notification { request: _, reply } => { let _ = sdk.discard_send(move reply); assert false }
+        }
+    }
+}
+
+test "entity-disabled events are non-fatal and drained Closed writes preserve the session" {
+    let reports = std.sync.Channel.new<bool>(4)
+    defer std.sync.Channel.release(move reports)
+    let events = std.sync.Channel.new<bool>(4)
+    defer std.sync.Channel.release(move events)
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, FlowCore(.EventDisabled, reports, events) } {
+        publish_occurrence(button_event_route()?, std.json.Cursor.new(r#"{"action":"single"}"#),
+            std.time.Timestamp { ns: 1 })?
+        assert events.try_recv() is .Ok(true)
+    }
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, FlowCore(.Closed, reports, events) } {
+        submit_reading(test_reading(true)?)?
+        assert reports.try_recv() is .Ok(false)
+        publish_occurrence(button_event_route()?, std.json.Cursor.new(r#"{"action":"single"}"#),
+            std.time.Timestamp { ns: 1 })?
+        assert events.try_recv() is .Ok(true)
+    }
+}
+
+test "disabled route snapshot still publishes state while a read-only route stays rejected" {
+    let reports = std.sync.Channel.new<bool>(4)
+    defer std.sync.Channel.release(move reports)
+    let events = std.sync.Channel.new<bool>(4)
+    defer std.sync.Channel.release(move events)
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, FlowTurn, FlowCore(.Applied, reports, events) } {
+        let route = test_route(0)?
+        route.enabled = false
+        let input = Buffered { friendly: "lamp", availability: false, occurrence: false,
+            message: packet(r#"{"state":"ON"}"#) }
+        let attempts: Vec<Attempt> = []
+        publish_state([move route], input, mut attempts)?
+        assert reports.try_recv() is .Ok(false) && attempts.is_empty()
+    }
+}
+
+test "read-only routes reject writes while stale registration disablement does not block them" {
     provide { std.sys.Clock.Test } {
         let replies = Vec.new_linear<Waiter>()
         defer Vec.drain_with(move replies) { move item => abandon(move item) }
         let d = dispatch()
-        let indices: Vec<u64> = [0, 10]
-        for index in indices {
-            let cell = std.sync.Channel.new<Option<sdk.CommandAnswer>>(1)
-            defer std.sync.Channel.release(move cell)
-            let route = test_route(index)?
-            route.enabled = index != 0
-            let routes = Routes { items: [move route], revision: sdk.HealthRevision.new(1)? }
-            admit_test(mut d, mut replies, routes, sdk.command(test_command(.PowerSet(true))?, cell.sink()))
-            assert cell.try_recv() is .Ok(.Some(.Rejected(.EntityUnavailable)))
-            assert d.attempts.is_empty() && replies.is_empty_linear()
-        }
+        let read_only = test_route(10)?
+        let routes = Routes { items: [move read_only], revision: sdk.HealthRevision.new(1)? }
+        let cell = std.sync.Channel.new<Option<sdk.CommandAnswer>>(1)
+        defer std.sync.Channel.release(move cell)
+        admit_test(mut d, mut replies, routes, sdk.command(test_command(.PowerSet(true))?, cell.sink()))
+        assert cell.try_recv() is .Ok(.Some(.Rejected(.EntityUnavailable)))
+        assert d.attempts.is_empty() && replies.is_empty_linear()
+        let disabled = test_route(0)?
+        disabled.enabled = false
+        let routes = Routes { items: [move disabled], revision: sdk.HealthRevision.new(1)? }
+        let accepted = std.sync.Channel.new<Option<sdk.CommandAnswer>>(1)
+        defer std.sync.Channel.release(move accepted)
+        admit_test(mut d, mut replies, routes, sdk.command(test_command(.PowerSet(true))?, accepted.sink()))
+        assert d.attempts.len() == 1 && accepted.try_recv().is_err()
+        assert replies.len_linear() == 1
     }
 }

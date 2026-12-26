@@ -121,7 +121,7 @@ needs { mqtt.Bridge, std.sys.Clock, sdk.Turn } {
         if d.startup >= routes.items.len() || d.outstanding.len() >= 32 || sdk.Turn.cancelled() { break }
         let item = routes.items[d.startup]
         d.startup += 1
-        if !item.enabled || !item.plan.refresh { continue }
+        if !item.plan.refresh { continue }
         if !request_get(mut h, mut d.outstanding, 0, "$base/${item.friendly}", item.plan.property) { return false }
     }
     true

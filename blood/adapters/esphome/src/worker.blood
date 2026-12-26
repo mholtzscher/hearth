@@ -29,8 +29,9 @@ priv fn worker(endpoint: Endpoint) -> Worker {
 
 priv fn abandon(move queue: Vec<Pending>) needs { std.sys.Clock } {
     Vec.drain_with(move queue) { move item =>
-        let Pending { reply, .. } = move item
-        reject_command(move reply, .EntityUnavailable)
+        let Pending { reply, writing, .. } = move item
+        if writing { let _ = sdk.discard_command(move reply) }
+        else { reject_command(move reply, .EntityUnavailable) }
     }
 }
 

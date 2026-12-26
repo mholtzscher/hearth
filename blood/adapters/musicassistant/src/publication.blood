@@ -77,7 +77,7 @@ priv fn refresh(mut a: Account, origin: str, response: Response, until: sdk.Dead
     let revision = sdk.CorePort.health(move health, until) catch { e => fail .Health(e) }
     let .Some(players) = rows else { return }
     let seen: Set<str> = Set.new()
-    a.routes = Map.new()
+    let next_routes: Map<sdk.EntityId, str> = Map.new()
     let reports: Vec<sdk.AvailabilityEntry> = []
     for row in players {
         if sdk.Turn.cancelled() { fail .Cancelled }
@@ -89,7 +89,7 @@ priv fn refresh(mut a: Account, origin: str, response: Response, until: sdk.Dead
         let key = "ma-$hash"
         if !seen.insert(key.clone()) { continue }
         let d = register(mut a, key, id, name, p, until)?
-        a.routes.insert(d.entity.clone(), id.clone())
+        next_routes.insert(d.entity.clone(), id.clone())
         let available = p.available == .Some(true)
         if available {
             let value = state(mut a.heads, origin, id, p, received) ?? fail .Invalid
@@ -98,6 +98,7 @@ priv fn refresh(mut a: Account, origin: str, response: Response, until: sdk.Dead
         let flag: sdk.AvailabilityStatus = if available { .Available } else { .Unavailable(reason("player_unavailable")?) }
         reports.push(sdk.AvailabilityEntry { entity: d.entity.clone(), status: move flag, source_observed_at: received })
     }
+    a.routes = move next_routes
     for key in a.known.keys_view() {
         if seen.contains(key) { continue }
         let .Some(d) = a.known.get_view(key) else { fail .Invalid }

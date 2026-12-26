@@ -52,8 +52,7 @@ priv struct Prepared { key: u32, platform: Platform, frame: Frame, stop: bool, e
 
 priv fn prepare(w: Worker, key: sdk.EntityKey, op: sdk.Operation) -> Prepared fails { sdk.CommandReason } {
     let .Some(active) = w.session.installed else { fail .EntityUnavailable }
-    let registered = active.registration.entities.get_view(key) ?? fail .EntityUnavailable
-    if !registered.enabled { fail .EntityUnavailable }
+    if active.registration.entities.get_view(key) is .None { fail .EntityUnavailable }
     let job = prepare_command(active.plan, key, op) ?? fail .UpstreamRejected
     for i in 0..active.plan.targets.len() {
         if active.plan.binding.entities()[i].key() != key { continue }

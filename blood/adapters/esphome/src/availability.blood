@@ -46,7 +46,7 @@ priv fn presence(mut account: Account, mac: str, offline: Offline, online: Optio
     for item in mut account.owned {
         if item.mac != mac { continue }
         let status: Option<Offline> = .Some(offline)
-        if online is .Some(reg) && reg.entities.get_view(item.key) is .Some(row) && row.enabled { status = .None }
+        if online is .Some(reg) && reg.entities.get_view(item.key) is .Some(_) { status = .None }
         if item.announced && status == item.offline { continue }
         let value: sdk.AvailabilityStatus = if status is .Some(reason) {
             .Unavailable(sdk.HealthReason.parse(reason_code(reason)) ?? fail .Identity)

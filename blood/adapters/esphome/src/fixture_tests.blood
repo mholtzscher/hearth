@@ -50,6 +50,52 @@ priv layer TestCore(reports: view std.sync.Channel<bool>): sdk.CorePort {
     }
 }
 
+priv layer PresenceCore(statuses: view std.sync.Channel<bool>): sdk.CorePort {
+    fn register(move site: sdk.Binding, until: sdk.Deadline) -> sdk.Registration fails { sdk.RegistrationError } {
+        fail .Closed
+    }
+    fn health(move status: sdk.Health, until: sdk.Deadline) -> sdk.HealthRevision fails { sdk.HealthError } {
+        fail .Closed
+    }
+    fn availability(revision: sdk.HealthRevision, move update: sdk.Availability, until: sdk.Deadline)
+        -> sdk.AvailabilityReceipt fails { sdk.AvailabilityError } {
+        assert revision.value() == 1 && update.entries().len() == 1
+        assert statuses.try_send(update.entries()[0].status is .Available).is_ok()
+        update.receipt(std.time.Timestamp { ns: 100 })
+    }
+    fn report(move reading: sdk.Observation, until: sdk.Deadline) -> sdk.Receipt fails { sdk.ReportError } {
+        fail .Closed
+    }
+    fn event(move event: sdk.EntityEvent, until: sdk.Deadline) -> sdk.EventReceipt fails { sdk.EventError } {
+        fail .Closed
+    }
+    fn catalog(move catalog: sdk.Catalog, until: sdk.Deadline) -> sdk.Revision fails { sdk.CatalogError } {
+        fail .Closed
+    }
+    fn destinations(move entries: sdk.Destinations, until: sdk.Deadline) -> sdk.DestinationMap fails { sdk.DestinationError } {
+        fail .Closed
+    }
+}
+
+test "a present disabled registration still reports the entity available" {
+    let statuses = std.sync.Channel.new<bool>(2)
+    defer std.sync.Channel.release(move statuses)
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, TestControl, PresenceCore(statuses) } {
+        let mac = "02:00:00:00:00:ab"
+        let key = sdk.EntityKey.parse("power")?
+        let device = sdk.DeviceId.parse("dev_01912345-6789-7abc-8def-0123456789ab")?
+        let entity = sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789ab")?
+        let entities: Map<sdk.EntityKey, sdk.Registered> = Map.new()
+        entities.insert(key.clone(), sdk.Registered { id: entity.clone(), enabled: false })
+        let reg = sdk.Registration { device: device.clone(), entities: move entities }
+        let account = Account { revision: sdk.HealthRevision.new(1)?,
+            owned: [Owned { mac: mac.clone(), device: device.clone(), key, entity }] }
+        presence(mut account, mac, .Missing, .Some(reg))?
+        assert statuses.try_recv() is .Ok(true)
+        assert statuses.try_recv().is_err()
+    }
+}
+
 priv layer TestInbox(base: u64): sdk.Inbox needs { std.sys.Clock } {
     fn receive(until: sdk.Deadline) -> sdk.AdapterWork fails { sdk.ReceiveError } {
         if std.sys.Clock.now() >= base + 20_000_000 { fail .Closed }
@@ -503,6 +549,26 @@ test "boot reconciles retained pages with blocklist, pending discovery and missi
         let reg = sdk.Registration { device: account.owned[1].device.clone(), entities: Map.new() }
         presence(mut account, "02:00:00:00:00:ac", .Missing, .Some(reg))?
         assert account.owned[1].offline == .Some(.Missing)
+    }
+}
+
+test "abandon discards a write in flight and rejects only unsent queued commands" {
+    provide { std.sys.Clock.Test, QueuePeer, TestControl } {
+        let w = queue_worker()
+        let replies = std.sync.Channel.new<Option<sdk.CommandAnswer>>(4)
+        defer std.sync.Channel.release(move replies)
+        let keep = replies.sink()
+        defer std.sync.Sink.release(move keep)
+        errdefer close_worker(move w)
+        let now = std.sys.Clock.now()
+        enqueue_fixture(mut w, replies, now + 100, .CoverStop, true)?
+        enqueue_fixture(mut w, replies, now + 100, .CoverSet(sdk.CoverPosition(10)), false)?
+        dispatch(mut w)?
+        assert w.socket.handle == 1 && w.queue.len_linear() == 2 && replies.try_recv().is_err()
+        close_worker(move w)
+        assert replies.try_recv() is .Ok(.None)
+        assert replies.try_recv() is .Ok(.Some(.Rejected(.EntityUnavailable)))
+        assert replies.try_recv().is_err()
     }
 }
 

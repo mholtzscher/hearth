@@ -135,6 +135,133 @@ priv layer Recorder(s: view Script, out: view std.sync.Channel<sdk.Observation>)
     }
 }
 
+priv fn drain_entity_id(i: u64) -> sdk.EntityId fails { sdk.IdentityError } {
+    let suffix = "0123456789a"
+    let c = suffix[i..i + 1].clone()
+    sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789a$c")?
+}
+
+priv layer DrainBroker(move s: Script): mqtt.Bridge needs { mqtt.Bridge } {
+    defer release_script(move s)
+    fn open(mut handle: mqtt.BridgeHandle, host: str, port: u64, client_id: str, base: str) fails { mqtt.OpenError } {
+        assert host == "broker" && port == 1883 && client_id == "hearth-z2m-0123456789ab" && base == "z"
+    }
+    fn poll(mut handle: mqtt.BridgeHandle, wait_ms: u64) -> mqtt.BridgeEvent {
+        let n = s.step.with { a => a.fetch_add(1, .AcqRel) }
+        match n {
+            0 => .Ready,
+            1 => .Delivery { topic: "z/bridge/devices", message: packet(gradient_sample()) },
+            2 => .Delivery { topic: "z/bridge/info", message: packet(sample_bridge()) },
+            3 => .Delivery { topic: "z/bridge/state", message: packet(r#"{"state":"online"}"#) },
+            4 => .Idle,
+            5 => .Delivery { topic: "z/fixture-gradient-lamp", message: packet(r#"{"state":"ON"}"#) },
+            6 | 7 => .Idle,
+            _ => { assert false; .Stopped }
+        }
+    }
+    fn publish(mut handle: mqtt.BridgeHandle, topic: str, payload: [u8]) -> mqtt.Ticket fails { mqtt.PublishError } {
+        fail .NotAdmitted
+    }
+    fn sealed(handle: mqtt.BridgeHandle) -> bool { false }
+    fn stop(mut handle: mqtt.BridgeHandle) {}
+    fn close(move handle: mqtt.BridgeHandle) { mqtt.Bridge.close(move handle) }
+}
+
+priv layer DrainMappings: sdk.OwnedMappings {
+    fn page(after: Option<sdk.MappingCursor>, until: sdk.Deadline) -> sdk.MappingPage fails { sdk.MappingError } {
+        sdk.MappingPage { items: [], next: .None }
+    }
+}
+
+priv layer DrainCore(reports: view std.sync.Channel<bool>): sdk.CorePort {
+    fn register(move site: sdk.Binding, until: sdk.Deadline) -> sdk.Registration fails { sdk.RegistrationError } {
+        let entities: Map<sdk.EntityKey, sdk.Registered> = Map.new()
+        for i in 0..site.entities().len() {
+            let id = drain_entity_id(i) ?? fail .InvalidMapping
+            entities.insert(site.entities()[i].key().to_owned(), sdk.Registered { id, enabled: false })
+        }
+        let device = sdk.DeviceId.parse("dev_01912345-6789-7abc-8def-0123456789ab") ?? fail .InvalidMapping
+        sdk.Registration { device, entities: move entities }
+    }
+    fn health(move status: sdk.Health, until: sdk.Deadline) -> sdk.HealthRevision fails { sdk.HealthError } {
+        assert status.status is .Healthy
+        sdk.HealthRevision.new(1) ?? fail .Storage
+    }
+    fn availability(revision: sdk.HealthRevision, move update: sdk.Availability, until: sdk.Deadline)
+        -> sdk.AvailabilityReceipt fails { sdk.AvailabilityError } {
+        update.receipt(std.time.Timestamp { ns: 1 })
+    }
+    fn report(move reading: sdk.Observation, until: sdk.Deadline) -> sdk.Receipt fails { sdk.ReportError } {
+        assert reports.try_send(reading.evidence().is_some()).is_ok()
+        if reading.evidence().is_none() { fail .Closed }
+        sdk.Receipt.observation(reading.id.clone(), .Applied)
+    }
+    fn event(move event: sdk.EntityEvent, until: sdk.Deadline) -> sdk.EventReceipt fails { sdk.EventError } {
+        fail .Closed
+    }
+    fn catalog(move catalog: sdk.Catalog, until: sdk.Deadline) -> sdk.Revision fails { sdk.CatalogError } {
+        fail .Closed
+    }
+    fn destinations(move entries: sdk.Destinations, until: sdk.Deadline)
+        -> sdk.DestinationMap fails { sdk.DestinationError } {
+        fail .Closed
+    }
+}
+
+priv layer DrainInbox(answers: view std.sync.Channel<Option<sdk.CommandAnswer>>,
+    calls: view std.sync.Channel<Option<sdk.CallOutcome>>, call: view sdk.Call,
+    step: view Shared<Atomic<u64>>): sdk.Inbox needs { std.sys.Clock } {
+    fn receive(until: sdk.Deadline) -> sdk.AdapterWork fails { sdk.ReceiveError } {
+        let n = step.with { a => a.fetch_add(1, .AcqRel) }
+        if n == 0 {
+            let id = sdk.CommandId.parse("cmd_01912345-6789-7abc-8def-0123456789ab") ?? fail .Closed
+            let corr = sdk.CorrelationId.parse("cor_01912345-6789-7abc-8def-0123456789ab") ?? fail .Closed
+            let entity = drain_entity_id(0) ?? fail .Closed
+            let request = sdk.Command.new(id, corr, entity, .PowerSet(true), 1,
+                sdk.Deadline { monotonic_ns: std.sys.Clock.now() + 10_000_000_000 }, std.sys.Clock.wall()) ?? fail .Closed
+            return sdk.command(move request, answers.sink())
+        }
+        if n == 1 { return sdk.call(call.to_owned(), calls.sink()) }
+        fail .Closed
+    }
+}
+
+priv layer DrainTurn: sdk.Turn {
+    fn cancelled() -> bool { false }
+    fn schedule(next: Option<sdk.Deadline>) {}
+}
+
+test "drain Closed on ordinary state keeps servicing work before abandoning pending commands" {
+    let broker = Script { step: Shared.new_atomic(0) }
+    defer release_script(move broker)
+    let inbox_step: Shared<Atomic<u64>> = Shared.new_atomic(0)
+    defer Shared.release_atomic(move inbox_step)
+    let reports = std.sync.Channel.new<bool>(4)
+    defer std.sync.Channel.release(move reports)
+    let answers = std.sync.Channel.new<Option<sdk.CommandAnswer>>(4)
+    defer std.sync.Channel.release(move answers)
+    let calls = std.sync.Channel.new<Option<sdk.CallOutcome>>(4)
+    defer std.sync.Channel.release(move calls)
+    let catalog = refresh_catalog()?
+    let revision = sdk.Revision.parse("afc_01912345-6789-7abc-8def-0123456789ab")?
+    let spec = catalog.entries()[0].clone()
+    let args = spec.input().check(sdk.Object.parse(r#"{"entity_id":"ent_01912345-6789-7abc-8def-0123456789ff"}"#)?)?
+    let call = sdk.Call.new(sdk.InvocationId.parse("afi_01912345-6789-7abc-8def-0123456789ab")?,
+        revision.clone(), spec, move args, sdk.Deadline { monotonic_ns: 10_000_000_000 })?
+    let functions = Functions { catalog, revision }
+    provide { mqtt.BridgeLive, providerid.Native, std.sys.Clock.Test, std.sys.Random.Fixed,
+        DrainMappings, DrainCore(reports), DrainInbox(answers, calls, call, inbox_step), DrainTurn } {
+        provide { DrainBroker(Script { step: broker.step.share() }) } {
+            let settings = Settings.new("broker", 1883, "z") ?? fail WorkerError.InvalidConfig
+            let .Closed = generation(settings, "hearth-z2m-0123456789ab", functions)? else { assert false; return }
+            assert reports.try_recv() is .Ok(false)
+            let .Ok(.Some(.NotExecuted(code))) = calls.try_recv() else { assert false; return }
+            assert code.as_str() == "entity_unavailable"
+            assert answers.try_recv() is .Ok(.Some(.Rejected(.EntityUnavailable)))
+        }
+    }
+}
+
 test "bridge gates registration and replays two live occurrences after availability then joins before retry" {
     let s = Script { step: Shared.new_atomic(0) }
     defer release_script(move s)

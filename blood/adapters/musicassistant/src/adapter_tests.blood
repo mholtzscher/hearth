@@ -345,6 +345,106 @@ test "discovery exposes only bounded account summaries" {
     assert result.truncated && result.players.len() == 30 && result.players[0].grouped && !result.players[0].available
 }
 
+priv layer RefreshCore(calls: view Shared<Atomic<u64>>): sdk.CorePort {
+    fn register(move site: sdk.Binding, until: sdk.Deadline) -> sdk.Registration fails { sdk.RegistrationError } {
+        let count = calls.with { a => a.fetch_add(1, .AcqRel) }
+        if count > 0 { fail .Storage }
+        let key = site.entities()[0].key().to_owned()
+        let entities: Map<sdk.EntityKey, sdk.Registered> = Map.new()
+        let entity = sdk.EntityId.parse(ENTITY) ?? fail .InvalidMapping
+        entities.insert(move key, sdk.Registered { id: move entity, enabled: false })
+        let device = sdk.DeviceId.parse("dev_01912345-6789-7abc-8def-0123456789ab") ?? fail .InvalidMapping
+        sdk.Registration { device, entities: move entities }
+    }
+    fn report(move reading: sdk.Observation, until: sdk.Deadline) -> sdk.Receipt fails { sdk.ReportError } {
+        fail .Closed
+    }
+    fn availability(revision: sdk.HealthRevision, move update: sdk.Availability, until: sdk.Deadline)
+    -> sdk.AvailabilityReceipt fails { sdk.AvailabilityError } { fail .Closed }
+    fn event(move event: sdk.EntityEvent, until: sdk.Deadline) -> sdk.EventReceipt fails { sdk.EventError } {
+        fail .Closed
+    }
+    fn catalog(move catalog: sdk.Catalog, until: sdk.Deadline) -> sdk.Revision fails { sdk.CatalogError } {
+        fail .Closed
+    }
+    fn health(move status: sdk.Health, until: sdk.Deadline) -> sdk.HealthRevision fails { sdk.HealthError } {
+        assert status.status is .Healthy
+        sdk.HealthRevision.new(1) ?? fail .Storage
+    }
+    fn destinations(move entries: sdk.Destinations, until: sdk.Deadline)
+    -> sdk.DestinationMap fails { sdk.DestinationError } { fail .Closed }
+}
+
+test "failed inventory refresh preserves existing routes until every player registers" {
+    let calls: Shared<Atomic<u64>> = Shared.new_atomic(0)
+    defer Shared.release_atomic(move calls)
+    let old = sdk.EntityId.parse(ENTITY)?
+    let routes: Map<sdk.EntityId, str> = Map.new()
+    routes.insert(old.clone(), "old")
+    let a = Account { known: Map.new(), routes: move routes, heads: Map.new() }
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, providerid.Native, Stop, RefreshCore(calls) } {
+        let body = r#"[{"player_id":"one","name":"Room","available":false,"type":"player","group_members":[]},{"player_id":"two","name":"Bedroom","available":false,"type":"player","group_members":[]}]"#
+        let result = try refresh(mut a, "http://local", .Body(body), deadline(10_000_000_000))
+        assert result is .Err(.Registration(.Storage))
+        let .Some(route) = a.routes.lookup(old) else { assert false; return }
+        assert route == "old"
+    }
+}
+
+priv layer ClosedAvailability: sdk.CorePort {
+    fn register(move site: sdk.Binding, until: sdk.Deadline) -> sdk.Registration fails { sdk.RegistrationError } {
+        assert site.key().as_str() == "ma-o2jmhljvic5yapacbm5o4zwnrcdremru5igg44kdycw5op7ughwq"
+        assert site.device().kind() == .Speaker && site.entities()[0].key().as_str() == "playback"
+        let device = sdk.DeviceId.parse("dev_01912345-6789-7abc-8def-0123456789ab") ?? fail .Storage
+        let entity = sdk.EntityId.parse(ENTITY) ?? fail .Storage
+        let entries: Map<sdk.EntityKey, sdk.Registered> = Map.new()
+        entries.insert(site.entities()[0].key().to_owned(), sdk.Registered { id: move entity, enabled: true })
+        sdk.Registration { device, entities: move entries }
+    }
+    fn report(move reading: sdk.Observation, until: sdk.Deadline) -> sdk.Receipt fails { sdk.ReportError } {
+        sdk.Receipt.observation(reading.id.clone(), .Applied)
+    }
+    fn availability(revision: sdk.HealthRevision, move update: sdk.Availability, until: sdk.Deadline)
+    -> sdk.AvailabilityReceipt fails { sdk.AvailabilityError } { fail .Closed }
+    fn event(move event: sdk.EntityEvent, until: sdk.Deadline) -> sdk.EventReceipt fails { sdk.EventError } {
+        fail .Closed
+    }
+    fn catalog(move catalog: sdk.Catalog, until: sdk.Deadline) -> sdk.Revision fails { sdk.CatalogError } {
+        assert catalog.entries().len() == 3
+        sdk.Revision.parse("afc_01912345-1234-7123-8123-123456789abc") ?? fail .Storage
+    }
+    fn health(move status: sdk.Health, until: sdk.Deadline) -> sdk.HealthRevision fails { sdk.HealthError } {
+        assert status.status is .Healthy
+        sdk.HealthRevision.new(1) ?? fail .Storage
+    }
+    fn destinations(move entries: sdk.Destinations, until: sdk.Deadline)
+    -> sdk.DestinationMap fails { sdk.DestinationError } { fail .Closed }
+}
+
+test "drained inventory Closed preserves active functions and commands until inbox closes" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, providerid.Native, transport.Live } {
+        let base = std.sys.Clock.now()
+        let until = deadline(10_000_000_000)
+        let cmd = sdk.Command.new(sdk.CommandId.parse("cmd_01912345-6789-7abc-8def-0123456789ab")?,
+            sdk.CorrelationId.parse("cor_01912345-6789-7abc-8def-0123456789ac")?, sdk.EntityId.parse(ENTITY)?,
+            .Media(.SetPlayback(.Idle)), 1, until, std.sys.Clock.wall())?
+        let catalog = functions()?
+        let spec = catalog.entries()[0]
+        let call = sdk.Call.new(sdk.InvocationId.parse("afi_01912345-1234-7123-8123-123456789abc")?,
+            sdk.Revision.parse("afc_01912345-1234-7123-8123-123456789abc")?, spec.clone(),
+            spec.input().check(sdk.Object.parse("{}")?)?, until)?
+        let commands = std.sync.Channel.new<Option<sdk.CommandAnswer>>(1)
+        defer std.sync.Channel.release(move commands)
+        let calls = std.sync.Channel.new<Option<sdk.CallOutcome>>(1)
+        defer std.sync.Channel.release(move calls)
+        provide { ClosedAvailability, Mapping, Stop, OrderedInbox(base, cmd, call, commands, calls),
+            OrderedPost(base), OrderedPeer(base) } {
+            run(Settings { origin: "http://local", token: "fixture" })?
+        }
+        assert commands.try_recv().is_err() && calls.try_recv().is_err()
+    }
+}
+
 test "invalid imageproxy sources and credentials cannot enter state" {
     let id = "0f3c1d2e4b5a69788796a5b4c3d2e1f00f3c1d2e4b5a69788796a5b4c3d2e1f0"
     for raw in ["https://user:pw@host/imageproxy/$id", "https://host/imageproxy/abc",

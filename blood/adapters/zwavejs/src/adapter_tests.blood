@@ -526,6 +526,41 @@ test "mismatching poll stays linked and schedules a fresh verification without r
     }
 }
 
+priv layer RejectedCore: sdk.CorePort {
+    fn register(move site: sdk.Binding, until: sdk.Deadline) -> sdk.Registration fails { sdk.RegistrationError } {
+        fail .Closed
+    }
+    fn report(move reading: sdk.Observation, until: sdk.Deadline) -> sdk.Receipt fails { sdk.ReportError } {
+        sdk.Receipt.observation(reading.id.clone(), .Rejected(.Disabled))
+    }
+    fn event(move event: sdk.EntityEvent, until: sdk.Deadline) -> sdk.EventReceipt fails { sdk.EventError } {
+        event.receipt(.Rejected(.EntityDisabled))
+    }
+    fn availability(revision: sdk.HealthRevision, move update: sdk.Availability, until: sdk.Deadline)
+    -> sdk.AvailabilityReceipt fails { sdk.AvailabilityError } { fail .Closed }
+    fn catalog(move catalog: sdk.Catalog, until: sdk.Deadline) -> sdk.Revision fails { sdk.CatalogError } {
+        fail .Closed
+    }
+    fn health(move status: sdk.Health, until: sdk.Deadline) -> sdk.HealthRevision fails { sdk.HealthError } {
+        fail .Closed
+    }
+    fn destinations(move entries: sdk.Destinations, until: sdk.Deadline)
+    -> sdk.DestinationMap fails { sdk.DestinationError } { fail .Closed }
+}
+
+test "disabled route snapshots do not suppress reports or scene events" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, Control(std.u64.MAX), RejectedCore } {
+        let id = sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789a0")?
+        let names: Map<i64, sdk.EventName> = Map.new()
+        names.insert(1, sdk.EventName.parse("pressed")?)
+        let plan = Plan { node: 12, ep: 0, cc: 37, key: sdk.EntityKey.parse("power")?,
+            brightness: false, initial: "", scene: "", names: move names }
+        let route = Route { id, plan: move plan, enabled: false }
+        assert !publish(route, "true", .None)?
+        tap(route, 1)?
+    }
+}
+
 test "unknown poll ID seals the generation after optimistic state without linking or sending the follower" {
     provide { std.sys.Clock.Test, std.sys.Random.Fixed, transport.WebSocketLive } {
         let base = std.sys.Clock.now()

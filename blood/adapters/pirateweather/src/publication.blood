@@ -4,7 +4,7 @@ priv fn stopped(until: sdk.Deadline) -> bool needs { sdk.Turn, std.sys.Clock } {
     sdk.Turn.cancelled() || std.sys.Clock.now() >= until.monotonic_ns
 }
 
-priv fn publish(evidence: Vec<Evidence>, disabled: Set<str>, received: std.time.Timestamp, until: sdk.Deadline)
+priv fn publish(evidence: Vec<Evidence>, received: std.time.Timestamp, until: sdk.Deadline)
 needs { sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random } fails { WorkerError } {
     let entries: Vec<sdk.AvailabilityEntry> = []
     for e in evidence { entries.push(e.availability.clone()) }
@@ -19,7 +19,7 @@ needs { sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random } fails { WorkerEr
     if ack.id() != id || ack.count() != evidence.len() { fail .WrongReceipt }
     for e in evidence {
         if stopped(until) { return }
-        if e.value.is_none() || disabled.contains(e.availability.entity.as_str()) { continue }
+        if e.value.is_none() { continue }
         let token = std.Uuid.v7() ?? fail .InvalidEvidence
         let obs = sdk.ObservationId.parse("obs_$token") ?? fail .InvalidEvidence
         let .Some(reading) = evidence_observation(e, obs.clone()) else { fail .InvalidEvidence }
@@ -28,6 +28,7 @@ needs { sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random } fails { WorkerEr
         match receipt.decision() {
             .Applied | .Unchanged => {}
             .Duplicate => fail .WrongReceipt
+            .Rejected(.Disabled) => {}
             .Rejected(code) => fail .Rejected(code)
         }
     }

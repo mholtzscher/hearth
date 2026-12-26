@@ -22,7 +22,10 @@ needs { sdk.CorePort, std.sys.Clock } fails { WorkerError } {
     s.active = .None
     s.presence = Map.new()
     remove_availability(mut s.buffered)
-    let _ = health(.Unhealthy(reason(code)?))?
+    let _ = health(.Unhealthy(reason(code)?)) catch {
+        WorkerError.Health(sdk.HealthError.Closed) => return,
+        e => fail e,
+    }
 }
 
 priv fn prepare_inventory(mut s: Session) needs { sdk.CorePort, std.sys.Clock } fails { WorkerError } {
@@ -89,9 +92,15 @@ needs { mqtt.Bridge, sdk.CorePort, sdk.OwnedMappings, sdk.Turn, std.sys.Clock, s
     if s.info.is_none() { return }
     let .Some(doc) = s.inventory else { return }
     s.dirty = false
-    let items = register_routes(doc)?
+    let items = register_routes(doc) catch {
+        WorkerError.Registration(sdk.RegistrationError.Closed) => return,
+        e => fail e,
+    }
     if sdk.Turn.cancelled() || mqtt.Bridge.sealed(h) { return }
-    let revision = health(.Healthy)?
+    let revision = health(.Healthy) catch {
+        WorkerError.Health(sdk.HealthError.Closed) => return,
+        e => fail e,
+    }
     let routes = Routes { revision, items: move items }
     for entry in s.buffered {
         if entry.availability { let _ = cache_presence(mut s.presence, routes.items, entry)? }

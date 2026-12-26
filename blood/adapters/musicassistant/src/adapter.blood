@@ -108,9 +108,16 @@ priv fn held(item: Job) -> bool {
 
 priv fn fenced(error: PublicationError) -> bool {
     match error {
-        .Registration(.Closed) | .Report(.Closed) | .Rejected(.StaleRuntime) |
-        .Health(.Closed) | .Health(.StaleGeneration) | .Availability(.Closed) |
+        .Rejected(.StaleRuntime) | .Health(.StaleGeneration) |
         .Availability(.StaleGeneration) | .Cancelled => true
+        _ => false
+    }
+}
+
+priv fn closed(error: PublicationError) -> bool {
+    match error {
+        .Registration(.Closed) | .Report(.Closed) | .Health(.Closed) |
+        .Availability(.Closed) => true
         _ => false
     }
 }
@@ -126,6 +133,7 @@ pub fn run(move settings: Settings)
     let active = Vec.new_linear<Job>()
     let poll = std.sys.Clock.now()
     let stop = false
+    let draining = false
     while !stop && !sdk.Turn.cancelled() {
         let busy = false
         let polling = false
@@ -136,7 +144,7 @@ pub fn run(move settings: Settings)
         // Enter the same FIFO as controls when due. Waiting for a previous
         // control does not consume the inventory's four-second budget.
         let tick = std.sys.Clock.now()
-        if tick >= poll && !polling {
+        if tick >= poll && !polling && !draining {
             poll += ((tick - poll) / 5_000_000_000 + 1) * 5_000_000_000
             active.push_linear(job(.Poll, .Inventory, "hearth-player-inventory", sdk.Deadline { monotonic_ns: std.u64.MAX }))
         }
@@ -148,12 +156,20 @@ pub fn run(move settings: Settings)
                 active.push_linear(move item)
             } else {
                 if exclusive(item.phase) { busy = true }
-                advance(mut a, settings, move item, mut active) catch { e => { stop = fenced(e) } }
+                let inventory = item.phase is .Inventory
+                let confirm = item.phase is .Confirm { .. }
+                advance(mut a, settings, move item, mut active) catch {
+                    e => {
+                        if inventory && closed(e) { draining = true }
+                        else if confirm && closed(e) { stop = true }
+                        else { stop = fenced(e) }
+                    }
+                }
             }
         }
         if stop || sdk.Turn.cancelled() { break }
         let now = std.sys.Clock.now()
-        let at = if active.is_empty_linear() { poll } else { now.saturating_add(2_000_000) }
+        let at = if active.is_empty_linear() && !draining { poll } else { now.saturating_add(2_000_000) }
         for item in active {
             at = std.num.min(at, item.until.monotonic_ns)
             if item.expires != 0 { at = std.num.min(at, item.expires) }

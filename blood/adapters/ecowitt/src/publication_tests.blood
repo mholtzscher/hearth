@@ -57,3 +57,63 @@ priv layer Core(s: view Script): sdk.CorePort {
 test "superseded availability keeps observations and requires fresh health and availability" {
     provide { Identity, mqtt.Live } { assert exercise(.Superseded)? == 14 }
 }
+
+priv layer PassiveBroker: mqtt.Subscriber needs { mqtt.Subscriber } {
+    fn open(mut handle: mqtt.Handle, host: str, port: u64, client_id: str, topic: str) fails { mqtt.OpenError } {
+        fail .Unavailable
+    }
+    fn poll(mut handle: mqtt.Handle, wait_ms: u64) -> mqtt.Event { .Stopped }
+    fn sealed(handle: mqtt.Handle) -> bool { false }
+    fn stop(mut handle: mqtt.Handle) {}
+    fn close(move handle: mqtt.Handle) { mqtt.Subscriber.close(move handle) }
+}
+
+priv layer OpenTurn: sdk.Turn {
+    fn cancelled() -> bool { false }
+    fn schedule(next: Option<sdk.Deadline>) {}
+}
+
+priv layer DisabledReportCore(count: view Shared<Atomic<u64>>): sdk.CorePort {
+    fn register(move site: sdk.Binding, until: sdk.Deadline) -> sdk.Registration fails { sdk.RegistrationError } { fail .Closed }
+    fn catalog(move catalog: sdk.Catalog, until: sdk.Deadline) -> sdk.Revision fails { sdk.CatalogError } { fail .Closed }
+    fn health(move status: sdk.Health, until: sdk.Deadline) -> sdk.HealthRevision fails { sdk.HealthError } { fail .Closed }
+    fn availability(revision: sdk.HealthRevision, move update: sdk.Availability, until: sdk.Deadline)
+    -> sdk.AvailabilityReceipt fails { sdk.AvailabilityError } { fail .Closed }
+    fn event(move event: sdk.EntityEvent, until: sdk.Deadline) -> sdk.EventReceipt fails { sdk.EventError } { fail .Closed }
+    fn destinations(move entries: sdk.Destinations, until: sdk.Deadline)
+    -> sdk.DestinationMap fails { sdk.DestinationError } { fail .Closed }
+
+    fn report(move reading: sdk.Observation, until: sdk.Deadline) -> sdk.Receipt fails { sdk.ReportError } {
+        let n = count.with { a => a.fetch_add(1, .Release) }
+        if n == 0 {
+            assert reading.entity.as_str().ends_with("20")
+            return sdk.Receipt.observation(move reading.id, .Rejected(.Disabled))
+        }
+        assert n == 1 && reading.entity.as_str().ends_with("21")
+        sdk.Receipt.observation(move reading.id, .Applied)
+    }
+}
+
+test "a disabled route is still reported and its rejection preserves sibling reports" {
+    provide { Identity, mqtt.Live } {
+        provide { std.sys.Clock.Test, std.sys.Random.Fixed } {
+            let count = Shared.new_atomic<u64>(0)
+            defer Shared.release_atomic(move count)
+            let rs = routes(registered(.Gateway)?, registered(.OutdoorArray)?)?
+            rs[4].enabled = false
+            let s = new_station(rs, 8)
+            let key = Passkey.parse("0123456789abcdef0123456789abcdef")?
+            let message = mqtt.Message {
+                received_ns: 1, retained: false,
+                received_at: std.time.Timestamp { ns: 1789223404000000000 },
+                payload: std.bytes.of_str("${sample_body()}&tempf=68&humidity=50"),
+            }
+            provide { PassiveBroker, OpenTurn, DisabledReportCore(count) } {
+                let h = mqtt.Handle.new()
+                defer mqtt.Subscriber.close(move h)
+                deliver(mut s, h, message, key, false)?
+            }
+            assert count.with { a => a.load(.Acquire) } == 2
+        }
+    }
+}

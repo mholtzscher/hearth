@@ -1,5 +1,10 @@
 namespace pirateweather
 
+priv fn valid_outcome() -> Outcome {
+    let body = r#"{"flags":{"units":"si"},"currently":{"time":2000,"temperature":2.5},"timezone":"UTC","daily":{"data":[{"time":0,"temperatureMin":1}]}}"#
+    .Ready { body: std.bytes.of_str(body), received: std.time.Timestamp { ns: 2000000000000 } }
+}
+
 test "invalid current data with a usable forecast publishes only unhealthy health" {
     provide { std.sys.Host } {
         provide { std.sys.Clock.Test, std.sys.Random.Fixed } {
@@ -7,7 +12,7 @@ test "invalid current data with a usable forecast publishes only unhealthy healt
             let body = r#"{"flags":{"units":"si"},"timezone":"UTC","hourly":{"data":[{"time":0,"temperature":1}]}}"#
             let result = Outcome.Ready { body: std.bytes.of_str(body), received: std.sys.Clock.wall() }
             provide { Registry, WorkerControl(20) } {
-                periodic(mapped, Set.new(), std.time.seconds(900), result)?
+                assert periodic(mapped, std.time.seconds(900), result)?
             }
             assert std.sys.Clock.now() == 1
         }
@@ -23,9 +28,108 @@ test "cancellation after health or availability stops before the next publicatio
                 let body = r#"{"flags":{"units":"si"},"currently":{"time":2000,"temperature":2.5},"timezone":"UTC","daily":{"data":[{"time":0,"temperatureMin":1}]}}"#
                 let result = Outcome.Ready { body: std.bytes.of_str(body), received: std.time.Timestamp { ns: 2000000000000 } }
                 provide { Registry, WorkerControl(stop) } {
-                    periodic(mapped, Set.new(), std.time.seconds(900), result)?
+                    assert !periodic(mapped, std.time.seconds(900), result)?
                 }
                 assert std.sys.Clock.now() == stop
+            }
+        }
+    }
+}
+
+@derive(Copy)
+priv enum RejectStage { Health, Availability, Report }
+
+priv layer ClosedAt(stage: RejectStage): sdk.CorePort {
+    fn register(move site: sdk.Binding, until: sdk.Deadline) -> sdk.Registration fails { sdk.RegistrationError } {
+        registered_site() ?? fail .InvalidMapping
+    }
+    fn catalog(move catalog: sdk.Catalog, until: sdk.Deadline) -> sdk.Revision fails { sdk.CatalogError } { fail .Closed }
+    fn event(move event: sdk.EntityEvent, until: sdk.Deadline) -> sdk.EventReceipt fails { sdk.EventError } { fail .Closed }
+    fn destinations(move entries: sdk.Destinations, until: sdk.Deadline)
+    -> sdk.DestinationMap fails { sdk.DestinationError } { fail .Closed }
+
+    fn health(move status: sdk.Health, until: sdk.Deadline) -> sdk.HealthRevision fails { sdk.HealthError } {
+        if stage is .Health { fail .Closed }
+        assert status.status is .Healthy
+        sdk.HealthRevision.new(1) ?? fail .Storage
+    }
+    fn availability(revision: sdk.HealthRevision, move update: sdk.Availability, until: sdk.Deadline)
+    -> sdk.AvailabilityReceipt fails { sdk.AvailabilityError } {
+        if stage is .Availability { fail .Closed }
+        assert revision.value() == 1 && update.entries().len() == 13
+        update.receipt(update.entries()[0].source_observed_at)
+    }
+    fn report(move reading: sdk.Observation, until: sdk.Deadline) -> sdk.Receipt fails { sdk.ReportError } {
+        if stage is .Report { fail .Closed }
+        assert false
+        sdk.Receipt.observation(move reading.id, .Applied)
+    }
+}
+
+priv layer ReportRejects(first: sdk.Decision, count: view Shared<Atomic<u64>>): sdk.CorePort {
+    fn register(move site: sdk.Binding, until: sdk.Deadline) -> sdk.Registration fails { sdk.RegistrationError } {
+        registered_site() ?? fail .InvalidMapping
+    }
+    fn catalog(move catalog: sdk.Catalog, until: sdk.Deadline) -> sdk.Revision fails { sdk.CatalogError } { fail .Closed }
+    fn event(move event: sdk.EntityEvent, until: sdk.Deadline) -> sdk.EventReceipt fails { sdk.EventError } { fail .Closed }
+    fn destinations(move entries: sdk.Destinations, until: sdk.Deadline)
+    -> sdk.DestinationMap fails { sdk.DestinationError } { fail .Closed }
+
+    fn health(move status: sdk.Health, until: sdk.Deadline) -> sdk.HealthRevision fails { sdk.HealthError } {
+        assert status.status is .Healthy
+        sdk.HealthRevision.new(1) ?? fail .Storage
+    }
+    fn availability(revision: sdk.HealthRevision, move update: sdk.Availability, until: sdk.Deadline)
+    -> sdk.AvailabilityReceipt fails { sdk.AvailabilityError } {
+        assert revision.value() == 1 && update.entries().len() == 13
+        update.receipt(update.entries()[0].source_observed_at)
+    }
+    fn report(move reading: sdk.Observation, until: sdk.Deadline) -> sdk.Receipt fails { sdk.ReportError } {
+        let n = count.with { a => a.fetch_add(1, .Release) }
+        if n == 0 { return sdk.Receipt.observation(move reading.id, first) }
+        sdk.Receipt.observation(move reading.id, .Applied)
+    }
+}
+
+test "disabled rejection skips only that report while sibling readings continue" {
+    provide { std.sys.Host } {
+        provide { std.sys.Clock.Test, std.sys.Random.Fixed } {
+            let reports = Shared.new_atomic<u64>(0)
+            defer Shared.release_atomic(move reports)
+            let mapped = routes(registered_site()?)?
+            let outcome = valid_outcome()
+            provide { ReportRejects(.Rejected(.Disabled), reports), WorkerControl(20) } {
+                assert periodic(mapped, std.time.seconds(900), outcome)?
+            }
+            assert reports.with { a => a.load(.Acquire) } == 2
+        }
+    }
+}
+
+test "non-disabled report rejection still stops the worker" {
+    provide { std.sys.Host } {
+        provide { std.sys.Clock.Test, std.sys.Random.Fixed } {
+            let reports = Shared.new_atomic<u64>(0)
+            defer Shared.release_atomic(move reports)
+            let mapped = routes(registered_site()?)?
+            let outcome = valid_outcome()
+            provide { ReportRejects(.Rejected(.WrongAdapter), reports), WorkerControl(20) } {
+                assert (try periodic(mapped, std.time.seconds(900), outcome)) is .Err(.Rejected(.WrongAdapter))
+            }
+            assert reports.with { a => a.load(.Acquire) } == 1
+        }
+    }
+}
+
+test "closed Core health availability or report signals drain without failing" {
+    for stage in [RejectStage.Health, RejectStage.Availability, RejectStage.Report] {
+        provide { std.sys.Host } {
+            provide { std.sys.Clock.Test, std.sys.Random.Fixed } {
+                let mapped = routes(registered_site()?)?
+                let outcome = valid_outcome()
+                provide { ClosedAt(stage), WorkerControl(20) } {
+                    assert !periodic(mapped, std.time.seconds(900), outcome)?
+                }
             }
         }
     }

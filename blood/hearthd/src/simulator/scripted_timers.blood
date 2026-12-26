@@ -39,7 +39,13 @@ needs { sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random } fails { DeviceEr
         arm(mut d.rows[i], now)
         let next = (d.rows[i].index + 1) % d.rows[i].plan.values().len()
         let value = d.rows[i].plan.values()[next].clone()
-        let _ = send_value(mut d.rows[i], value, .None)?
+        // Core is authoritative for runtime enablement. A disabled Entity is
+        // already advancing independently; keep its siblings ticking.
+        match try send_value(mut d.rows[i], value, .None) {
+            .Ok(_) => {}
+            .Err(.Rejected(.Disabled)) | .Err(.EventRejected(.EntityDisabled)) => {}
+            .Err(e) => fail e
+        }
         d.rows[i].index = next
         return true
     }

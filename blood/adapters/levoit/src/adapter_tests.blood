@@ -215,6 +215,108 @@ test "an expired inventory request logs in once and repeats only the read" {
     }
 }
 
+priv fn drain_response(result: str) -> transport.Response {
+    transport.Response { status: 200, body: std.bytes.of_str("{\"code\":0,\"result\":$result}"),
+        read_error: false, over_limit: false, retry_after: "" }
+}
+
+priv layer DrainRegistry(calls: view Shared<Atomic<u64>>): sdk.CorePort needs { std.sys.Clock } {
+    fn register(move site: sdk.Binding, until: sdk.Deadline) -> sdk.Registration fails { sdk.RegistrationError } {
+        assert site.device().kind() is .AirPurifier && site.entities().len() == 7
+        let entities: Map<sdk.EntityKey, sdk.Registered> = Map.new()
+        for f in site.entities() {
+            let id = fixture_id(entities.len()) ?? fail .InvalidMapping
+            entities.insert(f.key().to_owned(), sdk.Registered { id, enabled: false })
+        }
+        let device = sdk.DeviceId.parse("dev_01912345-6789-7abc-8def-0123456789ab") ?? fail .InvalidMapping
+        sdk.Registration { device, entities }
+    }
+    fn catalog(move catalog: sdk.Catalog, until: sdk.Deadline) -> sdk.Revision fails { sdk.CatalogError } { fail .Closed }
+    fn event(move event: sdk.EntityEvent, until: sdk.Deadline) -> sdk.EventReceipt fails { sdk.EventError } { fail .Closed }
+    fn destinations(move entries: sdk.Destinations, until: sdk.Deadline)
+    -> sdk.DestinationMap fails { sdk.DestinationError } { fail .Closed }
+    fn health(move status: sdk.Health, until: sdk.Deadline) -> sdk.HealthRevision fails { sdk.HealthError } {
+        assert status.status is .Healthy
+        sdk.HealthRevision.new(1) ?? fail .Storage
+    }
+    fn availability(revision: sdk.HealthRevision, move update: sdk.Availability, until: sdk.Deadline)
+    -> sdk.AvailabilityReceipt fails { sdk.AvailabilityError } {
+        let count = calls.with { a => a.fetch_add(1, .AcqRel) }
+        if count == 0 { fail .Closed }
+        update.receipt(std.sys.Clock.wall())
+    }
+    fn report(move reading: sdk.Observation, until: sdk.Deadline) -> sdk.Receipt fails { sdk.ReportError } {
+        let id = reading.id.clone()
+        if reading.evidence().is_some() { sdk.Receipt.observation(move id, .Applied) }
+        else { sdk.Receipt.observation(move id, .Rejected(.Disabled)) }
+    }
+}
+
+priv layer DrainCloud: transport.ProviderHttp {
+    fn start(mut handle: transport.Handle, request: transport.ProviderRequest, url: str, json: [u8],
+        max_bytes: u64, timeout_ms: u64) fails { transport.StartError } {
+        assert request is .VeSyncPost { user_agent: _ }
+        assert url.starts_with("https://smartapi.vesync.com/")
+        assert max_bytes == 1048576 && timeout_ms == 5000
+    }
+}
+
+priv layer DrainReplies(move calls: Shared<Atomic<u64>>): transport.Https needs { transport.Https } {
+    fn start(mut handle: transport.Handle, method: transport.Method, url: str, bearer: str, json: [u8],
+        max_bytes: u64, timeout_ms: u64) fails { transport.StartError } { fail transport.StartError {} }
+    fn poll(mut handle: transport.Handle, max_wait_ms: u64) -> Option<transport.Response> {
+        assert max_wait_ms == 0
+        let n = calls.with { a => a.fetch_add(1, .AcqRel) }
+        match n {
+            0 => .Some(drain_response(r#"{"accountID":"user","authorizeCode":"auth"}"#)),
+            1 => .Some(drain_response(r#"{"accountID":"user","countryCode":"US","token":"synthetic"}"#)),
+            2 => .Some(drain_response(r#"{"list":[{"cid":"a","configModule":"mod","deviceType":"Core400S"}]}"#)),
+            3 => .None,
+            4 => .Some(drain_response(r#"{"enabled":false}"#)),
+            5 => .Some(drain_response(r#"{"code":0}"#)),
+            _ => { assert false; .None }
+        }
+    }
+    fn close(move handle: transport.Handle) { transport.cancel(move handle) }
+}
+
+priv layer DrainRequests(cell: view std.sync.Channel<Option<sdk.CommandAnswer>>,
+    calls: view Shared<Atomic<u64>>): sdk.Inbox needs { std.sys.Clock } {
+    fn receive(until: sdk.Deadline) -> sdk.AdapterWork fails { sdk.ReceiveError } {
+        let n = calls.with { a => a.fetch_add(1, .AcqRel) }
+        if n == 0 {
+            let id = sdk.CommandId.parse("cmd_01912345-6789-7abc-8def-0123456789ab") ?? fail .Closed
+            let corr = sdk.CorrelationId.parse("cor_01912345-6789-7abc-8def-0123456789ab") ?? fail .Closed
+            let entity = fixture_id(0) ?? fail .Closed
+            let request = sdk.Command.new(id, corr, entity, .PowerSet(true), 1, deadline(), std.sys.Clock.wall()) ?? fail .Closed
+            return sdk.command(move request, cell.sink())
+        }
+        if n == 1 { fail .Timeout }
+        fail .Closed
+    }
+}
+
+test "drain Closed on ordinary poll availability preserves a pending disabled-route command" {
+    provide { std.sys.Host, Identity, transport.Live } {
+        provide { std.sys.Clock.Test, std.sys.Random.Fixed } {
+            let cell = std.sync.Channel.new<Option<sdk.CommandAnswer>>(1)
+            defer std.sync.Channel.release(move cell)
+            let availability_calls: Shared<Atomic<u64>> = Shared.new_atomic(0)
+            defer Shared.release_atomic(move availability_calls)
+            let reply_calls: Shared<Atomic<u64>> = Shared.new_atomic(0)
+            defer Shared.release_atomic(move reply_calls)
+            let inbox_calls: Shared<Atomic<u64>> = Shared.new_atomic(0)
+            defer Shared.release_atomic(move inbox_calls)
+            provide { DrainRegistry(availability_calls), Mappings, Control(std.u64.MAX), DrainCloud,
+                DrainReplies(reply_calls.share()), DrainRequests(cell, inbox_calls) } {
+                let .Some(settings) = Settings.new("fixture@example.invalid", "fixture", "UTC", 30000000000) else { fail WorkerError.Identity }
+                run(move settings)?
+            }
+            assert cell.try_recv() is .Ok(.Some(.Accepted))
+        }
+    }
+}
+
 test "failed discovery keeps retained inventory and successful absence marks it missing" {
     provide { std.sys.Host, Identity, transport.Live } {
         provide { std.sys.Clock.Test, std.sys.Random.Fixed } {

@@ -98,7 +98,7 @@ test "measurements honor units, numeric bounds, missing values and platform-qual
     }
 }
 
-test "only registered enabled switch readings become observations and wrong commands cannot fall back" {
+test "only registered switch readings become observations and wrong commands cannot fall back" {
     provide { providerid.Native } {
         let plan = sample_plan([EntityInfo { platform: .Switch, upstream_type: "switch", name: "Pump", key: 7 }])?
         let item = readings(plan, 7, .Switch(false))[0]
@@ -108,7 +108,8 @@ test "only registered enabled switch readings become observations and wrong comm
         let at = std.time.Timestamp { ns: 1700000000000000000 }
         assert (try observation(item, reg, id.clone(), at)) is .Err(.Unregistered)
         reg.entities.insert(item.key.clone(), sdk.Registered { id: entity.clone(), enabled: false })
-        assert (try observation(item, reg, id.clone(), at)) is .Err(.Disabled)
+        let disabled = observation(item, reg, id.clone(), at)?
+        assert disabled.entity == entity && disabled.value is .Power(false)
         reg.entities.insert(item.key.clone(), sdk.Registered { id: entity.clone(), enabled: true })
         let obs = observation(item, reg, move id, at)?
         assert obs.entity == entity && obs.value is .Power(false) && obs.adapter_received_at == at

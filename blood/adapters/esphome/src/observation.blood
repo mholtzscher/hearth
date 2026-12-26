@@ -8,7 +8,6 @@ priv enum ReadingError { InvalidState, Unregistered, Disabled }
 priv fn observation(item: Reading, registration: sdk.Registration, move id: sdk.ObservationId,
     received: std.time.Timestamp) -> sdk.Observation fails { ReadingError } {
     let registered = registration.entities.get_view(item.key) ?? fail .Unregistered
-    if !registered.enabled { fail .Disabled }
     let state = item.value ?? fail .InvalidState
     sdk.Observation.new(move id, registered.id.clone(), state.clone(), received, .None)
 }

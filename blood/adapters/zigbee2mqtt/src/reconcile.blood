@@ -67,7 +67,7 @@ needs { sdk.CorePort, sdk.Turn, std.sys.Clock } fails { WorkerError } {
 
 priv fn lookup_route(routes: Routes, id: sdk.EntityId) -> Option<view Route> from { routes } {
     for i in 0..routes.items.len() {
-        if routes.items[i].entity == id && routes.items[i].enabled { return routes.items.get_view(i) }
+        if routes.items[i].entity == id { return routes.items.get_view(i) }
     }
     .None
 }
@@ -96,7 +96,10 @@ needs { sdk.CorePort, std.sys.Clock, std.sys.Random } fails { WorkerError } {
     let id = sdk.AvailabilityId.parse("avl_$uuid") ?? fail .InvalidEvidence
     let count = entries.len()
     let update = sdk.Availability.new(id.clone(), move entries) ?? fail .InvalidEvidence
-    let ack = sdk.CorePort.availability(revision, move update, deadline()) catch { e => fail .Availability(move e) }
+    let ack = sdk.CorePort.availability(revision, move update, deadline()) catch {
+        sdk.AvailabilityError.Closed => return,
+        e => fail .Availability(move e),
+    }
     if ack.id() != id || ack.count() != count { fail .WrongReceipt }
 }
 
@@ -125,7 +128,10 @@ needs { sdk.OwnedMappings, sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random
     let after: Option<sdk.MappingCursor> = .None
     let seen: Set<str> = Set.new()
     while !sdk.Turn.cancelled() {
-        let page = sdk.OwnedMappings.page(after, deadline()) catch { e => fail .Mapping(e) }
+        let page = sdk.OwnedMappings.page(after, deadline()) catch {
+            sdk.MappingError.Closed => return,
+            e => fail .Mapping(move e),
+        }
         let entries: Vec<sdk.AvailabilityEntry> = []
         for owned in page.items {
             let binding = owned.binding.as_str().to_owned()

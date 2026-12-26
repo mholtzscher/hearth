@@ -138,7 +138,12 @@ fails { WorkerError } {
     while !sdk.Turn.cancelled() {
         let .Retry(synchronized) = generation(settings, client, functions)? else { return }
         if sdk.Turn.cancelled() { return }
-        let _ = health(.Unhealthy(reason("external_system_unavailable")?))?
+        let checked = try health(.Unhealthy(reason("external_system_unavailable")?))
+        match checked {
+            .Ok(_) => {},
+            .Err(WorkerError.Health(sdk.HealthError.Closed)) => {},
+            .Err(e) => fail e,
+        }
         if synchronized { delay = 250 }
         if !backoff(delay) { return }
         if !synchronized { delay = std.num.min(delay * 2, 5000) }

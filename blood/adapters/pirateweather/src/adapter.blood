@@ -23,12 +23,6 @@ fails { WorkerError } {
     let until = deadline(10_000_000_000)
     let reg = sdk.CorePort.register(move site, until) catch { e => fail .Registration(e) }
     let mapped = routes(reg) ?? fail .InvalidMapping
-    let disabled: Set<str> = Set.new()
-    for k in reg.entities.keys_view() {
-        if reg.entities.get_view(k) is .Some(entry) && !entry.enabled {
-            let _ = disabled.insert(entry.id.as_str().to_owned())
-        }
-    }
     if sdk.Turn.cancelled() { return }
     let revision = sdk.CorePort.catalog(catalog.clone(), deadline(10_000_000_000)) catch { e => fail .Catalog(e) }
     let active = Vec.new_linear<Job>()
@@ -43,8 +37,11 @@ fails { WorkerError } {
             result = begin_periodic(client, mut active)
         }
         if result is .Some(outcome) {
-            periodic(mapped, disabled, interval, outcome)?
-            due = .Some(deadline(poll_interval_ns))
+            if periodic(mapped, interval, outcome)? {
+                due = .Some(deadline(poll_interval_ns))
+            } else {
+                due = .None
+            }
         }
         if sdk.Turn.cancelled() { return }
         let wake = next_turn(due, active)
