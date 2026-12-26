@@ -13,17 +13,18 @@ test "only a newly committed terminal transition owns completion" {
         db.batch("""
             UPDATE entities SET type_id='hearth.power/v1',support_json='{"state":{},"operations":{"set":{}}}'
             """)?
-        let entity = observation("1", 4.0)?.entity
+        let sample = observation("1", 4.0)?
+        let entity = sample.entity().to_owned()
         let route: Option<str> = .Some(run.clone())
         let first = start_command(mut db, reserve_command_identity()?, entity, .PowerSet(true), route, at)?
         let next = start_command(mut db, reserve_command_identity()?, entity, .PowerSet(false), route, at)?
         let match_id = proof_reading(first, "1", true)?
-        let _ = accepted_reading(project_for_generation(mut db, "one", run, 7, match_id.clone(), at, true)?)?
+        let _ = accepted_reading(project_for_generation(mut db, "one", run, 7, match_id.clone(), at, true, .Some(LINK_TOKEN))?)?
         assert hearthd.telemetry.total(counts, "hearth.commands hearth.status=satisfied") == 1
         let reversal = proof_reading(first, "2", false)?
-        let _ = accepted_reading(project_for_generation(mut db, "one", run, 7, move reversal, at, true)?)?
+        let _ = accepted_reading(project_for_generation(mut db, "one", run, 7, move reversal, at, true, .Some(LINK_TOKEN))?)?
         let result = complete_command(mut db, first.identity.id, .Some(.Rejected), at)?
-        assert result is .AlreadyRecorded(winner) && winner.state is .Satisfied(id) && id == match_id.id && winner.accepted_at.is_none()
+        assert result is .AlreadyRecorded(winner) && winner.state is .Satisfied(id) && id.as_str() == match_id.id().as_str() && winner.accepted_at.is_none()
         assert complete_command(mut db, next.identity.id, .None, at)? is .Accepted(_)
         assert complete_command(mut db, next.identity.id, .None, at)? is .AlreadyRecorded(_)
         assert complete_command(mut db, next.identity.id, .Some(.OutcomeTimeout), next.deadline)? is .Terminal(_)

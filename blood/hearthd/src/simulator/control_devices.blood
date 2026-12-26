@@ -15,17 +15,20 @@ priv fn publish_control(mut devices: Devices, id: sdk.EntityId, requested: Optio
     let row = devices.entity(id)?
     let value: ScriptedValue = match requested {
         .Some(v) => v,
-        .None => {
-            let .Some(.State(state)) = row.current else { fail .InvalidValue }
-            .State(state.clone())
+        .None => match row.current {
+            .Some(.State(state)) => .State(state.clone()),
+            .Some(.Action) => .Action,
+            .Some(.Event(name)) => .Event(name.clone()),
+            .None => fail .InvalidValue,
         }
     }
-    let report = if value is .State(state) {
-        if state is .Null || state is .EnumEvent { fail .InvalidValue }
-        let normalized = hearthd.core.devices.normalize_state(row.support, state) ?? fail .InvalidValue
-        devices.publish_value(id, .State(move normalized), .None)?
-    } else {
-        devices.publish_value(id, value, .None)?
+    let report = match move value {
+        .State(state) => {
+            let normalized = hearthd.core.devices.normalize_state(row.support, state) ?? fail .InvalidValue
+            devices.publish_value(id, .State(move normalized), .None)?
+        }
+        .Action => devices.publish_value(id, .Action, .None)?,
+        .Event(name) => devices.publish_value(id, .Event(move name), .None)?,
     }
     .Published { entity: devices.entity(id)?.info(), report: move report }
 }

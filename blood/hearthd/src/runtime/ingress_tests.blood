@@ -78,10 +78,9 @@ priv fn sample_site() -> sdk.Binding fails { sdk.IdentityError, sdk.BindingError
 
 priv fn sample_registration() -> sdk.Registration fails { sdk.IdentityError } {
     let entities: Map<sdk.EntityKey, sdk.Registered> = Map.new()
-    entities.insert(sdk.EntityKey.parse("tree-pollen-level")?, sdk.Registered {
-        id: sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789ab")?, enabled: true,
-    })
-    sdk.Registration { device: sdk.DeviceId.parse("dev_01912345-6789-7abc-8def-0123456789ab")?, entities: move entities }
+    entities.insert(sdk.EntityKey.parse("tree-pollen-level")?,
+        sdk.Registered.new(sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789ab")?))
+    sdk.Registration.new(sdk.DeviceId.parse("dev_01912345-6789-7abc-8def-0123456789ab")?, move entities)
 }
 
 priv linear struct WriterFixture {
@@ -117,11 +116,11 @@ priv fn serve(move fixture: WriterFixture) -> u64 needs { std.sys.Clock } {
                     .Report { adapter_id, generation, until: limit, reading, reply } => {
                         assert adapter_id == "weather" && generation == 7
                         assert limit.monotonic_ns == until.monotonic_ns
-                        assert reading.adapter_received_at.ns == 1777687200000000000
-                        assert reading.source_updated_at.is_none()
-                        if reading.value is .Numeric(m) { assert m.value() == 4.0 } else { assert false }
+                        assert reading.adapter_received_at().ns == 1777687200000000000
+                        assert reading.source_updated_at().is_none()
+                        if reading.value() is .Numeric(m) { assert m.value() == 4.0 } else { assert false }
                         assert count == 1
-                        assert CoreReply.answer(move reply, .Ok(sdk.Receipt.observation(move reading.id, .Applied)))
+                        assert CoreReply.answer(move reply, .Ok(sdk.Receipt.observation(reading.id().to_owned(), .Applied)))
                     }
                     .Event { adapter_id, generation, until: limit, event, reply } => {
                         assert adapter_id == "weather" && generation == 7 && count == 5
@@ -212,11 +211,11 @@ test "writer receives bound requests and discarded replies preserve uncertainty"
                 provide { CoreSender.Bound(sender) } {
                     let registered = try sdk.CorePort.register(site.clone(), until)
                     if registered is .Ok(actual) {
-                        assert actual.device.as_str() == "dev_01912345-6789-7abc-8def-0123456789ab"
+                        assert actual.device().as_str() == "dev_01912345-6789-7abc-8def-0123456789ab"
                     } else { assert false }
                     let reported = try sdk.CorePort.report(reading.clone(), until)
                     if reported is .Ok(receipt) {
-                        assert receipt.id().as_str() == reading.id.as_str()
+                        assert receipt.id().as_str() == reading.id().as_str()
                         assert receipt.decision() is .Applied
                     } else { assert false }
                     let health = try sdk.CorePort.health(data.health.clone(), until)
@@ -314,12 +313,12 @@ test "expired admission leaves no ticket and a timed out report closes its reply
         let sender = q.bind("weather", 2)
         provide { CoreSender.Bound(sender) } {
             let expired = sdk.Deadline { monotonic_ns: std.sys.Clock.now() }
-            assert (try sdk.CorePort.report(reading.clone(), expired)) is .Err(.Busy)
-            assert (try sdk.CorePort.health(move data.health, expired)) is .Err(.Busy)
-            assert (try sdk.CorePort.availability(data.revision, move data.update, expired)) is .Err(.Busy)
-            assert (try sdk.CorePort.destinations(move data.destinations, expired)) is .Err(.Busy)
-            assert (try sdk.CorePort.event(move event, expired)) is .Err(.Busy)
-            assert (try sdk.CorePort.catalog(move catalog, expired)) is .Err(.Busy)
+            assert (try sdk.CorePort.report(reading.clone(), expired)) is .Err(.Deadline)
+            assert (try sdk.CorePort.health(move data.health, expired)) is .Err(.Deadline)
+            assert (try sdk.CorePort.availability(data.revision, move data.update, expired)) is .Err(.Deadline)
+            assert (try sdk.CorePort.destinations(move data.destinations, expired)) is .Err(.Deadline)
+            assert (try sdk.CorePort.event(move event, expired)) is .Err(.Deadline)
+            assert (try sdk.CorePort.catalog(move catalog, expired)) is .Err(.Deadline)
             assert q.queue.len() == 0
             let until = sdk.Deadline { monotonic_ns: std.sys.Clock.now() + 50000000 }
             let lost = try sdk.CorePort.report(move reading, until)
@@ -334,7 +333,7 @@ test "expired admission leaves no ticket and a timed out report closes its reply
             .Some(work) => match move work {
                 .Report { adapter_id: _, generation, until: _, reading: late, reply } => {
                     assert generation == 2
-                    assert !CoreReply.answer(move reply, .Ok(sdk.Receipt.observation(move late.id, .Applied)))
+                    assert !CoreReply.answer(move reply, .Ok(sdk.Receipt.observation(late.id().to_owned(), .Applied)))
                 }
                 .Event { adapter_id: _, generation: _, until: _, event: _, reply } => {
                     CoreReply.discard(move reply)

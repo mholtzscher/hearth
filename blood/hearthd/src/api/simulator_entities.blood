@@ -37,6 +37,7 @@ priv fn sim_publish(entity: hearthd.core.devices.EntityRead, bytes: Vec<u8>) -> 
 priv fn sim_entity(adapter: str, item: hearthd.simulator.EntityInfo, report: Option<hearthd.simulator.ReportId>) -> str {
     let current = match item.current {
         .Some(.State(value)) => hearthd.core.devices.encode_state(value),
+        .Some(.Action) => "{}",
         .Some(.Event(name)) => std.json.encode(name.as_str()),
         .None => "null",
     }

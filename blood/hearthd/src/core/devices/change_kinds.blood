@@ -63,7 +63,6 @@ priv fn setting_changes(setting: sdk.SettingState) -> Vec<ChangeField> {
         .Choice(c) => [change("/choice", .Text(c.value().to_owned())), change("/mode", .Text("choice"))],
         .Enumeration(c) => [change("", .Text(c.value().to_owned()))],
         .Lock(state) => [change("", .Text(setting_lock_name(state)))],
-        .Stateless => [],
     }
 }
 
@@ -92,10 +91,8 @@ priv fn change_fields(value: sdk.StateValue) -> Vec<ChangeField> {
             .Temperature(_) => [],
             .Number(_) => [],
         },
-        .Null => [],
         .Numeric(_) => [],
         .DailyOutlook(_) => [],
-        .EnumEvent => [],
         .Forecast(_) => [],
     }
 }

@@ -20,3 +20,33 @@ test "only the first committed terminal update reports an invocation" {
     assert hearthd.telemetry.total(counts, "hearth.function.invocations hearth.status=succeeded") == 1
     assert hearthd.telemetry.skipped_count(counts) == 0
 }
+
+test "a timely submission remains succeeded when the writer turn runs after the deadline" {
+    let counts = hearthd.telemetry.counters()
+    defer { Shared.release_mutex(move counts) }
+    provide { hearthd.telemetry.Completion.Recording(counts), std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("timely.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let f = invocation_fixture(mut db, at)?
+        let args = sdk.Object.parse(r#"{"n":1}"#)?
+        provide { std.sys.Clock.Test } {
+            let start = std.sys.Clock.now()
+            let admission = start_invocation(mut db, reserve_invocation_id()?, f, args, at, start)?
+            let call = admission.call
+            let outcome = call.result(args.clone())
+            std.sys.Clock.Test.advance(std.time.nanos(call.until().monotonic_ns - start))
+            assert std.sys.Clock.now() >= call.until().monotonic_ns
+            let timely = call.until().monotonic_ns - 1
+            let change = complete_invocation(mut db, call, outcome, at, .Some(timely))?
+            assert change.changed
+            let .Some(completion) = change.invocation.completion else { assert false; return }
+            assert completion.outcome is .Succeeded(_)
+        }
+    }
+    assert hearthd.telemetry.total(counts, "hearth.function.invocations hearth.status=succeeded") == 1
+    assert hearthd.telemetry.total(counts, "hearth.function.invocations hearth.status=unknown hearth.reason_code=outcome_timeout") == 0
+    assert hearthd.telemetry.skipped_count(counts) == 0
+}

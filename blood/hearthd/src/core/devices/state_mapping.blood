@@ -80,8 +80,6 @@ pub fn encode_state(value: sdk.StateValue) -> str {
         .Setting(v) => encode_setting_state(v),
         .Sensor(v) => encode_sensor_state(v),
         .Forecast(v) => encode_forecast_state(v),
-        .EnumEvent => "{}",
-        .Null => "null",
         .Power(on) => encode_retained(.Control(.Power(on))),
         .Cover(c) => encode_retained(.Control(.Cover(c))),
         .Numeric(m) => encode_retained(.Numeric(m.value())),
@@ -195,10 +193,7 @@ pub fn decode_state(support: sdk.Support, json: str) -> sdk.StateValue fails { M
             if !s.accepts(v) { fail .InvalidState }
             .Forecast(move v)
         },
-        .EnumEvent(_) => {
-            decode_event_state(json)?
-            .EnumEvent
-        },
+        .EnumEvent(_) => fail .InvalidState,
         .Power => .Power(std.json.decode<bool>(json) ?? fail .InvalidState),
         .Cover(_) => {
             let doc = std.json.Cursor.new(json)
@@ -262,10 +257,7 @@ pub fn normalize_state(support: sdk.Support, value: sdk.StateValue) -> sdk.State
             if !s.accepts(v) { fail .InvalidState }
             .Forecast(v.clone())
         },
-        .EnumEvent(_) => {
-            if !(value is .EnumEvent) { fail .InvalidState }
-            .EnumEvent
-        },
+        .EnumEvent(_) => fail .InvalidState,
         .Power => {
             let .Power(on) = value else { fail .InvalidState }
             .Power(on)
@@ -303,13 +295,13 @@ priv fn equal_points(a: Map<sdk.SeriesKey, f64>, b: Map<sdk.SeriesKey, f64>) -> 
 priv fn equal_retained(old: HistoryValue, current: sdk.StateValue) -> bool {
     match old {
         .Light(a) => current is .Light(b) && a == b,
-        .Climate(a) => current is .Climate(b) && a.same_state(b),
-        .Media(a) => current is .Media(b) && a.same_state(b),
+        .Climate(a) => current is .Climate(b) && a == b,
+        .Media(a) => current is .Media(b) && a == b,
         .Setting(a) => current is .Setting(b) && a == b,
         .Sensor(a) => current is .Sensor(b) && a == b,
-        .Forecast(a) => current is .Forecast(b) && a.same_state(b),
-        .EnumEvent => current is .EnumEvent,
-        .Null => current is .Null,
+        .Forecast(a) => current is .Forecast(b) && a == b,
+        .EnumEvent => false,
+        .Null => false,
         .Control(.Power(on)) => current is .Power(now) && now == on,
         .Control(.Cover(c)) => current is .Cover(now) && now == c,
         .Numeric(n) => current is .Numeric(m) && m.value() == n,

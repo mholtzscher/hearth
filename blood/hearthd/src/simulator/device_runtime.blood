@@ -1,7 +1,7 @@
 namespace hearthd.simulator
 
 pub enum DeviceError {
-    UnknownEntity, Disabled, InvalidValue, InvalidTime, Identity, Mapping, Cancelled,
+    UnknownEntity, InvalidValue, InvalidTime, Identity, Mapping, Cancelled,
     Registration(sdk.RegistrationError), Health(sdk.HealthError), Availability(sdk.AvailabilityError),
     Report(sdk.ReportError), Event(sdk.EventError), Rejected(sdk.RejectionCode),
     EventRejected(sdk.EventRejection), Conflict, Receipt, Link(sdk.LinkError),
@@ -47,11 +47,11 @@ needs { sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random } fails { DeviceEr
             .Ok(r) => r,
             .Err(e) => fail .Registration(e),
         }
-        if registration.entities.len() != site.entities().len() { fail .Mapping }
+        if registration.entities().len() != site.entities().len() { fail .Mapping }
         for i in 0..site.entities().len() {
             let spec = site.entities()[i]
-            let item = registration.entities.lookup(spec.key()) ?? fail .Mapping
-            if !seen.insert(item.id.as_str().to_owned()) { fail .Mapping }
+            let item = registration.entities().lookup(spec.key()) ?? fail .Mapping
+            if !seen.insert(item.id().as_str().to_owned()) { fail .Mapping }
             rows.push(scripted_entity(plan, i, item))
         }
     }
@@ -73,7 +73,7 @@ needs { sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random } fails { DeviceEr
     if !entries.is_empty() { announce(revision, move entries, unhealthy)? }
     for row in mut rows {
         if sdk.Turn.cancelled() { fail .Cancelled }
-        if !row.enabled || !row.available { continue }
+        if !row.available { continue }
         if first_value(row) is .Some(first) { let _ = send_value(mut row, first, .None)? }
     }
     let now = std.sys.Clock.now()

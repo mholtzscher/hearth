@@ -66,7 +66,8 @@ test "rollback and lost commit grant no publication even after rereading the win
         db.batch("""
             UPDATE entities SET type_id='hearth.power/v1',support_json='{"state":{},"operations":{"set":{}}}'
             """)?
-        let entity = observation("1", 4.0)?.entity
+        let sample = observation("1", 4.0)?
+        let entity = sample.entity().to_owned()
         let item = start_command(mut db, reserve_command_identity()?, entity, .PowerSet(true), .Some(run.clone()), at)?
         provide { UndoCommand } {
             assert complete_command(mut db, item.identity.id, .Some(.Rejected), at)? is .RolledBack(_)

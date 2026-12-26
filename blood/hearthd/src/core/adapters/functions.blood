@@ -24,7 +24,7 @@ priv fn register_checked(mut db: hearthd.storage.Database, adapter_id: str, runt
     catalog: sdk.Catalog, at: std.time.Timestamp) -> sdk.Revision
     needs { hearthd.storage.SQLite, hearthd.storage.AdmissionCommit, std.sys.Random, std.sys.Clock }
     fails { sdk.CatalogError } {
-    if (try sdk.FunctionKey.parse(adapter_id)).is_err() || !valid_runtime(runtime_id) { fail .Closed }
+    if (try sdk.AdapterId.parse(adapter_id)).is_err() || !valid_runtime(runtime_id) { fail .Closed }
     write_catalog(mut db, adapter_id, runtime_id, catalog, at) catch {
         Registration.Fenced => fail .Closed,
         Registration.Changed => fail .Conflict,
@@ -102,7 +102,7 @@ pub fn list_functions(mut db: hearthd.storage.Database, adapter_id: str) -> Vec<
 
 priv fn discover(mut db: hearthd.storage.Database, adapter_id: str, only_key: str) -> Vec<Function>
     needs { hearthd.storage.SQLite, hearthd.core.Digest } fails { DiscoveryError } {
-    if (try sdk.FunctionKey.parse(adapter_id)).is_err() { fail .InvalidAdapter }
+    if (try sdk.AdapterId.parse(adapter_id)).is_err() { fail .InvalidAdapter }
     let exists = false
     let active = false
     let retained: Option<Retained> = .None

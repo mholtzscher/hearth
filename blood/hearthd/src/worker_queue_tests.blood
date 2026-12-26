@@ -42,7 +42,7 @@ priv fn full_fifo<T: std.Portable>(move result: Option<hearthd.runtime.Dispatch<
 priv fn fifo_answer<T: std.Portable>(move result: hearthd.runtime.Collection<T>) -> T {
     loop (current: hearthd.runtime.Collection<T> = move result) {
         match move current {
-            .Answer(value) => break move value
+            .Answer { value: value, .. } => break move value
             .Waiting(p) => { hearthd.runtime.cancel(move p); assert false; continue(.Stopped) }
             .UnstartedExpired | .Unavailable | .Expired | .Stopped | .Discarded | .Fenced => { assert false; continue(.Stopped) }
         }
@@ -139,7 +139,7 @@ test "supervisor drains a full mixed SDK inbox and fences a submitted receipt at
         match move result {
             .Waiting(p) => { hearthd.runtime.cancel(move p); assert false }
             .Fenced => {}
-            .UnstartedExpired | .Unavailable | .Expired | .Stopped | .Discarded | .Answer(_) => { assert false }
+            .UnstartedExpired | .Unavailable | .Expired | .Stopped | .Discarded | .Answer { .. } => { assert false }
         }
         while !s.reap() { assert std.sys.Clock.now() < until.monotonic_ns }
     }

@@ -10,9 +10,7 @@ priv fn control_seed(mut db: hearthd.storage.Database, at: std.time.Timestamp, s
 
 priv fn control_sample(suffix: str, move value: sdk.StateValue) -> sdk.Observation
     fails { sdk.IdentityError, sdk.MeasurementError } {
-    let sample = observation(suffix, 4.0)?
-    sample.value = move value
-    move sample
+    sdk.Observation.with_normalized_value(observation(suffix, 4.0)?, move value)
 }
 
 priv fn expect_change(mut db: hearthd.storage.Database, order: i64, field: str, json: str)

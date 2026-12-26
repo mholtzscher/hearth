@@ -25,9 +25,9 @@ pub struct Reading {
 }
 
 pub fn Reading.fact_id(r: Reading) -> view FactId { r.fact_id }
-pub fn Reading.id(r: Reading) -> view sdk.ObservationId { r.observation.id }
-pub fn Reading.entity(r: Reading) -> view sdk.EntityId { r.observation.entity }
-pub fn Reading.value(r: Reading) -> view sdk.StateValue { r.observation.value }
+pub fn Reading.id(r: Reading) -> view sdk.ObservationId { r.observation.id() }
+pub fn Reading.entity(r: Reading) -> view sdk.EntityId { r.observation.entity() }
+pub fn Reading.value(r: Reading) -> view sdk.StateValue { r.observation.value() }
 pub fn Reading.previous(r: Reading) -> view Previous { r.previous }
 pub fn Reading.disposition(r: Reading) -> AcceptedDisposition { r.disposition }
 pub fn Reading.receive_order(r: Reading) -> i64 { r.receive_order }
@@ -89,7 +89,7 @@ priv fn accepted_projection(move normalized: sdk.Observation, move previous: Pre
         .Applied => .Applied,
         .Unchanged => .Unchanged,
     }
-    let receipt = sdk.Receipt.observation(normalized.id.clone(), decision)
+    let receipt = sdk.Receipt.observation(normalized.id().to_owned(), decision)
     let reading = Reading {
         fact_id: FactId { text: "fct_${std.Uuid.v7()?}" },
         observation: move normalized, previous: move previous, disposition,

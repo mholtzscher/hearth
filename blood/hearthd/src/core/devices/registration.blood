@@ -47,7 +47,7 @@ priv fn persist_registration(mut db: hearthd.storage.Database, adapter_id: str, 
                 let minted: Option<sdk.EntityId> = try hearthd.core.new_entity_id()
                 let .Some(id) = minted else { return .Err(.Storage) }
                 let _ = created.insert(spec.key().to_owned())
-                sdk.Registered { id: move id, enabled: spec.initially_enabled() }
+                sdk.Registered.new(move id)
             }
         }
         entities.insert(spec.key().to_owned(), move actual)
@@ -76,22 +76,22 @@ priv fn persist_registration(mut db: hearthd.storage.Database, adapter_id: str, 
         let .Some(item) = entities.get_view(spec.key()) else { fail .InvalidInput }
         if created.contains(spec.key()) {
             insert_entity(mut db, adapter_id, binding, dev, spec, item, now)?
-            establish_availability(mut db, item.id, received)?
+            establish_availability(mut db, item.id(), received)?
         } else {
-            refresh_entity(mut db, adapter_id, binding, spec, item.id, now)?
+            refresh_entity(mut db, adapter_id, binding, spec, item.id(), now)?
         }
     }
-    .Ok(sdk.Registration { device: move device, entities: move entities })
+    .Ok(sdk.Registration.new(move device, move entities))
 }
 
 priv fn insert_entity(mut db: hearthd.storage.Database, adapter_id: str, binding: str, device: str,
     spec: sdk.EntitySpec, item: sdk.Registered, now: str) needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
-    let id = item.id.as_str().to_owned()
+    let id = item.id().as_str().to_owned()
     db.execute("""
         INSERT INTO entities(id,device_id,name,type_id,support_json,enabled,created_at,updated_at)
         VALUES(?1,?2,?3,?4,?5,?6,?7,?7)
         """, [.Text(id.clone()), .Text(device.clone()), .Text(spec.name().to_owned()), .Text(type_id(spec.support())),
-              .Text(encode_support(spec.support())), .Integer(if item.enabled { 1 } else { 0 }), .Text(now.clone())])?
+              .Text(encode_support(spec.support())), .Integer(if spec.initially_enabled() { 1 } else { 0 }), .Text(now.clone())])?
     db.execute("""
         INSERT INTO adapter_entity_mappings(adapter_id,binding_key,entity_key,entity_id,external_entity_id,created_at,updated_at)
         VALUES(?1,?2,?3,?4,?5,?6,?6)

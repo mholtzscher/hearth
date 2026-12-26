@@ -56,7 +56,8 @@ at revision 1.
 
 Adapters report `Healthy` or `Unhealthy(reason)` with a mandatory UTC
 `source_observed_at`. A reason is a lowercase dot-separated code up to 128
-characters beginning with `adapter.` or `hearth.`. Repeating the same status and
+characters beginning with `adapter.` or `hearth.external_system_unavailable`;
+Core lifecycle `hearth.*` reasons are reserved for Core. Repeating the same status and
 reason updates `source_observed_at` and `evidence_at` without changing `since`
 or advancing the health revision. A change of status or reason advances the
 revision and appends one Adapter transition. Health reports from a stale
@@ -148,13 +149,13 @@ results, not transport failures. The shared errors have these meanings:
 ### Registration
 
 `sdk.CorePort.register` returns a `Registration` with the canonical Device ID and
-each Entity key's `{id, enabled}` result, or fails with `InvalidMapping`, `Busy`,
-`Closed`, `Storage`, or `Indeterminate`. A mapping conflict, such as an
-external ID already owned by another Binding or Entity mapping, or a Device,
-Entity key, Entity type, or support mismatch, rejects the whole registration with
-`InvalidMapping`. An existing Entity keeps its user
-enablement; `enabled` in the response is the actual state after registration.
-Omitted Entities are not removed.
+each Entity key's `Registered` result carrying its canonical Entity ID, or fails
+with `InvalidMapping`, `Busy`, `Closed`, `StaleGeneration`, `Deadline`, `Storage`,
+or `Indeterminate`. A mapping conflict, such as an external ID already owned by
+another Binding or Entity mapping, or a Device, Entity key, Entity type, or
+support mismatch, rejects the whole registration with `InvalidMapping`. An
+existing Entity keeps its user enablement in Core; `Registration` does not
+return enablement. Omitted Entities are not removed.
 
 ### Observation reports
 

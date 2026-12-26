@@ -65,9 +65,14 @@ test "two independent returns arrive in reverse dequeue order" {
         let b = take(rx, "two", until)
         let delivery = sdk.finish_send(move b, .Rejected(.ProviderForbidden))
         assert delivery is .Submitted
+        let submitted_ns = std.sys.Clock.now()
+        let submitted_at = std.sys.Clock.wall()
         let got = collect(move second, 4)
         match move got {
-            .Answer(result) => { assert result is .Rejected(.ProviderForbidden) }
+            .Answer { value: result, submitted_ns: ns, submitted_at: at } => {
+                assert result is .Rejected(.ProviderForbidden)
+                assert ns == submitted_ns && at.ns == submitted_at.ns
+            }
             .Waiting(p) => { cancel(move p); assert false }
             .Discarded | .Stopped | .Expired | .Fenced | .Unavailable | .UnstartedExpired => { assert false }
         }
@@ -77,12 +82,12 @@ test "two independent returns arrive in reverse dequeue order" {
             .Waiting(p) => {
                 let answer = collect(move p, 4)
                 match move answer {
-                    .Answer(value) => { assert value is .Accepted(.None) }
+                    .Answer { value: value, .. } => { assert value is .Accepted(.None) }
                     .Waiting(left) => { cancel(move left); assert false }
                     .Discarded | .Stopped | .Expired | .Fenced | .Unavailable | .UnstartedExpired => { assert false }
                 }
             }
-            .Answer(_) | .Discarded | .Stopped | .Expired | .Fenced | .Unavailable | .UnstartedExpired => { assert false }
+            .Answer { .. } | .Discarded | .Stopped | .Expired | .Fenced | .Unavailable | .UnstartedExpired => { assert false }
         }
         release(move rx)
         drain(move queue)
@@ -105,7 +110,7 @@ priv fn ended<T: std.Portable>(move result: Collection<T>) -> End {
             assert false
             .Stopped
         }
-        .Answer(_) => {
+        .Answer { .. } => {
             assert false
             .Stopped
         }
@@ -216,7 +221,7 @@ test "timely answers and discards survive collection after cutoff" {
         assert std.sys.Clock.now() > until.monotonic_ns
         let result = collect(move early, 3)
         match move result {
-            .Answer(value) => { assert value is .Accepted(.None) }
+            .Answer { value: value, .. } => { assert value is .Accepted(.None) }
             .Waiting(left) => { cancel(move left); assert false }
             .Discarded | .Stopped | .Expired | .Fenced | .Unavailable | .UnstartedExpired => { assert false }
         }
@@ -307,7 +312,7 @@ test "dedicated thread matches SDK work and returns provider receipt" {
         let result = collect(move p, 9)
         match move result {
             .Waiting(left) => { cancel(move left); assert false }
-            .Answer(value) => {
+            .Answer { value: value, .. } => {
                 if value is .Accepted(.Some(receipt)) {
                     assert receipt.as_str() == "7919"
                 } else {

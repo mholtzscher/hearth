@@ -155,11 +155,11 @@ priv fn numeric_column(v: hearthd.storage.Value) -> f64 fails { hearthd.storage.
 pub fn record_rollups(mut db: hearthd.storage.Database, entity: sdk.EntityId, support: sdk.Support,
     value: sdk.StateValue, observed: std.time.Timestamp) needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
     if support is .DailyOutlook(_) || support is .Forecast(_) { return }
-    if support is .Numeric(sensor) && !(value is .Null) {
+    if support is .Numeric(sensor) {
         let .Numeric(m) = value else { fail .InvalidInput }
         if !sensor.accepts(m.value()) { fail .InvalidInput }
     }
-    if support is .Cover(_) && !(value is .Cover(_)) && !(value is .Null) { fail .InvalidInput }
+    if support is .Cover(_) && !(value is .Cover(_)) { fail .InvalidInput }
     let minute: i64 = 60000000000
     let start = (observed.ns / minute - (if observed.ns % minute < 0 { 1 } else { 0 })) * 60
     for field in quantities(support, value) {

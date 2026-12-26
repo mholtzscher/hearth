@@ -65,7 +65,7 @@ test "mixed admitted effects stay pinned across fencing and manual work drains i
         assert waits.dispatch(run, invocation, true, mut db, mut s, mut commands, mut sends, mut calls) is .Immediate(.Unverified)
         s.stop(mut db, at)?
         {
-            let results = commands.advance(mut db, s)
+            let results = commands.advance(mut db, mut s)
             assert results.len() == 2
             let matched = false
             for result in results {

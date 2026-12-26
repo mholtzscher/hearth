@@ -15,7 +15,7 @@ priv fn publish_events(sender: hearthd.runtime.CoreSender) needs { std.sys.Clock
         assert first.id() == id && first.decision() is .Recorded
         assert sdk.CorePort.event(event.clone(), until_limit())?.decision() is .Duplicate
         assert sdk.CorePort.event(move changed, until_limit())?.decision() is .Conflict
-        assert (try sdk.CorePort.event(move event, until_limit())) is .Err(.Closed)
+        assert (try sdk.CorePort.event(move event, until_limit())) is .Err(.StaleGeneration)
     }
 }
 

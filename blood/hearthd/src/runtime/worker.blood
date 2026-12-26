@@ -185,11 +185,11 @@ pub fn Worker.enqueue(mut worker: Worker, move request: sdk.Send) -> Dispatch<sd
     dispatched(mut worker, now, move result)
 }
 
-pub fn Worker.enqueue_command(mut worker: Worker, move request: sdk.Command) -> Dispatch<sdk.CommandAnswer> needs { std.sys.Clock } {
+pub fn Worker.enqueue_command(mut worker: Worker, move request: sdk.Command, token: u64) -> Dispatch<sdk.CommandAnswer> needs { std.sys.Clock } {
     let now = std.sys.Clock.now()
     if worker.check(now) is .Some(reason) { return .Ended(reason) }
     if !worker.routes(worker.generation) { return .Refused(.Closed) }
-    let result = try admit_command(worker.queue, move request)
+    let result = try admit_command(worker.queue, move request, token)
     dispatched(mut worker, now, move result)
 }
 

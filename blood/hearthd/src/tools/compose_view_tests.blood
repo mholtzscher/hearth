@@ -43,7 +43,7 @@ test "compose resolves only named snapshot entities and stores canonical thresho
         let item = sdk.EntitySpec.new(key.clone(), "home", "Reading", .Sensor(.Temperature), .Some(false))?
         let site = sdk.binding(sdk.BindingKey.parse("home")?, sdk.DeviceSpec.new("Station", .Some("home"))?, [move item])?
         let registration = hearthd.core.devices.register(mut db, "one", run, site, at)?
-        let id = registration.entities.get(key)?.id.as_str().to_owned()
+        let id = registration.entities().get(key)?.id().as_str().to_owned()
         let args = r#"{"mode":"create","title":"Draft","layout":{"type":"TimeInRange","entity_id":"ID","window":"7d","thresholds":[68,71.6]}}"#.replace("ID", id)
         db.begin()?
         let schema = fixture_schema()

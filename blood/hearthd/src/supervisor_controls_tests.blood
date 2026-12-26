@@ -42,7 +42,7 @@ test "only explicit simulators admit controls and shutdown closes queued reserva
         match move result {
             .Waiting(p) => { hearthd.simulator.ControlPending.cancel(move p); assert false }
             .Closed => {}
-            .Answer(_) | .Expired => { assert false }
+            .Answer { .. } | .Expired => { assert false }
         }
         assert stopped.is_some()
         assert s.active_simulators().is_empty()

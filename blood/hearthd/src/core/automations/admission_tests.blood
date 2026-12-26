@@ -12,12 +12,12 @@ pub fn garden(mut db: hearthd.storage.Database, at: std.time.Timestamp) -> Garde
         .Numeric(sdk.Category.new(1, 5)?.numeric(.None)?), .Some(true))?
     let site = sdk.binding(sdk.BindingKey.parse("location")?, sdk.DeviceSpec.new("Garden", .Some("home"))?, [move spec])?
     let registration = hearthd.core.devices.register(mut db, "home", runtime, site, at)?
-    let entity = registration.entities.get(key)?
+    let entity = registration.entities().get(key)?
     db.batch("""
         INSERT INTO notification_destinations VALUES
         ('ndst_01950000-0000-7000-8000-000000000002','discord-main','household','run_fixture','Household alerts')
         """)?
-    Garden { runtime: move runtime, entity: entity.id.clone() }
+    Garden { runtime: move runtime, entity: entity.id().to_owned() }
 }
 
 pub fn report_tree(mut db: hearthd.storage.Database, site: Garden, suffix: str, n: f64)

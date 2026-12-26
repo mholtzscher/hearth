@@ -94,8 +94,6 @@ pub fn selected_scalar(value: sdk.StateValue, pointer: str) -> Option<Scalar> {
         .Setting(v) => setting_scalar(v, pointer),
         .Sensor(v) => sensor_scalar(v, pointer),
         .Forecast(v) => forecast_scalar(v, pointer),
-        .EnumEvent => if pointer.is_empty() { .Some(.Object(Map.new())) } else { .None },
-        .Null => if pointer.is_empty() { .Some(.Null) } else { .None },
         .Power(b) => if pointer.is_empty() { .Some(.Boolean(b)) } else { .None },
         .Cover(c) => cover_scalar(c, pointer),
         .Numeric(m) => if pointer.is_empty() { numeric_scalar(m.value()) } else { .None },

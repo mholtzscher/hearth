@@ -56,18 +56,18 @@ test "only proven busy rollback retains the proposal for another turn" {
             owner.work.push_linear(command_write(move attempt, .None))
             if i == 0 {
                 provide { LostCommandCommit } {
-                    let results = advance_commands(mut owner, mut db, s)
+                    let results = advance_commands(mut owner, mut db, mut s)
                     assert results.len() == 1
                     assert results[0] is .PersistenceFailed { id, cause: .Indeterminate { cause: .SQLiteCode(5), transaction_open: false } } && id == key.id
                 }
             } else if i == 1 {
                 provide { CommandRollback } {
-                    let results = advance_commands(mut owner, mut db, s)
+                    let results = advance_commands(mut owner, mut db, mut s)
                     assert results.is_empty()
                 }
                 assert !db.transaction_open()
                 assert core.devices.get_command(mut db, key.id)?.state is .Requested
-                let retained = owner.advance(mut db, s)
+                let retained = owner.advance(mut db, mut s)
                 assert retained.len() == 1
                 assert retained[0] is .Committed(row) && row.identity.id == key.id && row.state is .Dispatched
                 let effect: core.automations.StepEffect = .Command(core.automations.CommandEffect {
@@ -75,7 +75,7 @@ test "only proven busy rollback retains the proposal for another turn" {
                 assert effect.reconcile(mut db, .Command, std.sys.Clock.wall())?.advances()
             } else if i == 2 {
                 provide { CommandCleanupFault } {
-                    let results = advance_commands(mut owner, mut db, s)
+                    let results = advance_commands(mut owner, mut db, mut s)
                     assert results.len() == 1
                     assert results[0] is .PersistenceFailed { id, cause: .Indeterminate { cause: .SQLiteCode(5), transaction_open: true } } && id == key.id
                 }
@@ -83,13 +83,13 @@ test "only proven busy rollback retains the proposal for another turn" {
                 db.rollback()?
             } else if i == 3 {
                 provide { CommandNonBusy } {
-                    let results = advance_commands(mut owner, mut db, s)
+                    let results = advance_commands(mut owner, mut db, mut s)
                     assert results.len() == 1
                     assert results[0] is .PersistenceFailed { id, cause: .RolledBack(.SQLiteCode(10)) } && id == key.id
                 }
             } else {
                 provide { CommandOpenRollback } {
-                    let results = advance_commands(mut owner, mut db, s)
+                    let results = advance_commands(mut owner, mut db, mut s)
                     assert results.len() == 1
                     assert results[0] is .PersistenceFailed { id, cause: .RolledBack(.SQLiteCode(5)) } && id == key.id
                 }
@@ -97,7 +97,7 @@ test "only proven busy rollback retains the proposal for another turn" {
                 db.rollback()?
             }
             assert owner.is_empty()
-            assert owner.advance(mut db, s).is_empty()
+            assert owner.advance(mut db, mut s).is_empty()
             let row = core.devices.get_command(mut db, key.id)?
             if i < 2 { assert row.state is .Dispatched }
             else { assert row.state is .Requested }

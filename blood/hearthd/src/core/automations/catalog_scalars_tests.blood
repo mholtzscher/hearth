@@ -40,10 +40,8 @@ test "setting modes expose only their own fields and empty objects differ from n
     catalog_pair(.Setting(n.clone()), .Setting(n.clone()), "/value", decode_scalar("1.23456789012345")?)?
     assert previous_scalar(.Setting(move n), "/choice").is_none()
     catalog_pair(.Setting(.Lock(.Jammed)), .Setting(.Lock(.Jammed)), "", .Text("jammed"))?
-    catalog_pair(.Setting(.Stateless), .Setting(.Stateless), "", decode_scalar("{}")?)?
-    catalog_pair(.EnumEvent, .EnumEvent, "", decode_scalar("{}")?)?
     assert previous_scalar(.EnumEvent, "/value").is_none()
-    assert selected_scalar(.Null, "") is .Some(.Null)
+    assert previous_scalar(.Null, "") is .Some(.Null)
     assert previous_scalar(.Null, "/value").is_none()
 }
 

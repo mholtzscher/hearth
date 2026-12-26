@@ -41,14 +41,19 @@ pub fn Deliveries.send_reserved(mut owner: Deliveries, mut db: hearthd.storage.D
     id: str, destination: sdk.DestinationId, title: str, message: str)
     needs { hearthd.storage.SQLite, std.sys.Clock }
     fails { hearthd.storage.StorageError, hearthd.core.notifications.Error } {
-    let until = sdk.Deadline { monotonic_ns: std.sys.Clock.now() + 10000000000 }
+    let until = sdk.Deadline.after_ns(10000000000)
     let admission = hearthd.core.notifications.start(mut db, id, destination, title, message, std.sys.Clock.wall())?
     let work = dispatch_notification(mut db, mut supervisor, admission, until)
     owner.work.push_linear(move work)
 }
 
-priv fn proposal(id: str, move outcome: sdk.SendOutcome) -> DeliveryWork needs { std.sys.Clock } {
-    .Writing { id: id.clone(), outcome: move outcome, at: std.sys.Clock.wall(), until: std.sys.Clock.now() + 5000000000 }
+priv fn proposal(id: str, move outcome: sdk.SendOutcome, submitted_at: Option<std.time.Timestamp> = .None)
+    -> DeliveryWork needs { std.sys.Clock } {
+    let at = match submitted_at {
+        .Some(value) => value,
+        .None => std.sys.Clock.wall(),
+    }
+    .Writing { id: id.clone(), outcome: move outcome, at, until: std.sys.Clock.now() + 5000000000 }
 }
 
 priv fn dispatch_notification(mut db: hearthd.storage.Database, mut supervisor: Supervisor,
@@ -63,8 +68,10 @@ priv fn dispatch_notification(mut db: hearthd.storage.Database, mut supervisor: 
     let .Ok(id) = try sdk.AttemptId.parse(item.id) else {
         return proposal(item.id, .Rejected(.InvalidMessage))
     }
-    let .Ok(request) = try sdk.Send.new(id, item.local_key, item.title, item.message, until, item.deadline) else {
-        return proposal(item.id, .Rejected(.InvalidMessage))
+    let request = match try sdk.Send.new(id, item.local_key, item.title, item.message, until, item.deadline) {
+        .Ok(request) => request.clone(),
+        .Err(.InvalidDeadline) => return proposal(item.id, .NotSent(.DeadlineExpired)),
+        .Err(_) => return proposal(item.id, .Rejected(.InvalidMessage)),
     }
     // enqueue can fail only while fencing a worker before handoff. The
     // supervisor retains that fence for its next check.
@@ -89,7 +96,7 @@ priv fn poll_delivery(supervisor: Supervisor, move work: DeliveryWork) -> Delive
             let result = supervisor.collect(adapter, generation, move pending)
             match move result {
                 .Waiting(left) => .Waiting { id: move id, adapter: move adapter, generation, pending: move left }
-                .Answer(value) => proposal(id, move value)
+                .Answer { value, submitted_at, .. } => proposal(id, move value, .Some(submitted_at))
                 .UnstartedExpired => proposal(id, .NotSent(.DeadlineExpired))
                 .Unavailable => proposal(id, .NotSent(.DestinationUnavailable))
                 .Expired => proposal(id, .Unknown(.OutcomeTimeout))

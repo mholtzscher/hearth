@@ -16,7 +16,7 @@ test "scripted thermostat merges both endpoints and retains readings across sett
         current_temperature: .Some(sdk.MilliCelsius(15000)), current_humidity: .Some(sdk.ClimateHumidity(42.0)),
         target_temperature: .Some(sdk.MilliCelsius(20000)), target_humidity: .Some(sdk.ClimateHumidity(55.5)),
         target_temperature_low: .Some(bounds.low()), target_temperature_high: .Some(bounds.high()) }
-    assert result is .Some(.Climate(actual)) && actual.same_state(expected)
+    assert result is .Some(.Climate(actual)) && actual == expected
     let unsupported = apply_command(s, .Climate(.Mode(.Dry)), move result)
-    assert unsupported is .Some(.Climate(retained)) && retained.same_state(expected)
+    assert unsupported is .Some(.Climate(retained)) && retained == expected
 }

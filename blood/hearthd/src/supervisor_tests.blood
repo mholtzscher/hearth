@@ -170,7 +170,7 @@ priv fn wait_for_stop(move ctx: hearthd.runtime.WorkerContext<hearthd.config.Ada
         let reading: Option<sdk.Observation> = try observation()
         if reading is .Some(item) {
             assert (try sdk.CorePort.report(item.clone(), until_limit())) is .Err(.Closed)
-            let status = sdk.Health { status: .Healthy, source_observed_at: item.adapter_received_at }
+            let status = sdk.Health { status: .Healthy, source_observed_at: item.adapter_received_at() }
             assert (try sdk.CorePort.health(move status, until_limit())) is .Err(.Closed)
         } else { assert false }
     }
@@ -186,7 +186,7 @@ priv fn answered(s: Supervisor, generation: u64, move pending: hearthd.runtime.P
                 assert std.sys.Clock.now() < limit.monotonic_ns
                 continue(move left)
             }
-            .Answer(value) => { assert value is .Accepted(.None); break }
+            .Answer { value, .. } => { assert value is .Accepted(.None); break }
             .Fenced | .Stopped | .Discarded | .Expired | .Unavailable | .UnstartedExpired => { assert false }
         }
     }
@@ -306,7 +306,7 @@ test "permanent shutdown fence failure still stops the healthy peer and joins bo
                 match move answer {
                     .Waiting(left) => { hearthd.runtime.cancel(move left); assert false }
                     .Unavailable => {}
-                    .Answer(_) | .Stopped | .Discarded | .Expired | .Fenced | .UnstartedExpired => { assert false }
+                    .Answer { .. } | .Stopped | .Discarded | .Expired | .Fenced | .UnstartedExpired => { assert false }
                 }
             }
             .Refused(_) | .Ended(_) => { assert false }

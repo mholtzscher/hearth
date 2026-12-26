@@ -3,10 +3,10 @@ namespace hearthd.core.devices
 test "catalog dispatch preserves typed snapshots and distinguishes identical scalar encodings" {
     let empty = r#"{"state":{},"operations":{}}"#
     let ids = ["hearth.brightness/v1", "hearth.temperature/v1", "hearth.mediaplayer/v1",
-        "hearth.enumevent/v1", "hearth.hourlyforecast/v1", "hearth.lock/v1", "hearth.thermostat/v1"]
+        "hearth.hourlyforecast/v1", "hearth.lock/v1", "hearth.thermostat/v1"]
     let declarations = [r#"{"state":{},"operations":{"set":{}}}"#, empty.clone(), empty.clone(),
-        r#"{"state":{},"operations":{},"events":{"names":["press"]}}"#, empty.clone(), empty.clone(), CLIMATE_EXAMPLE]
-    let states = ["75", "75", r#"{"grouping":"unknown","playback":"unknown"}"#, "{}",
+        empty.clone(), empty.clone(), CLIMATE_EXAMPLE]
+    let states = ["75", "75", r#"{"grouping":"unknown","playback":"unknown"}"#,
         r#"{"periods":[{"starts_at":"2026-11-09T19:00:00Z","humidity":0,"temperature":6}]}"#,
         r#""locked""#, r#"{"mode":"heat"}"#]
     for i in 0..ids.len() {
@@ -22,6 +22,15 @@ test "catalog dispatch preserves typed snapshots and distinguishes identical sca
         assert !compatible_support(s, other)
         assert (try normalize_state(other, incoming)) is .Err(.InvalidState)
     }
+    let event_support = r#"{"state":{},"operations":{},"events":{"names":["press"]}}"#
+    let events = decode_support("hearth.enumevent/v1", event_support)?
+    assert type_id(events) == "hearth.enumevent/v1"
+    assert encode_support(events) == event_support
+    assert (try decode_state(events, "{}")) is .Err(.InvalidState)
+    assert (try normalize_state(events, .Power(true))) is .Err(.InvalidState)
+    let previous = entity_value(events, "{}")?
+    assert previous is .EnumEvent && encode_retained(previous) == "{}"
+    assert !equal_retained(previous, .Power(true))
 }
 
 test "removed choices stay readable but cannot be reported again" {

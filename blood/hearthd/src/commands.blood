@@ -31,7 +31,7 @@ pub fn Commands.start(mut owner: Commands, mut db: hearthd.storage.Database, mut
 
 pub fn Commands.start_reserved(mut owner: Commands, mut db: hearthd.storage.Database, mut supervisor: Supervisor,
     key: hearthd.core.devices.CommandIdentity, entity: sdk.EntityId, operation: sdk.Operation) -> hearthd.core.devices.CommandIdentity
-    needs { hearthd.telemetry.Completion, hearthd.storage.SQLite, std.sys.Clock }
+    needs { hearthd.telemetry.Completion, hearthd.storage.SQLite, std.sys.Clock, std.sys.Random }
     fails { hearthd.storage.StorageError, hearthd.core.devices.CommandError, CommandAdmissionError } {
     if db.transaction_open() { fail .TransactionOpen }
     let target = hearthd.core.devices.command_target(mut db, entity)?
@@ -58,33 +58,41 @@ pub fn Commands.start_reserved(mut owner: Commands, mut db: hearthd.storage.Data
     key.clone()
 }
 
-pub fn Commands.advance(mut owner: Commands, mut db: hearthd.storage.Database, supervisor: Supervisor)
+pub fn Commands.advance(mut owner: Commands, mut db: hearthd.storage.Database, mut supervisor: Supervisor)
     -> Vec<CommandResult> needs { hearthd.telemetry.Completion, hearthd.storage.SQLite, std.sys.Clock } {
     provide { hearthd.storage.AdmissionCommit.Live } {
-        advance_commands(mut owner, mut db, supervisor)
+        advance_commands(mut owner, mut db, mut supervisor)
     }
 }
 
-priv fn advance_commands(mut owner: Commands, mut db: hearthd.storage.Database, supervisor: Supervisor)
+priv fn advance_commands(mut owner: Commands, mut db: hearthd.storage.Database, mut supervisor: Supervisor)
     -> Vec<CommandResult> needs { hearthd.telemetry.Completion, hearthd.storage.SQLite, hearthd.storage.AdmissionCommit, std.sys.Clock } {
     let results: Vec<CommandResult> = []
     let old = std.mem.replace(mut owner.work, Vec.new_linear<CommandWork>())
     Vec.drain_with(move old) { move work =>
         let next = poll_command(supervisor, move work)
         match move next {
-            .Done(item) => results.push(.Committed(move item))
+            .Done(item) => {
+                supervisor.release_command_token(item.identity.id.clone())
+                results.push(.Committed(move item))
+            }
             .Waiting { attempt, pending } => owner.work.push_linear(.Waiting { attempt: move attempt, pending: move pending })
             .Saving { attempt, change } => {
                 let result = command_record(mut db, attempt.item.identity.id, change)
                 match result {
                     .Ok(item) => {
-                        if item.completed_at.is_some() { results.push(.Committed(item.clone())) }
-                        else { owner.work.push_linear(.Saving { attempt: move attempt, change: .Observe }) }
+                        if item.completed_at.is_some() {
+                            supervisor.release_command_token(attempt.item.identity.id.clone())
+                            results.push(.Committed(item.clone()))
+                        } else {
+                            owner.work.push_linear(.Saving { attempt: move attempt, change: .Observe })
+                        }
                     }
                     .Err(cause) => {
                         if (cause is .BeforeCommit(.SQLiteCode(5)) || cause is .RolledBack(.SQLiteCode(5))) && !db.transaction_open() {
                             owner.work.push_linear(.Saving { attempt: move attempt, change: move change })
                         } else {
+                            supervisor.release_command_token(attempt.item.identity.id.clone())
                             results.push(.PersistenceFailed { id: attempt.item.identity.id.clone(), cause })
                         }
                     }

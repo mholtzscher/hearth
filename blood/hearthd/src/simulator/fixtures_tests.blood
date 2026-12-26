@@ -35,7 +35,7 @@ priv layer Reports(out: view std.sync.Channel<sdk.Observation>): sdk.CorePort {
         update.receipt(update.entries()[0].source_observed_at)
     }
     fn report(move reading: sdk.Observation, until: sdk.Deadline) -> sdk.Receipt fails { sdk.ReportError } {
-        let receipt = sdk.Receipt.observation(reading.id.clone(), .Applied)
+        let receipt = sdk.Receipt.observation(reading.id().to_owned(), .Applied)
         assert out.try_send(move reading).is_ok()
         move receipt
     }
@@ -61,7 +61,7 @@ priv fn fixture_registration(site: sdk.Binding) -> sdk.Registration fails { sdk.
     }
     let id = sdk.EntityId.parse(if light { LIGHT } else { DOOR }) ?? fail .InvalidMapping
     let entities: Map<sdk.EntityKey, sdk.Registered> = Map.new()
-    entities.insert(spec.key().to_owned(), sdk.Registered { id: move id, enabled: true })
+    entities.insert(spec.key().to_owned(), sdk.Registered.new(move id))
     let device = sdk.DeviceId.parse("dev_01912345-6789-7abc-8def-0123456789ab") ?? fail .InvalidMapping
-    sdk.Registration { device: move device, entities: move entities }
+    sdk.Registration.new(move device, move entities)
 }

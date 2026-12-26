@@ -1,6 +1,6 @@
 namespace hearthd.simulator
 
-pub enum ScriptedValue { State(sdk.StateValue), Event(sdk.EventName) }
+pub enum ScriptedValue { State(sdk.StateValue), Action, Event(sdk.EventName) }
 
 pub fn parse_value(support: sdk.Support, raw: str) -> ScriptedValue fails { ScenarioError } {
     if support is .EnumEvent(events) {
@@ -8,6 +8,10 @@ pub fn parse_value(support: sdk.Support, raw: str) -> ScriptedValue fails { Scen
         let name = sdk.EventName.parse(name_text) ?? fail .Value
         if !events.contains(name) { fail .Value }
         return .Event(move name)
+    }
+    if support is .Setting(.Action(_)) {
+        if raw.trim() == "{}" { return .Action }
+        fail .Value
     }
     if raw.trim() == "null" { fail .Value }
     .State(hearthd.core.devices.decode_state(support, raw) ?? fail .Value)

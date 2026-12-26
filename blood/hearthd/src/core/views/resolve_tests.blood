@@ -6,8 +6,8 @@ priv fn view_site(key: str, move support: sdk.Support) -> sdk.Binding fails { sd
 }
 
 priv fn view_source(site: sdk.Registration, name: str) -> str fails { sdk.IdentityError, NotFound } {
-    let item = site.entities.get(sdk.EntityKey.parse("reading")?)?
-    source_json(1, name).replace("ent_01900000-0000-7000-8000-000000000001", item.id.as_str())
+    let item = site.entities().get(sdk.EntityKey.parse("reading")?)?
+    source_json(1, name).replace("ent_01900000-0000-7000-8000-000000000001", item.id().as_str())
 }
 
 test "strict bindings see uncommitted support without closing the caller transaction" {
@@ -26,7 +26,7 @@ test "strict bindings see uncommitted support without closing the caller transac
         let gauge = parse_definition(test_view("{\"type\":\"Gauge\",\"props\":{\"source\":$src}}"))?
         let card = test_view(r#"{"type":"Device","props":{"device":{"kind":"device","device_id":"dev_01900000-0000-7000-8000-000000000000"}}}"#)
         db.begin()?
-        validate_bindings(mut db, parse_definition(card.replace("dev_01900000-0000-7000-8000-000000000000", registration.device.as_str()))?)?
+        validate_bindings(mut db, parse_definition(card.replace("dev_01900000-0000-7000-8000-000000000000", registration.device().as_str()))?)?
         let rejected_device = try {
             validate_bindings(mut db, parse_definition(card)?)?
             false

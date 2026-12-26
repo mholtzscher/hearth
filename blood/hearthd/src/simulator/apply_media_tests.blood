@@ -10,6 +10,6 @@ test "media controls preserve the scripted track and anchored position" {
         .SetMuted(true), .NextTrack, .PreviousTrack, .Seek(sdk.MediaSeconds(60))]
     for control in controls {
         let result = apply_command(s, .Media(control), .Some(.Media(report.clone())))
-        assert result is .Some(.Media(actual)) && actual.same_state(report)
+        assert result is .Some(.Media(actual)) && actual == report
     }
 }

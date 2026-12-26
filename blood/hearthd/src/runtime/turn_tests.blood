@@ -87,7 +87,7 @@ test "live inbox counts cancelled expired and delivered tickets once each" {
         assert worker.check(75000000000).is_none()
         let result = worker.collect(move live)
         match move result {
-            .Answer(value) => { assert value is .Accepted(.Some(_)) }
+            .Answer { value: value, .. } => { assert value is .Accepted(.Some(_)) }
             .Waiting(left) => { cancel(move left); assert false }
             .Discarded | .Stopped | .Expired | .Fenced | .Unavailable | .UnstartedExpired => { assert false }
         }

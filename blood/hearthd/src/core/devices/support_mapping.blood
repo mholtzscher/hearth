@@ -11,19 +11,7 @@ priv const OUTLOOK: str = "hearth.dailyoutlook/v1"
 priv const EVENT_ID: str = "hearth.enumevent/v1"
 
 pub fn type_id(support: sdk.Support) -> str {
-    match support {
-        .Light(s) => s.type_id(),
-        .Climate(s) => s.type_id(),
-        .Media(s) => s.type_id(),
-        .Setting(s) => s.type_id(),
-        .Sensor(s) => s.type_id(),
-        .Forecast(s) => s.type_id(),
-        .EnumEvent(_) => EVENT_ID,
-        .Power => POWER,
-        .Cover(_) => COVER,
-        .Numeric(_) => NUMERIC,
-        .DailyOutlook(_) => OUTLOOK,
-    }
+    support.type_id()
 }
 
 priv fn concern_name(c: sdk.Concern) -> str {
@@ -272,22 +260,5 @@ pub fn decode_support(id: str, json: str) -> sdk.Support fails { MappingError } 
 
 /// Interpretation is immutable; an unclassified numeric unit may acquire a kind once.
 pub fn compatible_support(previous: sdk.Support, current: sdk.Support) -> bool {
-    match previous {
-        .Light(a) => current is .Light(b) && a.compatible(b),
-        .Climate(a) => current is .Climate(b) && a.compatible(b),
-        .Media(a) => current is .Media(b) && a.compatible(b),
-        .Setting(a) => current is .Setting(b) && a.compatible(b),
-        .Sensor(a) => current is .Sensor(b) && a.compatible(b),
-        .Forecast(a) => current is .Forecast(b) && a.compatible(b),
-        .EnumEvent(_) => current is .EnumEvent(_),
-        .Power => current is .Power,
-        .Cover(_) => current is .Cover(_),
-        .Numeric(a) => {
-            let .Numeric(b) = current else { return false }
-            let old = a.quantity()
-            let next = b.quantity()
-            old.unit() == next.unit() && (old.kind().is_none() || old.kind() == next.kind())
-        },
-        .DailyOutlook(_) => current is .DailyOutlook(_),
-    }
+    previous.compatible(current)
 }

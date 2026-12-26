@@ -40,23 +40,8 @@ pub fn read_definition(raw: str) -> Retained fails { DefinitionError } {
 
 // Normalize integral decimals exactly, without rounding threshold values.
 priv fn decimal(n: sdk.NumberLiteral) -> str fails { DefinitionError } {
-    let token = n.as_str().to_owned()
-    if !n.is_integer() { return token }
-    let parts = token.replace("E", "e").split("e")
-    let exponent: i64 = if parts.len() == 2 {
-        std.num.parse_i64(parts[1].replace("+", "")) ?? fail .Schema
-    } else { 0 }
-    let base = parts[0].replace("-", "").split(".")
-    let digits = std.text.join(base, "")
-    let start: u64 = 0
-    while start < digits.len() && digits.byte(start) == '0' { start += 1 }
-    if start == digits.len() { return "0" }
-    let end = base[0].len().to_i64() + exponent
-    if end <= start.to_i64() { fail .Schema }
-    let out = if token.starts_with("-") { "-" } else { "" }
-    out.push(digits[start..std.num.min(end.to_u64(), digits.len())])
-    for i in digits.len()..end.to_u64() { out.push("0") }
-    out
+    if !n.is_integer() { return n.as_str().to_owned() }
+    n.canonical_integer() ?? fail .Schema
 }
 
 priv fn normalized_value(v: sdk.Value) -> str fails { DefinitionError } {

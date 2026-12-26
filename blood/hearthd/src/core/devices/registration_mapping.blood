@@ -50,7 +50,7 @@ priv fn match_entity(mut db: hearthd.storage.Database, adapter_id: str, binding:
     let key = spec.key().as_str().to_owned()
     let found: EntityMatch = .New
     db.query("""
-        SELECT m.binding_key,m.entity_key,m.entity_id,e.device_id,e.type_id,e.support_json,e.enabled
+        SELECT m.binding_key,m.entity_key,m.entity_id,e.device_id,e.type_id,e.support_json
         FROM adapter_entity_mappings m JOIN entities e ON e.id=m.entity_id
         WHERE m.adapter_id=? AND ((m.binding_key=? AND m.entity_key=?) OR m.external_entity_id=?)
         """, [.Text(adapter_id.clone()), .Text(binding.clone()), .Text(key.clone()),
@@ -68,7 +68,7 @@ priv fn match_entity(mut db: hearthd.storage.Database, adapter_id: str, binding:
             found = .Conflict
             return .Ok(())
         }
-        found = .Existing(sdk.Registered { id: move id, enabled: row[6] == .Integer(1) })
+        found = .Existing(sdk.Registered.new(move id))
         .Ok(())
     }?
     move found

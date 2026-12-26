@@ -16,7 +16,7 @@ priv fn stop_command(generation: u64, until: sdk.Deadline) -> sdk.Command {
 
 priv fn submit_command(queue: WorkQueue, until: sdk.Deadline) -> Pending<sdk.CommandAnswer> needs { std.sys.Clock } {
     loop {
-        let result = try admit_command(queue, stop_command(1, until))
+        let result = try admit_command(queue, stop_command(1, until), 42)
         match move result {
             .Ok(p) => break move p
             .Err(_) => { assert false }
@@ -43,7 +43,7 @@ priv fn take_command(rx: Reader, until: sdk.Deadline) -> sdk.CommandReply needs 
 }
 
 priv fn command_refusal(queue: WorkQueue, generation: u64, until: sdk.Deadline) -> AdmissionError needs { std.sys.Clock } {
-    let result = try admit_command(queue, stop_command(generation, until))
+    let result = try admit_command(queue, stop_command(generation, until), 42)
     match move result {
         .Err(reason) => reason
         .Ok(p) => { cancel(move p); assert false; .Busy }
@@ -75,7 +75,7 @@ test "commands and notifications share sixteen slots and return independently" {
         Vec.drain_with(move commands) { move p =>
             let result = collect(move p, 1)
             match move result {
-                .Answer(answer) => { assert answer is .Rejected(.EntityUnavailable) }
+                .Answer { value: answer, .. } => { assert answer is .Rejected(.EntityUnavailable) }
                 .Waiting(left) => { cancel(move left); assert false }
                 .Discarded | .Stopped | .Expired | .Fenced | .Unavailable | .UnstartedExpired => { assert false }
             }
@@ -125,7 +125,7 @@ test "native worker preflight counts both kinds before persistence and fences on
             assert (try worker.can_enqueue(1)).is_ok()
             cancel(queued(mut worker))
             assert (try worker.can_enqueue(1)).is_ok()
-            let result = worker.enqueue_command(stop_command(1, until))
+            let result = worker.enqueue_command(stop_command(1, until), 42)
             match move result {
                 .Accepted(p) => cancel(move p)
                 .Ended(_) | .Refused(_) => { assert false }

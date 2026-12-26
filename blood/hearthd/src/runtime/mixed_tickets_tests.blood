@@ -86,7 +86,7 @@ test "calls, commands and notifications share sixteen slots and return independe
         Vec.drain_with(move calls) { move p =>
             let result = collect(move p, 1)
             match move result {
-                .Answer(answer) => { assert answer is .Failed(reason) && reason.as_str() == "offline" }
+                .Answer { value: answer, .. } => { assert answer is .Failed(reason) && reason.as_str() == "offline" }
                 .Waiting(left) => { cancel(move left); assert false }
                 .Discarded | .Stopped | .Expired | .Fenced | .Unavailable | .UnstartedExpired => { assert false }
             }
@@ -94,7 +94,7 @@ test "calls, commands and notifications share sixteen slots and return independe
         Vec.drain_with(move commands) { move p =>
             let result = collect(move p, 1)
             match move result {
-                .Answer(answer) => { assert answer is .Rejected(.EntityUnavailable) }
+                .Answer { value: answer, .. } => { assert answer is .Rejected(.EntityUnavailable) }
                 .Waiting(left) => { cancel(move left); assert false }
                 .Discarded | .Stopped | .Expired | .Fenced | .Unavailable | .UnstartedExpired => { assert false }
             }
@@ -150,7 +150,7 @@ test "native worker preflight counts all three kinds against one generation limi
                 .Ended(_) | .Refused(_) => { assert false }
             }
             assert (try worker.can_enqueue(1)).is_ok()
-            let result = worker.enqueue_command(stop_command(1, until))
+            let result = worker.enqueue_command(stop_command(1, until), 42)
             match move result {
                 .Accepted(p) => cancel(move p)
                 .Ended(_) | .Refused(_) => { assert false }

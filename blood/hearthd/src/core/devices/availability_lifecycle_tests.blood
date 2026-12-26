@@ -18,9 +18,9 @@ test "re-enabling disabled reports requires the same healthy revision and genera
         let rev = hearthd.core.adapters.report_health(mut db, "one", run, up, a)?
         let site = station("home", "s", [sensor("level", "pollen", false)?])?
         let binding = register(mut db, "one", run, site, b)?
-        let item = binding.entities.get(sdk.EntityKey.parse("level")?)?
-        assert !item.enabled
-        let entity = item.id.clone()
+        let item = binding.entities().get(sdk.EntityKey.parse("level")?)?
+        assert !entity_enabled(mut db, item.id().to_owned())?
+        let entity = item.id().to_owned()
         let _ = report_availability(mut db, "one", run, rev, evidence(entity, "1", a)?, c)?
         db.batch("UPDATE entities SET enabled=1")?
         assert read_availability(mut db, entity)?.status is .Available
@@ -66,9 +66,9 @@ test "receipt failure preserves health history through reopen without reviving p
             let rev = hearthd.core.adapters.report_health(mut db, "one", run, up, a)?
             let site = station("home", "s", [sensor("level", "pollen", false)?])?
             let binding = register(mut db, "one", run, site, b)?
-            let item = binding.entities.get(sdk.EntityKey.parse("level")?)?
-            assert !item.enabled
-            let entity = item.id.clone()
+            let item = binding.entities().get(sdk.EntityKey.parse("level")?)?
+            assert !entity_enabled(mut db, item.id().to_owned())?
+            let entity = item.id().to_owned()
             let _ = report_availability(mut db, "one", run, rev, evidence(entity, "1", a)?, c)?
             let _ = hearthd.core.adapters.report_health(mut db, "one", run, down, d)?
             let recovered = hearthd.core.adapters.report_health(mut db, "one", run, up, e)?

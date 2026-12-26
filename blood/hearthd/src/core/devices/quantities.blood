@@ -173,7 +173,6 @@ priv fn forecast_samples(mut fields: Vec<QuantityLeaf>, state: sdk.ForecastState
 pub fn quantities(s: sdk.Support, value: sdk.StateValue) -> Vec<QuantityLeaf> {
     let fields = numeric_fields(s)
     match value {
-        .Null => for f in mut fields { f.sample = .Null },
         .Numeric(m) => measured(mut fields, "", m.value()),
         .Cover(c) => measured(mut fields, "/position", c.position.to_f64()),
         .Light(light) => light_samples(mut fields, light),
@@ -191,7 +190,6 @@ pub fn quantities(s: sdk.Support, value: sdk.StateValue) -> Vec<QuantityLeaf> {
         .DailyOutlook(o) => outlook_samples(mut fields, o),
         .Forecast(f) => forecast_samples(mut fields, f),
         .Power(_) => (),
-        .EnumEvent => (),
     }
     move fields
 }

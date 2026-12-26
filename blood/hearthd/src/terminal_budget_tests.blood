@@ -25,7 +25,7 @@ test "a slow command trigger is interrupted within the original proposal budget"
         provide { std.sys.Clock.Test } {
             owner.work.push_linear(command_write(CommandAttempt { item: move item, generation: 1, until: until_limit() }, .None))
             std.sys.Clock.Test.advance(std.time.nanos(4999999999))
-            let results = owner.advance(mut db, s)
+            let results = owner.advance(mut db, mut s)
             assert results.len() == 1
             assert results[0] is .PersistenceFailed { id, cause: .WriteTimeout } && id == key.id
         }

@@ -22,6 +22,16 @@ priv fn expect_number(mut db: hearthd.storage.Database, sql: str, expected: i64)
     assert seen
 }
 
+priv fn entity_enabled(mut db: hearthd.storage.Database, id: sdk.EntityId) -> bool
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let enabled = false
+    db.query("SELECT enabled FROM entities WHERE id=?", [.Text(id.as_str().to_owned())]) { row =>
+        enabled = row[0] == .Integer(1)
+        .Ok(())
+    }?
+    enabled
+}
+
 test "registration creates one stable binding with 64 actual policies and one baseline per entity" {
     provide { std.sys.Host, hearthd.storage.SQLite } {
         let dir = std.r#test.TempDir.new()?
@@ -35,20 +45,20 @@ test "registration creates one stable binding with 64 actual policies and one ba
         for i in 0..64 { items.push(sensor("level-$i", "s/$i", i != 0)?) }
         let site = station("home", "s", move items)?
         let initial = register(mut db, "one", run, site, at)?
-        assert sdk.DeviceId.parse(initial.device.as_str().to_owned())? == initial.device
-        assert initial.entities.len() == 64
+        assert sdk.DeviceId.parse(initial.device().as_str().to_owned())? == initial.device().to_owned()
+        assert initial.entities().len() == 64
         for i in 0..64 {
-            let actual = initial.entities.get(sdk.EntityKey.parse("level-$i")?)?
-            assert actual.enabled == (i != 0)
-            assert sdk.EntityId.parse(actual.id.as_str().to_owned())? == actual.id
+            let actual = initial.entities().get(sdk.EntityKey.parse("level-$i")?)?
+            assert entity_enabled(mut db, actual.id().to_owned())? == (i != 0)
+            assert sdk.EntityId.parse(actual.id().as_str().to_owned())? == actual.id().to_owned()
         }
-        let first = initial.entities.get(sdk.EntityKey.parse("level-0")?)?
-        assert read_availability(mut db, first.id)?.status is .Unknown("hearth.awaiting_entity_report")
+        let first = initial.entities().get(sdk.EntityKey.parse("level-0")?)?
+        assert read_availability(mut db, first.id().to_owned())?.status is .Unknown("hearth.awaiting_entity_report")
         let refresh = station("home", "s2", [sensor("level-0", "new", true)?])?
         let result = register(mut db, "one", run, refresh, at)?
-        assert result.device == initial.device && result.entities.len() == 1
-        let again = result.entities.get(sdk.EntityKey.parse("level-0")?)?
-        assert again.id == first.id && !again.enabled
+        assert result.device().as_str() == initial.device().as_str() && result.entities().len() == 1
+        let again = result.entities().get(sdk.EntityKey.parse("level-0")?)?
+        assert again.id().as_str() == first.id().as_str() && !entity_enabled(mut db, again.id().to_owned())?
         expect_number(mut db, "SELECT count(*) FROM devices", 1)?
         expect_number(mut db, "SELECT count(*) FROM adapter_entity_mappings", 64)?
         expect_number(mut db, "SELECT count(*) FROM adapter_entity_mappings WHERE external_entity_id='new'", 1)?
@@ -71,9 +81,9 @@ test "owner and binding keys fence collisions before any external ID moves" {
         assert (try register(mut db, "one", other, site, at)) is .Err(.Closed)
         let first = register(mut db, "one", run, site, at)?
         let second = register(mut db, "two", other, site, at)?
-        assert first.device != second.device
+        assert first.device().as_str() != second.device().as_str()
         let a = sdk.EntityKey.parse("a")?
-        assert first.entities.get(a)?.id != second.entities.get(a)?.id
+        assert first.entities().get(a)?.id().as_str() != second.entities().get(a)?.id().as_str()
         let bad = [
             station("away", "s", [sensor("z", "third", true)?])?,
             station("away", "t", [sensor("a", "first", true)?])?,
@@ -89,7 +99,8 @@ test "owner and binding keys fence collisions before any external ID moves" {
         expect_number(mut db, "SELECT count(*) FROM entities", 4)?
         let away = station("away", "t", [sensor("a", "third", true)?])?
         let third = register(mut db, "one", run, away, at)?
-        assert third.device != first.device && third.entities.get(a)?.id != first.entities.get(a)?.id
+        assert third.device().as_str() != first.device().as_str()
+        assert third.entities().get(a)?.id().as_str() != first.entities().get(a)?.id().as_str()
         let wrong = station("home", "t", [sensor("a", "fourth", false)?])?
         assert (try register(mut db, "one", run, wrong, at)) is .Err(.InvalidMapping)
         db.batch("UPDATE adapter_instances SET retired_at='2026-03-01T01:00:00Z' WHERE adapter_id='one'")?
@@ -124,15 +135,15 @@ test "failure on the final baseline rolls back new rows and refreshes together" 
         expect_number(mut db, "SELECT count(*) FROM entities", 1)?
         expect_number(mut db, "SELECT count(*) FROM health_transitions WHERE resource_kind='entity'", 1)?
         let retained = list_devices(mut db, .None, 1)?.items[0]
-        assert retained.id == saved.device && retained.kind == "speaker" && retained.adapter_name == "Original"
+        assert retained.id.as_str() == saved.device().as_str() && retained.kind == "speaker" && retained.adapter_name == "Original"
         let added = station("away", "t", [sensor("a", "x", true)?, sensor("b", "y", true)?])?
         assert (try register(mut db, "one", run, added, at)) is .Err(.Storage)
         expect_number(mut db, "SELECT count(*) FROM devices", 1)?
         expect_number(mut db, "SELECT count(*) FROM adapter_bindings", 1)?
         db.batch("DROP TRIGGER reject_last")?
-        assert register(mut db, "one", run, changed, at)?.entities.len() == 3
+        assert register(mut db, "one", run, changed, at)?.entities().len() == 3
         let updated = list_devices(mut db, .None, 1)?.items[0]
-        assert updated.id == saved.device && updated.kind == "sensor" && updated.adapter_name == "Station"
+        assert updated.id.as_str() == saved.device().as_str() && updated.kind == "sensor" && updated.adapter_name == "Station"
     }
 }
 
@@ -185,9 +196,9 @@ test "restart retains Go identities, management policy and State while refreshin
         assert (try register(mut db, "one", previous, site, after)) is .Err(.Closed)
         expect_number(mut db, "SELECT count(*) FROM adapter_bindings WHERE external_device_id='prior'", 1)?
         let actual = register(mut db, "one", current, site, after)?
-        assert actual.device.as_str() == "dev_01950000-0000-7000-8000-000000000001"
-        let level = actual.entities.get(sdk.EntityKey.parse("level")?)?
-        assert !level.enabled && level.id.as_str() == "ent_01950000-0000-7000-8000-000000000002"
+        assert actual.device().as_str() == "dev_01950000-0000-7000-8000-000000000001"
+        let level = actual.entities().get(sdk.EntityKey.parse("level")?)?
+        assert !entity_enabled(mut db, level.id().to_owned())? && level.id().as_str() == "ent_01950000-0000-7000-8000-000000000002"
         expect_number(mut db, """
             SELECT count(*) FROM devices d JOIN entities e ON e.device_id=d.id
             JOIN device_tags dt ON dt.device_id=d.id JOIN entity_tags et ON et.entity_id=e.id
@@ -198,7 +209,7 @@ test "restart retains Go identities, management policy and State while refreshin
               AND b.external_device_id='changed' AND m.external_entity_id='changed/level'
               AND d.created_at='2026-01-01T00:00:00Z' AND e.updated_at='2026-01-02T00:00:00.000000000Z'
             """, 1)?
-        let detail = get_device(mut db, actual.device, .None, 1)?
+        let detail = get_device(mut db, actual.device().to_owned(), .None, 1)?
         assert detail is .Some(_)
         if detail is .Some(page) {
             assert page.device.adapter_name == "Station" && page.device.name_override == .Some("Patio")
@@ -217,7 +228,7 @@ test "restart retains Go identities, management policy and State while refreshin
         db.batch("UPDATE entities SET enabled=1")?
         let disabled = station("home", "changed", [sensor("level", "changed/level", false)?])?
         let again = register(mut db, "one", current, disabled, after)?
-        assert again.entities.get(sdk.EntityKey.parse("level")?)?.enabled
+        assert entity_enabled(mut db, again.entities().get(sdk.EntityKey.parse("level")?)?.id().to_owned())?
         expect_number(mut db, "SELECT count(*) FROM health_transitions WHERE resource_kind='entity'", 1)?
         expect_number(mut db, """
             SELECT count(*) FROM entity_states s JOIN observations o ON o.observation_id=s.observation_id
@@ -289,7 +300,8 @@ test "a known quantity cannot change to a different kind using the same unit" {
             let site = sdk.binding(sdk.BindingKey.parse("home")?, sdk.DeviceSpec.new("Station", .None)?, [move item])?
             let result = try register(mut db, "one", run, site, at)
             if kind == "relative_humidity" {
-                assert result?.entities.get(sdk.EntityKey.parse("percent")?)?.enabled
+                let registered = result?
+                assert entity_enabled(mut db, registered.entities().get(sdk.EntityKey.parse("percent")?)?.id().to_owned())?
             } else {
                 assert result is .Err(.InvalidMapping)
             }

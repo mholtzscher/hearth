@@ -27,7 +27,7 @@ needs { sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random } fails { Admissio
 
 test "control lists held invocations and releases the matching reply once" {
     provide { std.sys.Clock.Test, std.sys.Random.Fixed, CatalogPort, FunctionTurn(false) } {
-        let cell = std.sync.Channel.new<Option<sdk.CallOutcome>>(1)
+        let cell = std.sync.Channel.new<sdk.Published<sdk.CallOutcome>>(1)
         defer std.sync.Channel.release(move cell)
         let call = sample("hold", "{}", FIRST, REV)?
         let devices = Devices { rows: [], revision: sdk.HealthRevision.new(1)?, cursor: 0 }
@@ -38,7 +38,7 @@ test "control lists held invocations and releases the matching reply once" {
         assert t.ask(.ReleaseInvocation(sdk.InvocationId.parse(SECOND)?))? is .NotFound
         assert t.ask(.Invocations)? is .Invocations(ids) && ids.len() == 1 && ids[0] == call.id()
         assert t.ask(.ReleaseInvocation(call.id().to_owned()))? is .Released
-        assert cell.try_recv() is .Ok(.Some(.Succeeded(_)))
+        assert received(cell).value is .Some(.Succeeded(_))
         assert t.ask(.Invocations)? is .Invocations(ids) && ids.is_empty()
         assert t.ask(.ReleaseInvocation(call.id().to_owned()))? is .NotFound
     }
@@ -47,7 +47,7 @@ test "control lists held invocations and releases the matching reply once" {
 test "capture pages preserve held outcomes across behavior changes" {
     provide { std.sys.Clock.Test, std.sys.Random.Fixed, NoticeCore, Control } {
         let devices = Devices { rows: [], revision: sdk.HealthRevision.new(1)?, cursor: 0 }
-        let cell = std.sync.Channel.new<Option<sdk.SendOutcome>>(2)
+        let cell = std.sync.Channel.new<sdk.Published<sdk.SendOutcome>>(2)
         defer std.sync.Channel.release(move cell)
         let first = sdk.AttemptId.parse("ntf_01912345-6789-7abc-8def-0123456789ab")?
         let second = sdk.AttemptId.parse("ntf_01912345-6789-7abc-8def-0123456789ac")?
@@ -73,7 +73,7 @@ test "capture pages preserve held outcomes across behavior changes" {
         assert t.ask(.Requests { after_sequence: 0, limit: 1 })? is .Requests(page) &&
             page.has_more && page.items.len() == 1 && page.items[0].request.id() == first
         assert t.ask(.ReleaseAttempt(second.clone()))? is .Released
-        assert cell.try_recv() is .Ok(.Some(.Accepted(.None)))
+        assert received(cell).value is .Some(.Accepted(.None))
         assert t.ask(.Requests { after_sequence: 1, limit: 1 })? is .Requests(page) &&
             !page.has_more && page.items[0].request.id() == second && page.items[0].finished_at.is_some()
     }

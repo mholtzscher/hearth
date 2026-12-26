@@ -51,7 +51,8 @@ test "only listed triggers dispatch without state evidence" {
     assert op.name() == "trigger"
     assert op.policy() == sdk.OperationPolicy { outcome: .Dispatched, deadline_ms: 10000 }
     assert encode_setting_parameters(op) == "{\"name\":\"blink\"}"
-    assert !op.satisfies(decode_setting_state(s, "{}")?)
+    assert !op.satisfies(.Value(sdk.SettingNumber.new(1.0)?))
+    assert (try decode_setting_state(s, "{}")) is .Err(.InvalidState)
     assert (try decode_setting_state(s, "{\"unexpected\":true}")) is .Err(.InvalidState)
     assert (try decode_setting_operation(s, "trigger", "{\"name\":\"party\"}")) is .Err(.InvalidParameters)
 }

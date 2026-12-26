@@ -11,16 +11,16 @@ test "manual publish returns acknowledged identity and current state while pause
         assert t.ask(.Entities)? is .Entities(rows) && rows.len() == 1 && rows[0].id == id
         assert t.ask(.Pause(sdk.EntityId.parse(DOOR)?))? is .NotFound
         assert t.ask(.Pause(id.clone()))? is .Entity(row) && row.paused
-        assert t.ask(.Publish { entity: id.clone(), value: .Some(.State(.Null)) })? is .Invalid
+        assert t.ask(.Publish { entity: id.clone(), value: .Some(.State(.Cover(sdk.CoverState { position: sdk.CoverPosition(0), motion: .Idle }))) })? is .Invalid
         assert out.try_recv().is_err()
         let answer = t.ask(.Publish { entity: id.clone(), value: .Some(.State(.Power(false))) })?
         let .Ok(reading) = out.try_recv() else { assert false; return }
-        assert answer is .Published { entity, report: .Observation(key) } && key == reading.id &&
+        assert answer is .Published { entity, report: .Observation(key) } && key.as_str() == reading.id().as_str() &&
             entity.paused && entity.current is .Some(.State(.Power(false)))
         let again = t.ask(.Publish { entity: id.clone(), value: .None })?
         let .Ok(repeated) = out.try_recv() else { assert false; return }
-        assert again is .Published { entity: _, report: .Observation(key) } && key == repeated.id
-        assert repeated.value is .Power(false)
+        assert again is .Published { entity: _, report: .Observation(key) } && key.as_str() == repeated.id().as_str()
+        assert repeated.value() is .Power(false)
         assert t.ask(.Resume(id.clone()))? is .Entity(row) && !row.paused
     }
 }
@@ -58,8 +58,9 @@ priv layer LostAcknowledgement(sent: view std.sync.Channel<ReportId>): sdk.CoreP
     -> sdk.DestinationMap fails { sdk.DestinationError } { fail .Closed }
 
     fn report(move reading: sdk.Observation, until: sdk.Deadline) -> sdk.Receipt fails { sdk.ReportError } {
-        assert sent.try_send(.Observation(reading.id.clone())).is_ok()
-        fail .Indeterminate(reading.id.clone())
+        let id = reading.id().to_owned()
+        assert sent.try_send(.Observation(id.clone())).is_ok()
+        fail .Indeterminate(move id)
     }
 
     fn event(move event: sdk.EntityEvent, until: sdk.Deadline) -> sdk.EventReceipt fails { sdk.EventError } {
@@ -100,7 +101,7 @@ test "omission republishes unavailable worker initial value before any Core Stat
         assert out.try_recv().is_err()
         let result = publish_control(mut d, sdk.EntityId.parse(LIGHT)?, .None)?
         let .Ok(reading) = out.try_recv() else { assert false; return }
-        assert result is .Published { entity: _, report: .Observation(key) } && key == reading.id
-        assert reading.value is .Power(false)
+        assert result is .Published { entity: _, report: .Observation(key) } && key.as_str() == reading.id().as_str()
+        assert reading.value() is .Power(false)
     }
 }

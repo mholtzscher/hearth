@@ -29,11 +29,10 @@ priv fn writer_reading() -> sdk.Observation needs { std.sys.Clock, sdk.CorePort 
     let item = sdk.EntitySpec.new(key.clone(), "location/tree", "Tree Pollen Level", .Numeric(support.clone()), .None)?
     let site = sdk.binding(sdk.BindingKey.parse("location")?, sdk.DeviceSpec.new("Weather", .None)?, [move item])?
     let result = sdk.CorePort.register(move site, until_limit())?
-    let actual = result.entities.get(key)?
-    assert actual.enabled
+    let actual = result.entities().get(key)?
     sdk.Observation.new(
         sdk.ObservationId.parse("obs_01950000-0000-7000-8000-000000000001")?,
-        move actual.id, .Numeric(support.measure(4.0)?),
+        actual.id().to_owned(), .Numeric(support.measure(4.0)?),
         std.sys.Clock.wall(), .None)
 }
 
@@ -42,11 +41,11 @@ priv fn publish_reading() needs { std.sys.Clock, sdk.CorePort }
             sdk.HealthError, sdk.AvailabilityValueError, sdk.AvailabilityError, sdk.DestinationValueError,
             sdk.DestinationError, sdk.ReportError } {
     let reading = writer_reading()?
-    let at = reading.adapter_received_at
+    let at = reading.adapter_received_at()
     let revision = sdk.CorePort.health(sdk.Health { status: .Healthy, source_observed_at: at }, until_limit())?
     let id = sdk.AvailabilityId.parse("avl_01950000-0000-7000-8000-000000000001")?
     let batch = sdk.Availability.new(id.clone(), [sdk.AvailabilityEntry {
-        entity: reading.entity.clone(), status: .Available, source_observed_at: at,
+        entity: reading.entity().to_owned(), status: .Available, source_observed_at: at,
     }])?
     let receipt = sdk.CorePort.availability(revision, move batch, until_limit())?
     assert receipt.id().as_str() == id.as_str() && receipt.count() == 1
@@ -54,7 +53,7 @@ priv fn publish_reading() needs { std.sys.Clock, sdk.CorePort }
     let map = sdk.CorePort.destinations(sdk.Destinations.new([move room])?, until_limit())?
     assert map.entries()[0].key.as_str() == "household"
     let accepted = sdk.CorePort.report(reading.clone(), until_limit())?
-    assert accepted.decision() is .Applied && accepted.id().as_str() == reading.id.as_str()
+    assert accepted.decision() is .Applied && accepted.id().as_str() == reading.id().as_str()
     // Arrival of this duplicate proves the worker already received the first receipt.
     let duplicate = sdk.CorePort.report(move reading, until_limit())?
     assert duplicate.decision() is .Duplicate
@@ -187,7 +186,7 @@ priv fn lost_writer_worker(move ctx: hearthd.runtime.WorkerContext<hearthd.confi
             let until = sdk.Deadline { monotonic_ns: std.sys.Clock.now() + 1000000 }
             let lost = try sdk.CorePort.report(reading.clone(), until)
             if lost is .Err(.Indeterminate(id)) {
-                assert id.as_str() == reading.id.as_str()
+                assert id.as_str() == reading.id().as_str()
             } else { assert false }
         }
     }
@@ -243,7 +242,7 @@ priv fn stale_report_worker(move ctx: hearthd.runtime.WorkerContext<hearthd.conf
     provide { hearthd.runtime.CoreSender.Bound(ctx.sender) } {
         let sample: Option<sdk.Observation> = try observation()
         let .Some(item) = sample else { assert false; return }
-        assert (try sdk.CorePort.report(move item, until_limit())) is .Err(.Closed)
+        assert (try sdk.CorePort.report(move item, until_limit())) is .Err(.StaleGeneration)
     }
 }
 
@@ -282,7 +281,7 @@ priv fn drain_report() needs { std.sys.Clock, sdk.CorePort, sdk.Inbox }
     let item = sdk.EntitySpec.new(key.clone(), "office/switch", "Power", .Power, .None)?
     let site = sdk.binding(sdk.BindingKey.parse("office")?, sdk.DeviceSpec.new("Office", .None)?, [move item])?
     let registration = sdk.CorePort.register(move site, sdk.Deadline { monotonic_ns: std.sys.Clock.now() + 10000000000 })?
-    let entity = registration.entities.get(key)?
+    let entity = registration.entities().get(key)?
     let work = sdk.Inbox.receive(sdk.Deadline { monotonic_ns: std.sys.Clock.now() + 10000000000 })?
     match move work {
         .Function { request: _, reply } => { let _ = sdk.discard_call(move reply); assert false }
@@ -290,9 +289,8 @@ priv fn drain_report() needs { std.sys.Clock, sdk.CorePort, sdk.Inbox }
         .Command { request, reply } => {
             let .Observe(proof) = sdk.answer(move reply, .Accepted)? else { fail NotFound {} }
             let reading = sdk.Observation.new(sdk.ObservationId.parse("obs_01950000-0000-7000-8000-000000000001")?,
-                move entity.id, .Power(true), std.sys.Clock.wall(), .None)
-            let wrong = reading.clone()
-            wrong.value = .Power(false)
+                entity.id().to_owned(), .Power(true), std.sys.Clock.wall(), .None)
+            let wrong = sdk.Observation.with_normalized_value(reading.clone(), .Power(false))
             let unmatched = sdk.linked(proof, move wrong)?
             assert (try sdk.CorePort.report(move unmatched, request.until())) is .Err(.Closed)
             let receipt = sdk.CorePort.report(sdk.linked(proof, move reading)?, request.until())?
@@ -357,7 +355,7 @@ test "drain commits only matching reserved evidence and returns its Fact before 
                 }
                 let answer = s.collect("one", generation, move pending)
                 match move answer {
-                    .Answer(value) => { assert value is .Accepted }
+                    .Answer { value, .. } => { assert value is .Accepted }
                     .Waiting(left) => { hearthd.runtime.cancel(move left); assert false }
                     .Fenced | .Stopped | .Discarded | .Expired | .Unavailable | .UnstartedExpired => { assert false }
                 }

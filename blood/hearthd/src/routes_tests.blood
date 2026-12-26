@@ -38,7 +38,7 @@ priv fn exchange_traced(mut server: hearthd.api.Server, mut db: hearthd.storage.
     route(mut server, mut db, mut supervisor, mut owner, mut sends, mut watchers, mut commands, mut clients, mut invocations, mut invocation_clients, incoming, target, "Europe/Paris", "metric", ready) { move _item => assert false }?
     if !commands.is_empty() {
         assert clients.waiters.len() == 1
-        let results = commands.advance(mut db, supervisor)
+        let results = commands.advance(mut db, mut supervisor)
         assert results.len() == 1
         respond_command(mut server, mut db, mut clients, results[0])?
         assert clients.waiters.len() == 0

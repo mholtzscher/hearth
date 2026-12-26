@@ -7,7 +7,6 @@ pub struct ScriptedEntity {
     pub support: sdk.Support,
     pub current: Option<ScriptedValue>,
     pub paused: bool,
-    priv enabled: bool,
     priv available: bool,
     priv omit: bool,
     priv plan: EntityPlan,
@@ -22,8 +21,8 @@ priv fn scripted_entity(device: DevicePlan, i: u64, item: sdk.Registered) -> Scr
     if plan.initial() is .Some(state) { current = .Some(.State(state.clone())) }
     ScriptedEntity {
         binding_key: device.binding().key().to_owned(), key: spec.key().to_owned(),
-        entity_id: item.id.clone(), support: spec.support().to_owned(),
-        current: move current, paused: false, enabled: item.enabled,
+        entity_id: item.id().to_owned(), support: spec.support().to_owned(),
+        current: move current, paused: false,
         available: plan.availability() is .Available, omit: device.omit_availability(),
         plan: move plan, index: 0, due: .None,
     }

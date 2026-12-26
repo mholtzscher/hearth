@@ -6,7 +6,7 @@ priv fn shifted(at: std.time.Timestamp, offset: i64) -> std.time.Timestamp fails
     std.time.Timestamp { ns: at.ns + offset }
 }
 
-priv fn observe(row: ScriptedEntity, value: sdk.StateValue, proof: Option<sdk.Evidence>)
+priv fn observe(row: ScriptedEntity, value: sdk.StateValue, proof: Option<sdk.Evidence>, placeholder: bool)
 -> ReportId needs { sdk.CorePort, std.sys.Clock, std.sys.Random } fails { DeviceError } {
     let now = std.sys.Clock.wall()
     let source: Option<std.time.Timestamp> = .None
@@ -19,15 +19,14 @@ priv fn observe(row: ScriptedEntity, value: sdk.StateValue, proof: Option<sdk.Ev
     if proof is .Some(p) {
         if p.command().entity() != row.entity_id { fail .Link(.WrongEntity) }
         let linked = sdk.linked(p, reading.clone()) ?? move reading
-        return submit_reading(move linked, id)?
+        return submit_reading(move linked, id, placeholder)?
     }
-    submit_reading(move reading, id)?
+    submit_reading(move reading, id, placeholder)?
 }
 
-priv fn submit_reading(move reading: sdk.Observation, id: sdk.ObservationId)
+priv fn submit_reading(move reading: sdk.Observation, id: sdk.ObservationId, placeholder: bool)
 -> ReportId needs { sdk.CorePort, std.sys.Clock } fails { DeviceError } {
-    // Core records an action placeholder in history without applying State.
-    let placeholder = reading.value is .Setting(.Stateless)
+    // An action has no reportable State; Core rejects this value and spends the ID.
     let receipt = match try sdk.CorePort.report(move reading, limit()) {
         .Ok(r) => r,
         .Err(e) => fail .Report(e),
@@ -67,13 +66,16 @@ priv fn emit_event(row: ScriptedEntity, name: sdk.EventName)
 
 priv fn send_value(mut row: ScriptedEntity, value: ScriptedValue, proof: Option<sdk.Evidence>)
 -> ReportId needs { sdk.CorePort, std.sys.Clock, std.sys.Random } fails { DeviceError } {
-    if !row.enabled { fail .Disabled }
     match value {
         .State(state) => {
-            if row.support is .EnumEvent(_) { fail .InvalidValue }
-            if (row.support is .Setting(.Action(_))) != (state is .Setting(.Stateless)) { fail .InvalidValue }
+            if row.support is .EnumEvent(_) || row.support is .Setting(.Action(_)) { fail .InvalidValue }
             row.current = .Some(value.clone())
-            observe(row, state, proof)?
+            observe(row, state, proof, false)?
+        }
+        .Action => {
+            if !(row.support is .Setting(.Action(_))) { fail .InvalidValue }
+            row.current = .Some(value.clone())
+            observe(row, .Power(true), proof, true)?
         }
         .Event(name) => {
             if proof.is_some() { fail .InvalidValue }

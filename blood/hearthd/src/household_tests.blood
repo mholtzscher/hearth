@@ -47,19 +47,23 @@ priv fn tree_reports(mode: str) needs { std.sys.Clock, sdk.CorePort, sdk.Inbox }
     let support = sdk.Category.new(1, 5)?.numeric(.None)?
     if mode == "normal" {
         receive_alert("123456789")
-        reading.id = sdk.ObservationId.parse(EQUAL_TREE)?
-        reading.adapter_received_at = std.sys.Clock.wall()
-        let equal = sdk.CorePort.report(reading.clone(), until_limit())?
+        let equal_time = std.sys.Clock.wall()
+        let equal_reading = sdk.Observation.new(
+            sdk.ObservationId.parse(EQUAL_TREE)?, reading.entity().to_owned(),
+            .Numeric(support.measure(4.0)?), equal_time, .None)
+        let equal = sdk.CorePort.report(equal_reading.clone(), until_limit())?
         assert equal.id().as_str() == EQUAL_TREE && equal.decision() is .Unchanged
-        reading.value = .Numeric(support.measure(2.0)?)
-        let duplicate = sdk.CorePort.report(reading.clone(), until_limit())?
+        let duplicate_reading = sdk.Observation.new(
+            sdk.ObservationId.parse(EQUAL_TREE)?, reading.entity().to_owned(),
+            .Numeric(support.measure(2.0)?), equal_time, .None)
+        let duplicate = sdk.CorePort.report(duplicate_reading, until_limit())?
         assert duplicate.id().as_str() == EQUAL_TREE && duplicate.decision() is .Duplicate
     }
     if mode != "blocked" {
-        reading.id = sdk.ObservationId.parse(LATER_TREE)?
-        reading.value = .Numeric(support.measure(5.0)?)
-        reading.adapter_received_at = std.sys.Clock.wall()
-        let later = sdk.CorePort.report(move reading, until_limit())?
+        let later_reading = sdk.Observation.new(
+            sdk.ObservationId.parse(LATER_TREE)?, reading.entity().to_owned(),
+            .Numeric(support.measure(5.0)?), std.sys.Clock.wall(), .None)
+        let later = sdk.CorePort.report(later_reading, until_limit())?
         assert later.id().as_str() == LATER_TREE && later.decision() is .Applied
         receive_alert("987654321")
     }

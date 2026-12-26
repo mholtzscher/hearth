@@ -3,7 +3,8 @@ namespace hearthd.simulator
 test "scripted power replaces a scalar only when a report exists" {
     assert apply_command(.Power, .PowerSet(false), .Some(.Power(true))) is .Some(.Power(false))
     assert apply_command(.Power, .PowerSet(true), .None).is_none()
-    assert apply_command(.Power, .PowerSet(true), .Some(.Null)) is .Some(.Null)
+    let cover = sdk.CoverState { position: sdk.CoverPosition(7), motion: .Idle }
+    assert apply_command(.Power, .PowerSet(true), .Some(.Cover(cover))) is .Some(.Cover(kept)) && kept == cover
 }
 
 test "scripted cover position and dispatched stop preserve position and motion" {
@@ -37,5 +38,5 @@ test "locks and enum settings replace scalar reports while triggers retain state
     assert result is .Some(v) && op.satisfies(v)
     let action = sdk.SettingSupport.action(["press"])?
     let trigger: sdk.Operation = .Setting(.Trigger(sdk.SettingLabel.new("press")?))
-    assert apply_command(.Setting(move action), trigger, .Some(.Setting(.Stateless))) is .Some(.Setting(.Stateless))
+    assert apply_command(.Setting(move action), trigger, .None) is .None
 }

@@ -94,7 +94,7 @@ fails { sdk.MeasurementError, sdk.IdentityError, sdk.BindingError, sdk.Registrat
     let first = writer_reading()?
     let second = sdk.Observation.new(
         sdk.ObservationId.parse("obs_01950000-0000-7000-8000-000000000002")?,
-        first.entity.clone(), .Numeric(sdk.Category.new(1, 5)?.numeric(.None)?.measure(5.0)?),
+        first.entity().to_owned(), .Numeric(sdk.Category.new(1, 5)?.numeric(.None)?.measure(5.0)?),
         std.sys.Clock.wall(), .None,
     )
     assert sdk.CorePort.report(move first, until_limit())?.decision() is .Applied

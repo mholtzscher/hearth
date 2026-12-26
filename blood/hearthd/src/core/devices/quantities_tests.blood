@@ -19,7 +19,6 @@ test "light, sensor and setting fields retain native units and missing choice va
     let manual = quantities(s, .Setting(.Value(sdk.SettingNumber.new(0.0)?)))
     assert manual[0].sample == .Number(0.0) && manual[0].unit.is_none()
     assert quantities(s, .Setting(.Choice(sdk.SettingLabel.new("auto")?)))[0].sample == .Missing
-    assert quantities(s, .Null)[0].sample == .Null
     assert select_quantity(manual, "/choice").is_none()
 }
 

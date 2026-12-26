@@ -9,8 +9,8 @@ priv fn grouped_state(value: hearthd.core.devices.HistoryValue) -> Option<sdk.St
         .Setting(s) => .Some(.Setting(s.clone())),
         .Sensor(s) => .Some(.Sensor(s.clone())),
         .Forecast(s) => .Some(.Forecast(s.clone())),
-        .EnumEvent => .Some(.EnumEvent),
-        .Null => .Some(.Null),
+        .EnumEvent => .None,
+        .Null => .None,
         .Numeric(_) => .None,
         .DailyOutlook(_) => .None,
         .Control(_) => .None,
@@ -31,10 +31,6 @@ priv fn canonical_field(mut w: std.json.Writer, key: str, state: sdk.StateValue)
 
 priv fn write_group(mut w: std.json.Writer, key: str, support: sdk.Support, state: sdk.StateValue,
     system: str, paired: bool) fails { std.json.Bad } {
-    if state is .Null {
-        canonical_field(mut w, key, state)?
-        return
-    }
     let fields = hearthd.core.devices.quantities(support, state)
     let mode: ReadingMode = if paired { .Paired } else { .Plain }
     if fields.is_empty() || state is .Setting(.Choice(_)) {

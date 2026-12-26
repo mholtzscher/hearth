@@ -18,21 +18,28 @@ priv enum CommandWork {
     Saving { attempt: CommandAttempt, change: CommandChange },
 }
 
-priv fn command_write(move attempt: CommandAttempt, failure: Option<hearthd.core.devices.CommandFailure>)
+priv fn command_write(move attempt: CommandAttempt, failure: Option<hearthd.core.devices.CommandFailure>,
+    submitted_at: Option<std.time.Timestamp> = .None)
     -> CommandWork needs { std.sys.Clock } {
-    // SDK publication proves timeliness but carries no wall timestamp.
-    // Bound collection to that window so the strict storage cutoff cannot
-    // reclassify a timely answer when the writer next runs after expiry.
-    let wall = std.sys.Clock.wall()
-    let at = if failure is .Some(.OutcomeTimeout) || wall.ns > attempt.item.deadline.ns { attempt.item.deadline }
-        else if wall.ns < attempt.item.requested_at.ns { attempt.item.requested_at }
-        else { wall }
+    let at = match submitted_at {
+        .Some(received) => {
+            if failure is .Some(.OutcomeTimeout) || received.ns > attempt.item.deadline.ns { attempt.item.deadline }
+            else if received.ns < attempt.item.requested_at.ns { attempt.item.requested_at }
+            else { received }
+        }
+        .None => {
+            let wall = std.sys.Clock.wall()
+            if failure is .Some(.OutcomeTimeout) || wall.ns > attempt.item.deadline.ns { attempt.item.deadline }
+            else if wall.ns < attempt.item.requested_at.ns { attempt.item.requested_at }
+            else { wall }
+        }
+    }
     .Saving { attempt: move attempt, change: .Write { failure, at, until: std.sys.Clock.now() + 5000000000 } }
 }
 
 priv fn dispatch_command(mut db: hearthd.storage.Database, mut supervisor: Supervisor,
     item: hearthd.core.devices.CommandRecord, generation: u64, until: sdk.Deadline) -> CommandWork
-    needs { hearthd.storage.SQLite, std.sys.Clock } {
+    needs { hearthd.storage.SQLite, std.sys.Clock, std.sys.Random } {
     let attempt = CommandAttempt { item: item.clone(), generation, until }
     let at = std.sys.Clock.wall()
     let .Ok(request) = try sdk.Command.new(item.identity.id.clone(), item.identity.correlation.clone(),
@@ -60,9 +67,11 @@ priv fn poll_command(supervisor: Supervisor, move work: CommandWork) -> CommandW
             let result = supervisor.collect(attempt.item.adapter_id, attempt.generation, move pending)
             match move result {
                 .Waiting(left) => .Waiting { attempt: move attempt, pending: move left }
-                .Answer(.Accepted) => command_write(move attempt, .None)
-                .Answer(.Rejected(.EntityUnavailable)) => command_write(move attempt, .Some(.EntityUnavailable))
-                .Answer(.Rejected(.UpstreamRejected)) => command_write(move attempt, .Some(.Rejected))
+                .Answer { value: .Accepted, submitted_at, .. } => command_write(move attempt, .None, .Some(submitted_at))
+                .Answer { value: .Rejected(.EntityUnavailable), submitted_at, .. } =>
+                    command_write(move attempt, .Some(.EntityUnavailable), .Some(submitted_at))
+                .Answer { value: .Rejected(.UpstreamRejected), submitted_at, .. } =>
+                    command_write(move attempt, .Some(.Rejected), .Some(submitted_at))
                 .Expired | .Discarded | .Stopped | .Fenced | .Unavailable | .UnstartedExpired => command_write(move attempt, .Some(.AdapterUnhealthy))
             }
         }

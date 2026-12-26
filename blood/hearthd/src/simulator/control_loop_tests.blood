@@ -75,14 +75,14 @@ priv layer DisabledPort(accepted: view Shared<Atomic<u64>>, rejected: view Share
             sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789ac") ?? fail .InvalidMapping
         }
         let entities: Map<sdk.EntityKey, sdk.Registered> = Map.new()
-        entities.insert(spec.key().to_owned(), sdk.Registered { id: move id, enabled: true })
+        entities.insert(spec.key().to_owned(), sdk.Registered.new(move id))
         let device = sdk.DeviceId.parse(if site.key().as_str() == "plug" {
             "dev_01912345-6789-7abc-8def-0123456789ab"
         } else {
             assert site.key().as_str() == "keypad"
             "dev_01912345-6789-7abc-8def-0123456789ac"
         }) ?? fail .InvalidMapping
-        sdk.Registration { device: move device, entities: move entities }
+        sdk.Registration.new(move device, move entities)
     }
     fn health(move status: sdk.Health, until: sdk.Deadline) -> sdk.HealthRevision fails { sdk.HealthError } {
         assert status.status is .Healthy
@@ -94,16 +94,16 @@ priv layer DisabledPort(accepted: view Shared<Atomic<u64>>, rejected: view Share
         update.receipt(update.entries()[0].source_observed_at)
     }
     fn report(move reading: sdk.Observation, until: sdk.Deadline) -> sdk.Receipt fails { sdk.ReportError } {
-        if reading.value is .Power(on) && on {
+        if reading.value() is .Power(on) && on {
             accepted.with { a => a.fetch_add(1, .Release) }
-            return sdk.Receipt.observation(move reading.id, .Applied)
+            return sdk.Receipt.observation(reading.id().to_owned(), .Applied)
         }
-        if reading.value is .Power(on) && !on {
+        if reading.value() is .Power(on) && !on {
             rejected.with { a => a.fetch_add(1, .Release) }
-            return sdk.Receipt.observation(move reading.id, .Rejected(.Disabled))
+            return sdk.Receipt.observation(reading.id().to_owned(), .Rejected(.Disabled))
         }
         assert false
-        sdk.Receipt.observation(move reading.id, .Rejected(.UnsupportedValue))
+        sdk.Receipt.observation(reading.id().to_owned(), .Rejected(.UnsupportedValue))
     }
     fn event(move event: sdk.EntityEvent, until: sdk.Deadline) -> sdk.EventReceipt fails { sdk.EventError } {
         if event.name().as_str() == "double_press" {

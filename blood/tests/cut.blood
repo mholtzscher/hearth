@@ -9,14 +9,13 @@ priv fn submit_sample(until: sdk.Deadline) -> bool needs { sdk.CorePort, std.sys
     let spec = sdk.EntitySpec.new(key.clone(), "location/tree", "Tree Pollen Level", .Numeric(support.clone()), .None)?
     let site = sdk.binding(sdk.BindingKey.parse("location")?, sdk.DeviceSpec.new("Weather", .None)?, [move spec])?
     let registered = sdk.CorePort.register(move site, until)?
-    let entity = registered.entities.get(key)?
-    if !entity.enabled { return false }
+    let entity = registered.entities().get(key)?
     let room = sdk.DestinationSpec.new(sdk.DestinationKey.parse("household")?, "Household alerts")?
     let map = sdk.CorePort.destinations(sdk.Destinations.new([move room])?, until)?
     if map.entries().len() != 1 { return false }
     let sample = sdk.Observation.new(
         sdk.ObservationId.parse("obs_01950000-0000-7000-8000-000000000001")?,
-        move entity.id, .Numeric(support.measure(4.0)?), std.sys.Clock.wall(), .None,
+        entity.id().to_owned(), .Numeric(support.measure(4.0)?), std.sys.Clock.wall(), .None,
     )
     let receipt = sdk.CorePort.report(move sample, until)?
     receipt.decision() is .Applied

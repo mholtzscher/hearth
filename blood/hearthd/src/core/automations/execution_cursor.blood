@@ -16,7 +16,7 @@ pub fn RunExecution.new(mut db: hearthd.storage.Database, move launch: Launch) -
     let roots = read_run_roots(mut db, launch.run)?
     let .Some(.Text(owner)) = roots.run.lookup("automation_id") else { fail ExecutionError.InvalidRun }
     let .Some(.Number(number)) = roots.run.lookup("revision") else { fail ExecutionError.InvalidRun }
-    let revision = std.num.parse_i64(number.as_str()) ?? fail ExecutionError.InvalidRun
+    let revision = number.to_i64() ?? fail ExecutionError.InvalidRun
     let path = RunPath.new(launch.pinned)
     let pin = RunPin { run: launch.run, pinned: launch.pinned, automation_id: owner.clone(), revision }
     RunExecution { pin, path, values: .None, waiting: .Fresh(move roots) }

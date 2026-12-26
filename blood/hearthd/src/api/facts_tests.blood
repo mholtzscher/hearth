@@ -64,7 +64,7 @@ test "Fact SSE distinguishes absent previous State from null and keeps Core rece
         let w = Watchers.new()
         let fd = subscribe(mut w, mut s)?
         defer std.sys.Net.close_quiet(move fd)
-        let first = hearthd.core.devices.matching_reading(WATCH_ENTITY, .Null, .Absent, .Applied)?
+        let first = hearthd.core.devices.matching_reading(WATCH_ENTITY, .Power(false), .Absent, .Applied)?
         let number = sdk.Category.new(1, 5)?.numeric(.None)?.measure(4.0)?
         let second = hearthd.core.devices.matching_reading(WATCH_ENTITY, .Numeric(move number), .Present(.Null), .Applied)?
         w.publish(.Reading(move first))
@@ -74,7 +74,7 @@ test "Fact SSE distinguishes absent previous State from null and keeps Core rece
         let _ = hearthd.core.devices.DeviceFact.consume(move event)
         flush_watchers(mut w, mut s)?
         w.close(mut s)
-        let one = r#"{"sequence":1,"received_at":"1970-01-01T00:00:00.0000003Z","report_id":"obs_01912345-6789-7abc-8def-0123456789ab","entity_id":"ent_01950000-0000-7000-8000-000000000001","body":{"kind":"reading","disposition":"applied","value":null}}"#
+        let one = r#"{"sequence":1,"received_at":"1970-01-01T00:00:00.0000003Z","report_id":"obs_01912345-6789-7abc-8def-0123456789ab","entity_id":"ent_01950000-0000-7000-8000-000000000001","body":{"kind":"reading","disposition":"applied","value":false}}"#
         let two = r#"{"sequence":2,"received_at":"1970-01-01T00:00:00.0000003Z","report_id":"obs_01912345-6789-7abc-8def-0123456789ab","entity_id":"ent_01950000-0000-7000-8000-000000000001","body":{"kind":"reading","disposition":"applied","value":4,"previous_value":null}}"#
         let three = r#"{"sequence":3,"received_at":"1970-01-01T00:00:00.0000003Z","report_id":"evt_01912345-6789-7abc-8def-0123456789ab","entity_id":"ent_01950000-0000-7000-8000-000000000001","body":{"kind":"event","name":"press"}}"#
         assert frames(mut s, fd)? == [CONNECTED, "event: fact\ndata: $one\n\n", "event: fact\ndata: $two\n\n", "event: fact\ndata: $three\n\n"]
@@ -132,7 +132,7 @@ test "overflow resets only the lagging client and both resume live" {
         defer hearthd.runtime.CoreWork.discard(move reply)
         let slow = subscribe(mut w, mut s)?
         defer std.sys.Net.close_quiet(move slow)
-        let r: hearthd.core.devices.FactBody = .Reading(hearthd.core.devices.matching_reading(WATCH_ENTITY, .Null, .Absent, .Applied)?)
+        let r: hearthd.core.devices.FactBody = .Reading(hearthd.core.devices.matching_reading(WATCH_ENTITY, .Power(false), .Absent, .Applied)?)
         for i in 0..2 { w.publish(r) }
         let healthy = subscribe(mut w, mut s)?
         defer std.sys.Net.close_quiet(move healthy)
@@ -166,7 +166,7 @@ test "Gone drops the disconnected watcher and compacts neighbors in order" {
         let second = subscribe(mut w, mut s)?
         defer std.sys.Net.close_quiet(move second)
         let second_token = w.clients[2].token
-        let r: hearthd.core.devices.FactBody = .Reading(hearthd.core.devices.matching_reading(WATCH_ENTITY, .Null, .Absent, .Applied)?)
+        let r: hearthd.core.devices.FactBody = .Reading(hearthd.core.devices.matching_reading(WATCH_ENTITY, .Power(false), .Absent, .Applied)?)
         let until = std.sys.Clock.now() + 2000000000
         while w.clients.len() > 2 {
             assert std.sys.Clock.now() < until

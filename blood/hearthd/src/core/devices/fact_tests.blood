@@ -29,8 +29,8 @@ priv fn check_provenance(r: Reading) {
     assert r.receive_order() == 4294967297
     assert r.observed_at().ns == 300
     assert r.emitted_at().ns == 400
-    assert r.observation.adapter_received_at.ns == 200
-    if r.observation.source_updated_at is .Some(t) { assert t.ns == 100 } else { assert false }
+    assert r.observation.adapter_received_at().ns == 200
+    if r.observation.source_updated_at() is .Some(t) { assert t.ns == 100 } else { assert false }
     if r.value() is .Numeric(m) { assert m.value() == 4.0 } else { assert false }
 }
 

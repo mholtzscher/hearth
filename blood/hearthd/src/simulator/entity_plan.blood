@@ -27,8 +27,14 @@ priv fn parse_entity(binding: str, separator: str, raw: str) -> (sdk.EntitySpec,
     let schema = row.get("support") ?? fail .Support
     let support = hearthd.core.devices.decode_support(text(row, "type")?, schema) ?? fail .Support
     let initial: Option<sdk.StateValue> = .None
+    let action_initial = false
     if support is .EnumEvent(_) {
         if row.contains("initial") { fail .Value }
+    } else if support is .Setting(.Action(_)) {
+        match parse_value(support, row.get("initial") ?? fail .Value)? {
+            .Action => action_initial = true,
+            .State(_) | .Event(_) => fail .Value,
+        }
     } else {
         let .State(value) = parse_value(support, row.get("initial") ?? fail .Value)? else { fail .Value }
         initial = .Some(move value)
@@ -40,6 +46,8 @@ priv fn parse_entity(binding: str, separator: str, raw: str) -> (sdk.EntitySpec,
     }
     let interval_ns = offset(outputs, "interval")?
     if interval_ns <= 0 && (values.len() > 1 || outputs.contains("interval")) { fail .Interval }
+    // An action's initial {} is the startup placeholder value when no output script exists.
+    if action_initial && values.is_empty() { values.push(.Action) }
     let plan = EntityPlan {
         initial: move initial, values: move values, interval_ns,
         availability: availability(row)?,

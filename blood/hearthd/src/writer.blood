@@ -48,7 +48,8 @@ pub fn write(mut db: hearthd.storage.Database, supervisor: Supervisor, move work
         .Register { adapter_id, generation, until, site, reply } => {
             let result: Result<sdk.Registration, sdk.RegistrationError> = match write_route(supervisor, adapter_id, generation, accepting, until) {
                 .Active(run) => try hearthd.core.devices.register(mut db, adapter_id, run, site, std.sys.Clock.wall())
-                .Stale | .Closed => .Err(.Closed)
+                .Stale => .Err(.StaleGeneration)
+                .Closed => .Err(.Closed)
                 .Expired => { hearthd.runtime.CoreReply.discard(move reply); return .None }
             }
             let _ = hearthd.runtime.CoreReply.answer(move reply, move result)
@@ -83,7 +84,8 @@ pub fn write(mut db: hearthd.storage.Database, supervisor: Supervisor, move work
         .Catalog { adapter_id, generation, until, catalog, reply } => {
             let result: Result<sdk.Revision, sdk.CatalogError> = match write_route(supervisor, adapter_id, generation, accepting, until) {
                 .Active(run) => try hearthd.core.adapters.register_catalog(mut db, adapter_id, run, catalog, std.sys.Clock.wall())
-                .Stale | .Closed => .Err(.Closed)
+                .Stale => .Err(.StaleGeneration)
+                .Closed => .Err(.Closed)
                 .Expired => { hearthd.runtime.CoreReply.discard(move reply); return .None }
             }
             let _ = hearthd.runtime.CoreReply.answer(move reply, move result)
@@ -91,7 +93,11 @@ pub fn write(mut db: hearthd.storage.Database, supervisor: Supervisor, move work
         .Event { adapter_id, generation, until, event, reply } => {
             let run = match write_route(supervisor, adapter_id, generation, accepting, until) {
                 .Active(id) => move id
-                .Stale | .Closed => {
+                .Stale => {
+                    let _ = hearthd.runtime.CoreReply.answer(move reply, .Err(.StaleGeneration))
+                    return .None
+                }
+                .Closed => {
                     let _ = hearthd.runtime.CoreReply.answer(move reply, .Err(.Closed))
                     return .None
                 }
@@ -107,17 +113,25 @@ pub fn write(mut db: hearthd.storage.Database, supervisor: Supervisor, move work
             }
         }
         .Report { adapter_id, generation, until, reading, reply } => {
-            let route = write_route(supervisor, adapter_id, generation, accepting || reading.evidence().is_some(), until)
+            let proof = reading.evidence()
+            let expected_token: Option<u64> = if proof is .Some(evidence) {
+                supervisor.command_token(evidence.command().id().to_owned())
+            } else { .None }
+            let route = write_route(supervisor, adapter_id, generation, accepting || proof.is_some(), until)
             let run = match move route {
                 .Active(id) => move id
-                .Stale | .Closed => {
+                .Stale => {
+                    let _ = hearthd.runtime.CoreReply.answer(move reply, .Err(.StaleGeneration))
+                    return .None
+                }
+                .Closed => {
                     let _ = hearthd.runtime.CoreReply.answer(move reply, .Err(.Closed))
                     return .None
                 }
                 .Expired => { hearthd.runtime.CoreReply.discard(move reply); return .None }
             }
             let result = try hearthd.core.devices.project_for_generation(mut db, adapter_id, run, generation,
-                move reading, std.sys.Clock.wall(), accepting)
+                move reading, std.sys.Clock.wall(), accepting, expected_token)
             match move result {
                 .Err(error) => { let _ = hearthd.runtime.CoreReply.answer(move reply, .Err(move error)) }
                 .Ok(projection) => {

@@ -41,9 +41,9 @@ priv fn insert_observation(mut db: hearthd.storage.Database, adapter_id: str, ru
         INSERT INTO observations(observation_id,adapter_id,runtime_id,entity_id,disposition,
             rejection_code,state_value_json,adapter_received_at,source_updated_at,observed_at)
         VALUES(?,?,?,?,?,?,?,?,?,?) RETURNING receive_order
-        """, [.Text(reading.id.as_str().to_owned()), .Text(adapter_id.clone()), runtime.clone(),
-              .Text(reading.entity.as_str().to_owned()), .Text(disposition), move rejection, move state,
-              .Text(hearthd.core.storage_time(reading.adapter_received_at)), source_time(reading.source_updated_at),
+        """, [.Text(reading.id().as_str().to_owned()), .Text(adapter_id.clone()), runtime.clone(),
+              .Text(reading.entity().as_str().to_owned()), .Text(disposition), move rejection, move state,
+              .Text(hearthd.core.storage_time(reading.adapter_received_at())), source_time(reading.source_updated_at()),
               .Text(hearthd.core.storage_time(received))]) { row =>
         let .Integer(n) = row[0] else { return .Err(.InvalidColumn) }
         order = n

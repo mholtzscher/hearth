@@ -2,7 +2,7 @@ namespace hearthd
 
 priv fn start_step_command(mut db: storage.Database, mut s: Supervisor, mut commands: Commands,
     c: core.automations.CommandEffect) -> core.automations.EffectReceipt
-    needs { telemetry.Completion, storage.SQLite, std.sys.Clock } {
+    needs { telemetry.Completion, storage.SQLite, std.sys.Clock, std.sys.Random } {
     let target = core.devices.command_target(mut db, c.entity) catch {
         core.devices.CommandError.EntityNotFound => return .NoCommand(.EntityNotFound)
         core.devices.CommandError.UnsupportedOperation | core.devices.CommandError.CommandIdConflict

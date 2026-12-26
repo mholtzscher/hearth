@@ -147,7 +147,7 @@ test "pruning Runs and Condition Skips preserves both report identities across r
         let spec = sdk.EntitySpec.new(key.clone(), "button", "Button", .EnumEvent(move support), .Some(true))?
         let binding = sdk.binding(sdk.BindingKey.parse("switch")?, sdk.DeviceSpec.new("Switch", .Some("button-device"))?, [move spec])?
         let registration = hearthd.core.devices.register(mut db, "home", site.runtime, binding, start)?
-        let button = registration.entities.get(key)?.id.clone()
+        let button = registration.entities().get(key)?.id().to_owned()
         let raw = proof_definition(site.entity, button)
         let record = create(mut db, parse_create(raw)?, start)?
         // A second enabled Automation shares the button and destination but only matches a hold.

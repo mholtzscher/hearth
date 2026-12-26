@@ -22,10 +22,11 @@ pub linear struct Supervisor {
     priv last: u64,
     priv stopping: bool,
     priv shutdown_failure: Option<FenceFailure>,
+    priv command_tokens: Map<str, u64>,
 }
 
 pub fn Supervisor.new() -> Supervisor {
-    Supervisor { bridge_replies: Vec.new_linear<BridgeWaiter>(), ingress: hearthd.runtime.Ingress.new(), slots: Vec.new_linear<Slot>(), last: 0, stopping: false, shutdown_failure: .None }
+    Supervisor { bridge_replies: Vec.new_linear<BridgeWaiter>(), ingress: hearthd.runtime.Ingress.new(), slots: Vec.new_linear<Slot>(), last: 0, stopping: false, shutdown_failure: .None, command_tokens: Map.new() }
 }
 
 pub fn Supervisor.start(mut s: Supervisor, mut db: hearthd.storage.Database, move adapter: hearthd.config.Adapter, software: str, version: str, at: std.time.Timestamp, entry: (move hearthd.runtime.WorkerContext<hearthd.config.Adapter>) -> ()) -> u64 needs { hearthd.storage.SQLite, std.sys.Clock, std.sys.Random, std.sys.Threads } fails { hearthd.storage.StorageError, hearthd.core.adapters.HealthError, std.os.Errno, std.sys.IoError } {
@@ -159,22 +160,42 @@ pub fn Supervisor.enqueue(mut s: Supervisor, mut db: hearthd.storage.Database, i
     .Refused(.Closed)
 }
 
-pub fn Supervisor.enqueue_command(mut s: Supervisor, mut db: hearthd.storage.Database, id: str, generation: u64, move request: sdk.Command, at: std.time.Timestamp) -> hearthd.runtime.Dispatch<sdk.CommandAnswer> needs { hearthd.storage.SQLite, std.sys.Clock } fails { hearthd.storage.StorageError, hearthd.core.adapters.HealthError } {
+priv fn command_token() -> u64 needs { std.sys.Random } {
+    let bytes = std.sys.Random.bytes(8) ?? return 1
+    let token: u64 = 0
+    for byte in bytes { token = token * 256 + byte.to_u64() }
+    if token == 0 { 1 } else { token }
+}
+
+pub fn Supervisor.enqueue_command(mut s: Supervisor, mut db: hearthd.storage.Database, id: str, generation: u64, move request: sdk.Command, at: std.time.Timestamp) -> hearthd.runtime.Dispatch<sdk.CommandAnswer> needs { hearthd.storage.SQLite, std.sys.Clock, std.sys.Random } fails { hearthd.storage.StorageError, hearthd.core.adapters.HealthError } {
+    let token = command_token()
+    let key = request.id().as_str().to_owned()
     for i in 0..s.slots.len_linear() {
         if s.slots[i].adapter_id == id && s.slots[i].generation == generation {
-            let result = s.slots[i].worker.enqueue_command(move request)
+            let result = s.slots[i].worker.enqueue_command(move request, token)
             match move result {
                 .Ended(reason) => {
                     s.slots[i].pending = .Some(reason)
                     s.slots[i].persist(mut db, at)?
                     return .Ended(reason)
                 }
-                .Accepted(pending) => return .Accepted(move pending)
+                .Accepted(pending) => {
+                    s.command_tokens.insert(move key, token)
+                    return .Accepted(move pending)
+                }
                 .Refused(error) => return .Refused(error)
             }
         }
     }
     .Refused(.Closed)
+}
+
+pub fn Supervisor.command_token(s: Supervisor, id: sdk.CommandId) -> Option<u64> {
+    s.command_tokens.lookup(id.as_str())
+}
+
+pub fn Supervisor.release_command_token(mut s: Supervisor, id: sdk.CommandId) {
+    let _ = s.command_tokens.remove(id.as_str().to_owned())
 }
 
 pub fn Supervisor.enqueue_call(mut s: Supervisor, mut db: hearthd.storage.Database, id: str, generation: u64, move request: sdk.Call, at: std.time.Timestamp) -> hearthd.runtime.Dispatch<sdk.CallOutcome> needs { hearthd.storage.SQLite, std.sys.Clock } fails { hearthd.storage.StorageError, hearthd.core.adapters.HealthError } {
@@ -226,10 +247,10 @@ pub fn Supervisor.reap(mut s: Supervisor) -> bool {
 }
 
 pub fn Supervisor.finish(move s: Supervisor) -> Option<Supervisor> {
-    let Supervisor { bridge_replies, ingress, slots, last, stopping, shutdown_failure } = move s
+    let Supervisor { bridge_replies, ingress, slots, last, stopping, shutdown_failure, command_tokens } = move s
     let result = Vec.into_empty(move slots)
     match move result {
         .Ok(_) => { discard_bridge_replies(move bridge_replies); hearthd.runtime.Ingress.drain(move ingress); .None }
-        .Err(left) => .Some(Supervisor { bridge_replies: move bridge_replies, ingress: move ingress, slots: move left, last, stopping, shutdown_failure })
+        .Err(left) => .Some(Supervisor { bridge_replies: move bridge_replies, ingress: move ingress, slots: move left, last, stopping, shutdown_failure, command_tokens: move command_tokens })
     }
 }

@@ -51,7 +51,7 @@ priv fn parameter_integer(doc: OperationFields, key: str) -> i64 fails { Mapping
             // Integer parameters exclude whole-valued decimal and exponent tokens.
             let raw = v.as_str()
             if raw.contains(".") || raw.contains("e") || raw.contains("E") { fail .InvalidParameters }
-            std.num.parse_i64(raw) ?? fail .InvalidParameters
+            v.to_i64() ?? fail .InvalidParameters
         },
     }
 }
@@ -61,7 +61,7 @@ priv fn parameter_real(doc: OperationFields, key: str) -> f64 fails { MappingErr
         .Wire(cursor) => number(cursor, key) ?? fail .InvalidParameters,
         .Bound(args) => {
             let .Some(.Number(v)) = args.lookup(key) else { fail .InvalidParameters }
-            std.num.parse_f64(v.as_str()) ?? fail .InvalidParameters
+            v.to_f64() ?? fail .InvalidParameters
         },
     }
 }

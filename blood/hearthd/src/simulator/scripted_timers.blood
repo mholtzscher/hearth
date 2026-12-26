@@ -2,7 +2,7 @@ namespace hearthd.simulator
 
 priv fn arm(mut row: ScriptedEntity, now: u64) {
     row.due = .None
-    if row.paused || !row.enabled || !row.available || row.plan.values().len() < 2 { return }
+    if row.paused || !row.available || row.plan.values().len() < 2 { return }
     let interval = row.plan.interval_ns().to_u64()
     if interval <= std.u64.MAX - now { row.due = .Some(now + interval) }
 }

@@ -6,9 +6,9 @@ priv layer ScriptPort(out: view std.sync.Channel<sdk.Observation>, reject: bool,
     fn register(move site: sdk.Binding, until: sdk.Deadline) -> sdk.Registration fails { sdk.RegistrationError } {
         let id = sdk.EntityId.parse(LIGHT) ?? fail .InvalidMapping
         let entities: Map<sdk.EntityKey, sdk.Registered> = Map.new()
-        entities.insert(site.entities()[0].key().to_owned(), sdk.Registered { id: move id, enabled: true })
+        entities.insert(site.entities()[0].key().to_owned(), sdk.Registered.new(move id))
         let device = sdk.DeviceId.parse("dev_01912345-6789-7abc-8def-0123456789ab") ?? fail .InvalidMapping
-        sdk.Registration { device: move device, entities: move entities }
+        sdk.Registration.new(move device, move entities)
     }
 
     fn health(move status: sdk.Health, until: sdk.Deadline) -> sdk.HealthRevision fails { sdk.HealthError } {
@@ -24,7 +24,7 @@ priv layer ScriptPort(out: view std.sync.Channel<sdk.Observation>, reject: bool,
 
     fn report(move reading: sdk.Observation, until: sdk.Deadline) -> sdk.Receipt fails { sdk.ReportError } {
         let decision: sdk.Decision = if reject { .Rejected(.UnsupportedValue) } else { .Duplicate }
-        let receipt = sdk.Receipt.observation(reading.id.clone(), decision)
+        let receipt = sdk.Receipt.observation(reading.id().to_owned(), decision)
         assert out.try_send(move reading).is_ok()
         move receipt
     }
@@ -92,9 +92,9 @@ test "unhealthy omission preserves adapter and source offsets and returns acknow
         let now = std.sys.Clock.wall()
         let result = d.publish_value(sdk.EntityId.parse(LIGHT)?, .State(.Power(false)), .None)?
         let .Ok(reading) = out.try_recv() else { assert false; return }
-        assert result is .Observation(id) && id == reading.id
-        assert reading.adapter_received_at.ns == now.ns + 120000000000
-        assert reading.source_updated_at is .Some(at) && at.ns == now.ns - 86400000000000
+        assert result is .Observation(id) && id.as_str() == reading.id().as_str()
+        assert reading.adapter_received_at().ns == now.ns + 120000000000
+        assert reading.source_updated_at() is .Some(at) && at.ns == now.ns - 86400000000000
     }
 }
 
@@ -117,12 +117,12 @@ test "duplicate event acknowledges event id without materializing state" {
 test "expired proof leaves the reading ordinary" {
     let out = std.sync.Channel.new<sdk.Observation>(8)
     defer std.sync.Channel.release(move out)
-    let replies = std.sync.Channel.new<Option<sdk.CommandAnswer>>(1)
+    let replies = std.sync.Channel.new<sdk.Published<sdk.CommandAnswer>>(1)
     defer std.sync.Channel.release(move replies)
     provide { std.sys.Clock.Test, std.sys.Random.Fixed, Control, ScriptPort(out, false, false) } {
         let d = Devices.start(parse_devices(CYCLE_ROW)?)?
         assert out.try_recv().is_ok()
-        let work = sdk.command(command(LIGHT, .PowerSet(false), 7)?, replies.sink())
+        let work = sdk.command(command(LIGHT, .PowerSet(false), 7)?, 7, replies.sink())
         match move work {
             .Command { request, reply } => {
                 let .Observe(proof) = sdk.answer(move reply, .Accepted)? else { assert false; return }

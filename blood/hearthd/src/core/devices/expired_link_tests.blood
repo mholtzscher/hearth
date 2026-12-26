@@ -11,7 +11,8 @@ test "expired proof and terminal rejection allow ordinary State changes without 
         db.batch("""
             UPDATE entities SET type_id='hearth.power/v1',support_json='{"state":{},"operations":{"set":{}}}'
             """)?
-        let entity = observation("1", 4.0)?.entity
+        let sample = observation("1", 4.0)?
+        let entity = sample.entity().to_owned()
         let route: Option<str> = .Some(run.clone())
         let pending = start_command(mut db, reserve_command_identity()?, entity, .PowerSet(true), route, at)?
         let rejected = start_command(mut db, reserve_command_identity()?, entity, .PowerSet(true), route, at)?
@@ -20,12 +21,13 @@ test "expired proof and terminal rejection allow ordinary State changes without 
             let expired = proof_reading(pending, "1", true)?
             let disabled = proof_reading(pending, "4", true)?
             std.sys.Clock.Test.advance(std.time.seconds(1))
-            let first = accepted_reading(project_for_generation(mut db, "one", run, 7, move expired, at, true)?)?
+            let first = accepted_reading(project_for_generation(mut db, "one", run, 7, move expired, at, true, .Some(LINK_TOKEN))?)?
             assert first.disposition() == .Applied && first.value() is .Power(true)
             assert get_command(mut db, pending.identity.id)?.state is .Requested
-            let independent = sdk.Observation.new(observation("2", 4.0)?.id.clone(), entity.clone(), .Power(false), at, .None)
+            let seed = observation("2", 4.0)?
+            let independent = sdk.Observation.new(seed.id().to_owned(), entity.clone(), .Power(false), at, .None)
             assert independent.evidence().is_none()
-            let reversal = accepted_reading(project_for_generation(mut db, "one", run, 7, move independent, at, true)?)?
+            let reversal = accepted_reading(project_for_generation(mut db, "one", run, 7, move independent, at, true, .Some(LINK_TOKEN))?)?
             assert reversal.disposition() == .Applied && reversal.value() is .Power(false)
 
             // Model stale proof reaching a terminal Core record. An SDK rejection
@@ -33,16 +35,16 @@ test "expired proof and terminal rejection allow ordinary State changes without 
             let stale = proof_reading(rejected, "3", true)?
             let draining = proof_reading(rejected, "5", true)?
             assert fail_command(mut db, rejected.identity.id, .Rejected, at)?.state is .Failed(.Rejected)
-            let last = accepted_reading(project_for_generation(mut db, "one", run, 7, move stale, at, true)?)?
+            let last = accepted_reading(project_for_generation(mut db, "one", run, 7, move stale, at, true, .Some(LINK_TOKEN))?)?
             assert last.disposition() == .Applied && last.value() is .Power(true)
             assert last.previous() is .Present(v) && equal_retained(v, reversal.value())
-            let result = try project_for_generation(mut db, "one", run, 7, move draining, at, false)
+            let result = try project_for_generation(mut db, "one", run, 7, move draining, at, false, .Some(LINK_TOKEN))
             match move result {
                 .Ok(p) => { let _ = no_fact(move p); assert false }
                 .Err(e) => assert e is .Closed
             }
             db.batch("UPDATE entities SET enabled=0")?
-            assert no_fact(project_for_generation(mut db, "one", run, 7, move disabled, at, true)?) is .Rejected(.Disabled)
+            assert no_fact(project_for_generation(mut db, "one", run, 7, move disabled, at, true, .Some(LINK_TOKEN))?) is .Rejected(.Disabled)
             expect_projection_row(mut db, """
                 SELECT observation_id,receive_order,(SELECT count(*) FROM observations),
                     (SELECT count(*) FROM observations WHERE disposition='applied') FROM entity_states

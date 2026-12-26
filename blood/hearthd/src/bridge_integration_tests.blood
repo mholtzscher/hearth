@@ -32,7 +32,7 @@ fails { sdk.BridgeClosed, sdk.BridgeAdmissionError, sdk.BridgeSnapshotError, sdk
     sdk.ReportError, sdk.MeasurementError, NotFound } {
     assert sdk.BridgePort.next_change()? is .Some(.Gap)
     let reading = writer_reading()?
-    let sensor = reading.entity.clone()
+    let sensor = reading.entity().to_owned()
     assert sdk.CorePort.report(move reading, until_limit())?.decision() is .Applied
     let name = sdk.EventName.parse("press")?
     let support = sdk.EventSupport.new([name.clone()])?
@@ -40,7 +40,7 @@ fails { sdk.BridgeClosed, sdk.BridgeAdmissionError, sdk.BridgeSnapshotError, sdk
     let button = sdk.EntitySpec.new(key.clone(), "button", "Button", .EnumEvent(support.clone()), .None)?
     let site = sdk.binding(sdk.BindingKey.parse("remote")?, sdk.DeviceSpec.new("Remote", .None)?, [move button])?
     let registration = sdk.CorePort.register(move site, until_limit())?
-    let entity = registration.entities.get(key)?.id
+    let entity = registration.entities().get(key)?.id().to_owned()
     for i in 1..=67 {
         let event = support.event(sdk.EventId.parse("evt_01950000-0000-7000-8000-000000000${100+i}")?,
             entity.clone(), name.clone(), turn_time(i.to_i64()), sdk.CorrelationId.parse("cor_01912345-6789-7abc-8def-0123456789ac")?)?
@@ -230,12 +230,12 @@ test "bridge command timeout is durable and unrelated results keep their origina
             let hold = take_bridge_gate(s)
             runtime.CoreReply.discard(move target_gate)
             let accepted = barrier(s, target)
-            if mode == "timeout" { assert commands.advance(mut db, s).is_empty() }
+            if mode == "timeout" { assert commands.advance(mut db, mut s).is_empty() }
             assert !complete_bridge_command(mut s, .PersistenceFailed { id: move other.id, cause: .WriteTimeout })
             assert s.bridge_replies.len_linear() == 1
             if mode == "lost" {
                 provide { LostCommandCommit } {
-                    let answers = advance_commands(mut commands, mut db, s)
+                    let answers = advance_commands(mut commands, mut db, mut s)
                     assert answers.len() == 1 && answers[0] is .PersistenceFailed { cause: .Indeterminate { .. }, .. }
                     assert complete_bridge_command(mut s, answers[0])
                     assert !complete_bridge_command(mut s, answers[0])
@@ -244,7 +244,7 @@ test "bridge command timeout is durable and unrelated results keep their origina
                 let now = std.sys.Clock.now()
                 provide { std.sys.Clock.Test } {
                     std.sys.Clock.Test.advance(std.time.nanos(now + 61000000000 - std.sys.Clock.now()))
-                    let answers = commands.advance(mut db, s)
+                    let answers = commands.advance(mut db, mut s)
                     assert answers.len() == 1
                     assert answers[0] is .Committed(item) && item.state is .Failed(.OutcomeTimeout)
                     assert complete_bridge_command(mut s, answers[0])

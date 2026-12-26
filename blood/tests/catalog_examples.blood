@@ -15,6 +15,10 @@ priv fn observe_example(row: CatalogInput) -> Vec<str> fails { MappingError } {
     let support = decode_support(row.id, row.support)?
     if row.operation.is_empty() {
         if row.state.is_empty() { return [type_id(support), encode_support(support)] }
+        if support is .Setting(.Action(_)) || support is .EnumEvent(_) {
+            decode_event_state(row.state)?
+            return ["{}", "{}"]
+        }
         let value = decode_state(support, row.state)?
         match try normalize_state(support, value) {
             .Ok(normalized) => return [encode_state(value), encode_state(normalized)],

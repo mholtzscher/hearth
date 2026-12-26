@@ -130,7 +130,7 @@ in its support.
 | `initial` | Required schema-valid value for every non-event Entity, even with an output script; forbidden for event sources |
 | `outputs.values` | The first value publishes at startup when available; a multi-value list then loops through subsequent values |
 | `outputs.interval` | Positive duration string such as `5s`; required for multi-value lists, while one value publishes once |
-| `available`, `availability_reason` | Default to available. `available: false` requires a valid `hearth.` or `adapter.` reason code, suppresses startup publication, and keeps the output schedule disarmed |
+| `available`, `availability_reason` | Default to available. `available: false` requires a valid `adapter.*` or `hearth.external_system_unavailable` reason code, suppresses startup publication, and keeps the output schedule disarmed |
 | `source_time_offset`, `received_time_offset` | Signed durations such as `-24h` or `+2m` that shift Observation source and adapter acquisition timestamps. Core records its own receipt time |
 | `commands` | Per-operation response rules; omitted operations default to `accept-and-publish` with parameter application enabled |
 
@@ -143,7 +143,7 @@ resumes from its current list position with the next interval scheduled from
 resume time.
 
 Device `health` defaults to `healthy` and accepts `unhealthy:` with a valid
-`hearth.` or `adapter.` reason, for example
+`adapter.*` or `hearth.external_system_unavailable` reason, for example
 `unhealthy:hearth.external_system_unavailable`. The first unhealthy Device makes
 its Adapter unhealthy without changing other Adapters. Unhealthy Devices reject
 Commands before acceptance. `omit_availability_when_unhealthy: true` skips that

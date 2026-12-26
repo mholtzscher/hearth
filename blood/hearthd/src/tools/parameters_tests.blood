@@ -27,9 +27,17 @@ test "mathematical integers decode exactly within signed 64 bit bounds" {
     for token in ["9007199254740993", "-9223372036854775808", "9223372036854775807"] {
         assert Parameters.parse("{\"n\":$token}")?.integer("n")? == std.num.parse_i64(token)?
     }
-    for token in ["null", r#""1""#, "1.0000000000000001", "9223372036854775808", "1e10000", "true", "{}"] {
+    for token in ["null", r#""1""#, "true", "{}"] {
         let p = Parameters.parse("{\"n\":$token}")?
-        assert (try p.integer("n")).is_err()
+        assert (try p.integer("n")) is .Err(.TypeMismatch("n"))
+    }
+    for token in ["0.5", "1.5", "1.0000000000000001", "-0.5"] {
+        let p = Parameters.parse("{\"n\":$token}")?
+        assert (try p.integer("n")) is .Err(.TypeMismatch("n"))
+    }
+    for token in ["9223372036854775808", "-9223372036854775809", "1e10000"] {
+        let p = Parameters.parse("{\"n\":$token}")?
+        assert (try p.integer("n")) is .Err(.ConstraintViolation("n"))
     }
 }
 

@@ -53,5 +53,5 @@ test "stage comparisons select a typed current value" {
     let rule = SequenceStage.new(sdk.EntityId.parse(HOME_TREE)?, [ScalarComparison.new("", .Eq, .Boolean(false))?], 1)?
     assert matches_stage(rule, .Power(false))
     assert !matches_stage(rule, .Power(true))
-    assert !matches_stage(rule, .Null)
+    assert !matches_stage(rule, .Sensor(.Binary(true)))
 }

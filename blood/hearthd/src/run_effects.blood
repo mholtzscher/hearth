@@ -7,7 +7,7 @@ pub enum EffectStart { Waiting, Immediate(core.automations.EffectReceipt) }
 pub fn EffectWaiters.dispatch(mut owner: EffectWaiters, run: core.automations.RunId,
     effect: core.automations.StepEffect, accepting: bool, mut db: storage.Database,
     mut supervisor: Supervisor, mut commands: Commands, mut deliveries: Deliveries,
-    mut invocations: Invocations) -> EffectStart needs { telemetry.Completion, storage.SQLite, core.Digest, std.sys.Clock } {
+    mut invocations: Invocations) -> EffectStart needs { telemetry.Completion, storage.SQLite, core.Digest, std.sys.Clock, std.sys.Random } {
     let key = match effect {
         .Command(c) => c.identity.id.as_str().to_owned(),
         .Notification(n) => n.attempt.as_str().to_owned(),

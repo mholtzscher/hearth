@@ -1,5 +1,12 @@
 namespace hearthd
 
+priv layer DrainWorkerClock: std.sys.Clock needs { std.sys.Clock } {
+    fn now() -> u64 { std.sys.Clock.now() }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: 120000000000 } }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 { 0 }
+    fn sleep(_d: std.time.Duration) { assert false }
+}
+
 test "drain preserves earlier report and timer Runs while only linked evidence crosses the cut" {
     provide { telemetry.Completion.Discard, std.sys.Host, std.sys.Threads.Live, api.Http, storage.SQLite, storage.AdmissionCommit.Live, core.Digest } {
         let guard = std.sys.ignore_sigpipe_scoped()?
@@ -36,7 +43,9 @@ test "drain preserves earlier report and timer Runs while only linked evidence c
             }?
             let target = delivery_destination(mut db, "alerts", s.active_run("alerts", generation) ?? "")?
             let _ = s.start(mut db, settings("one"), "controls", "1", turn_time(56)) { move ctx =>
-                provide { std.sys.Clock.Live } { drain_worker(move ctx) }
+                provide { std.sys.Clock.Live } {
+                    provide { DrainWorkerClock } { drain_worker(move ctx) }
+                }
             }?
             for rule in drain_rules(entity, target) {
                 let _ = core.automations.create(mut db, core.automations.parse_create(rule)?, turn_time(56))?

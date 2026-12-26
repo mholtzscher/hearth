@@ -84,7 +84,7 @@ priv fn handoff(sender: CoreSender, until: sdk.Deadline, move ticket: IngressTic
     let request = Request {
         adapter_id: sender.adapter_id.clone(), generation: sender.generation, until, ticket: move ticket,
     }
-    // CorePort has no Timeout: an exhausted budget before handoff is Busy.
+    // An exhausted budget before handoff is Deadline, without claiming the call ran.
     if std.sys.Clock.now() >= until.monotonic_ns {
         discard_request(move request)
         return .Expired
@@ -200,14 +200,15 @@ pub fn Ingress.try_recv(q: Ingress) -> Option<CoreWork> {
 /// Only a successful handoff can become indeterminate. Use the original
 /// deadline both to budget the wait and to reject a late completion.
 priv fn finish<T: std.Portable, E: std.Portable>(move cell: std.sync.Channel<Result<T, E>>,
-    admission: Handoff, until: sdk.Deadline, move busy: E, move closed: E, move lost: E)
+    admission: Handoff, until: sdk.Deadline, move busy: E, move closed: E, move deadline: E, move lost: E)
     -> Result<T, E> needs { std.sys.Clock } {
     defer {
         cell.close()
         std.sync.Channel.release(move cell)
     }
     match admission {
-        .Full | .Expired => return .Err(move busy)
+        .Full => return .Err(move busy)
+        .Expired => return .Err(move deadline)
         .Closed => return .Err(move closed)
         .Sent => {}
     }
@@ -227,45 +228,45 @@ pub layer CoreSender.Bound(sender: view CoreSender): sdk.CorePort needs { std.sy
     fn register(move site: sdk.Binding, until: sdk.Deadline) -> sdk.Registration fails { sdk.RegistrationError } {
         let cell = std.sync.Channel.new<Result<sdk.Registration, sdk.RegistrationError>>(1)
         let admission = handoff(sender, until, .Register { site: move site, sink: cell.sink() })
-        finish(move cell, admission, until, .Busy, .Closed, .Indeterminate)?
+        finish(move cell, admission, until, .Busy, .Closed, .Deadline, .Indeterminate)?
     }
 
     fn report(move reading: sdk.Observation, until: sdk.Deadline) -> sdk.Receipt fails { sdk.ReportError } {
-        let original = reading.id.clone()
+        let original = reading.id().to_owned()
         let cell = std.sync.Channel.new<Result<sdk.Receipt, sdk.ReportError>>(1)
         let admission = handoff(sender, until, .Report { reading: move reading, sink: cell.sink() })
-        finish(move cell, admission, until, .Busy, .Closed, .Indeterminate(move original))?
+        finish(move cell, admission, until, .Busy, .Closed, .Deadline, .Indeterminate(move original))?
     }
 
     fn event(move event: sdk.EntityEvent, until: sdk.Deadline) -> sdk.EventReceipt fails { sdk.EventError } {
         let original = event.id().to_owned()
         let cell = std.sync.Channel.new<Result<sdk.EventReceipt, sdk.EventError>>(1)
         let admission = handoff(sender, until, .Event { event: move event, sink: cell.sink() })
-        finish(move cell, admission, until, .Busy, .Closed, .Indeterminate(move original))?
+        finish(move cell, admission, until, .Busy, .Closed, .Deadline, .Indeterminate(move original))?
     }
 
     fn catalog(move catalog: sdk.Catalog, until: sdk.Deadline) -> sdk.Revision fails { sdk.CatalogError } {
         let cell = std.sync.Channel.new<Result<sdk.Revision, sdk.CatalogError>>(1)
         let admission = handoff(sender, until, .Catalog { catalog: move catalog, sink: cell.sink() })
-        finish(move cell, admission, until, .Busy, .Closed, .Indeterminate)?
+        finish(move cell, admission, until, .Busy, .Closed, .Deadline, .Indeterminate)?
     }
 
     fn health(move status: sdk.Health, until: sdk.Deadline) -> sdk.HealthRevision fails { sdk.HealthError } {
         let cell = std.sync.Channel.new<Result<sdk.HealthRevision, sdk.HealthError>>(1)
         let admission = handoff(sender, until, .Health { status: move status, sink: cell.sink() })
-        finish(move cell, admission, until, .Busy, .Closed, .Indeterminate)?
+        finish(move cell, admission, until, .Busy, .Closed, .Deadline, .Indeterminate)?
     }
 
     fn availability(revision: sdk.HealthRevision, move update: sdk.Availability, until: sdk.Deadline) -> sdk.AvailabilityReceipt fails { sdk.AvailabilityError } {
         let original = update.id().to_owned()
         let cell = std.sync.Channel.new<Result<sdk.AvailabilityReceipt, sdk.AvailabilityError>>(1)
         let admission = handoff(sender, until, .Availability { revision, update: move update, sink: cell.sink() })
-        finish(move cell, admission, until, .Busy, .Closed, .Indeterminate(move original))?
+        finish(move cell, admission, until, .Busy, .Closed, .Deadline, .Indeterminate(move original))?
     }
 
     fn destinations(move entries: sdk.Destinations, until: sdk.Deadline) -> sdk.DestinationMap fails { sdk.DestinationError } {
         let cell = std.sync.Channel.new<Result<sdk.DestinationMap, sdk.DestinationError>>(1)
         let admission = handoff(sender, until, .Destinations { entries: move entries, sink: cell.sink() })
-        finish(move cell, admission, until, .Busy, .Closed, .Indeterminate)?
+        finish(move cell, admission, until, .Busy, .Closed, .Deadline, .Indeterminate)?
     }
 }

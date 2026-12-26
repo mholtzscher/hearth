@@ -9,36 +9,6 @@ priv fn equal_persisted(support: sdk.Support, json: str, incoming: sdk.StateValu
     equal_retained(old, normalized)
 }
 
-priv fn equal_state(previous: sdk.StateValue, current: sdk.StateValue) -> bool {
-    match previous {
-        .Light(a) => current is .Light(b) && a == b,
-        .Climate(a) => current is .Climate(b) && a.same_state(b),
-        .Media(a) => current is .Media(b) && a.same_state(b),
-        .Setting(a) => current is .Setting(b) && a == b,
-        .Sensor(a) => current is .Sensor(b) && a == b,
-        .Forecast(a) => current is .Forecast(b) && a.same_state(b),
-        .EnumEvent => current is .EnumEvent,
-        .Power(on) => current is .Power(b) && on == b,
-        .Cover(c) => current is .Cover(b) && c == b,
-        .Null => current is .Null,
-        .Numeric(a) => {
-            let .Numeric(b) = current else { return false }
-            a.value() == b.value()
-        },
-        .DailyOutlook(a) => {
-            let .DailyOutlook(b) = current else { return false }
-            if a.periods().len() != b.periods().len() { return false }
-            for i in 0..a.periods().len() {
-                let x = a.periods()[i]
-                let y = b.periods()[i]
-                if x.date().as_str() != y.date().as_str() || !equal_points(x.values(), y.values()) ||
-                    !equal_points(x.details(), y.details()) { return false }
-            }
-            true
-        },
-    }
-}
-
 priv const ALLERGY: str = r#"{"state":{"series":[{"detail":{"maximum":1000000,"minimum":0,"name":"Count","quantity_kind":"allergen_concentration","unit":"/m³"},"key":"tree_pollen","maximum":5,"minimum":1,"name":"Tree Pollen","quantity_kind":"category_level","scale":{"bands":[{"concern":"normal","from":1,"words":"Low"},{"concern":"elevated","from":2,"words":"Moderate"},{"concern":"elevated","from":3,"words":"High"},{"concern":"high","from":4,"words":"Very high"},{"concern":"high","from":5,"words":"Extreme"}],"kind":"category"},"unit":"1"},{"detail":{"maximum":1000000,"minimum":0,"name":"Count","quantity_kind":"allergen_concentration","unit":"/m³"},"key":"grass_pollen","maximum":5,"minimum":1,"name":"Grass Pollen","quantity_kind":"category_level","scale":{"bands":[{"concern":"normal","from":1,"words":"Low"},{"concern":"elevated","from":2,"words":"Moderate"},{"concern":"elevated","from":3,"words":"High"},{"concern":"high","from":4,"words":"Very high"},{"concern":"high","from":5,"words":"Extreme"}],"kind":"category"},"unit":"1"},{"detail":{"maximum":1000000,"minimum":0,"name":"Count","quantity_kind":"allergen_concentration","unit":"/m³"},"key":"ragweed_pollen","maximum":5,"minimum":1,"name":"Ragweed Pollen","quantity_kind":"category_level","scale":{"bands":[{"concern":"normal","from":1,"words":"Low"},{"concern":"elevated","from":2,"words":"Moderate"},{"concern":"elevated","from":3,"words":"High"},{"concern":"high","from":4,"words":"Very high"},{"concern":"high","from":5,"words":"Extreme"}],"kind":"category"},"unit":"1"},{"detail":{"maximum":1000000,"minimum":0,"name":"Count","quantity_kind":"allergen_concentration","unit":"/m³"},"key":"mold","maximum":5,"minimum":1,"name":"Mold","quantity_kind":"category_level","scale":{"bands":[{"concern":"normal","from":1,"words":"Low"},{"concern":"elevated","from":2,"words":"Moderate"},{"concern":"elevated","from":3,"words":"High"},{"concern":"high","from":4,"words":"Very high"},{"concern":"high","from":5,"words":"Extreme"}],"kind":"category"},"unit":"1"},{"key":"air_quality","maximum":6,"minimum":1,"name":"Air Quality","quantity_kind":"category_level","scale":{"bands":[{"concern":"normal","from":1,"words":"Good"},{"concern":"elevated","from":2,"words":"Moderate"},{"concern":"elevated","from":3,"words":"Unhealthy for sensitive groups"},{"concern":"high","from":4,"words":"Unhealthy"},{"concern":"high","from":5,"words":"Very unhealthy"},{"concern":"high","from":6,"words":"Hazardous"}],"kind":"category"},"unit":"1"}]},"operations":{}}"#
 priv const DAYS: str = r#"{"periods":[{"date":"2026-05-01","details":{"grass_pollen":0,"mold":9,"ragweed_pollen":8,"tree_pollen":120},"values":{"air_quality":6,"grass_pollen":3,"mold":1,"ragweed_pollen":2,"tree_pollen":4}},{"date":"2026-05-02","values":{"air_quality":1,"tree_pollen":5}}]}"#
 
@@ -52,16 +22,16 @@ test "tree level and concentration preserve numbers and reject missing or null r
     assert encode_state(normalize_state(tree, fraction)?) == "4.5"
     assert encode_state(decode_state(count, "1.2e2")?) == "120"
     assert encode_state(decode_state(count, "120.25")?) == "120.25"
-    assert encode_state(.Null) == "null"
+    assert encode_retained(.Null) == "null"
     for bad in ["", "null", "false", "0", "6", "4 5", r#""4""#, "[]"] {
         assert (try decode_state(tree, bad)) is .Err(.InvalidState)
     }
-    assert (try normalize_state(tree, .Null)) is .Err(.InvalidState)
+    assert (try normalize_state(tree, .Power(true))) is .Err(.InvalidState)
     let previous = decode_state(count, "120")?
     assert (try normalize_state(tree, previous)) is .Err(.IncompatibleSupport)
     let next = decode_support(SENSOR, COUNT.replace("1000000", "100"))?
     assert (try normalize_state(next, previous)) is .Err(.InvalidState)
-    assert !equal_state(previous, normalize_state(next, decode_state(count, "100")?)?)
+    assert previous != normalize_state(next, decode_state(count, "100")?)?
 }
 
 test "two days preserve all five series, zero count and omitted details in Go order" {
@@ -70,9 +40,9 @@ test "two days preserve all five series, zero count and omitted details in Go or
     let raw = DAYS.replace(r#""air_quality":1,"tree_pollen":5"#, r#""tree_pollen":5.0,"air_quality":1"#)
     let a = decode_state(s, raw)?
     assert encode_state(a) == DAYS
-    assert equal_state(a, normalize_state(s, decode_state(s, DAYS)?)?)
-    assert !equal_state(a, decode_state(s, DAYS.replace("120", "121"))?)
-    assert !equal_state(a, decode_state(s, DAYS.replace(r#""grass_pollen":0,"#, ""))?)
+    assert a == normalize_state(s, decode_state(s, DAYS)?)?
+    assert a != decode_state(s, DAYS.replace("120", "121"))?
+    assert a != decode_state(s, DAYS.replace(r#""grass_pollen":0,"#, ""))?
 }
 
 test "daily vectors require declared fields, valid dates, ordered days and bounded amounts" {

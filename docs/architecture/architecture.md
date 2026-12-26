@@ -235,8 +235,8 @@ first row of the pair. See
 [Adapter health and effective availability](adapter-health-projection.md).
 
 Enablement is a separate, reversible Core decision. New Entities default to
-enabled; registration may set only their initial value. Management and the
-owning Adapter may set enablement idempotently, with the last committed change
+enabled; registration may set only their initial value. Management sets
+enablement idempotently through HTTP or MCP, with the last committed change
 taking effect. A disabled Entity retains its identity, metadata, history and
 last State. Core rejects new Commands and ordinary Observations; only a matching
 linked Observation for an active pre-disable Command may still update State and

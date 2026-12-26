@@ -77,6 +77,10 @@ priv fn write_value(mut w: std.json.Writer, key: str, support: sdk.Support, valu
         retained_field(mut w, key, value)?
         return
     }
+    if value is .Null || value is .EnumEvent {
+        retained_field(mut w, key, value)?
+        return
+    }
     if grouped_state(value) is .Some(state) {
         write_group(mut w, key, support, state, system, paired)?
         return

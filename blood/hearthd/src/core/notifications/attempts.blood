@@ -59,7 +59,7 @@ pub fn start(mut db: hearthd.storage.Database, id: str, destination: sdk.Destina
     let key = text_at(route, 4)?
     let run = text_at(route, 5)?
     if !valid_id(run, "run_") || (try sdk.DestinationKey.parse(key)).is_err()
-        || (try sdk.DestinationKey.parse(adapter)).is_err() { fail .InvalidColumn }
+        || (try sdk.AdapterId.parse(adapter)).is_err() { fail .InvalidColumn }
     // Only validate the payload here. The caller owns the live monotonic deadline.
     if (try sdk.SendContent.new(key, title, message)).is_err() { fail Error.InvalidInput }
     let inserted = false

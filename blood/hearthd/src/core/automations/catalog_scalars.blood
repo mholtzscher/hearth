@@ -162,7 +162,6 @@ priv fn setting_scalar(v: sdk.SettingState, pointer: str) -> Option<Scalar> {
 
 priv fn setting_leaf(v: sdk.SettingState, pointer: str) -> Option<Scalar> {
     match v {
-        .Stateless => .None,
         .Lock(state) => {
             if !pointer.is_empty() { return .None }
             .Some(.Text(match state {

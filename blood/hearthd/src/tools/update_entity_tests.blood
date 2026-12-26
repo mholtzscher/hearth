@@ -8,7 +8,7 @@ test "update entity returns committed metadata and distinguishes omission from c
         defer db.close()?
         let at = std.time.parse_rfc3339("2026-03-01T00:00:00Z")?
         let registration = metadata_station(mut db, at)?
-        let id = registration.entities.get(sdk.EntityKey.parse("level")?)?.id.as_str().to_owned()
+        let id = registration.entities().get(sdk.EntityKey.parse("level")?)?.id().as_str().to_owned()
         let key = "\"entity_id\":\"$id\""
         let area = hearthd.core.devices.create_label(mut db, .Area, "Den", at)?.id
         let tag = hearthd.core.devices.create_label(mut db, .Tag, "Home", at)?.id

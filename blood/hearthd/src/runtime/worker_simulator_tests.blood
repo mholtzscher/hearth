@@ -62,7 +62,7 @@ test "cancelled and claimed controls leave no idle demand but a waiting control 
         match move result {
             .Waiting(p) => { hearthd.simulator.ControlPending.cancel(move p); assert false }
             .Closed => {}
-            .Expired | .Answer(_) => { assert false }
+            .Expired | .Answer { .. } => { assert false }
         }
         hearthd.simulator.ControlPending.cancel(move queued)
         CoreReply.discard(move reply)

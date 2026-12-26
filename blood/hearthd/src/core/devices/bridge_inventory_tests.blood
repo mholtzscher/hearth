@@ -87,8 +87,7 @@ test "bridge keeps false power and all rows past the final API page" {
             INSERT INTO adapter_entity_mappings(adapter_id,binding_key,entity_key,entity_id,external_entity_id,created_at,updated_at)
             SELECT 'one','station',id,id,id,created_at,updated_at FROM entities ORDER BY id LIMIT -1 OFFSET 1;
             """)?
-        let reading = observation("1", 2.0)?
-        reading.value = .Power(false)
+        let reading = sdk.Observation.with_normalized_value(observation("1", 2.0)?, .Power(false))
         let _ = accepted_reading(project(mut db, "one", run, move reading, at)?)?
         let inv = bridge_inventory(mut db, at)?
         assert inv.devices.len() == 201 && inv.entities.len() == 201

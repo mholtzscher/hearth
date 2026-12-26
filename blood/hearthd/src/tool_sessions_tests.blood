@@ -30,7 +30,7 @@ test "concurrent commands with identical call IDs retain distinct turns through 
         }
         assert sessions.targets.len() == 2
         s.stop(mut db, at)?
-        let results = commands.advance(mut db, s)
+        let results = commands.advance(mut db, mut s)
         assert results.len() == 2
         let turns: Set<u64> = Set.new()
         let order: Vec<u64> = [1, 0]

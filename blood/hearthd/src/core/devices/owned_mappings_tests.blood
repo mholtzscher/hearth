@@ -17,10 +17,10 @@ test "retained disabled mappings page within a binding and never cross adapter o
             for j in 0..52 { items.push(sensor("key-$j", "$i/$j", false)?) }
             let site = station("site-$i", "$i", move items)?
             let registered = register(mut db, "one", run, site, at)?
-            devices.insert("site-$i", registered.device.clone())
+            devices.insert("site-$i", registered.device().to_owned())
             for j in 0..52 {
-                let actual = registered.entities.get(sdk.EntityKey.parse("key-$j")?)?
-                expected.insert("site-$i/key-$j", move actual.id)
+                let actual = registered.entities().get(sdk.EntityKey.parse("key-$j")?)?
+                expected.insert("site-$i/key-$j", actual.id().to_owned())
             }
         }
         hearthd.core.adapters.fence(mut db, "one", run, .Stopped, at)?
@@ -36,7 +36,7 @@ test "retained disabled mappings page within a binding and never cross adapter o
         for page in [move first, move second] {
             for item in page.items {
                 let b = item.binding.as_str().to_owned()
-                assert item.device == devices.get(b)? && item.device != foreign.device
+                assert item.device == devices.get(b)? && item.device != foreign.device().to_owned()
                 let .Some(id) = expected.remove("$b/${item.key.as_str()}") else { assert false; return }
                 assert item.entity == id
             }

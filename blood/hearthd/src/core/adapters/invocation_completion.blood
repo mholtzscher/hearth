@@ -4,16 +4,17 @@ pub struct InvocationChange { pub invocation: Invocation, pub changed: bool }
 
 /// Only a changed commit permits terminal reporting. Errors never permit redispatch.
 pub fn complete_invocation(mut db: hearthd.storage.Database, call: sdk.Call, outcome: sdk.CallOutcome,
-    at: std.time.Timestamp) -> InvocationChange needs { hearthd.telemetry.Completion, hearthd.storage.SQLite, std.sys.Clock } fails { hearthd.storage.StorageError, InvocationError } {
+    at: std.time.Timestamp, submitted_ns: Option<u64> = .None) -> InvocationChange needs { hearthd.telemetry.Completion, hearthd.storage.SQLite, std.sys.Clock } fails { hearthd.storage.StorageError, InvocationError } {
     provide { hearthd.storage.AdmissionCommit.Live } {
-        complete_checked(mut db, call, outcome, at)?
+        complete_checked(mut db, call, outcome, at, submitted_ns)?
     }
 }
 
 priv fn complete_checked(mut db: hearthd.storage.Database, call: sdk.Call, outcome: sdk.CallOutcome,
-    at: std.time.Timestamp) -> InvocationChange
+    at: std.time.Timestamp, submitted_ns: Option<u64> = .None) -> InvocationChange
     needs { hearthd.telemetry.Completion, hearthd.storage.SQLite, hearthd.storage.AdmissionCommit, std.sys.Clock } fails { hearthd.storage.StorageError, InvocationError } {
-    let expired = std.sys.Clock.now() >= call.until().monotonic_ns
+    let now = submitted_ns ?? std.sys.Clock.now()
+    let expired = now >= call.until().monotonic_ns
     db.begin()?
     defer { if db.transaction_open() { db.rollback() ?? fail .Indeterminate } }
     let item = get_invocation(mut db, call.id())?
@@ -25,7 +26,7 @@ priv fn complete_checked(mut db: hearthd.storage.Database, call: sdk.Call, outco
     }
     let evidence = call.normalize(outcome.clone())
     if expired && (evidence is .Succeeded(_) || evidence is .Failed(_)) {
-        evidence = .Unknown(sdk.CallUncertainty.parse("outcome_timeout") ?? fail .InvalidColumn)
+        evidence = .Unknown(sdk.CallUncertainty.outcome_timeout())
     }
     let params = outcome_columns(evidence)
     let completed = if at.ns < item.started_at.ns { item.started_at } else { at }

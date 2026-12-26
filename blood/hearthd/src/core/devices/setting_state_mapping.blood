@@ -32,10 +32,7 @@ priv fn decode_setting_state(s: sdk.SettingSupport, json: str) -> sdk.SettingSta
             let label = std.json.decode<str>(json) ?? fail .InvalidState
             .Enumeration(sdk.SettingLabel.new(label) ?? fail .InvalidState)
         },
-        .Action(_) => {
-            let _ = members(doc, []) ?? fail .InvalidState
-            .Stateless
-        },
+        .Action(_) => fail .InvalidState,
         .Numeric(_) => {
             let keys = members(doc, ["mode", "value", "choice"]) ?? fail .InvalidState
             if keys.len() != 2 { fail .InvalidState }
@@ -60,7 +57,6 @@ priv fn encode_setting_state(value: sdk.SettingState) -> str {
     match value {
         .Lock(v) => return std.json.encode(setting_lock_name(v)),
         .Enumeration(c) => return std.json.encode(c.value()),
-        .Stateless => (),
         .Value(n) => {
             w.field_str("mode", "value")
             write_number(mut w, "value", n.value())

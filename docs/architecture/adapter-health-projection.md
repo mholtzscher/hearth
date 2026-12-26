@@ -32,7 +32,9 @@ rows in `adapter_runtimes`:
   `health_since`, `health_evidence_at`, `health_source_observed_at` and
   `health_revision`. Status is `unknown`, `healthy` or `unhealthy`. A reason
   is present for `unknown` and `unhealthy`, absent for `healthy`, and must be
-  a dotted lowercase code in the `hearth.` or `adapter.` namespace.
+  a dotted lowercase code beginning with `adapter.` or equal to
+  `hearth.external_system_unavailable`; other Core lifecycle `hearth.*` reasons
+  are reserved for Core.
 - `health_source` is `core` for activation, shutdown and worker-loss evidence
   and `adapter` for an Adapter health report. Core evidence has no source
   observation time; Adapter evidence carries the mandatory UTC source time.

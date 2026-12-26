@@ -215,7 +215,7 @@ test "lost and expired handoffs remain distinct and repeated terminals never rep
         assert result.len() == 1 && result[0] is .Committed(first) && first.changed
         let row = hearthd.core.adapters.get_invocation(mut db, id)?
         assert row.completion is .Some(done) && done.outcome is .NotExecuted(code) && code.as_str() == "adapter_unavailable"
-        owner.work.push_linear(uncertain_call(again, "transport_error"))
+        owner.work.push_linear(uncertain_call(again, sdk.CallUncertainty.transport_error()))
         let repeated = owner.advance(mut db, s)
         assert repeated.len() == 1 && repeated[0] is .Committed(second) && !second.changed
         provide { std.sys.Clock.Test } {
@@ -228,7 +228,7 @@ test "lost and expired handoffs remain distinct and repeated terminals never rep
         assert late_row.completion is .Some(end) && end.outcome is .NotExecuted(reason) && reason.as_str() == "deadline_expired"
         let fault_id = hearthd.core.adapters.reserve_invocation_id()?
         let fault = hearthd.core.adapters.start_invocation(mut db, fault_id, f, args, at, ns)?
-        owner.work.push_linear(uncertain_call(fault.call, "transport_error"))
+        owner.work.push_linear(uncertain_call(fault.call, sdk.CallUncertainty.transport_error()))
         db.batch("""
             CREATE TEMP TRIGGER fail_completion BEFORE UPDATE ON adapter_function_invocations
             BEGIN SELECT RAISE(ABORT,'write failed'); END;

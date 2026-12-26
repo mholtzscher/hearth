@@ -12,13 +12,24 @@ priv fn projection_seed(mut db: hearthd.storage.Database, at: std.time.Timestamp
     move run
 }
 
-priv fn observation(suffix: str, n: f64) -> sdk.Observation fails { sdk.IdentityError, sdk.MeasurementError } {
+priv fn observation_for(entity: sdk.EntityId, suffix: str, n: f64,
+    received: std.time.Timestamp, source: Option<std.time.Timestamp>) -> sdk.Observation
+    fails { sdk.IdentityError, sdk.MeasurementError } {
     let sensor = sdk.Category.new(1, 6)?.numeric(.None)?
     sdk.Observation.new(
         sdk.ObservationId.parse("obs_01950000-0000-7000-8000-00000000000$suffix")?,
-        sdk.EntityId.parse("ent_01950000-0000-7000-8000-000000000001")?,
-        .Numeric(sensor.measure(n)?), std.time.Timestamp { ns: 100 },
-        .Some(std.time.Timestamp { ns: 50 }))
+        entity.clone(), .Numeric(sensor.measure(n)?), received, source)
+}
+
+priv fn observation(suffix: str, n: f64) -> sdk.Observation fails { sdk.IdentityError, sdk.MeasurementError } {
+    let entity = sdk.EntityId.parse("ent_01950000-0000-7000-8000-000000000001")?
+    observation_for(entity, suffix, n, std.time.Timestamp { ns: 100 }, .Some(std.time.Timestamp { ns: 50 }))?
+}
+
+priv fn observation_at(suffix: str, n: f64, received: std.time.Timestamp,
+    source: Option<std.time.Timestamp>) -> sdk.Observation fails { sdk.IdentityError, sdk.MeasurementError } {
+    let entity = sdk.EntityId.parse("ent_01950000-0000-7000-8000-000000000001")?
+    observation_for(entity, suffix, n, received, source)?
 }
 
 priv fn expect_projection_row(mut db: hearthd.storage.Database, sql: str, expected: Vec<hearthd.storage.Value>)
@@ -73,13 +84,11 @@ test "first seen equal observations advance the anchor while duplicates preserve
         assert first.disposition() == .Applied
         assert first.previous() is .Absent
         assert first.receive_order() == 1
-        let fresh = observation("2", 4.0)?
-        fresh.source_updated_at = .None
-        fresh.adapter_received_at = std.time.Timestamp { ns: 1500 }
+        let fresh = observation_at("2", 4.0, std.time.Timestamp { ns: 1500 }, .None)?
         let second = accepted_reading(project(mut db, "one", run, move fresh, b)?)?
         assert second.disposition() == .Unchanged
-        assert second.observation.source_updated_at.is_none()
-        assert second.observation.adapter_received_at.ns == 1500
+        assert second.observation.source_updated_at().is_none()
+        assert second.observation.adapter_received_at().ns == 1500
         assert second.observed_at() == b
         if second.previous() is .Present(v) { assert equal_retained(v, first.value()) } else { assert false }
         db.batch("UPDATE entities SET enabled=0")?
@@ -112,8 +121,8 @@ test "rejection precedence retains only the code and known runtime; rejected IDs
         let at = std.time.Timestamp { ns: 1000 }
         let run = projection_seed(mut db, at)?
         let other = hearthd.core.adapters.activate(mut db, "two", "weather", "1", at)?
-        let missing = observation("1", 4.0)?
-        missing.entity = sdk.EntityId.parse("ent_01950000-0000-7000-8000-000000000002")?
+        let missing = observation_for(sdk.EntityId.parse("ent_01950000-0000-7000-8000-000000000002")?,
+            "1", 4.0, std.time.Timestamp { ns: 100 }, .Some(std.time.Timestamp { ns: 50 }))?
         assert no_fact(project(mut db, "one", run, move missing, at)?) is .Rejected(.UnknownEntity)
         assert no_fact(project(mut db, "one", run, observation("2", 6.0)?, at)?) is .Rejected(.UnsupportedValue)
         db.batch("UPDATE entities SET enabled=0")?
@@ -211,9 +220,9 @@ test "a hidden successful commit returns only the original identity and retry ca
         let at = std.time.Timestamp { ns: 1000 }
         let run = projection_seed(mut db, at)?
         let sample = observation("1", 4.0)?
-        let original = sample.id.clone()
+        let original = sample.id().to_owned()
         db.begin()?
-        let pending = write_observation(mut db, "one", run, 0, move sample, at, true)?
+        let pending = write_observation(mut db, "one", run, 0, move sample, at, true, .None)?
         assert db.commit_write() is .Committed
         let hidden = try finish_projection(move pending, .Indeterminate(.SQLiteCode(10)))
         match move hidden {
@@ -238,15 +247,13 @@ test "outlook equality ignores key order and does not record numeric or discrete
         let run = projection_seed(mut db, at)?
         db.execute("UPDATE entities SET type_id='hearth.dailyoutlook/v1',support_json=?", [.Text(ALLERGY)])?
         let support = decode_support("hearth.dailyoutlook/v1", ALLERGY)?
-        let first = observation("1", 4.0)?
-        first.value = decode_state(support, DAYS)?
+        let first = sdk.Observation.with_normalized_value(observation("1", 4.0)?, decode_state(support, DAYS)?)
         let initial = accepted_reading(project(mut db, "one", run, move first, at)?)?
         assert initial.disposition() == .Applied
         let reordered = DAYS.replace(r#""air_quality":1,"tree_pollen":5"#, r#""tree_pollen":5,"air_quality":1"#)
         assert reordered != DAYS
         db.execute("UPDATE entity_states SET value_json=?", [.Text(reordered)])?
-        let second = observation("2", 4.0)?
-        second.value = decode_state(support, DAYS)?
+        let second = sdk.Observation.with_normalized_value(observation("2", 4.0)?, decode_state(support, DAYS)?)
         let same = accepted_reading(project(mut db, "one", run, move second, at)?)?
         assert same.disposition() == .Unchanged
         if same.previous() is .Present(v) { assert equal_retained(v, initial.value()) } else { assert false }
@@ -259,8 +266,8 @@ test "outlook equality ignores key order and does not record numeric or discrete
         db.execute("UPDATE entities SET support_json=?", [.Text(next.clone())])?
         let active = decode_support("hearth.dailyoutlook/v1", next)?
         assert (try normalize_state(active, same.value())) is .Err(.InvalidState)
-        let third = observation("3", 4.0)?
-        third.value = decode_state(active, DAYS.replace("tree_pollen", "new_tree"))?
+        let third = sdk.Observation.with_normalized_value(observation("3", 4.0)?,
+            decode_state(active, DAYS.replace("tree_pollen", "new_tree"))?)
         let changed = accepted_reading(project(mut db, "one", run, move third, at)?)?
         assert changed.disposition() == .Applied
         if changed.previous() is .Present(old) {

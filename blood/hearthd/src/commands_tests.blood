@@ -30,19 +30,19 @@ test "timely answers survive late collection and observed acceptance still needs
             provide { std.sys.Clock.Test } {
                 std.sys.Clock.Test.advance(std.time.nanos(now + 11000000000 - std.sys.Clock.now()))
                 lock.batch("BEGIN IMMEDIATE")?
-                assert owner.advance(mut db, s).is_empty()
+                assert owner.advance(mut db, mut s).is_empty()
                 lock.rollback()?
                 // SQLite and COMMIT use real monotonic time even with Clock.Test. Leave one second.
                 std.sys.Clock.Test.advance(std.time.nanos(4000000000))
-                let answers = owner.advance(mut db, s)
+                let answers = owner.advance(mut db, mut s)
                 assert answers.len() == 3
                 assert hearthd.core.devices.get_command(mut db, stop.id)?.state is .Dispatched
                 assert hearthd.core.devices.get_command(mut db, rejected.id)?.state is .Failed(.Rejected)
                 assert hearthd.core.devices.get_command(mut db, held.id)?.state is .Failed(.AdapterUnhealthy)
                 assert hearthd.core.devices.get_command(mut db, observed.id)?.state is .Accepted
-                assert owner.advance(mut db, s).is_empty()
+                assert owner.advance(mut db, mut s).is_empty()
                 std.sys.Clock.Test.advance(std.time.nanos(60000000000))
-                let timeout = owner.advance(mut db, s)
+                let timeout = owner.advance(mut db, mut s)
                 assert timeout.len() == 1
                 assert timeout[0] is .Committed(item) && item.identity.id == observed.id && item.state is .Failed(.OutcomeTimeout)
             }
@@ -85,11 +85,11 @@ test "full FIFO refuses before insert and shutdown fences admitted commands" {
         }?
         db.batch("UPDATE entities SET enabled=0")?
         let _ = owner.start(mut db, mut s, entity, .CoverStop)?
-        let disabled = owner.advance(mut db, s)
+        let disabled = owner.advance(mut db, mut s)
         assert disabled.len() == 1 && disabled[0] is .Committed(item) && item.state is .EntityDisabled
         db.batch("UPDATE entities SET enabled=1")?
         s.stop(mut db, at)?
-        let rest = owner.advance(mut db, s)
+        let rest = owner.advance(mut db, mut s)
         assert rest.len() == 16
         for result in rest {
             assert result is .Committed(item) && item.state is .Failed(.AdapterUnhealthy)
@@ -97,7 +97,7 @@ test "full FIFO refuses before insert and shutdown fences admitted commands" {
         let limit = until_limit()
         while !s.reap() { assert std.sys.Clock.now() < limit.monotonic_ns }
         let _ = owner.start_reserved(mut db, mut s, key, entity, .CoverStop)?
-        let closed = owner.advance(mut db, s)
+        let closed = owner.advance(mut db, mut s)
         assert closed.len() == 1 && closed[0] is .Committed(item) && item.state is .Failed(.AdapterUnhealthy)
     }
 }
@@ -125,10 +125,10 @@ test "a failed terminal write preserves the requested row and respects transacti
         provide { std.sys.Clock.Test } {
             std.sys.Clock.Test.advance(std.time.nanos(now + 11000000000 - std.sys.Clock.now()))
             lock.batch("BEGIN IMMEDIATE")?
-            assert owner.advance(mut db, s).is_empty()
+            assert owner.advance(mut db, mut s).is_empty()
             lock.rollback()?
             std.sys.Clock.Test.advance(std.time.nanos(5000000000))
-            let failed = owner.advance(mut db, s)
+            let failed = owner.advance(mut db, mut s)
             assert failed.len() == 1
             assert failed[0] is .PersistenceFailed { id, cause: .WriteTimeout } && id == key.id
         }
@@ -136,7 +136,7 @@ test "a failed terminal write preserves the requested row and respects transacti
         let second = owner.start(mut db, mut s, entity, .CoverStop)?
         s.stop(mut db, at)?
         db.begin()?
-        let failed = owner.advance(mut db, s)
+        let failed = owner.advance(mut db, mut s)
         assert failed.len() == 1
         assert failed[0] is .PersistenceFailed { id, cause: .TransactionOpen } && id == second.id
         assert db.transaction_open()
@@ -171,7 +171,7 @@ test "dequeued observed commands cannot complete after discard or a fence before
                 assert hearthd.core.devices.get_command(mut db, key.id)?.state is .Requested
                 if i == 1 { s.stop(mut db, std.sys.Clock.wall())? }
                 else { assert s.active_run("one", g).is_some() }
-                let results = owner.advance(mut db, s)
+                let results = owner.advance(mut db, mut s)
                 assert results.len() == 1 && results[0] is .Committed(item) && item.state is .Failed(.AdapterUnhealthy)
                 let record = hearthd.core.devices.get_command(mut db, key.id)?
                 assert record.accepted_at.is_none() && record.state is .Failed(.AdapterUnhealthy)
@@ -179,7 +179,7 @@ test "dequeued observed commands cannot complete after discard or a fence before
                 db.begin()?
                 assert !hearthd.core.devices.satisfy_command(mut db, key, entity, "one", run, id, record.requested_at)?
                 db.rollback()?
-                assert owner.advance(mut db, s).is_empty()
+                assert owner.advance(mut db, mut s).is_empty()
             }
             if i == 0 { s.stop(mut db, std.sys.Clock.wall())? }
             let limit = until_limit()

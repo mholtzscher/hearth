@@ -53,10 +53,9 @@ test "only cover position contributes quantitative control samples" {
         for raw in [r#"{"position":0,"motion":"idle"}"#, r#"{"position":100,"motion":"idle"}"#] {
             record_rollups(mut db, id, cover, decode_state(cover, raw)?, at)?
         }
-        record_rollups(mut db, id, cover, .Null, at)?
         let rows: u64 = 0
         db.query("SELECT field_path,sample_count,null_count,sum_value,min_value,max_value FROM observation_rollups", []) { row =>
-            assert row == [.Text("/position"), .Integer(2), .Integer(1), .Text("100"), .Integer(0), .Integer(100)]
+            assert row == [.Text("/position"), .Integer(2), .Integer(0), .Text("100"), .Integer(0), .Integer(100)]
             rows += 1
             .Ok(())
         }?

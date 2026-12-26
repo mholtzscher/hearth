@@ -18,16 +18,16 @@ needs { sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random } {
     let id = request.entity()
     let i = index_of(d, id) ?? return reject_command(move reply, .EntityUnavailable)
     let op = request.operation()
-    if !d.rows[i].enabled || !d.rows[i].support.supports(op) {
+    if !d.rows[i].support.supports(op) {
         return reject_command(move reply, .EntityUnavailable)
     }
-    let value: Option<sdk.StateValue> = .None
+    let value: Option<ScriptedValue> = .None
     match d.rows[i].rule(hearthd.core.devices.operation_name(op)) {
         .Unhealthy => return reject_command(move reply, .EntityUnavailable),
         .Reject(_) => return reject_command(move reply, .UpstreamRejected),
         .DefaultCoverSet => {
             let .CoverSet(position) = op else { return reject_command(move reply, .EntityUnavailable) }
-            value = .Some(.Cover(sdk.CoverState { position, motion: .Idle }))
+            value = .Some(.State(.Cover(sdk.CoverState { position, motion: .Idle })))
         }
         .Accept { publish, apply_parameters, mark_available } => {
             if mark_available && (try d.mark_available(id)).is_err() {
@@ -35,8 +35,14 @@ needs { sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random } {
                 return false
             }
             if publish {
-                if d.rows[i].current is .Some(.State(state)) { value = .Some(state.clone()) }
-                if apply_parameters { value = apply_command(d.rows[i].support, op, move value) }
+                if d.rows[i].current is .Some(.Action) {
+                    value = .Some(.Action)
+                } else if d.rows[i].current is .Some(.State(state)) {
+                    let next: Option<sdk.StateValue> = if apply_parameters {
+                        apply_command(d.rows[i].support, op, .Some(state.clone()))
+                    } else { .Some(state.clone()) }
+                    if next is .Some(next_state) { value = .Some(.State(next_state)) }
+                }
             }
         }
     }
@@ -50,7 +56,7 @@ needs { sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random } {
         .Err(.Late) => return true,
         .Err(.Stopped) => return false,
     }
-    let .Some(state) = move value else { return true }
+    let .Some(next) = move value else { return true }
     if sdk.Turn.cancelled() { return true }
-    (try d.publish_value(id, .State(move state), proof)).is_ok()
+    (try d.publish_value(id, next, proof)).is_ok()
 }

@@ -8,7 +8,15 @@ fails { sdk.IdentityError, sdk.SchemaError, sdk.CatalogError, sdk.ObjectError, s
     sdk.Call.new(sdk.InvocationId.parse(id)?, sdk.Revision.parse(revision)?, spec.to_owned(), move checked, limit())?
 }
 
-priv fn deliver(mut f: Functions, call: sdk.Call, cell: std.sync.Channel<Option<sdk.CallOutcome>>)
+priv fn received<T: std.Portable>(cell: view std.sync.Channel<sdk.Published<T>>) -> sdk.Published<T> {
+    let .Ok(item) = cell.try_recv() else {
+        assert false
+        return sdk.Published { value: .None, submitted_ns: 0, submitted_at: std.time.Timestamp { ns: 0 } }
+    }
+    item
+}
+
+priv fn deliver(mut f: Functions, call: sdk.Call, cell: std.sync.Channel<sdk.Published<sdk.CallOutcome>>)
 needs { std.sys.Clock, sdk.Turn } {
     let work = sdk.call(call.clone(), cell.sink())
     match move work {
@@ -20,7 +28,7 @@ needs { std.sys.Clock, sdk.Turn } {
 
 test "scripted calls preserve exact arguments and distinguish terminal outcomes" {
     provide { std.sys.Clock.Test, CatalogPort, FunctionTurn(false) } {
-        let cell = std.sync.Channel.new<Option<sdk.CallOutcome>>(1)
+        let cell = std.sync.Channel.new<sdk.Published<sdk.CallOutcome>>(1)
         defer std.sync.Channel.release(move cell)
         let anchor = cell.sink()
         defer std.sync.Sink.release(move anchor)
@@ -28,13 +36,13 @@ test "scripted calls preserve exact arguments and distinguish terminal outcomes"
         defer Functions.stop(move f)
         let args = r#"{"n":9007199254740993,"x":1.2300e-5}"#
         deliver(mut f, sample("inspect", args, FIRST, REV)?, cell)
-        assert cell.try_recv() is .Ok(.Some(.Succeeded(v))) && v.object().normalized() == args
+        assert received(cell).value is .Some(.Succeeded(v)) && v.object().normalized() == args
         deliver(mut f, sample("fail", "{}", FIRST, REV)?, cell)
-        assert cell.try_recv() is .Ok(.Some(.Failed(r))) && r.as_str() == "simulated_failure"
+        assert received(cell).value is .Some(.Failed(r)) && r.as_str() == "simulated_failure"
         deliver(mut f, sample("not-executed", "{}", FIRST, REV)?, cell)
-        assert cell.try_recv() is .Ok(.Some(.NotExecuted(r))) && r.as_str() == "simulated_unavailable"
+        assert received(cell).value is .Some(.NotExecuted(r)) && r.as_str() == "simulated_unavailable"
         deliver(mut f, sample("unknown", "{}", FIRST, REV)?, cell)
-        assert cell.try_recv() is .Ok(.Some(.Unknown(r))) && r.as_str() == "simulated_unknown"
+        assert received(cell).value is .Some(.Unknown(r)) && r.as_str() == "simulated_unknown"
         assert f.count == 4 && f.entries.len() == 4
         assert f.entries.keys_view()[0] == 1
         assert f.entries.get(1)?.arguments.object().normalized() == args
