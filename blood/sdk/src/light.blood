@@ -2,58 +2,65 @@ namespace sdk
 
 pub type Brightness = i64 where self >= 0 && self <= 100
 pub type Mired = i64 where self >= 100 && self <= 1000
+pub type MiredStep = i64 where self >= 1 && self <= 100
+pub type Hue = i64 where self >= 0 && self <= 359
+pub type Saturation = i64 where self >= 0 && self <= 100
+pub type ChromaticityCoord = i64 where self >= 0 && self <= 10000
 
 @derive(Copy, Eq)
 pub enum ColorMode { Hs, Xy, Temperature }
 
 @derive(Copy, Eq)
-pub struct ColorHs { priv hue: i64, priv saturation: i64 }
+pub struct ColorHs { priv hue: Hue, priv saturation: Saturation }
 
 pub fn ColorHs.new(hue: i64, saturation: i64) -> ColorHs fails { MeasurementError } {
-    if hue < 0 || hue > 359 || saturation < 0 || saturation > 100 { fail .OutOfRange }
-    ColorHs { hue, saturation }
+    let .Some(h) = Hue.check(hue) else { fail .OutOfRange }
+    let .Some(s) = Saturation.check(saturation) else { fail .OutOfRange }
+    ColorHs { hue: h, saturation: s }
 }
 
-pub fn ColorHs.hue(c: ColorHs) -> i64 { c.hue }
-pub fn ColorHs.saturation(c: ColorHs) -> i64 { c.saturation }
+pub fn ColorHs.hue(c: ColorHs) -> Hue { c.hue }
+pub fn ColorHs.saturation(c: ColorHs) -> Saturation { c.saturation }
 
 @derive(Copy, Eq)
-pub struct ColorRgb { priv red: i64, priv green: i64, priv blue: i64 }
+pub struct ColorRgb { priv red: u8, priv green: u8, priv blue: u8 }
 
 pub fn ColorRgb.new(red: i64, green: i64, blue: i64) -> ColorRgb fails { MeasurementError } {
     if red < 0 || red > 255 || green < 0 || green > 255 || blue < 0 || blue > 255 { fail .OutOfRange }
-    ColorRgb { red, green, blue }
+    ColorRgb { red: red.to_u8(), green: green.to_u8(), blue: blue.to_u8() }
 }
 
-pub fn ColorRgb.red(c: ColorRgb) -> i64 { c.red }
-pub fn ColorRgb.green(c: ColorRgb) -> i64 { c.green }
-pub fn ColorRgb.blue(c: ColorRgb) -> i64 { c.blue }
+pub fn ColorRgb.red(c: ColorRgb) -> u8 { c.red }
+pub fn ColorRgb.green(c: ColorRgb) -> u8 { c.green }
+pub fn ColorRgb.blue(c: ColorRgb) -> u8 { c.blue }
 
 @derive(Copy, Eq)
-pub struct ColorXy { priv x: i64, priv y: i64 }
+pub struct ColorXy { priv x: ChromaticityCoord, priv y: ChromaticityCoord }
 
 pub fn ColorXy.new(x: i64, y: i64) -> ColorXy fails { MeasurementError } {
-    if x < 0 || x > 10000 || y < 0 || y > 10000 { fail .OutOfRange }
-    ColorXy { x, y }
+    let .Some(cx) = ChromaticityCoord.check(x) else { fail .OutOfRange }
+    let .Some(cy) = ChromaticityCoord.check(y) else { fail .OutOfRange }
+    ColorXy { x: cx, y: cy }
 }
 
-pub fn ColorXy.x(c: ColorXy) -> i64 { c.x }
-pub fn ColorXy.y(c: ColorXy) -> i64 { c.y }
+pub fn ColorXy.x(c: ColorXy) -> ChromaticityCoord { c.x }
+pub fn ColorXy.y(c: ColorXy) -> ChromaticityCoord { c.y }
 
 @derive(Copy, Eq)
-pub struct ColorTemperatureSupport { priv minimum: i64, priv maximum: i64, priv step: i64 }
+pub struct ColorTemperatureSupport { priv minimum: Mired, priv maximum: Mired, priv step: MiredStep }
 
 pub fn ColorTemperatureSupport.new(minimum: i64, maximum: i64, step: i64)
     -> ColorTemperatureSupport fails { MeasurementError } {
-    if minimum < 100 || maximum > 1000 || minimum > maximum || step < 1 || step > 100 {
-        fail .InvalidBounds
-    }
-    ColorTemperatureSupport { minimum, maximum, step }
+    let .Some(lo) = Mired.check(minimum) else { fail .InvalidBounds }
+    let .Some(hi) = Mired.check(maximum) else { fail .InvalidBounds }
+    let .Some(step_size) = MiredStep.check(step) else { fail .InvalidBounds }
+    if lo > hi { fail .InvalidBounds }
+    ColorTemperatureSupport { minimum: lo, maximum: hi, step: step_size }
 }
 
-pub fn ColorTemperatureSupport.minimum(s: ColorTemperatureSupport) -> i64 { s.minimum }
-pub fn ColorTemperatureSupport.maximum(s: ColorTemperatureSupport) -> i64 { s.maximum }
-pub fn ColorTemperatureSupport.step(s: ColorTemperatureSupport) -> i64 { s.step }
+pub fn ColorTemperatureSupport.minimum(s: ColorTemperatureSupport) -> Mired { s.minimum }
+pub fn ColorTemperatureSupport.maximum(s: ColorTemperatureSupport) -> Mired { s.maximum }
+pub fn ColorTemperatureSupport.step(s: ColorTemperatureSupport) -> MiredStep { s.step }
 
 priv fn light_in_range(s: ColorTemperatureSupport, n: Mired) -> bool {
     n >= s.minimum && n <= s.maximum

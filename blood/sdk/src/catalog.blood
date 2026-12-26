@@ -10,12 +10,15 @@ pub fn Revision.parse(text: str) -> Revision fails { IdentityError } {
 
 pub fn Revision.as_str(value: Revision) -> view str { value.text }
 
-@derive(Copy)
-pub enum CatalogError { EntryCount, DuplicateKey, TooLarge, Conflict, Busy, Closed, StaleGeneration, Deadline, Storage, Indeterminate }
+@derive(Copy, Eq)
+pub enum CatalogValueError { EntryCount, DuplicateKey, TooLarge }
+
+@derive(Copy, Eq)
+pub enum CatalogError { Conflict, Busy, Closed, StaleGeneration, Deadline, Storage, Indeterminate }
 
 pub struct Catalog { priv entries: Vec<FunctionSpec> }
 
-pub fn Catalog.new(move entries: Vec<FunctionSpec>) -> Catalog fails { CatalogError } {
+pub fn Catalog.new(move entries: Vec<FunctionSpec>) -> Catalog fails { CatalogValueError } {
     if entries.is_empty() || entries.len() > 64 { fail .EntryCount }
     entries.sort_by { a, b => a.key.as_str().cmp(b.key.as_str()) }
     // Normalized catalog array: opening bracket plus 72 fixed bytes and one comma
@@ -24,9 +27,9 @@ pub fn Catalog.new(move entries: Vec<FunctionSpec>) -> Catalog fails { CatalogEr
     for i in 0..entries.len() {
         let s = entries[i]
         if i > 0 && s.key == entries[i - 1].key { fail .DuplicateKey }
-        size += 73 + s.key.as_str().len() + quoted(s.description).len() +
+        size += 73 + s.key.as_str().len() + Object.quoted_size(s.description()) +
             s.input.document().normalized().len() + s.output.document().normalized().len() +
-            std.text.show(s.timeout_ms()).len()
+            std.text.decimal_len(s.timeout_ms())
         if size > 262144 { fail .TooLarge }
     }
     Catalog { entries: move entries }

@@ -1,36 +1,58 @@
 namespace sdk
 
+/// Positive monotonic deadline instant.
+pub type DeadlineNs = u64 where self > 0
+
 /// Absolute monotonic time shared by admission and acknowledgement.
-@derive(Copy)
-pub struct Deadline { pub monotonic_ns: u64 }
+@derive(Copy, Eq)
+pub struct Deadline { pub monotonic_ns: DeadlineNs }
+
+pub fn Deadline.at(ns: u64) -> Option<Deadline> {
+    let .Some(monotonic_ns) = DeadlineNs.check(ns) else { return .None }
+    .Some(Deadline { monotonic_ns })
+}
 
 pub fn Deadline.after_ns(ns: u64) -> Deadline needs { std.sys.Clock } {
-    Deadline { monotonic_ns: std.sys.Clock.now().saturating_add(ns) }
+    let at = std.num.max(std.sys.Clock.now().saturating_add(ns), 1)
+    Deadline { monotonic_ns: DeadlineNs(at) }
 }
 
 pub fn Deadline.after_ms(ms: u64) -> Deadline needs { std.sys.Clock } {
     let add = if ms > std.u64.MAX / 1_000_000 { std.u64.MAX } else { ms * 1_000_000 }
-    Deadline { monotonic_ns: std.sys.Clock.now().saturating_add(add) }
+    let at = std.num.max(std.sys.Clock.now().saturating_add(add), 1)
+    Deadline { monotonic_ns: DeadlineNs(at) }
+}
+
+pub fn Deadline.expired_at(d: Deadline, now_ns: u64) -> bool {
+    now_ns >= d.monotonic_ns
+}
+
+pub fn Deadline.remaining_ns_at(d: Deadline, now_ns: u64) -> u64 {
+    d.monotonic_ns.saturating_sub(now_ns)
+}
+
+pub fn Deadline.remaining_ms_ceil_at(d: Deadline, now_ns: u64) -> u64 {
+    let rem = d.remaining_ns_at(now_ns)
+    if rem == 0 { 0 } else { (rem - 1) / 1_000_000 + 1 }
 }
 
 pub fn Deadline.expired(d: Deadline) -> bool needs { std.sys.Clock } {
-    std.sys.Clock.now() >= d.monotonic_ns
+    d.expired_at(std.sys.Clock.now())
 }
 
 pub fn Deadline.remaining_ns(d: Deadline) -> u64 needs { std.sys.Clock } {
-    d.monotonic_ns.saturating_sub(std.sys.Clock.now())
+    d.remaining_ns_at(std.sys.Clock.now())
 }
 
 pub fn Deadline.remaining_ms_ceil(d: Deadline) -> u64 needs { std.sys.Clock } {
-    let rem = d.remaining_ns()
-    if rem == 0 { 0 } else { (rem - 1) / 1_000_000 + 1 }
+    d.remaining_ms_ceil_at(std.sys.Clock.now())
 }
 
 pub fn Deadline.earlier(a: Deadline, b: Deadline) -> Deadline {
     if a.monotonic_ns <= b.monotonic_ns { a } else { b }
 }
 
-@derive(Copy)
+@derive(Copy, Eq)
 pub enum RegistrationError { InvalidMapping, Busy, Closed, StaleGeneration, Deadline, Storage, Indeterminate }
 
 pub struct Registered { priv id: EntityId }
@@ -47,16 +69,16 @@ pub fn Registration.new(move device: DeviceId, move entities: Map<EntityKey, Reg
 pub fn Registration.device(r: Registration) -> view DeviceId { r.device }
 pub fn Registration.entities(r: Registration) -> view Map<EntityKey, Registered> { r.entities }
 
-@derive(Copy)
+@derive(Copy, Eq)
 pub enum ObservationError { UnsupportedValue }
 
 pub struct Observation {
-    priv id: ObservationId
-    priv entity: EntityId
-    priv value: StateValue
-    priv adapter_received_at: std.time.Timestamp
-    priv source_updated_at: Option<std.time.Timestamp>
-    priv proof: Option<Evidence>
+    priv id: ObservationId,
+    priv entity: EntityId,
+    priv value: StateValue,
+    priv adapter_received_at: std.time.Timestamp,
+    priv source_updated_at: Option<std.time.Timestamp>,
+    priv proof: Option<Evidence>,
 }
 
 pub fn Observation.new(move id: ObservationId, move entity: EntityId, move value: StateValue,
@@ -71,8 +93,25 @@ pub fn Observation.adapter_received_at(reading: Observation) -> std.time.Timesta
 pub fn Observation.source_updated_at(reading: Observation) -> Option<std.time.Timestamp> { reading.source_updated_at }
 pub fn Observation.evidence(reading: Observation) -> view Option<Evidence> { reading.proof }
 
-pub fn Observation.with_normalized_value(move reading: Observation, move value: StateValue) -> Observation {
-    let Observation { id, entity, value: _, adapter_received_at, source_updated_at, proof } = move reading
+priv fn same_state_variant(a: StateValue, b: StateValue) -> bool {
+    match a {
+        .Numeric(_) => b is .Numeric(_),
+        .DailyOutlook(_) => b is .DailyOutlook(_),
+        .Power(_) => b is .Power(_),
+        .Cover(_) => b is .Cover(_),
+        .Light(_) => b is .Light(_),
+        .Climate(_) => b is .Climate(_),
+        .Media(_) => b is .Media(_),
+        .Setting(_) => b is .Setting(_),
+        .Sensor(_) => b is .Sensor(_),
+        .Forecast(_) => b is .Forecast(_),
+    }
+}
+
+pub fn Observation.with_normalized_value(move reading: Observation, move value: StateValue)
+    -> Observation fails { ObservationError } {
+    let Observation { id, entity, value: original, adapter_received_at, source_updated_at, proof } = move reading
+    if proof.is_some() && !same_state_variant(original, value) { fail .UnsupportedValue }
     Observation {
         id: move id, entity: move entity, value: move value,
         adapter_received_at, source_updated_at, proof: move proof,
@@ -86,9 +125,9 @@ pub fn Support.observation(support: Support, move id: ObservationId, move entity
     Observation.new(move id, move entity, move value, adapter_received_at, source_updated_at)
 }
 
-@derive(Copy)
+@derive(Copy, Eq)
 pub enum RejectionCode { UnknownEntity, WrongAdapter, Disabled, UnsupportedValue, StaleRuntime }
-@derive(Copy)
+@derive(Copy, Eq)
 pub enum Decision { Applied, Unchanged, Duplicate, Rejected(RejectionCode) }
 pub struct Receipt { priv id: ObservationId, priv decision: Decision }
 

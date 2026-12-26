@@ -34,10 +34,13 @@ pub fn SettingOperation.policy(op: SettingOperation) -> OperationPolicy {
 pub fn SettingSupport.supports(s: SettingSupport, op: SettingOperation) -> bool {
     match op {
         .Value(n) => s.accepts(.Value(n)),
-        .Choice(c) => s.accepts(.Choice(c.clone())),
-        .Enumeration(c) => s.accepts(.Enumeration(c.clone())),
+        .Choice(c) => match s {
+            .Numeric(n) => n.choices.contains(c.value()),
+            _ => false,
+        },
+        .Enumeration(c) => s is .Enumeration(e) && e.values.contains(c.value()),
         .Trigger(t) => s is .Action(a) && a.values().contains(t.value()),
-        .Lock(_) => s is .Lock(set) && set,
+        .Lock(_) => s is .Lock(control) && control == .Controllable,
     }
 }
 

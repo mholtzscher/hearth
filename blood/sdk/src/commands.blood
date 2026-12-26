@@ -1,38 +1,36 @@
 namespace sdk
 
+pub type Generation = u64 where self > 0
+
 pub struct Command {
     priv id: CommandId,
     priv correlation: CorrelationId,
     priv entity: EntityId,
     priv operation: Operation,
-    priv generation: u64,
+    priv generation: Generation,
     priv until: Deadline,
     priv dispatched_at: std.time.Timestamp,
 }
 
-@derive(Copy)
-pub enum CommandError { InvalidGeneration, InvalidDeadline }
-
 pub fn Command.new(move id: CommandId, move correlation: CorrelationId, move entity: EntityId,
-    operation: Operation, generation: u64, until: Deadline, dispatched_at: std.time.Timestamp) -> Command fails { CommandError } {
-    if generation == 0 { fail .InvalidGeneration }
-    if until.monotonic_ns == 0 { fail .InvalidDeadline }
-    Command { id: move id, correlation: move correlation, entity: move entity, operation: operation.clone(), generation, until, dispatched_at }
+    move operation: Operation, generation: Generation, until: Deadline,
+    dispatched_at: std.time.Timestamp) -> Command {
+    Command { id: move id, correlation: move correlation, entity: move entity, operation: move operation, generation, until, dispatched_at }
 }
 
 pub fn Command.id(request: Command) -> view CommandId { request.id }
 pub fn Command.correlation(request: Command) -> view CorrelationId { request.correlation }
 pub fn Command.entity(request: Command) -> view EntityId { request.entity }
-pub fn Command.operation(request: Command) -> Operation { request.operation.clone() }
-pub fn Command.generation(request: Command) -> u64 { request.generation }
+pub fn Command.operation(request: Command) -> view Operation { request.operation }
+pub fn Command.generation(request: Command) -> Generation { request.generation }
 pub fn Command.until(request: Command) -> Deadline { request.until }
 pub fn Command.dispatched_at(request: Command) -> std.time.Timestamp { request.dispatched_at }
 
-@derive(Copy)
+@derive(Copy, Eq)
 pub enum CommandReason { UpstreamRejected, EntityUnavailable }
-@derive(Copy)
+@derive(Copy, Eq)
 pub enum CommandAnswer { Rejected(CommandReason), Accepted }
-@derive(Copy)
+@derive(Copy, Eq)
 pub enum AnswerError { Late, Stopped }
 pub enum Acceptance { Complete, Observe(Evidence) }
 
@@ -53,7 +51,7 @@ pub fn command(move request: Command, token: u64, move sink: std.sync.Sink<Publi
 
 pub fn answer(move reply: CommandReply, result: CommandAnswer) -> Acceptance needs { std.sys.Clock } fails { AnswerError } {
     let CommandReply { sink, request, token } = move reply
-    match publish(move sink, request.until, .Some(result)) {
+    match publish(move sink, request.until, .Answered(result)) {
         .Late => fail .Late,
         .Stopped => fail .Stopped,
         .Submitted => {
@@ -67,10 +65,10 @@ pub fn answer(move reply: CommandReply, result: CommandAnswer) -> Acceptance nee
 
 pub fn discard_command(move reply: CommandReply) -> Delivery needs { std.sys.Clock } {
     let CommandReply { sink, request, token: _ } = move reply
-    publish(move sink, request.until, .None)
+    publish(move sink, request.until, .Abandoned)
 }
 
-@derive(Copy)
+@derive(Copy, Eq)
 pub enum LinkError { AlreadyLinked, WrongEntity, BeforeDispatch, Expired }
 
 /// Core rechecks the live command and reading at commit, including outcome policy.

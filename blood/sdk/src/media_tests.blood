@@ -14,7 +14,8 @@ test "media commands require advertised targets but reports remain interpretable
     assert monitor.type_id() == "hearth.mediaplayer/v1"
     assert s.compatible(monitor)
     assert monitor.compatible(s)
-    assert s.actions().len() == 3 && s.targets().len() == 2
+    assert s.actions().len() == 3
+    assert s.targets() is .Some(targets) && targets.len() == 2
     let paused = MediaState.new(.Known(.Paused), .Grouped, .Some(MediaVolume(0)), .Some(false),
         .None, .None, .None, .None, .None, .None)?
     let missing = MediaState.new(.Unknown, .Unknown, .None, .None, .None, .None, .None, .None, .None, .None)?

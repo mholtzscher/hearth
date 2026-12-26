@@ -7,19 +7,17 @@ pub fn DestinationKey.parse(text: str) -> DestinationKey fails { IdentityError }
 
 pub fn DestinationKey.as_str(key: DestinationKey) -> view str { key.text }
 
-@derive(Eq)
+@derive(Eq, Hash)
 pub struct DestinationId { priv text: str }
 
 pub fn DestinationId.parse(text: str) -> DestinationId fails { IdentityError } {
-    if !text.starts_with("ndst_") { fail .InvalidId }
-    // Drop the leading n so check_id sees the four-byte dst_ prefix before the UUID.
-    check_id(text[1..text.len()], "dst_")?
+    check_id(text, "ndst_")?
     DestinationId { text: text.clone() }
 }
 
 pub fn DestinationId.as_str(id: DestinationId) -> view str { id.text }
 
-@derive(Copy)
+@derive(Copy, Eq)
 pub enum DestinationValueError { InvalidName, EntryCount, DuplicateKey, DuplicateId, InvalidMapping }
 
 pub struct DestinationSpec { priv key: DestinationKey, priv name: str }
@@ -28,15 +26,13 @@ pub fn DestinationSpec.new(move key: DestinationKey, name: str) -> DestinationSp
     // Match Go TrimSpace; str.trim() only removes ASCII whitespace.
     let start = name.len()
     let end: u64 = 0
-    let offset: u64 = 0
-    for c in name.chars() {
-        let next = offset + 1
-        while !name.is_char_boundary(next) { next += 1 }
+    for indexed in std.text.char_indices(name) {
+        let (offset, c) = indexed
+        let next = offset + std.text.scalar_len(name.byte(offset))
         if !std.text.is_whitespace(c) {
             if start == name.len() { start = offset }
             end = next
         }
-        offset = next
     }
     if start >= end || !bounded_nonempty(name[start..end], 200) { fail .InvalidName }
     DestinationSpec { key: move key, name: name[start..end].clone() }
@@ -82,5 +78,5 @@ pub fn DestinationMap.lookup(mapping: DestinationMap, key: DestinationKey) -> Op
     .None
 }
 
-@derive(Copy)
+@derive(Copy, Eq)
 pub enum DestinationError { Busy, Closed, StaleGeneration, Deadline, InvalidMapping, Storage, Indeterminate }

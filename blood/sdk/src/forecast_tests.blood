@@ -142,8 +142,8 @@ test "forecast weather equality ignores measurement insertion order and checks e
     let second: Map<ForecastMetric, f64> = Map.new()
     second.insert(.WindSpeed, 4.0)
     second.insert(.Humidity, 50.0)
-    let a = ForecastWeather.new(start.clone(), .Some(condition.clone()), .Some("Rain"), first)?
-    let b = ForecastWeather.new(start.clone(), .Some(condition.clone()), .Some("Rain"), second)?
+    let a = ForecastWeather.new(start.clone(), .Some(condition), .Some("Rain"), first)?
+    let b = ForecastWeather.new(start.clone(), .Some(condition), .Some("Rain"), second)?
     assert a == b
     assert a != ForecastWeather.new(start.clone(), .None, .Some("Rain"), Map.new())?
     assert a != ForecastWeather.new(start.clone(), .Some(condition), .None, Map.new())?

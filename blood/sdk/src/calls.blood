@@ -10,8 +10,8 @@ pub fn InvocationId.parse(text: str) -> InvocationId fails { IdentityError } {
 
 pub fn InvocationId.as_str(value: InvocationId) -> view str { value.text }
 
-@derive(Copy)
-pub enum CallError { InvalidDeadline, InvalidInput, InvalidReason }
+@derive(Copy, Eq)
+pub enum CallError { InvalidInput, InvalidReason }
 
 pub struct Call {
     priv id: InvocationId
@@ -37,7 +37,6 @@ priv fn checked_against(value: CheckedObject, schema: ObjectSchema) -> bool {
 
 pub fn Call.new(move id: InvocationId, move revision: Revision, move spec: FunctionSpec,
     move arguments: CheckedObject, until: Deadline) -> Call fails { CallError } {
-    if until.monotonic_ns == 0 { fail .InvalidDeadline }
     if !checked_against(arguments, spec.input()) { fail .InvalidInput }
     Call { id: move id, revision: move revision, spec: move spec, arguments: move arguments, until }
 }
@@ -52,7 +51,7 @@ priv fn call_reason(text: str) -> str fails { CallError } {
     if text.is_empty() || text.len() > 128 { fail .InvalidReason }
     for i in 0..text.len() {
         let c = text.byte(i)
-        if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') { continue }
+        if std.text.is_ascii_lower(c) || std.text.is_ascii_digit(c) { continue }
         if i == 0 || (c != '_' && c != '.' && c != '-') { fail .InvalidReason }
     }
     text.clone()
@@ -110,28 +109,33 @@ pub fn Call.result(c: Call, move value: Object) -> CallOutcome {
     .Succeeded(move checked)
 }
 
+priv fn normalize_outcome(output: ObjectSchema, move outcome: CallOutcome) -> CallOutcome {
+    if outcome is .Succeeded(value) && !checked_against(value, output) { return invalid_response() }
+    move outcome
+}
+
 /// The reply owner must apply this to every adapter outcome using the original call.
 pub fn Call.normalize(c: Call, move outcome: CallOutcome) -> CallOutcome {
-    if outcome is .Succeeded(value) && !checked_against(value, c.output()) { return invalid_response() }
-    move outcome
+    normalize_outcome(c.output(), move outcome)
 }
 
 pub linear struct CallReply {
     priv sink: std.sync.Sink<Published<CallOutcome>>,
-    priv pinned: Call,
+    priv until: Deadline,
+    priv output: ObjectSchema,
 }
 
 pub fn call(move request: Call, move sink: std.sync.Sink<Published<CallOutcome>>) -> AdapterWork {
-    let reply = CallReply { sink: move sink, pinned: request.clone() }
+    let reply = CallReply { sink: move sink, until: request.until(), output: request.output().to_owned() }
     .Function { request: move request, reply: move reply }
 }
 
 pub fn finish_call(move reply: CallReply, move result: CallOutcome) -> Delivery needs { std.sys.Clock } {
-    let CallReply { sink, pinned } = move reply
-    publish(move sink, pinned.until(), .Some(pinned.normalize(move result)))
+    let CallReply { sink, until, output } = move reply
+    publish(move sink, until, .Answered(normalize_outcome(output, move result)))
 }
 
 pub fn discard_call(move reply: CallReply) -> Delivery needs { std.sys.Clock } {
-    let CallReply { sink, pinned } = move reply
-    publish(move sink, pinned.until(), .None)
+    let CallReply { sink, until, output: _ } = move reply
+    publish(move sink, until, .Abandoned)
 }

@@ -105,7 +105,7 @@ test "unified support type ids match the entity type vocabulary" {
     let cover: Support = .Cover(CoverSupport { set: true, stop: false })
     let light: Support = .Light(.Brightness)
     let bounds = ClimateRange.new(MilliCelsius(0), MilliCelsius(30000))?
-    let climate: Support = .Climate(ClimateSupport.new([.Heat], [], bounds, ClimateHumidity(0.0), ClimateHumidity(100.0), [.Mode])?)
+    let climate: Support = .Climate(ClimateSupport.new([.Heat], [], bounds, .Some(HumidityRange.new(ClimateHumidity(0.0), ClimateHumidity(100.0))?), [.Mode])?)
     let media: Support = .Media(MediaSupport.new([.SetMuted], [])?)
     let setting: Support = .Setting(SettingSupport.enumeration(["quiet"])?)
     let sensor: Support = .Sensor(.RelativeHumidity)
@@ -133,7 +133,7 @@ test "unified support compatibility follows each subsystem rule" {
     let power: Support = .Power
     let cover: Support = .Cover(CoverSupport { set: true, stop: false })
     let light: Support = .Light(.Brightness)
-    let climate: Support = .Climate(ClimateSupport.new([.Heat], [], ClimateRange.new(MilliCelsius(0), MilliCelsius(0))?, ClimateHumidity(50.0), ClimateHumidity(50.0), [])?)
+    let climate: Support = .Climate(ClimateSupport.new([.Heat], [], ClimateRange.new(MilliCelsius(0), MilliCelsius(0))?, .Some(HumidityRange.new(ClimateHumidity(50.0), ClimateHumidity(50.0))?), [])?)
     let media: Support = .Media(MediaSupport.new([], [])?)
     let setting: Support = .Setting(SettingSupport.enumeration(["a"])?)
     let binary: Support = .Sensor(.Binary(.None))
@@ -147,7 +147,7 @@ test "unified support compatibility follows each subsystem rule" {
     assert cover.compatible(.Cover(CoverSupport { set: false, stop: true }))
     assert light.compatible(.Light(.Brightness))
     assert !light.compatible(.Light(.Hs))
-    assert climate.compatible(.Climate(ClimateSupport.new([.Off], [], ClimateRange.new(MilliCelsius(0), MilliCelsius(0))?, ClimateHumidity(50.0), ClimateHumidity(50.0), [])?))
+    assert climate.compatible(.Climate(ClimateSupport.new([.Off], [], ClimateRange.new(MilliCelsius(0), MilliCelsius(0))?, .Some(HumidityRange.new(ClimateHumidity(50.0), ClimateHumidity(50.0))?), [])?))
     assert media.compatible(.Media(MediaSupport.new([.SetMuted], [])?))
     assert setting.compatible(.Setting(SettingSupport.enumeration(["b"])?))
     assert !setting.compatible(.Setting(SettingSupport.action(["a"])?))
@@ -179,7 +179,7 @@ test "unified support acceptance requires the matching reportable state" {
     assert light.accepts(.Light(.Brightness(Brightness(50))))
     assert !light.accepts(.Light(.Mode(.Hs)))
     let bounds = ClimateRange.new(MilliCelsius(0), MilliCelsius(30000))?
-    let climate: Support = .Climate(ClimateSupport.new([.Heat], [], bounds, ClimateHumidity(0.0), ClimateHumidity(100.0), [.Mode])?)
+    let climate: Support = .Climate(ClimateSupport.new([.Heat], [], bounds, .Some(HumidityRange.new(ClimateHumidity(0.0), ClimateHumidity(100.0))?), [.Mode])?)
     assert climate.accepts(.Climate(ClimateState { mode: .Heat }))
     assert !climate.accepts(.Climate(ClimateState { mode: .Off }))
     assert media.accepts(.Media(MediaState.new(.Unknown, .Unknown)?))

@@ -33,7 +33,6 @@ test "late success is checked against original descriptor including literal spel
     let args = s.check(Object.parse("{}")?)?
     let wrong = other.check(Object.parse("{}")?)?
     assert (try Call.new(id.clone(), rev.clone(), spec.clone(), wrong.clone(), until)) is .Err(.InvalidInput)
-    assert (try Call.new(id.clone(), rev.clone(), spec.clone(), args.clone(), Deadline { monotonic_ns: 0 })) is .Err(.InvalidDeadline)
     let pending = Call.new(id.clone(), rev.clone(), spec.clone(), move args, until)?
     let queue = std.sync.Channel.new<Call>(1)
     defer std.sync.Channel.release(move queue)
@@ -99,7 +98,7 @@ test "function publication checks the original output contract after replacement
         let other = ObjectSchema.parse(r#"{"type":"object","properties":{"x":{"const":1.0}}}"#)?
         let key = FunctionKey.parse("refresh")?
         let spec = FunctionSpec.new(key.clone(), "Refresh", schema.clone(), schema.clone(), 1000)?
-        let until = Deadline { monotonic_ns: std.sys.Clock.now() + 10 }
+        let until = Deadline { monotonic_ns: DeadlineNs(std.sys.Clock.now() + 10) }
         let args = schema.check(Object.parse("{}")?)?
         let original = Call.new(move id, rev.clone(), move spec, move args, until)?
         let cell = std.sync.Channel.new<Published<CallOutcome>>(1)
@@ -114,18 +113,18 @@ test "function publication checks the original output contract after replacement
         let wall_at = std.sys.Clock.wall()
         assert finish_call(move reply, move valid) is .Submitted
         let .Ok(first) = cell.try_recv() else { assert false; return }
-        assert first.submitted_ns == sent_at && first.submitted_at.ns == wall_at.ns
-        let .Some(.Succeeded(value)) = first.value else { assert false; return }
+        assert first.submitted_ns() == sent_at && first.submitted_at().ns == wall_at.ns
+        let .Answered(.Succeeded(value)) = first.outcome() else { assert false; return }
         assert value.object().normalized() == r#"{"x":1}"#
         let wrong = replacement.entries()[0].output().check(Object.parse(r#"{"x":1}"#)?)?
         let second = take_call_reply(original.clone(), cell)?
         assert finish_call(move second, .Succeeded(move wrong)) is .Submitted
         let .Ok(second_reply) = cell.try_recv() else { assert false; return }
-        assert second_reply.value is .Some(.Unknown(reason)) && reason.as_str() == "invalid_response"
+        assert second_reply.outcome() is .Answered(.Unknown(reason)) && reason.as_str() == "invalid_response"
         let cancelled = take_call_reply(original.clone(), cell)?
         assert discard_call(move cancelled) is .Submitted
         let .Ok(discarded) = cell.try_recv() else { assert false; return }
-        assert discarded.value is .None
+        assert discarded.outcome() is .Abandoned
         let outcome = original.result(Object.parse("{}")?)
         let stopped = take_call_reply(original.clone(), cell)?
         cell.close()

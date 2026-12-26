@@ -14,12 +14,12 @@ pub struct MappingCursor {
 }
 
 pub struct MappingPage {
-    pub items: Vec<OwnedMapping>
-    pub next: Option<MappingCursor>
+    priv items: Vec<OwnedMapping>
+    priv next: Option<MappingCursor>
 }
 
-@derive(Copy)
-pub enum MappingError { Busy, Closed, StaleGeneration, Storage, Deadline, InvalidCursor }
+@derive(Copy, Eq)
+pub enum MappingError { Busy, Closed, StaleGeneration, Storage, Deadline, InvalidCursor, InvalidPage }
 
 /// Start with None. Each page contains up to 200 retained mappings.
 /// Only next=None means exhaustion. Positions never grant access to an owner.
@@ -32,7 +32,20 @@ pub fn MappingCursor.after(owner: str, last: OwnedMapping) -> MappingCursor {
     MappingCursor { owner: owner.clone(), binding: last.binding.clone(), key: last.key.clone() }
 }
 
-pub fn MappingCursor.position(cursor: MappingCursor, owner: str) -> (BindingKey, EntityKey) fails { MappingError } {
-    if cursor.owner != owner { fail .InvalidCursor }
-    (cursor.binding.clone(), cursor.key.clone())
+pub fn MappingCursor.binding(cursor: MappingCursor) -> view BindingKey { cursor.binding }
+pub fn MappingCursor.key(cursor: MappingCursor) -> view EntityKey { cursor.key }
+
+pub fn MappingCursor.position(move cursor: MappingCursor, owner: str) -> (BindingKey, EntityKey) fails { MappingError } {
+    let MappingCursor { owner: cursor_owner, binding, key } = move cursor
+    if cursor_owner != owner { fail .InvalidCursor }
+    (move binding, move key)
 }
+
+pub fn MappingPage.new(move items: Vec<OwnedMapping>, move next: Option<MappingCursor>)
+    -> MappingPage fails { MappingError } {
+    if items.len() > 200 || (items.is_empty() && next.is_some()) { fail .InvalidPage }
+    MappingPage { items: move items, next: move next }
+}
+
+pub fn MappingPage.items(page: MappingPage) -> [OwnedMapping] { page.items.view_of() }
+pub fn MappingPage.next(page: MappingPage) -> view Option<MappingCursor> { page.next }

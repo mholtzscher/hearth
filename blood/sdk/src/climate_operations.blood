@@ -71,7 +71,7 @@ pub fn ClimateSupport.supports(s: ClimateSupport, op: ClimateOperation) -> bool 
     match op {
         .Mode(mode) => s.modes.contains(mode),
         .FanMode(fan) => s.fan_modes.contains(fan),
-        .Humidity(h) => h >= s.humidity_minimum && h <= s.humidity_maximum,
+        .Humidity(h) => s.humidity is .Some(range) && h >= range.low() && h <= range.high(),
         .Range(r) => r.low >= s.temperatures.low && r.high <= s.temperatures.high,
         .Target(t) => t >= s.temperatures.low && t <= s.temperatures.high,
     }

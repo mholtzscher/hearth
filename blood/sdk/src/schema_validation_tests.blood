@@ -79,9 +79,9 @@ test "exact enum boundaries, empty choices and repeated choices" {
 
 test "value size and container boundaries survive checking" {
     let s = ObjectSchema.parse(r#"{"type":"object","additionalProperties":{"maxLength":65528,"maxItems":1024}}"#)?
-    let text = "{\"x\":\"${copies("x", 65528)}\"}"
+    let text = "{\"x\":\"${std.text.repeat("x", 65528)}\"}"
     assert s.check(Object.parse(text)?)?.object().normalized() == text
-    let items = "{\"x\":[${copies("0,", 1023)}0]}"
+    let items = "{\"x\":[${std.text.repeat("0,", 1023)}0]}"
     assert s.accepts(Object.parse(items)?)
 }
 

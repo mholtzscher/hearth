@@ -65,6 +65,17 @@ pub fn ClimateFanMode.new(label: str) -> ClimateFanMode fails { ClimateError } {
 
 pub fn ClimateFanMode.as_str(mode: ClimateFanMode) -> view str { mode.label }
 
+@derive(Copy, Eq)
+pub struct HumidityRange { priv low: ClimateHumidity, priv high: ClimateHumidity }
+
+pub fn HumidityRange.new(low: ClimateHumidity, high: ClimateHumidity) -> HumidityRange fails { ClimateError } {
+    if low > high { fail .InvalidRange }
+    HumidityRange { low, high }
+}
+
+pub fn HumidityRange.low(r: HumidityRange) -> ClimateHumidity { r.low }
+pub fn HumidityRange.high(r: HumidityRange) -> ClimateHumidity { r.high }
+
 /// Reports can contain either, both or neither paired target, even in reverse order.
 pub struct ClimateState {
     pub mode: ClimateMode
@@ -82,8 +93,7 @@ pub struct ClimateSupport {
     priv modes: Vec<ClimateMode>
     priv fan_modes: Vec<ClimateFanMode>
     priv temperatures: ClimateRange
-    priv humidity_minimum: ClimateHumidity
-    priv humidity_maximum: ClimateHumidity
+    priv humidity: Option<HumidityRange>
     priv operations: Vec<ClimateControl>
 }
 
@@ -108,10 +118,10 @@ priv fn same_humidity(a: Option<ClimateHumidity>, b: Option<ClimateHumidity>) ->
 }
 
 pub fn ClimateSupport.new(move modes: Vec<ClimateMode>, move fan_modes: Vec<ClimateFanMode>,
-    temperatures: ClimateRange, humidity_minimum: ClimateHumidity, humidity_maximum: ClimateHumidity,
+    temperatures: ClimateRange, move humidity: Option<HumidityRange>,
     move operations: Vec<ClimateControl>) -> ClimateSupport fails { ClimateError } {
     if modes.is_empty() || modes.len() > 7 || fan_modes.len() > 64 || operations.len() > 5 ||
-        humidity_minimum > humidity_maximum { fail .InvalidSupport }
+        (operations.contains(.FanMode) && fan_modes.is_empty()) { fail .InvalidSupport }
     for i in 0..modes.len() {
         for j in 0..i {
             if modes[i] == modes[j] { fail .InvalidSupport }
@@ -128,14 +138,19 @@ pub fn ClimateSupport.new(move modes: Vec<ClimateMode>, move fan_modes: Vec<Clim
         }
     }
     ClimateSupport { modes: move modes, fan_modes: move fan_modes, temperatures,
-        humidity_minimum, humidity_maximum, operations: move operations }
+        humidity: move humidity, operations: move operations }
 }
 
 pub fn ClimateSupport.modes(s: ClimateSupport) -> [ClimateMode] { s.modes.view_of() }
 pub fn ClimateSupport.fan_modes(s: ClimateSupport) -> [ClimateFanMode] { s.fan_modes.view_of() }
 pub fn ClimateSupport.temperatures(s: ClimateSupport) -> ClimateRange { s.temperatures }
-pub fn ClimateSupport.humidity_minimum(s: ClimateSupport) -> ClimateHumidity { s.humidity_minimum }
-pub fn ClimateSupport.humidity_maximum(s: ClimateSupport) -> ClimateHumidity { s.humidity_maximum }
+pub fn ClimateSupport.humidity_range(s: ClimateSupport) -> Option<HumidityRange> { s.humidity }
+pub fn ClimateSupport.humidity_minimum(s: ClimateSupport) -> Option<ClimateHumidity> {
+    if s.humidity is .Some(range) { .Some(range.low()) } else { .None }
+}
+pub fn ClimateSupport.humidity_maximum(s: ClimateSupport) -> Option<ClimateHumidity> {
+    if s.humidity is .Some(range) { .Some(range.high()) } else { .None }
+}
 pub fn ClimateSupport.operations(s: ClimateSupport) -> [ClimateControl] { s.operations.view_of() }
 pub fn ClimateSupport.type_id(s: ClimateSupport) -> str { CLIMATE_TYPE }
 

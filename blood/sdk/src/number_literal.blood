@@ -1,6 +1,6 @@
 namespace sdk
 
-@derive(Copy)
+@derive(Copy, Eq)
 pub enum NumberError { InvalidLiteral, NotInteger, OutOfRange, InvalidCardinality }
 
 /// Magnitude is digits * 10^power. No leading or trailing zeros.
@@ -11,8 +11,6 @@ pub struct NumberLiteral {
     priv digits: Vec<u8>
     priv power: i64
 }
-
-priv fn decimal_digit(c: u8) -> bool { c >= '0' && c <= '9' }
 
 priv fn literal_exponent(text: str, start: u64) -> i64 fails { NumberError } {
     if start == text.len() { return 0 }
@@ -25,26 +23,26 @@ priv fn literal_exponent(text: str, start: u64) -> i64 fails { NumberError } {
     let magnitude: i64 = 0
     for j in i..text.len() {
         let c = text.byte(j)
-        if !decimal_digit(c) { fail .InvalidLiteral }
+        if !std.text.is_ascii_digit(c) { fail .InvalidLiteral }
         magnitude = magnitude * 10 + (c - '0').to_i64()
         if magnitude > 10000 { fail .OutOfRange }
     }
     if negative { -magnitude } else { magnitude }
 }
 
-pub fn NumberLiteral.parse(text: str) -> NumberLiteral fails { NumberError } {
+pub fn NumberLiteral.parse(text: view str) -> NumberLiteral fails { NumberError } {
     let negative = text.starts_with("-")
     let start: u64 = if negative { 1 } else { 0 }
-    if start == text.len() || !decimal_digit(text.byte(start)) { fail .InvalidLiteral }
+    if start == text.len() || !std.text.is_ascii_digit(text.byte(start)) { fail .InvalidLiteral }
     let i = start + 1
     if text.byte(start) != '0' {
-        while i < text.len() && decimal_digit(text.byte(i)) { i += 1 }
+        while i < text.len() && std.text.is_ascii_digit(text.byte(i)) { i += 1 }
     }
     let fraction: i64 = 0
     if i < text.len() && text.byte(i) == '.' {
         i += 1
         let point = i
-        while i < text.len() && decimal_digit(text.byte(i)) { i += 1 }
+        while i < text.len() && std.text.is_ascii_digit(text.byte(i)) { i += 1 }
         if i == point { fail .InvalidLiteral }
         fraction = (i - point).to_i64()
     }
@@ -65,7 +63,7 @@ pub fn NumberLiteral.parse(text: str) -> NumberLiteral fails { NumberError } {
         digits.push(c - '0')
     }
     if digits.is_empty() {
-        return NumberLiteral { text: text.clone(), negative: false, digits: move digits, power: 0 }
+        return NumberLiteral { text: text.to_owned(), negative: false, digits: move digits, power: 0 }
     }
     power += zeros
     // Binary64 overflow midpoint: 2^1024 - 2^970. Ties round up.
@@ -82,7 +80,7 @@ pub fn NumberLiteral.parse(text: str) -> NumberLiteral fails { NumberError } {
         } else { false }
         if !below { fail .OutOfRange }
     }
-    NumberLiteral { text: text.clone(), negative, digits: move digits, power }
+    NumberLiteral { text: text.to_owned(), negative, digits: move digits, power }
 }
 
 pub fn NumberLiteral.as_str(n: NumberLiteral) -> view str { n.text }
@@ -120,7 +118,7 @@ pub fn NumberLiteral.to_u64(n: NumberLiteral) -> u64 fails { NumberError } {
 
 pub fn NumberLiteral.to_f64(n: NumberLiteral) -> f64 fails { NumberError } {
     let value = std.num.parse_f64(n.text) ?? fail .InvalidLiteral
-    if !finite(value) { fail .OutOfRange }
+    if !value.is_finite() { fail .OutOfRange }
     value
 }
 

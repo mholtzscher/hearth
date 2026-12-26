@@ -1,7 +1,7 @@
 namespace sdk
 
-@derive(Copy)
-pub enum MeasurementError { InvalidBounds, InvalidUnit, InvalidScale, OutOfRange }
+@derive(Copy, Eq)
+pub enum MeasurementError { InvalidBounds, InvalidUnit, InvalidKind, InvalidScale, OutOfRange }
 
 /// Integer category_level support (unit "1") for hearth.numericsensor/v1.
 @derive(Copy, Eq)
@@ -11,7 +11,9 @@ pub fn Category.minimum(item: Category) -> i64 { item.minimum }
 pub fn Category.maximum(item: Category) -> i64 { item.maximum }
 
 pub fn Category.new(minimum: i64, maximum: i64) -> Category fails { MeasurementError } {
-    if minimum >= maximum { fail .InvalidBounds }
+    if minimum >= maximum || minimum < -9007199254740992 || maximum > 9007199254740992 {
+        fail .InvalidBounds
+    }
     Category { minimum, maximum }
 }
 
@@ -106,7 +108,7 @@ pub fn QuantityKind.parse(name: str) -> QuantityKind fails { MeasurementError } 
     for value in quantity_kinds() {
         if value.as_str() == name { return value }
     }
-    fail .InvalidUnit
+    fail .InvalidKind
 }
 
 priv fn accepts_unit(kind: QuantityKind, unit: str) -> bool {
@@ -155,7 +157,7 @@ pub enum ScaleKind { Category, Continuous }
 pub struct Band { priv start: f64, priv words: str, priv concern: Concern }
 
 pub fn Band.new(start: f64, words: str, concern: Concern) -> Band fails { MeasurementError } {
-    if !finite(start) || !bounded_nonempty(words, 40) || blank(words) { fail .InvalidScale }
+    if !start.is_finite() || !bounded_nonempty(words, 40) || blank(words) { fail .InvalidScale }
     Band { start, words: words.clone(), concern }
 }
 
@@ -163,15 +165,16 @@ pub fn Band.start(b: Band) -> f64 { b.start }
 pub fn Band.words(b: Band) -> view str { b.words }
 pub fn Band.concern(b: Band) -> Concern { b.concern }
 
-priv fn finite(n: f64) -> bool { n - n == 0.0 }
-
 // Above 2^52 every finite binary64 value has integral spacing.
 priv fn whole(n: f64) -> bool {
-    n >= 4503599627370496.0 || n <= -4503599627370496.0 || n.to_i64().to_f64() == n
+    n.is_finite() && n.trunc() == n
 }
 
+@derive(Copy, Eq)
+priv enum ScaleSource { Custom(ScaleKind), Standard(StandardScale) }
+
 @derive(Eq)
-pub struct Scale { priv standard: Option<StandardScale>, priv kind: ScaleKind, priv bands: Vec<Band> }
+pub struct Scale { priv source: ScaleSource, priv bands: Vec<Band> }
 
 pub fn Scale.new(kind: ScaleKind, move bands: Vec<Band>) -> Scale fails { MeasurementError } {
     if bands.len() < 2 || bands.len() > 8 { fail .InvalidScale }
@@ -179,14 +182,19 @@ pub fn Scale.new(kind: ScaleKind, move bands: Vec<Band>) -> Scale fails { Measur
         if i > 0 && bands[i].start <= bands[i - 1].start { fail .InvalidScale }
         if kind == .Category && !whole(bands[i].start) { fail .InvalidScale }
     }
-    Scale { standard: .None, kind, bands: move bands }
+    Scale { source: .Custom(kind), bands: move bands }
 }
 
-pub fn Scale.standard(s: Scale) -> Option<StandardScale> { s.standard }
+pub fn Scale.standard(s: Scale) -> Option<StandardScale> {
+    match s.source {
+        .Standard(standard) => .Some(standard),
+        .Custom(_) => .None,
+    }
+}
 
 /// End bands extend outward; each cutoff belongs to the band starting there.
 pub fn Scale.band_at(s: Scale, value: f64) -> view Band fails { MeasurementError } {
-    if !finite(value) { fail .OutOfRange }
+    if !value.is_finite() { fail .OutOfRange }
     let index: u64 = 0
     for i in 1..s.bands.len() {
         if value < s.bands[i].start { break }
@@ -195,7 +203,13 @@ pub fn Scale.band_at(s: Scale, value: f64) -> view Band fails { MeasurementError
     s.bands[index]
 }
 
-pub fn Scale.kind(s: Scale) -> ScaleKind { s.kind }
+pub fn Scale.kind(s: Scale) -> ScaleKind {
+    match s.source {
+        .Custom(kind) => kind,
+        .Standard(_) => .Continuous,
+    }
+}
+
 pub fn Scale.bands(s: Scale) -> [Band] { s.bands.view_of() }
 
 @derive(Eq)
@@ -220,7 +234,7 @@ pub fn NumericSupport.sensor(kind: Option<QuantityKind>, unit: str, minimum: f64
 
 priv fn bounded_quantity(kind: Option<QuantityKind>, unit: str, minimum: f64, maximum: f64)
     -> Quantity fails { MeasurementError } {
-    if !finite(minimum) || !finite(maximum) || minimum > maximum { fail .InvalidBounds }
+    if !minimum.is_finite() || !maximum.is_finite() || minimum > maximum { fail .InvalidBounds }
     if !bounded_nonempty(unit, 32) { fail .InvalidUnit }
     if kind is .Some(k) {
         if !accepts_unit(k, unit) { fail .InvalidUnit }
@@ -241,14 +255,17 @@ pub struct NumericSupport { priv quantity: Quantity, priv scale: Option<Scale> }
 pub fn NumericSupport.new(move quantity: Quantity, move scale: Option<Scale>)
     -> NumericSupport fails { MeasurementError } {
     if scale is .Some(s) {
-        if s.standard is .Some(standard) {
-            if standard.unit() != quantity.unit() { fail .InvalidUnit }
-            if quantity.kind is .Some(kind) {
-                if kind != standard.quantity_kind() { fail .InvalidUnit }
+        match s.source {
+            .Standard(standard) => {
+                if standard.unit() != quantity.unit() { fail .InvalidUnit }
+                if quantity.kind is .Some(kind) {
+                    if kind != standard.quantity_kind() { fail .InvalidUnit }
+                }
             }
-        } else {
-            for band in s.bands {
-                if !quantity.contains(band.start) { fail .InvalidScale }
+            .Custom(_) => {
+                for band in s.bands {
+                    if !quantity.contains(band.start) { fail .InvalidScale }
+                }
             }
         }
     }

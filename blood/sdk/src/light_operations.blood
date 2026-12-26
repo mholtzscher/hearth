@@ -26,7 +26,11 @@ pub fn LightSupport.supports(s: LightSupport, op: LightOperation) -> bool {
 }
 
 priv fn light_distance(a: i64, b: i64) -> i64 {
-    if a > b { a - b } else { b - a }
+    std.i64.abs(a - b)
+}
+
+priv fn byte_distance(a: u8, b: u8) -> i64 {
+    std.i64.abs(a.to_i64() - b.to_i64())
 }
 
 pub fn LightOperation.satisfies(op: LightOperation, state: LightState) -> bool {
@@ -39,9 +43,9 @@ pub fn LightOperation.satisfies(op: LightOperation, state: LightState) -> bool {
         },
         .Rgb(target) => {
             let .Rgb { active, color } = state else { return false }
-            active && light_distance(target.red(), color.red()) <= 1
-                && light_distance(target.green(), color.green()) <= 1
-                && light_distance(target.blue(), color.blue()) <= 1
+            active && byte_distance(target.red(), color.red()) <= 1
+                && byte_distance(target.green(), color.green()) <= 1
+                && byte_distance(target.blue(), color.blue()) <= 1
         },
         .Temperature(n) => state is .Temperature { active, value } && active && value == n,
         .Xy(target) => {

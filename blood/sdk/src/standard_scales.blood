@@ -62,7 +62,5 @@ pub fn StandardScale.resolve(s: StandardScale, unit: str) -> Scale fails { Measu
             Band.new(11.0, "Extreme", .High)?,
         ],
     }
-    let scale = Scale.new(.Continuous, move bands)?
-    scale.standard = .Some(s)
-    scale
+    Scale { source: .Standard(s), bands: move bands }
 }

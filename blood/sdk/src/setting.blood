@@ -8,11 +8,20 @@ pub const LOCK: str = "hearth.lock/v1"
 @derive(Copy, Eq)
 pub enum SettingError { InvalidChoices, InvalidBounds, InvalidUnit, InvalidValue }
 
+@derive(Copy, Eq)
+pub enum LockControl { ReadOnly, Controllable }
+
+@derive(Eq)
+pub enum SettingUnit {
+    Unitless,
+    Unclassified(str),
+    Typed { kind: QuantityKind, unit: str },
+}
+
 pub struct NumericSetting {
     priv minimum: f64
     priv maximum: f64
-    priv kind: Option<QuantityKind>
-    priv unit: Option<str>
+    priv unit: SettingUnit
     priv choices: Vec<str>
 }
 
@@ -23,7 +32,7 @@ pub enum SettingSupport {
     Numeric(NumericSetting),
     Enumeration(SettingChoices),
     Action(ActionNames),
-    Lock(bool),
+    Lock(LockControl),
 }
 
 priv fn setting_choices(values: Vec<str>, minimum: u64, maximum: u64) fails { SettingError } {
@@ -36,14 +45,20 @@ priv fn setting_choices(values: Vec<str>, minimum: u64, maximum: u64) fails { Se
     }
 }
 
-pub fn SettingSupport.numeric(minimum: f64, maximum: f64, kind: Option<QuantityKind>,
-    move unit: Option<str>, move choices: Vec<str>) -> SettingSupport fails { SettingError } {
-    if !finite(minimum) || !finite(maximum) || minimum > maximum { fail .InvalidBounds }
-    if unit is .Some(u) {
-        if !bounded_nonempty(u, 32) || (kind is .Some(k) && !accepts_unit(k, u)) { fail .InvalidUnit }
-    } else if kind.is_some() { fail .InvalidUnit }
+pub fn SettingSupport.numeric(minimum: f64, maximum: f64, move unit: SettingUnit,
+    move choices: Vec<str>) -> SettingSupport fails { SettingError } {
+    if !minimum.is_finite() || !maximum.is_finite() || minimum > maximum { fail .InvalidBounds }
+    match unit {
+        .Unitless => {}
+        .Unclassified(text) => {
+            if !bounded_nonempty(text, 32) { fail .InvalidUnit }
+        }
+        .Typed { kind, unit: name } => {
+            if !bounded_nonempty(name, 32) || !accepts_unit(kind, name) { fail .InvalidUnit }
+        }
+    }
     setting_choices(choices, 0, 64)?
-    .Numeric(NumericSetting { minimum, maximum, kind, unit: move unit, choices: move choices })
+    .Numeric(NumericSetting { minimum, maximum, unit: move unit, choices: move choices })
 }
 
 pub fn SettingSupport.enumeration(move values: Vec<str>) -> SettingSupport fails { SettingError } {
@@ -58,8 +73,13 @@ pub fn SettingSupport.action(move values: Vec<str>) -> SettingSupport fails { Se
 
 pub fn NumericSetting.minimum(n: NumericSetting) -> f64 { n.minimum }
 pub fn NumericSetting.maximum(n: NumericSetting) -> f64 { n.maximum }
-pub fn NumericSetting.kind(n: NumericSetting) -> Option<QuantityKind> { n.kind }
-pub fn NumericSetting.unit(n: NumericSetting) -> view Option<str> { n.unit }
+pub fn NumericSetting.kind(n: NumericSetting) -> Option<QuantityKind> {
+    match n.unit {
+        .Typed { kind, unit: _ } => .Some(kind),
+        _ => .None,
+    }
+}
+pub fn NumericSetting.unit(n: NumericSetting) -> view SettingUnit { n.unit }
 pub fn NumericSetting.choices(n: NumericSetting) -> view Vec<str> { n.choices }
 pub fn SettingChoices.values(c: SettingChoices) -> view Vec<str> { c.values }
 pub fn ActionNames.values(a: ActionNames) -> view Vec<str> { a.values }
@@ -73,10 +93,25 @@ pub fn SettingSupport.type_id(s: SettingSupport) -> str {
     }
 }
 
+priv fn unit_compatible(old: SettingUnit, next: SettingUnit) -> bool {
+    match old {
+        .Unitless => next is .Unitless,
+        .Unclassified(old_unit) => match next {
+            .Unclassified(new_unit) => old_unit == new_unit,
+            .Typed { kind: _, unit: new_unit } => old_unit == new_unit,
+            _ => false,
+        },
+        .Typed { kind: old_kind, unit: old_unit } => match next {
+            .Typed { kind: new_kind, unit: new_unit } => old_kind == new_kind && old_unit == new_unit,
+            _ => false,
+        },
+    }
+}
+
 pub fn SettingSupport.compatible(s: SettingSupport, current: SettingSupport) -> bool {
     if s is .Numeric(old) {
         let .Numeric(next) = current else { return false }
-        return old.unit == next.unit && (old.kind.is_none() || old.kind == next.kind)
+        return unit_compatible(old.unit, next.unit)
     }
     s.type_id() == current.type_id()
 }
@@ -90,7 +125,7 @@ pub struct SettingNumber { priv value: f64 }
 pub struct SettingLabel { priv value: str }
 
 pub fn SettingNumber.new(value: f64) -> SettingNumber fails { SettingError } {
-    if !finite(value) { fail .InvalidValue }
+    if !value.is_finite() { fail .InvalidValue }
     SettingNumber { value }
 }
 

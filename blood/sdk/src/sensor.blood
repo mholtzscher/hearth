@@ -41,12 +41,27 @@ pub fn SensorSupport.compatible(previous: SensorSupport, current: SensorSupport)
 }
 
 @derive(Copy, Eq)
-pub struct SensorReading { priv support: SensorSupport, priv value: f64 }
+pub enum NumericSensorKind { Pressure, RelativeHumidity, Speed }
+
+@derive(Copy, Eq)
+pub enum SensorError { OutOfRange, TextTooLong }
+
+priv fn numeric_sensor_support(kind: NumericSensorKind) -> SensorSupport {
+    match kind {
+        .Pressure => .Pressure,
+        .RelativeHumidity => .RelativeHumidity,
+        .Speed => .Speed,
+    }
+}
+
+@derive(Copy, Eq)
+pub struct SensorReading { priv kind: NumericSensorKind, priv value: f64 }
 @derive(Eq)
 pub struct SensorText { priv value: str }
 
 pub fn SensorReading.value(r: SensorReading) -> f64 { r.value }
-pub fn SensorReading.support(r: SensorReading) -> SensorSupport { r.support }
+pub fn SensorReading.kind(r: SensorReading) -> NumericSensorKind { r.kind }
+pub fn SensorReading.support(r: SensorReading) -> SensorSupport { numeric_sensor_support(r.kind) }
 pub fn SensorText.value(t: SensorText) -> view str { t.value }
 
 @derive(Eq)
@@ -57,27 +72,26 @@ pub enum SensorState {
     Text(SensorText),
 }
 
-pub fn SensorState.number(s: SensorSupport, value: f64) -> SensorState fails { MeasurementError } {
-    let maximum: f64 = match s {
+pub fn SensorState.number(kind: NumericSensorKind, value: f64) -> SensorState fails { SensorError } {
+    let maximum: f64 = match kind {
         .Pressure => 2000.0,
         .RelativeHumidity => 100.0,
         .Speed => 200.0,
-        _ => fail .InvalidUnit,
     }
     if !(value >= 0.0 && value <= maximum) { fail .OutOfRange }
-    .Number(SensorReading { support: s, value })
+    .Number(SensorReading { kind, value })
 }
 
-pub fn SensorState.temperature(value: i64) -> SensorState fails { MeasurementError } {
+pub fn SensorState.temperature(value: i64) -> SensorState fails { SensorError } {
     let .Some(t) = MilliCelsius.check(value) else { fail .OutOfRange }
     .Temperature(t)
 }
 
-pub fn SensorState.text(move value: str) -> SensorState fails { MeasurementError } {
+pub fn SensorState.text(move value: str) -> SensorState fails { SensorError } {
     let count: u64 = 0
     for c in value.chars() {
         count += 1
-        if count > 128 { fail .OutOfRange }
+        if count > 128 { fail .TextTooLong }
     }
     .Text(SensorText { value: move value })
 }

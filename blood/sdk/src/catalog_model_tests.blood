@@ -4,7 +4,7 @@ test "catalog operations require matching support and state" {
     let bounds = ClimateRange.new(MilliCelsius(0), MilliCelsius(30000))?
     let supports: Vec<Support> = [
         .Light(.Brightness),
-        .Climate(ClimateSupport.new([.Heat], [], bounds, ClimateHumidity(0.0), ClimateHumidity(100.0), [.Mode])?),
+        .Climate(ClimateSupport.new([.Heat], [], bounds, .Some(HumidityRange.new(ClimateHumidity(0.0), ClimateHumidity(100.0))?), [.Mode])?),
         .Media(MediaSupport.new([.SetMuted], [])?),
         .Setting(SettingSupport.enumeration(["quiet", "normal"])?),
     ]

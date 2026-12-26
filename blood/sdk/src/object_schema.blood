@@ -1,6 +1,6 @@
 namespace sdk
 
-@derive(Copy)
+@derive(Copy, Eq)
 pub enum SchemaError { InvalidSchema, InvalidValue }
 
 // The validated schema document is retained with sorted members and exact

@@ -1,7 +1,7 @@
 namespace sdk
 
-@derive(Copy)
-pub enum SendError { InvalidDestination, InvalidTitle, InvalidMessage, InvalidReceipt, InvalidDeadline }
+@derive(Copy, Eq)
+pub enum SendError { InvalidDestination, InvalidTitle, InvalidMessage, InvalidReceipt }
 
 pub struct DestinationKey { priv text: str }
 pub struct Title { priv text: str }
@@ -38,10 +38,9 @@ pub struct Send {
     priv recorded_deadline: std.time.Timestamp,
 }
 
-pub fn Send.new(id: AttemptId, destination: str, title: str, message: str, until: Deadline,
+pub fn Send.new(move id: AttemptId, destination: str, title: str, message: str, until: Deadline,
     recorded_deadline: std.time.Timestamp) -> Send fails { SendError } {
-    if until.monotonic_ns == 0 { fail .InvalidDeadline }
-    Send { id: id.clone(), content: SendContent.new(destination, title, message)?, until, recorded_deadline }
+    Send { id: move id, content: SendContent.new(destination, title, message)?, until, recorded_deadline }
 }
 
 pub fn Send.id(item: Send) -> view AttemptId { item.id }
@@ -60,11 +59,11 @@ pub fn ProviderReceipt.parse(text: str) -> ProviderReceipt fails { SendError } {
 
 pub fn ProviderReceipt.as_str(item: ProviderReceipt) -> view str { item.text }
 
-@derive(Copy)
+@derive(Copy, Eq)
 pub enum SendReason { DestinationUnknown, InvalidMessage, ProviderForbidden, ProviderRateLimited, ProviderRejected }
-@derive(Copy)
+@derive(Copy, Eq)
 pub enum NoSend { DestinationUnavailable, AdapterBusy, DeadlineExpired }
-@derive(Copy)
+@derive(Copy, Eq)
 pub enum SendUncertainty { OutcomeTimeout, InvalidResponse, TransportError, CoreRestarted, ProviderError }
 pub enum SendOutcome {
     Accepted(Option<ProviderReceipt>),
@@ -85,11 +84,11 @@ pub fn notification(move request: Send, move sink: std.sync.Sink<Published<SendO
 
 pub fn finish_send(move reply: SendReply, move result: SendOutcome) -> Delivery needs { std.sys.Clock } {
     let SendReply { sink, until } = move reply
-    publish(move sink, until, .Some(move result))
+    publish(move sink, until, .Answered(move result))
 }
 
 /// Abandonment makes no claim about whether dispatch occurred.
 pub fn discard_send(move reply: SendReply) -> Delivery needs { std.sys.Clock } {
     let SendReply { sink, until } = move reply
-    publish(move sink, until, .None)
+    publish(move sink, until, .Abandoned)
 }

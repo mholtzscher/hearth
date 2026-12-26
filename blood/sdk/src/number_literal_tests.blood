@@ -98,3 +98,53 @@ test "multipleOf uses exact decimals and positive divisors" {
     assert NumberLiteral.parse("123456789")?.is_multiple_of(NumberLiteral.parse("3803")?)
     assert !NumberLiteral.parse("123456788")?.is_multiple_of(NumberLiteral.parse("3803")?)
 }
+
+test "seeded number literals order, round trip and divide exactly" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    for round in 0..64 {
+        let a_raw = rng.range_i64(-1_000_000_000_000, 1_000_000_000_000)
+        let b_raw = rng.range_i64(-1_000_000_000_000, 1_000_000_000_000)
+        let c_raw = rng.range_i64(-1_000_000_000_000, 1_000_000_000_000)
+        let a_text = std.text.show(a_raw)
+        let b_text = std.text.show(b_raw)
+        let c_text = std.text.show(c_raw)
+        let a = NumberLiteral.parse(a_text)?
+        let b = NumberLiteral.parse(b_text)?
+        let c = NumberLiteral.parse(c_text)?
+        assert a.compare(a) is .Equal
+        let ab = a.compare(b)
+        let ba = b.compare(a)
+        assert (ab is .Less && ba is .Greater) || (ab is .Greater && ba is .Less) || (ab is .Equal && ba is .Equal)
+        let bc = b.compare(c)
+        let ac = a.compare(c)
+        if ab is .Less && bc is .Less { assert ac is .Less }
+        if ab is .Greater && bc is .Greater { assert ac is .Greater }
+        if ab is .Equal { assert ac == bc }
+
+        let shift = rng.range_i64(0, 5)
+        let scale: i64 = 1
+        for _ in 0..shift.to_u64() { scale *= 10 }
+        let expected = a_raw * scale
+        let shift_text = std.text.show(shift)
+        let literal = NumberLiteral.parse("${a_text}e${shift_text}")?
+        assert literal.is_integer()
+        assert literal.canonical_integer()? == std.text.show(expected)
+        assert literal.to_i64()? == expected
+        let decimal_literal = NumberLiteral.parse("${a_text}.0e${shift_text}")?
+        assert decimal_literal.to_i64()? == expected
+        assert decimal_literal.canonical_integer()? == std.text.show(expected)
+
+        let m = rng.range_i64(2, 1_000_001)
+        let q = rng.range_i64(0, 1_000_001)
+        let product = m * q
+        let exponent = rng.range_i64(-3, 4)
+        let scale_text = std.text.show(exponent)
+        let m_text = std.text.show(m)
+        let dividend = NumberLiteral.parse("${std.text.show(product)}e${scale_text}")?
+        let divisor = NumberLiteral.parse("${m_text}e${scale_text}")?
+        assert dividend.is_multiple_of(divisor)
+        let remainder = rng.range_i64(1, m)
+        let shifted = NumberLiteral.parse("${std.text.show(product + remainder)}e${scale_text}")?
+        assert !shifted.is_multiple_of(divisor)
+    }
+}

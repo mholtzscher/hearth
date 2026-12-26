@@ -1,6 +1,6 @@
 namespace sdk
 
-@derive(Copy)
+@derive(Copy, Eq)
 pub enum HealthValueError { InvalidReason, InvalidRevision }
 
 @derive(Eq)
@@ -14,7 +14,7 @@ pub fn HealthReason.parse(code: str) -> HealthReason fails { HealthValueError } 
     let first = true
     for i in 0..code.len() {
         let c = code.byte(i)
-        if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') {
+        if std.text.is_ascii_lower(c) || std.text.is_ascii_digit(c) {
             first = false
         } else if first {
             fail .InvalidReason
@@ -39,17 +39,19 @@ pub fn HealthReason.external_system_unavailable() -> HealthReason {
 pub enum HealthStatus { Healthy, Unhealthy(HealthReason) }
 pub struct Health { pub status: HealthStatus, pub source_observed_at: std.time.Timestamp }
 
+pub type PositiveRevision = i64 where self >= 1
+
 @derive(Copy, Eq)
-pub struct HealthRevision { priv revision: i64 }
+pub struct HealthRevision { priv revision: PositiveRevision }
 
 pub fn HealthRevision.new(revision: i64) -> HealthRevision fails { HealthValueError } {
-    if revision < 1 { fail .InvalidRevision }
-    HealthRevision { revision }
+    let .Some(value) = PositiveRevision.check(revision) else { fail .InvalidRevision }
+    HealthRevision { revision: value }
 }
 
-pub fn HealthRevision.value(item: HealthRevision) -> i64 { item.revision }
+pub fn HealthRevision.value(item: HealthRevision) -> PositiveRevision { item.revision }
 
-@derive(Copy)
+@derive(Copy, Eq)
 pub enum HealthError { Busy, Closed, StaleGeneration, Deadline, Storage, Indeterminate }
 
 @derive(Eq)
@@ -69,7 +71,7 @@ pub struct AvailabilityEntry {
     pub source_observed_at: std.time.Timestamp
 }
 
-@derive(Copy)
+@derive(Copy, Eq)
 pub enum AvailabilityValueError { EntryCount, DuplicateEntity }
 
 pub struct Availability { priv id: AvailabilityId, priv entries: Vec<AvailabilityEntry> }

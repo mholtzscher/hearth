@@ -1,14 +1,14 @@
 namespace sdk
 
 /// A map guarantees uniqueness. Restore the ordering required by lookup.
-pub fn Object.from_map(fields: Map<str, Value>) -> Object fails { ObjectError } {
+pub fn Object.from_map(move fields: Map<str, Value>) -> Object fails { ObjectError } {
     let size = container_bytes(fields.len(), 1)?
     let entries: Vec<Member> = []
-    for key in fields.keys_view() {
-        let .Some(v) = fields.get_view(key) else { fail .InvalidValue }
+    for entry in fields.into_entries() {
+        let (key, v) = entry
         size += member_bytes(key, v, 1)?
         if size > 65536 { fail .InvalidValue }
-        entries.push(Member { name: key.clone(), data: v.to_owned() })
+        entries.push(Member { name: move key, data: move v })
     }
     entries.sort_by { a, b => a.name.cmp(b.name) }
     Object { entries: move entries }

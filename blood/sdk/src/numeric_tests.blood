@@ -79,6 +79,7 @@ test "nonfinite numbers cannot become bounds, bands or measurements" {
     let bad: Vec<f64> = [inf, -inf, inf - inf]
     let s = NumericSupport.sensor(.None, "x", -large, large, .None)?
     for n in bad {
+        assert !whole(n)
         assert (try Quantity.new(.None, "x", n, large)) is .Err(.InvalidBounds)
         assert (try Quantity.new(.None, "x", -large, n)) is .Err(.InvalidBounds)
         assert (try Band.new(n, "Bad", .Neutral)) is .Err(.InvalidScale)
@@ -108,6 +109,47 @@ test "canonical quantity vocabulary accepts only compatible units" {
         assert Quantity.new(.Some(kind), units[i], 0.0, 1.0)?.unit() == units[i]
         assert (try Quantity.new(.Some(kind), "opaque", 0.0, 1.0)) is .Err(.InvalidUnit)
     }
-    assert (try QuantityKind.parse("unknown")) is .Err(.InvalidUnit)
-    assert (try QuantityKind.parse("")) is .Err(.InvalidUnit)
+    assert (try QuantityKind.parse("unknown")) is .Err(.InvalidKind)
+    assert (try QuantityKind.parse("")) is .Err(.InvalidKind)
+}
+
+test "category bounds stay within exact f64 integers" {
+    let limit = 9007199254740992
+    assert (try Category.new(-limit - 1, limit)) is .Err(.InvalidBounds)
+    assert (try Category.new(-limit, limit + 1)) is .Err(.InvalidBounds)
+    assert Category.new(-limit, limit)?.numeric(.None)?.quantity().maximum() == 9007199254740992.0
+}
+
+test "seeded scale cutoffs own their band and lookup stays monotone" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    for round in 0..24 {
+        let count = rng.below(7) + 2
+        let starts: Vec<f64> = []
+        let current = rng.range_i64(-10000, 10000)
+        for i in 0..count {
+            if i > 0 { current += rng.range_i64(1, 1000) }
+            starts.push(current.to_f64())
+        }
+        let continuous_bands: Vec<Band> = []
+        let category_bands: Vec<Band> = []
+        for i in 0..count {
+            continuous_bands.push(Band.new(starts[i], "Band ${i}", .Normal)?)
+            category_bands.push(Band.new(starts[i], "Band ${i}", .Normal)?)
+        }
+        let continuous = Scale.new(.Continuous, move continuous_bands)?
+        let category = Scale.new(.Category, move category_bands)?
+        let low_bound = starts[0].to_i64() - 100
+        let high_bound = starts[count - 1].to_i64() + 101
+        let low = rng.range_i64(low_bound, high_bound)
+        let high = rng.range_i64(low, high_bound)
+        for scale in [move continuous, move category] {
+            for i in 0..count {
+                assert scale.band_at(starts[i])?.start() == starts[i]
+                if i > 0 { assert scale.band_at(starts[i] - 0.5)?.start() == starts[i - 1] }
+            }
+            assert scale.band_at(starts[0] - 10.0)?.start() == starts[0]
+            assert scale.band_at(starts[count - 1] + 10.0)?.start() == starts[count - 1]
+            assert scale.band_at(low.to_f64())?.start() <= scale.band_at(high.to_f64())?.start()
+        }
+    }
 }

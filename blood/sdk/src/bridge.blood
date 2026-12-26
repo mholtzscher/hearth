@@ -1,16 +1,47 @@
 namespace sdk
 
-pub struct BridgeDevice { pub id: DeviceId, pub name: str, pub kind: DeviceKind }
+@derive(Copy, Eq)
+pub enum BridgeError { InvalidName, InvalidValue, InvalidState, InvalidOrder, DuplicateId, MissingDevice }
 
 @derive(Copy, Eq)
 pub enum BridgeAvailability { Available, Unavailable, Unknown }
 
+pub struct BridgeDevice {
+    priv id: DeviceId,
+    priv name: str,
+    priv kind: DeviceKind,
+}
+
+pub fn BridgeDevice.new(move id: DeviceId, move name: str, kind: DeviceKind) -> BridgeDevice fails { BridgeError } {
+    if name.is_empty() { fail .InvalidName }
+    BridgeDevice { id: move id, name: move name, kind }
+}
+
+pub fn BridgeDevice.id(d: BridgeDevice) -> view DeviceId { d.id }
+pub fn BridgeDevice.name(d: BridgeDevice) -> view str { d.name }
+pub fn BridgeDevice.kind(d: BridgeDevice) -> DeviceKind { d.kind }
+
 /// Retained values can predate current bounds and series membership.
 pub struct BridgeDay {
-    pub date: Date
-    pub values: Map<SeriesKey, f64>
-    pub details: Option<Map<SeriesKey, f64>>
+    priv date: Date,
+    priv values: Map<SeriesKey, f64>,
+    priv details: Map<SeriesKey, f64>,
 }
+
+pub fn BridgeDay.new(date: Date, move values: Map<SeriesKey, f64>, move details: Map<SeriesKey, f64>)
+    -> BridgeDay fails { BridgeError } {
+    for key in values.keys_view() {
+        if !(values.get(key) ?? fail .InvalidValue).is_finite() { fail .InvalidValue }
+    }
+    for key in details.keys_view() {
+        if !(details.get(key) ?? fail .InvalidValue).is_finite() { fail .InvalidValue }
+    }
+    BridgeDay { date: date.clone(), values: move values, details: move details }
+}
+
+pub fn BridgeDay.date(d: BridgeDay) -> view Date { d.date }
+pub fn BridgeDay.values(d: BridgeDay) -> view Map<SeriesKey, f64> { d.values }
+pub fn BridgeDay.details(d: BridgeDay) -> view Map<SeriesKey, f64> { d.details }
 
 pub enum BridgeValue {
     Numeric(f64), DailyOutlook(Vec<BridgeDay>), Power(bool), Cover(CoverState),
@@ -19,36 +50,111 @@ pub enum BridgeValue {
 }
 
 pub struct BridgeReading {
-    pub observation_id: ObservationId
-    pub observed_at: std.time.Timestamp
-    pub receive_order: i64
-    pub value: BridgeValue
+    priv observation_id: ObservationId,
+    priv observed_at: std.time.Timestamp,
+    priv receive_order: i64,
+    priv value: BridgeValue,
 }
+
+pub fn BridgeReading.new(move observation_id: ObservationId, observed_at: std.time.Timestamp,
+    receive_order: i64, move value: BridgeValue) -> BridgeReading fails { BridgeError } {
+    if receive_order < 1 { fail .InvalidOrder }
+    if value is .Numeric(n) && !n.is_finite() { fail .InvalidValue }
+    BridgeReading { observation_id: move observation_id, observed_at, receive_order, value: move value }
+}
+
+pub fn BridgeReading.observation_id(r: BridgeReading) -> view ObservationId { r.observation_id }
+pub fn BridgeReading.observed_at(r: BridgeReading) -> std.time.Timestamp { r.observed_at }
+pub fn BridgeReading.receive_order(r: BridgeReading) -> i64 { r.receive_order }
+pub fn BridgeReading.value(r: BridgeReading) -> view BridgeValue { r.value }
 
 pub struct BridgeEntity {
-    pub id: EntityId
-    pub device_id: DeviceId
-    pub name: str
-    pub support: Support
-    pub enabled: bool
-    pub availability: BridgeAvailability
-    /// None for absent or cleared State and event-only sources.
-    pub state: Option<BridgeReading>
+    priv id: EntityId,
+    priv device_id: DeviceId,
+    priv name: str,
+    priv support: Support,
+    priv enabled: bool,
+    priv availability: BridgeAvailability,
+    priv state: Option<BridgeReading>,
 }
+
+priv fn accepts_bridge_value(support: Support, value: BridgeValue) -> bool {
+    match support {
+        .Numeric(_) => value is .Numeric(_),
+        .DailyOutlook(_) => value is .DailyOutlook(_),
+        .Power => value is .Power(_),
+        .Cover(_) => value is .Cover(_),
+        .Light(_) => value is .Light(_),
+        .Climate(_) => value is .Climate(_),
+        .Media(_) => value is .Media(_),
+        .Setting(_) => value is .Setting(_),
+        .Sensor(_) => value is .Sensor(_),
+        .Forecast(_) => value is .Forecast(_),
+        .EnumEvent(_) => false,
+    }
+}
+
+priv fn valid_bridge_state(support: Support, state: Option<BridgeReading>) -> bool {
+    match support {
+        .EnumEvent(_) => state.is_none(),
+        .Setting(.Action(_)) => state.is_none(),
+        _ => match state {
+            .None => true,
+            .Some(reading) => accepts_bridge_value(support, reading.value()),
+        },
+    }
+}
+
+pub fn BridgeEntity.new(move id: EntityId, move device_id: DeviceId, move name: str,
+    move support: Support, enabled: bool, availability: BridgeAvailability,
+    move state: Option<BridgeReading>) -> BridgeEntity fails { BridgeError } {
+    if name.is_empty() { fail .InvalidName }
+    if !valid_bridge_state(support, state) { fail .InvalidState }
+    BridgeEntity {
+        id: move id, device_id: move device_id, name: move name, support: move support,
+        enabled, availability, state: move state,
+    }
+}
+
+pub fn BridgeEntity.id(e: BridgeEntity) -> view EntityId { e.id }
+pub fn BridgeEntity.device_id(e: BridgeEntity) -> view DeviceId { e.device_id }
+pub fn BridgeEntity.name(e: BridgeEntity) -> view str { e.name }
+pub fn BridgeEntity.support(e: BridgeEntity) -> view Support { e.support }
+pub fn BridgeEntity.enabled(e: BridgeEntity) -> bool { e.enabled }
+pub fn BridgeEntity.availability(e: BridgeEntity) -> BridgeAvailability { e.availability }
+pub fn BridgeEntity.state(e: BridgeEntity) -> view Option<BridgeReading> { e.state }
 
 pub struct BridgeInventory {
-    pub devices: Vec<BridgeDevice>
-    pub entities: Vec<BridgeEntity>
-    pub read_at: std.time.Timestamp
+    priv devices: Vec<BridgeDevice>,
+    priv entities: Vec<BridgeEntity>,
+    priv read_at: std.time.Timestamp,
 }
 
+pub fn BridgeInventory.new(move devices: Vec<BridgeDevice>, move entities: Vec<BridgeEntity>,
+    read_at: std.time.Timestamp) -> BridgeInventory fails { BridgeError } {
+    let device_ids: Set<str> = Set.new()
+    for device in devices {
+        if !device_ids.insert(device.id().as_str().to_owned()) { fail .DuplicateId }
+    }
+    let entity_ids: Set<str> = Set.new()
+    for entity in entities {
+        if !entity_ids.insert(entity.id().as_str().to_owned()) { fail .DuplicateId }
+        if !device_ids.contains(entity.device_id().as_str()) { fail .MissingDevice }
+    }
+    BridgeInventory { devices: move devices, entities: move entities, read_at }
+}
+
+pub fn BridgeInventory.devices(inv: BridgeInventory) -> [BridgeDevice] { inv.devices.view_of() }
+pub fn BridgeInventory.entities(inv: BridgeInventory) -> [BridgeEntity] { inv.entities.view_of() }
+pub fn BridgeInventory.read_at(inv: BridgeInventory) -> std.time.Timestamp { inv.read_at }
+
 pub struct BridgeOccurrence {
-    pub entity: EntityId
-    pub id: EventId
-    pub name: EventName
+    pub entity: EntityId,
+    pub id: EventId,
+    pub name: EventName,
     /// Original provider timestamp, never the time Core emitted the Fact.
-    pub emitted_at: std.time.Timestamp
-    pub receive_order: i64
+    pub emitted_at: std.time.Timestamp,
+    pub receive_order: i64,
 }
 
 pub enum BridgeChange { Gap, Refresh, Occurrence(BridgeOccurrence) }

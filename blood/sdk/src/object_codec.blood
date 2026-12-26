@@ -1,6 +1,6 @@
 namespace sdk
 
-@derive(Copy)
+@derive(Copy, Eq)
 pub enum ObjectError { InvalidValue }
 
 pub fn Object.parse(document: [u8]) -> Object fails { ObjectError } {
@@ -54,7 +54,7 @@ priv fn Reader.string(mut r: Reader) -> str fails { ObjectError } {
         if c == '"' {
             let decoded: Result<str, std.json.Bad> = try std.json.decode(r.text[start..r.at])
             let .Ok(s) = move decoded else { fail .InvalidValue }
-            r.charge(quoted(s).len())?
+            r.charge(Object.quoted_size(s))?
             return s
         }
     }
@@ -110,50 +110,79 @@ priv fn Reader.value(mut r: Reader, depth: u64) -> Value fails { ObjectError } {
         r.at += 1
     }
     r.charge(r.at - start)?
-    let token = r.text[start..r.at].clone()
-    if token == "true" { return .Boolean(true) }
-    if token == "false" { return .Boolean(false) }
-    if token == "null" { return .Null }
-    let .Ok(n) = try NumberLiteral.parse(token) else { fail .InvalidValue }
+    if r.text[start..r.at] == "true" { return .Boolean(true) }
+    if r.text[start..r.at] == "false" { return .Boolean(false) }
+    if r.text[start..r.at] == "null" { return .Null }
+    let n = NumberLiteral.parse(r.text[start..r.at]) catch { _ => fail .InvalidValue }
     .Number(move n)
 }
 
-priv fn quoted(s: str) -> str {
-    std.json.encode(s).replace("<", r"\u003c").replace(">", r"\u003e").replace("&", r"\u0026")
-        .replace(" ", r"\u2028").replace(" ", r"\u2029")
+priv const HEX_DIGITS: str = "0123456789abcdef"
+
+priv fn push_hex_escape(mut out: std.text.Builder, c: u32) {
+    out.push_str("\\u")
+    let a = ((c >> 12) & 15).to_u64()
+    let b = ((c >> 8) & 15).to_u64()
+    let d = ((c >> 4) & 15).to_u64()
+    let e = (c & 15).to_u64()
+    out.push_str(HEX_DIGITS[a..a + 1])
+    out.push_str(HEX_DIGITS[b..b + 1])
+    out.push_str(HEX_DIGITS[d..d + 1])
+    out.push_str(HEX_DIGITS[e..e + 1])
+}
+
+priv fn push_quoted(mut out: std.text.Builder, s: str) {
+    out.push_str("\"")
+    for c in s.chars() {
+        match c {
+            8 => out.push_str("\\b"),
+            9 => out.push_str("\\t"),
+            10 => out.push_str("\\n"),
+            12 => out.push_str("\\f"),
+            13 => out.push_str("\\r"),
+            34 => out.push_str("\\\""),
+            92 => out.push_str("\\\\"),
+            38 | 60 | 62 | 8232 | 8233 => push_hex_escape(mut out, c),
+            _ if c < 32 => push_hex_escape(mut out, c),
+            _ => {
+                let _ = out.push_scalar(c)
+            }
+        }
+    }
+    out.push_str("\"")
 }
 
 pub fn Object.normalized(o: Object) -> str {
-    let out = ""
+    let out = std.text.Builder.new()
     write_object(mut out, o)
-    out
+    out.finish()
 }
 
-priv fn write_object(mut out: str, o: Object) {
-    out.push("{")
+priv fn write_object(mut out: std.text.Builder, o: Object) {
+    out.push_str("{")
     for i in 0..o.entries.len() {
-        if i > 0 { out.push(",") }
-        out.push(quoted(o.entries[i].name))
-        out.push(":")
+        if i > 0 { out.push_str(",") }
+        push_quoted(mut out, o.entries[i].name)
+        out.push_str(":")
         write_value(mut out, o.entries[i].data)
     }
-    out.push("}")
+    out.push_str("}")
 }
 
-priv fn write_value(mut out: str, v: Value) {
+priv fn write_value(mut out: std.text.Builder, v: Value) {
     match v {
-        .Null => out.push("null")
-        .Boolean(b) => out.push(if b { "true" } else { "false" })
-        .Number(n) => out.push(n.as_str())
-        .Text(s) => out.push(quoted(s))
+        .Null => out.push_str("null")
+        .Boolean(b) => out.push_str(if b { "true" } else { "false" })
+        .Number(n) => out.push_str(n.as_str())
+        .Text(s) => push_quoted(mut out, s)
         .Object(o) => write_object(mut out, o)
         .Items(xs) => {
-            out.push("[")
+            out.push_str("[")
             for i in 0..xs.len() {
-                if i > 0 { out.push(",") }
+                if i > 0 { out.push_str(",") }
                 write_value(mut out, xs[i])
             }
-            out.push("]")
+            out.push_str("]")
         }
     }
 }

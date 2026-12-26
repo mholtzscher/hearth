@@ -16,12 +16,11 @@ pub fn MediaAction.name(a: MediaAction) -> str {
 
 pub struct MediaSupport {
     priv actions: Vec<MediaAction>
-    priv targets: Vec<PlaybackTarget>
+    priv playback: Option<Vec<PlaybackTarget>>
 }
 
 pub fn MediaSupport.new(move actions: Vec<MediaAction>, move targets: Vec<PlaybackTarget>)
     -> MediaSupport fails { MediaError } {
-    if actions.contains(.SetPlayback) == targets.is_empty() { fail .InvalidSupport }
     let seen: Vec<MediaAction> = []
     for action in actions {
         if seen.contains(action) { fail .InvalidSupport }
@@ -32,13 +31,27 @@ pub fn MediaSupport.new(move actions: Vec<MediaAction>, move targets: Vec<Playba
         if unique.contains(target) { fail .InvalidSupport }
         unique.push(target)
     }
-    MediaSupport { actions: move actions, targets: move targets }
+    if actions.contains(.SetPlayback) == targets.is_empty() { fail .InvalidSupport }
+    let non_playback: Vec<MediaAction> = []
+    for action in actions {
+        if action != .SetPlayback { non_playback.push(action) }
+    }
+    let playback: Option<Vec<PlaybackTarget>> = if actions.contains(.SetPlayback) { .Some(move targets) } else { .None }
+    MediaSupport { actions: move non_playback, playback: move playback }
 }
 
 pub const MEDIA_TYPE: str = "hearth.mediaplayer/v1"
 pub fn MediaSupport.type_id(s: MediaSupport) -> str { MEDIA_TYPE }
-pub fn MediaSupport.actions(s: MediaSupport) -> [MediaAction] { s.actions.view_of() }
-pub fn MediaSupport.targets(s: MediaSupport) -> [PlaybackTarget] { s.targets.view_of() }
+pub fn MediaSupport.actions(s: MediaSupport) -> Vec<MediaAction> {
+    let out: Vec<MediaAction> = []
+    if s.playback.is_some() { out.push(.SetPlayback) }
+    for action in s.actions { out.push(action) }
+    out
+}
+pub fn MediaSupport.targets(s: MediaSupport) -> Option<[PlaybackTarget]> {
+    if s.playback is .Some(targets) { return .Some(targets.view_of()) }
+    .None
+}
 
 /// Operations can change without affecting the interpretation of any reported state.
 pub fn MediaSupport.compatible(s: MediaSupport, current: MediaSupport) -> bool { true }
@@ -64,7 +77,10 @@ pub fn MediaOperation.action(op: MediaOperation) -> MediaAction {
 pub fn MediaOperation.name(op: MediaOperation) -> str { op.action().name() }
 
 pub fn MediaSupport.supports(s: MediaSupport, op: MediaOperation) -> bool {
-    if op is .SetPlayback(target) { return s.targets.contains(target) }
+    if op is .SetPlayback(target) {
+        let .Some(targets) = s.playback else { return false }
+        return targets.contains(target)
+    }
     s.actions.contains(op.action())
 }
 

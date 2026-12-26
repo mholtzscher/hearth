@@ -1,6 +1,6 @@
 namespace sdk
 
-@derive(Copy)
+@derive(Copy, Eq)
 pub enum EventSupportError { InvalidCount, DuplicateName, UnsupportedEvent }
 
 pub struct EventSupport { priv names: Vec<EventName> }
@@ -46,10 +46,10 @@ pub fn EntityEvent.name(e: EntityEvent) -> view EventName { e.name }
 pub fn EntityEvent.emitted_at(e: EntityEvent) -> std.time.Timestamp { e.emitted_at }
 pub fn EntityEvent.correlation(e: EntityEvent) -> view CorrelationId { e.correlation }
 
-@derive(Copy)
+@derive(Copy, Eq)
 pub enum EventRejection { StaleRuntime, UnknownEntity, WrongAdapter, EntityDisabled, UnsupportedEvent }
 
-@derive(Copy)
+@derive(Copy, Eq)
 pub enum EventDecision { Recorded, Duplicate, Conflict, Rejected(EventRejection) }
 
 pub struct EventReceipt { priv id: EventId, priv decision: EventDecision }

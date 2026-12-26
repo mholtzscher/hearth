@@ -1,19 +1,19 @@
 namespace sdk
 
 test "registration can narrow settings and add an interpretation but cannot lose it" {
-    let old = SettingSupport.numeric(0.0, 100.0, .None, .Some("%"), ["previous"])?
-    let next = SettingSupport.numeric(10.0, 10.0, .Some(.Brightness), .Some("%"), [])?
+    let old = SettingSupport.numeric(0.0, 100.0, .Unclassified("%"), ["previous"])?
+    let next = SettingSupport.numeric(10.0, 10.0, .Typed { kind: .Brightness, unit: "%" }, [])?
     assert old.type_id() == "hearth.numericsetting/v1"
     assert next.type_id() == "hearth.numericsetting/v1"
     if old is .Numeric(n) {
         assert n.minimum() == 0.0 && n.maximum() == 100.0
-        assert n.kind().is_none() && n.unit() is .Some(u) && u == "%"
+        assert n.kind().is_none() && n.unit() is .Unclassified(name) && name == "%"
         assert n.choices().len() == 1 && n.choices()[0] == "previous"
     } else { assert false }
     assert old.compatible(next)
     assert !next.compatible(old)
-    assert !old.compatible(SettingSupport.numeric(0.0, 100.0, .None, .None, [])?)
-    assert !next.compatible(SettingSupport.numeric(0.0, 100.0, .Some(.BatteryLevel), .Some("%"), [])?)
+    assert !old.compatible(SettingSupport.numeric(0.0, 100.0, .Unitless, [])?)
+    assert !next.compatible(SettingSupport.numeric(0.0, 100.0, .Typed { kind: .BatteryLevel, unit: "%" }, [])?)
     assert next.accepts(.Value(SettingNumber.new(10.0)?))
     assert !next.accepts(.Value(SettingNumber.new(10.01)?))
     assert old.accepts(.Choice(SettingLabel.new("previous")?))
@@ -21,10 +21,10 @@ test "registration can narrow settings and add an interpretation but cannot lose
 }
 
 test "invalid descriptors and empty labels cannot enter the catalog" {
-    assert (try SettingSupport.numeric(1.0, 0.0, .None, .None, [])) is .Err(.InvalidBounds)
-    assert (try SettingSupport.numeric(0.0, 1.0, .Some(.Brightness), .None, [])) is .Err(.InvalidUnit)
-    assert (try SettingSupport.numeric(0.0, 100.0, .Some(.Brightness), .Some("mired"), [])) is .Err(.InvalidUnit)
-    assert (try SettingSupport.numeric(0.0, 1.0, .None, .Some(""), [])) is .Err(.InvalidUnit)
+    assert (try SettingSupport.numeric(1.0, 0.0, .Unitless, [])) is .Err(.InvalidBounds)
+    assert (try SettingSupport.numeric(0.0, 1.0, .Typed { kind: .Brightness, unit: "" }, [])) is .Err(.InvalidUnit)
+    assert (try SettingSupport.numeric(0.0, 100.0, .Typed { kind: .Brightness, unit: "mired" }, [])) is .Err(.InvalidUnit)
+    assert (try SettingSupport.numeric(0.0, 1.0, .Unclassified(""), [])) is .Err(.InvalidUnit)
     assert (try SettingSupport.enumeration([])) is .Err(.InvalidChoices)
     assert (try SettingSupport.enumeration(["a", "a"])) is .Err(.InvalidChoices)
     assert (try SettingSupport.action(["a", "a"])) is .Err(.InvalidChoices)
@@ -38,15 +38,15 @@ test "invalid descriptors and empty labels cannot enter the catalog" {
 }
 
 test "setting support types expose distinct type ids and acceptance rules" {
-    let numeric = SettingSupport.numeric(0.0, 10.0, .Some(.Brightness), .Some("%"), ["off"])?
+    let numeric = SettingSupport.numeric(0.0, 10.0, .Typed { kind: .Brightness, unit: "%" }, ["off"])?
     let enumeration = SettingSupport.enumeration(["quiet", "normal"])?
     let action = SettingSupport.action(["press"])?
-    let lock: SettingSupport = .Lock(true)
+    let lock: SettingSupport = .Lock(.Controllable)
     assert enumeration.type_id() == "hearth.enumsetting/v1"
     assert action.type_id() == "hearth.enumaction/v1"
     assert lock.type_id() == "hearth.lock/v1"
     if numeric is .Numeric(n) {
-        assert n.choices().len() == 1
+        assert n.choices().len() == 1 && n.kind() is .Some(.Brightness)
     } else { assert false }
     if enumeration is .Enumeration(e) {
         assert e.values().len() == 2 && e.values()[0] == "quiet"
@@ -78,11 +78,11 @@ test "numeric evidence requires exact value and matching mode" {
 }
 
 test "setting operations advertise support and policy across every variant" {
-    let numeric = SettingSupport.numeric(0.0, 100.0, .None, .Some("%"), ["previous"])?
+    let numeric = SettingSupport.numeric(0.0, 100.0, .Unclassified("%"), ["previous"])?
     let enumeration = SettingSupport.enumeration(["quiet", "normal"])?
     let action = SettingSupport.action(["press"])?
-    let lock: SettingSupport = .Lock(true)
-    let monitor: SettingSupport = .Lock(false)
+    let lock: SettingSupport = .Lock(.Controllable)
+    let monitor: SettingSupport = .Lock(.ReadOnly)
     let value: SettingOperation = .Value(SettingNumber.new(50.0)?)
     let choice: SettingOperation = .Choice(SettingLabel.new("previous")?)
     let enum_op: SettingOperation = .Enumeration(SettingLabel.new("quiet")?)

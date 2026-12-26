@@ -1,29 +1,28 @@
 namespace sdk
 
-@derive(Copy)
+@derive(Copy, Eq)
 pub enum IdentityError { InvalidId, InvalidKey }
 
 priv fn check_id(text: str, prefix: str) fails { IdentityError } {
-    if text.len() != 40 || !text.starts_with(prefix) { fail .InvalidId }
-    for i in 4..40 {
-        let c = text.byte(i)
-        if i == 12 || i == 17 || i == 22 || i == 27 {
+    let body = text.strip_prefix(prefix) catch { NotFound => fail .InvalidId }
+    if body.len() != 36 { fail .InvalidId }
+    for i in 0..36 {
+        let c = body.byte(i)
+        if i == 8 || i == 13 || i == 18 || i == 23 {
             if c != '-' { fail .InvalidId }
-        } else if i == 18 {
-            if c != '7' { fail .InvalidId }
-        } else if i == 23 {
-            if c != '8' && c != '9' && c != 'a' && c != 'b' { fail .InvalidId }
-        } else if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+        } else if !(std.text.is_ascii_digit(c) || (std.text.is_ascii_lower(c) && c <= 'f')) {
             fail .InvalidId
         }
     }
+    let .Ok(u) = try std.Uuid.parse(body) else { fail .InvalidId }
+    if std.Uuid.version(u) != 7 || (u.lo >> 62) != 2 { fail .InvalidId }
 }
 
 priv fn check_key(text: str) fails { IdentityError } {
     if text.is_empty() || text.len() > 63 { fail .InvalidKey }
     for i in 0..text.len() {
         let c = text.byte(i)
-        if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') { continue }
+        if std.text.is_ascii_lower(c) || std.text.is_ascii_digit(c) { continue }
         if i == 0 || (c != '_' && c != '-') { fail .InvalidKey }
     }
 }

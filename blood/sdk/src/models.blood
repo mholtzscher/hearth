@@ -1,6 +1,6 @@
 namespace sdk
 
-@derive(Copy)
+@derive(Copy, Eq)
 pub enum BindingError { InvalidName, InvalidExternalId, EntityCount, DuplicateKey, DuplicateExternalId }
 
 @derive(Copy, Eq)

@@ -30,8 +30,7 @@ pub struct ForecastStart { priv text: str }
 
 pub fn ForecastStart.parse(value: str) -> ForecastStart fails { ForecastError } {
     if value.len() != 20 || !value.is_char_boundary(10) { fail .InvalidTime }
-    let date: str = value[0..10].clone()
-    let _ = Date.parse(date) ?? fail .InvalidTime
+    let _ = std.time.parse_date(value[0..10]) ?? fail .InvalidTime
     if value.byte(10) != 'T' || value.byte(13) != ':' || value.byte(16) != ':' || value.byte(19) != 'Z' {
         fail .InvalidTime
     }
@@ -48,16 +47,43 @@ pub fn ForecastStart.parse(value: str) -> ForecastStart fails { ForecastError } 
 
 pub fn ForecastStart.as_str(t: ForecastStart) -> view str { t.text }
 
-@derive(Eq)
-pub struct SkyCondition { priv text: str }
-
-pub fn SkyCondition.parse(value: str) -> SkyCondition fails { ForecastError } {
-    let names: Vec<str> = ["clear-day", "clear-night", "partly-cloudy-day", "partly-cloudy-night", "cloudy", "rain", "snow", "sleet", "thunderstorm", "wind", "fog"]
-    if !names.contains(value) { fail .InvalidCondition }
-    SkyCondition { text: value.clone() }
+@derive(Copy, Eq)
+pub enum SkyCondition {
+    ClearDay, ClearNight, PartlyCloudyDay, PartlyCloudyNight, Cloudy, Rain, Snow, Sleet, Thunderstorm, Wind, Fog,
 }
 
-pub fn SkyCondition.as_str(c: SkyCondition) -> view str { c.text }
+pub fn SkyCondition.parse(value: str) -> SkyCondition fails { ForecastError } {
+    match value {
+        "clear-day" => .ClearDay,
+        "clear-night" => .ClearNight,
+        "partly-cloudy-day" => .PartlyCloudyDay,
+        "partly-cloudy-night" => .PartlyCloudyNight,
+        "cloudy" => .Cloudy,
+        "rain" => .Rain,
+        "snow" => .Snow,
+        "sleet" => .Sleet,
+        "thunderstorm" => .Thunderstorm,
+        "wind" => .Wind,
+        "fog" => .Fog,
+        _ => fail .InvalidCondition,
+    }
+}
+
+pub fn SkyCondition.as_str(c: SkyCondition) -> str {
+    match c {
+        .ClearDay => "clear-day",
+        .ClearNight => "clear-night",
+        .PartlyCloudyDay => "partly-cloudy-day",
+        .PartlyCloudyNight => "partly-cloudy-night",
+        .Cloudy => "cloudy",
+        .Rain => "rain",
+        .Snow => "snow",
+        .Sleet => "sleet",
+        .Thunderstorm => "thunderstorm",
+        .Wind => "wind",
+        .Fog => "fog",
+    }
+}
 
 @derive(Copy, Eq, Hash)
 pub enum ForecastMetric {
@@ -111,22 +137,12 @@ priv fn ForecastMetric.maximum(m: ForecastMetric) -> f64 {
     }
 }
 
+@derive(Eq)
 pub struct ForecastWeather {
     priv starts_at: ForecastStart
     priv condition: Option<SkyCondition>
     priv summary: Option<str>
     priv measurements: Map<ForecastMetric, f64>
-}
-
-impl Eq for ForecastWeather {
-    fn eq(a: ForecastWeather, b: ForecastWeather) -> bool {
-        if a.starts_at != b.starts_at || a.condition != b.condition || a.summary != b.summary ||
-            a.measurements.len() != b.measurements.len() { return false }
-        for key in a.measurements.keys_view() {
-            if a.measurements.lookup(key) != b.measurements.lookup(key) { return false }
-        }
-        true
-    }
 }
 
 pub fn ForecastWeather.new(move starts_at: ForecastStart, move condition: Option<SkyCondition>,
@@ -144,30 +160,47 @@ pub fn ForecastWeather.condition(w: ForecastWeather) -> view Option<SkyCondition
 pub fn ForecastWeather.summary(w: ForecastWeather) -> view Option<str> { w.summary }
 pub fn ForecastWeather.measurements(w: ForecastWeather) -> view Map<ForecastMetric, f64> { w.measurements }
 
-priv fn forecast_temperature(n: Option<f64>) -> bool {
-    let .Some(value) = n else { return true }
-    value >= -273.15 && value <= 1000.0
+pub type ForecastCelsius = f64 where self >= -273.15 && self <= 1000.0
+
+priv fn convert_temperature(n: Option<f64>) -> Option<ForecastCelsius> fails { ForecastError } {
+    if n is .Some(value) {
+        let .Some(celsius) = ForecastCelsius.check(value) else { fail .InvalidMeasurement }
+        return .Some(celsius)
+    }
+    .None
 }
 
-@derive(Eq)
 pub struct DailyPeriod {
     priv weather: ForecastWeather
     priv date: Date
-    priv temperature_min: Option<f64>
-    priv temperature_max: Option<f64>
+    priv temperature_min: Option<ForecastCelsius>
+    priv temperature_max: Option<ForecastCelsius>
 }
 
 pub fn DailyPeriod.new(move weather: ForecastWeather, move date: Date,
     temperature_min: Option<f64>, temperature_max: Option<f64>) -> DailyPeriod fails { ForecastError } {
-    if !forecast_temperature(temperature_min) || !forecast_temperature(temperature_max) { fail .InvalidMeasurement }
-    if temperature_min is .Some(low) && temperature_max is .Some(high) && low > high { fail .InvalidMeasurement }
-    DailyPeriod { weather: move weather, date: move date, temperature_min, temperature_max }
+    let low = convert_temperature(temperature_min)?
+    let high = convert_temperature(temperature_max)?
+    if low is .Some(lo) && high is .Some(hi) && lo > hi { fail .InvalidMeasurement }
+    DailyPeriod { weather: move weather, date: move date, temperature_min: low, temperature_max: high }
+}
+
+priv fn same_forecast_temperature(a: Option<ForecastCelsius>, b: Option<ForecastCelsius>) -> bool {
+    if a is .Some(x) { b is .Some(y) && x == y } else { b.is_none() }
+}
+
+impl Eq for DailyPeriod {
+    fn eq(a: DailyPeriod, b: DailyPeriod) -> bool {
+        a.weather == b.weather && a.date == b.date &&
+            same_forecast_temperature(a.temperature_min, b.temperature_min) &&
+            same_forecast_temperature(a.temperature_max, b.temperature_max)
+    }
 }
 
 pub fn DailyPeriod.weather(p: DailyPeriod) -> view ForecastWeather { p.weather }
 pub fn DailyPeriod.date(p: DailyPeriod) -> view Date { p.date }
-pub fn DailyPeriod.temperature_min(p: DailyPeriod) -> Option<f64> { p.temperature_min }
-pub fn DailyPeriod.temperature_max(p: DailyPeriod) -> Option<f64> { p.temperature_max }
+pub fn DailyPeriod.temperature_min(p: DailyPeriod) -> Option<ForecastCelsius> { p.temperature_min }
+pub fn DailyPeriod.temperature_max(p: DailyPeriod) -> Option<ForecastCelsius> { p.temperature_max }
 
 @derive(Eq)
 pub struct DailyForecast { priv periods: Vec<DailyPeriod> }
@@ -184,22 +217,30 @@ pub fn DailyForecast.new(move periods: Vec<DailyPeriod>) -> DailyForecast fails 
 
 pub fn DailyForecast.periods(f: DailyForecast) -> [DailyPeriod] { f.periods.view_of() }
 
-@derive(Eq)
 pub struct HourlyPeriod {
     priv weather: ForecastWeather
-    priv temperature: Option<f64>
-    priv apparent_temperature: Option<f64>
+    priv temperature: Option<ForecastCelsius>
+    priv apparent_temperature: Option<ForecastCelsius>
 }
 
 pub fn HourlyPeriod.new(move weather: ForecastWeather,
     temperature: Option<f64>, apparent_temperature: Option<f64>) -> HourlyPeriod fails { ForecastError } {
-    if !forecast_temperature(temperature) || !forecast_temperature(apparent_temperature) { fail .InvalidMeasurement }
-    HourlyPeriod { weather: move weather, temperature, apparent_temperature }
+    let actual = convert_temperature(temperature)?
+    let apparent = convert_temperature(apparent_temperature)?
+    HourlyPeriod { weather: move weather, temperature: actual, apparent_temperature: apparent }
+}
+
+impl Eq for HourlyPeriod {
+    fn eq(a: HourlyPeriod, b: HourlyPeriod) -> bool {
+        a.weather == b.weather &&
+            same_forecast_temperature(a.temperature, b.temperature) &&
+            same_forecast_temperature(a.apparent_temperature, b.apparent_temperature)
+    }
 }
 
 pub fn HourlyPeriod.weather(p: HourlyPeriod) -> view ForecastWeather { p.weather }
-pub fn HourlyPeriod.temperature(p: HourlyPeriod) -> Option<f64> { p.temperature }
-pub fn HourlyPeriod.apparent_temperature(p: HourlyPeriod) -> Option<f64> { p.apparent_temperature }
+pub fn HourlyPeriod.temperature(p: HourlyPeriod) -> Option<ForecastCelsius> { p.temperature }
+pub fn HourlyPeriod.apparent_temperature(p: HourlyPeriod) -> Option<ForecastCelsius> { p.apparent_temperature }
 
 @derive(Eq)
 pub struct HourlyForecast { priv periods: Vec<HourlyPeriod> }

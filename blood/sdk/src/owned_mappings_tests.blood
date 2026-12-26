@@ -7,8 +7,30 @@ test "mapping continuation retains both stable keys and rejects another owner" {
         key: EntityKey.parse("temperature")?,
         entity: EntityId.parse("ent_01950000-0000-7000-8000-000000000002")?,
     }
+    let rejected = MappingCursor.after("weather", item)
+    assert (try rejected.position("other")) is .Err(.InvalidCursor)
     let cursor = MappingCursor.after("weather", item)
+    assert cursor.binding() == item.binding && cursor.key() == item.key
     let (binding, key) = cursor.position("weather")?
     assert binding == item.binding && key == item.key
-    assert (try cursor.position("other")) is .Err(.InvalidCursor)
+}
+
+test "mapping pages bound rows and cannot advance an empty page" {
+    let item = OwnedMapping {
+        binding: BindingKey.parse("station")?,
+        device: DeviceId.parse("dev_01950000-0000-7000-8000-000000000001")?,
+        key: EntityKey.parse("temperature")?,
+        entity: EntityId.parse("ent_01950000-0000-7000-8000-000000000002")?,
+    }
+    let cursor = MappingCursor.after("weather", item)
+    let empty = MappingPage.new([], .None)?
+    assert empty.items().is_empty() && empty.next().is_none()
+    assert (try MappingPage.new([], .Some(cursor.clone()))) is .Err(.InvalidPage)
+    let rows: Vec<OwnedMapping> = []
+    for _ in 0..201 { rows.push(item.clone()) }
+    assert (try MappingPage.new(move rows, .None)) is .Err(.InvalidPage)
+    let full: Vec<OwnedMapping> = []
+    for _ in 0..200 { full.push(item.clone()) }
+    let page = MappingPage.new(move full, .Some(move cursor))?
+    assert page.items().len() == 200 && page.next() is .Some(_)
 }

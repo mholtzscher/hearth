@@ -17,7 +17,7 @@ priv layer CorePort.Test: CorePort {
     }
 
     fn report(move reading: Observation, until: Deadline) -> Receipt fails { ReportError } {
-        if until.monotonic_ns == 0 { fail .Closed }
+        if until.monotonic_ns == 7 { fail .Closed }
         assert reading.entity().as_str() == "ent_01912345-6789-7abc-8def-0123456789ab"
         assert reading.adapter_received_at().ns == 1777687200000000000
         if reading.source_updated_at() is .Some(at) { assert at.ns == 1777687199000000000 } else { assert false }
@@ -151,7 +151,7 @@ test "report admission failure is distinct from a receipt" {
             std.time.Timestamp { ns: 1777687200000000000 },
             .Some(std.time.Timestamp { ns: 1777687199000000000 }),
         )
-        assert (try CorePort.report(move reading, Deadline { monotonic_ns: 0 })) is .Err(.Closed)
+        assert (try CorePort.report(move reading, Deadline { monotonic_ns: DeadlineNs(7) })) is .Err(.Closed)
     }
 }
 
@@ -186,7 +186,8 @@ test "observation accessors and normalized value replacement preserve identity" 
     assert reading.adapter_received_at().ns == at.ns
     assert reading.source_updated_at() is .Some(found) && found.ns == source.ns
     assert reading.evidence().is_none()
-    let normalized = reading.clone().with_normalized_value(.Power(false))
+    assert (try reading.clone().with_normalized_value(.Setting(.Lock(.Locked)))) is .Ok(_)
+    let normalized = reading.clone().with_normalized_value(.Power(false))?
     assert normalized.id().as_str() == reading.id().as_str()
     assert normalized.entity() == reading.entity()
     assert normalized.value() is .Power(false)
@@ -236,10 +237,11 @@ test "deadline helpers compute remaining time and saturate overflow" {
         let ms = Deadline.after_ms(2)
         assert ms.monotonic_ns == base + 2_000_000
         assert ms.remaining_ms_ceil() == 2
-        assert Deadline.after_ns(0).monotonic_ns == base
-        assert Deadline.after_ns(0).expired()
-        assert Deadline.after_ns(0).remaining_ns() == 0
-        assert Deadline.after_ns(0).remaining_ms_ceil() == 0
+        let zero = Deadline.after_ns(0)
+        assert zero.monotonic_ns == 1
+        assert !zero.expired()
+        assert zero.remaining_ns() == 1
+        assert zero.remaining_ms_ceil() == 1
         assert Deadline.earlier(ns, ms).monotonic_ns == ns.monotonic_ns
         assert Deadline.earlier(ms, ns).monotonic_ns == ns.monotonic_ns
         let saturated_ns = Deadline.after_ns(std.u64.MAX)
@@ -259,4 +261,20 @@ test "deadline helpers compute remaining time and saturate overflow" {
         std.sys.Clock.Test.advance(std.time.nanos(999_998))
         assert ms.expired()
     }
+}
+
+test "deadline pure helpers use explicit instants" {
+    assert Deadline.at(0).is_none()
+    let .Some(d) = Deadline.at(50) else { assert false; return }
+    assert !Deadline.expired_at(d, 49)
+    assert Deadline.expired_at(d, 50)
+    assert Deadline.expired_at(d, 51)
+    assert Deadline.remaining_ns_at(d, 49) == 1
+    assert Deadline.remaining_ns_at(d, 51) == 0
+    assert Deadline.remaining_ms_ceil_at(d, 49) == 1
+    assert Deadline.remaining_ms_ceil_at(d, 50) == 0
+    let .Some(ms) = Deadline.at(1_000_001) else { assert false; return }
+    assert Deadline.remaining_ms_ceil_at(ms, 0) == 2
+    assert Deadline.remaining_ms_ceil_at(ms, 1) == 1
+    assert Deadline.remaining_ms_ceil_at(ms, 1_000_001) == 0
 }

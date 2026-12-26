@@ -118,7 +118,7 @@ priv fn matches_value(doc: Object, v: Value) -> bool {
     }
     match v {
         .Number(n) => matches_number(doc, n)
-        .Text(text) => matches_size(doc, "minLength", "maxLength", scalar_count(text))
+        .Text(text) => matches_size(doc, "minLength", "maxLength", std.text.char_count(text))
         .Items(xs) => matches_items(doc, xs)
         _ => true
     }
