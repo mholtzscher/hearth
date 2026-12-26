@@ -1,0 +1,49 @@
+namespace ecowitt
+
+@derive(Copy, Eq)
+priv enum Announcement { Unknown, Available, Stale }
+
+@derive(Copy)
+priv struct Field {
+    expires: u64 = 0,
+    announced: Announcement = .Unknown,
+}
+
+// Preserve measurement ages across outages. Core forgets every announcement
+// on loss of health, so only newly sampled fields can become available again.
+priv fn refresh(mut s: Station, readings: [Measurement], message: mqtt.Message) -> Vec<sdk.AvailabilityEntry> {
+    s.silence = message.received_ns + s.window
+    for field in mut s.fields {
+        if field.expires == 0 { field.expires = s.silence }
+    }
+    let entries: Vec<sdk.AvailabilityEntry> = []
+    for m in readings {
+        s.fields[m.index].expires = s.silence
+        if s.fields[m.index].announced == .Available { continue }
+        s.fields[m.index].announced = .Available
+        entries.push(s.routes[m.index].availability(.Available, message.received_at))
+    }
+    entries
+}
+
+priv fn next_due(s: Station) -> u64 {
+    let due = s.silence
+    if s.health is .Healthy(_) {
+        for f in s.fields {
+            if f.announced != .Stale { due = std.num.min(due, f.expires) }
+        }
+    }
+    due
+}
+
+priv fn stale(mut s: Station, now: u64, at: std.time.Timestamp) -> Vec<sdk.AvailabilityEntry> fails { WorkerError } {
+    let entries: Vec<sdk.AvailabilityEntry> = []
+    if now >= s.silence || !(s.health is .Healthy(_)) { return entries }
+    for i in 0..s.fields.len() {
+        if s.fields[i].expires > now || s.fields[i].announced == .Stale { continue }
+        let reason = sdk.HealthReason.parse("adapter.hearth-adapter-ecowitt.measurement_stale") ?? fail .InvalidEvidence
+        s.fields[i].announced = .Stale
+        entries.push(s.routes[i].availability(.Unavailable(move reason), at))
+    }
+    entries
+}

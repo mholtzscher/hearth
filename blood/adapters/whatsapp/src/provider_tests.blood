@@ -1,0 +1,89 @@
+namespace whatsapp
+
+priv fn reply(status: u64, body: str) -> transport.Response {
+    transport.Response { status, body: std.bytes.of_str(body), read_error: false, over_limit: false, retry_after: "73" }
+}
+
+priv fn response(status: u64, body: str) -> sdk.SendOutcome {
+    classify(reply(status, body), "fixture-token")
+}
+
+test "title separates rendered text and recipient stays opaque" {
+    let .Some(recipient) = Recipient.check("user:a&b") else { assert false; return }
+    let attempt = sdk.AttemptId.parse("ntf_01912345-1234-7123-8123-123456789abc")?
+    let send = sdk.Send.new(attempt, "room", "Alert", "High", sdk.Deadline { monotonic_ns: 9 }, std.time.Timestamp { ns: 1777687200000000123 })?
+    assert payload(recipient, send) == r#"{"messaging_product":"whatsapp","to":"user:a\u0026b","type":"text","text":{"body":"Alert\n\nHigh"}}"#
+}
+
+test "invalid receipt evidence stays unknown" {
+    for body in [r#"{"messages":[{"id":"wamid.fixture-token"}]}"#, "", "{}", r#"{"messages":[]}"#, r#"{"messages":[{"id":"wamid.a"},{"id":"wamid.b"}]}"#,
+        r#"{"messages":[{"id":123}]}"#, r#"{"messages":null}"#, r#"{"messages":[{"id":"wamid.one"}]}{}"#,
+        r#"{"messages":[{"id":"wamid.a\nb"}]}"#, r#"{"messages":[{"id":"wamid.a b"}]}"#,
+        r#"{"messages":[{"id":"wamid."}]}"#, r#"{"messages":[{"id":"wamid.a\u0080"}]}"#,
+        r#"{"messages":[{"id":"wamid.a　b"}]}"#, r#"{"messages":[{"id":"other"}]}"#] {
+        let result = response(200, body)
+        assert result is .Unknown(.InvalidResponse)
+    }
+    let suffix = std.text.repeat("é", 250)
+    assert response(200, "{\"messages\":[{\"id\":\"wamid.$suffix\"}]}") is .Accepted(.Some(_))
+    assert response(200, "{\"messages\":[{\"id\":\"wamid.${suffix}a\"}]}") is .Unknown(.InvalidResponse)
+}
+
+test "only documented evidence proves rejection" {
+    assert response(400, r#"{"error":{"code":100,"message":"text.body"}}"#) is .Rejected(.InvalidMessage)
+    assert response(400, r#"{"error":{"code":100}}"#) is .Rejected(.ProviderForbidden)
+    assert response(400, r#"{"error":{"code":190}}"#) is .Rejected(.ProviderForbidden)
+    assert response(400, r#"{"error":{"code":131009}}"#) is .Rejected(.InvalidMessage)
+    assert response(400, r#"{"error":{"code":100,"message":"expired","error_data":{"details":"text.body"}}}"#) is .Rejected(.ProviderForbidden)
+    assert response(400, r#"{"error":{"code":"190"}}"#) is .Rejected(.ProviderRejected)
+    assert response(401, "") is .Rejected(.ProviderForbidden)
+    assert response(307, "") is .Unknown(.ProviderError)
+    assert response(204, "") is .Unknown(.ProviderError)
+    assert response(403, "") is .Rejected(.ProviderForbidden)
+    assert response(429, "") is .Rejected(.ProviderRateLimited)
+    assert response(404, "") is .Rejected(.ProviderRejected)
+    let denied = r#"{"error":{"code":131016}}"#
+    assert response(503, denied) is .Rejected(.ProviderRejected)
+    assert response(503, "$denied${std.text.repeat(" ", 65536)}") is .Unknown(.ProviderError)
+    assert response(503, "malformed") is .Unknown(.ProviderError)
+    assert response(500, denied) is .Unknown(.ProviderError)
+}
+
+test "only complete bounded UTF-8 responses can establish receipts or error details" {
+    let ok = r#"{"messages":[{"id":"wamid.ok"}]}"#
+    let bytes = std.bytes.of_str(ok)
+    let result = response(200, "$ok${std.text.repeat(" ", 65536 - ok.len())}")
+    let .Accepted(.Some(id)) = result else { assert false; return }
+    assert id.as_str() == "wamid.ok"
+    assert response(200, "$ok${std.text.repeat(" ", 65537 - ok.len())}") is .Unknown(.InvalidResponse)
+    assert classify(transport.Response {
+        status: 200, body: bytes.clone(), read_error: true, over_limit: false, retry_after: "",
+    }, "fixture-token") is .Unknown(.TransportError)
+    assert classify(transport.Response {
+        status: 200, body: bytes, read_error: true, over_limit: true, retry_after: "",
+    }, "fixture-token") is .Unknown(.InvalidResponse)
+    let denied = std.bytes.of_str(r#"{"error":{"code":131016}}"#)
+    assert classify(transport.Response {
+        status: 503, body: denied.clone(), read_error: true, over_limit: false, retry_after: "",
+    }, "fixture-token") is .Unknown(.ProviderError)
+    assert classify(transport.Response {
+        status: 503, body: denied.clone(), read_error: false, over_limit: true, retry_after: "",
+    }, "fixture-token") is .Unknown(.ProviderError)
+    let invalid = std.bytes.of_str(r#"{"error":{"code":190}}"#)
+    assert classify(transport.Response {
+        status: 400, body: invalid.clone(), read_error: true, over_limit: false, retry_after: "",
+    }, "fixture-token") is .Rejected(.ProviderRejected)
+    assert classify(transport.Response {
+        status: 429, body: invalid.clone(), read_error: true, over_limit: true, retry_after: "60",
+    }, "fixture-token") is .Rejected(.ProviderRateLimited)
+    assert classify(transport.Response {
+        status: 200, body: [255], read_error: false, over_limit: false, retry_after: "",
+    }, "fixture-token") is .Unknown(.InvalidResponse)
+    assert classify(transport.Response {
+        status: 503, body: [255], read_error: false, over_limit: false, retry_after: "",
+    }, "fixture-token") is .Unknown(.ProviderError)
+}
+
+test "missing HTTP status cannot prove acceptance" {
+    assert response(0, r#"{"messages":[{"id":"wamid.71"}]}"#) is .Unknown(.TransportError)
+}

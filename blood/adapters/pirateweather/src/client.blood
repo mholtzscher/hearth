@@ -1,0 +1,70 @@
+namespace pirateweather
+
+priv const MAX_BODY: u64 = 1_048_576
+
+priv enum Outcome {
+    Ready { body: Vec<u8>, received: std.time.Timestamp },
+    Failed { reason: str, started: bool },
+}
+
+priv linear struct Transfer { handle: transport.Handle, cutoff: u64 }
+priv linear enum Progress { Pending(Transfer), Done(Outcome) }
+
+priv fn start(client: Client, blocks: Blocks, until: sdk.Deadline) -> Progress
+needs { transport.Https, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let cutoff = std.num.min(until.monotonic_ns, now.saturating_add(10_000_000_000))
+    if now >= cutoff { return .Done(.Failed { reason: "canceled", started: false }) }
+    if std.sys.Clock.wall() < client.until {
+        return .Done(.Failed { reason: "provider_throttled", started: false })
+    }
+    let url = endpoint(client, blocks)
+    let at = std.sys.Clock.now()
+    if at >= cutoff { return .Done(.Failed { reason: "canceled", started: false }) }
+    let timeout = (cutoff - at + 999999) / 1000000
+    let handle = transport.Handle.new(200)
+    // Forecast must send this credential as Apikey, never in the path.
+    transport.Https.start(mut handle, .Forecast, url, client.key, [], MAX_BODY, timeout) catch {
+        transport.StartError {} => {
+            transport.Https.close(move handle)
+            return .Done(.Failed { reason: "provider_unavailable", started: false })
+        }
+    }
+    .Pending(Transfer { handle: move handle, cutoff })
+}
+
+priv fn close(move transfer: Transfer) needs { transport.Https } {
+    let Transfer { handle, .. } = move transfer
+    transport.Https.close(move handle)
+}
+
+priv fn poll(mut client: Client, move transfer: Transfer) -> Progress needs { transport.Https, std.sys.Clock } {
+    if std.sys.Clock.now() < transfer.cutoff {
+        let response = transport.Https.poll(mut transfer.handle, 0)
+        let received = std.sys.Clock.wall()
+        if std.sys.Clock.now() < transfer.cutoff {
+            let .Some(value) = move response else { return .Pending(move transfer) }
+            close(move transfer)
+            return .Done(finish(mut client, move value, received))
+        }
+    }
+    close(move transfer)
+    .Done(.Failed { reason: "provider_unavailable", started: true })
+}
+
+priv fn finish(mut client: Client, move response: transport.Response, received: std.time.Timestamp) -> Outcome {
+    if response.status == 429 {
+        cooldown(mut client, received, response.retry_after, response.rate_limit_remaining, response.rate_limit_reset)
+        return .Failed { reason: "provider_throttled", started: true }
+    }
+    if response.status == 401 || response.status == 403 {
+        return .Failed { reason: "provider_authentication", started: true }
+    }
+    if response.status != 200 || response.read_error || response.timed_out {
+        return .Failed { reason: "provider_unavailable", started: true }
+    }
+    if response.over_limit || response.body.len() > MAX_BODY {
+        return .Failed { reason: "invalid_response", started: true }
+    }
+    .Ready { body: move response.body, received }
+}

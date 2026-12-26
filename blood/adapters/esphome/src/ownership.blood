@@ -1,0 +1,63 @@
+namespace esphome
+
+priv fn boot(settings: Settings, fixed: Vec<Endpoint>) -> Account
+    needs { sdk.OwnedMappings, sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random } fails { RuntimeError } {
+    let after: Option<sdk.MappingCursor> = .None
+    let rows: Vec<Owned> = []
+    let devices = Set.new<str>()
+    loop {
+        if sdk.Turn.cancelled() { fail .Stopped }
+        let page = sdk.OwnedMappings.page(after, budget()) catch { err => fail .Lookup(err) }
+        for item in page.items {
+            let key = item.binding.as_str()
+            if !key.starts_with("esphome-") || key.len() != 20 { continue }
+            let mac = normalize_mac(key[8..20]) ?? continue
+            let _ = devices.insert(mac.clone())
+            rows.push(Owned { mac, device: item.device.clone(), key: item.key.clone(), entity: item.entity.clone() })
+        }
+        if page.next.is_none() { break }
+        after = move page.next
+    }
+    if sdk.Turn.cancelled() { fail .Stopped }
+    let status = sdk.Health { status: .Healthy, source_observed_at: std.sys.Clock.wall() }
+    let revision = sdk.CorePort.health(move status, budget()) catch { err => fail .Health(err) }
+    let account = Account { revision, owned: move rows }
+    for mac in devices.items_view() {
+        if sdk.Turn.cancelled() { fail .Stopped }
+        let reason: Offline = if settings.blocklist.contains(mac) { .Blocked }
+            else if contains_device(fixed, mac) { .Unreachable }
+            else if settings.discovery == .Disabled { .Unconfigured } else { .Pending }
+        presence(mut account, mac, reason, .None)?
+    }
+    move account
+}
+
+priv fn contains_device(devices: Vec<Endpoint>, mac: str) -> bool {
+    for d in devices { if d.mac == mac { return true } }
+    false
+}
+
+priv struct Installed { plan: DevicePlan, registration: sdk.Registration }
+
+priv fn install(mut account: Account, mac: str, move plan: DevicePlan) -> Installed
+    needs { sdk.CorePort, std.sys.Clock } fails { RuntimeError } {
+    let reg = sdk.CorePort.register(plan.binding.clone(), budget()) catch { err => fail .Registration(err) }
+    if reg.entities.len() != plan.targets.len() { fail .Mapping }
+    for spec in plan.binding.entities() {
+        let row = reg.entities.get_view(spec.key()) ?? fail .Mapping
+        let found = false
+        for prior in account.owned {
+            if prior.mac == mac && prior.device != reg.device { fail .Mapping }
+            if prior.mac != mac && prior.device == reg.device { fail .Mapping }
+            if prior.mac == mac && prior.key == spec.key() {
+                if prior.entity != row.id { fail .Mapping }
+                found = true
+            } else if prior.entity == row.id { fail .Mapping }
+        }
+        if !found {
+            account.owned.push(Owned { mac: mac.clone(), device: reg.device.clone(),
+                key: spec.key().to_owned(), entity: row.id.clone() })
+        }
+    }
+    Installed { plan, registration: move reg }
+}

@@ -1,0 +1,1 @@
+Package { name: "accuweather", deps: [Dep { name: "sdk" }, Dep { name: "transport", allow_ffi: true }] }

@@ -1,0 +1,147 @@
+namespace zigbee2mqtt
+
+pub enum WorkerError {
+    InvalidConfig, InvalidEvidence, WrongReceipt, Catalog(sdk.CatalogError),
+    Mapping(sdk.MappingError), Registration(sdk.RegistrationError), Health(sdk.HealthError),
+    Availability(sdk.AvailabilityError), Report(sdk.ReportError), Event(sdk.EventError),
+    ObservationRejected(sdk.RejectionCode), EventRejected(sdk.EventRejection),
+}
+
+priv struct Route {
+    ieee: str
+    friendly: str
+    entity: sdk.EntityId
+    enabled: bool
+    plan: EntityPlan
+}
+
+@derive(Copy)
+priv struct Presence { online: bool, observed: std.time.Timestamp }
+
+priv struct Routes {
+    revision: sdk.HealthRevision
+    items: Vec<Route>
+}
+
+priv fn deadline() -> sdk.Deadline needs { std.sys.Clock } {
+    sdk.Deadline { monotonic_ns: std.sys.Clock.now().saturating_add(10_000_000_000) }
+}
+
+priv fn reason(name: str) -> sdk.HealthReason fails { WorkerError } {
+    let code = if name == "external_system_unavailable" { "hearth.external_system_unavailable" }
+        else { "adapter.hearth-adapter-zigbee2mqtt.$name" }
+    sdk.HealthReason.parse(code) ?? fail .InvalidEvidence
+}
+
+priv fn health(status: sdk.HealthStatus) -> sdk.HealthRevision
+needs { sdk.CorePort, std.sys.Clock } fails { WorkerError } {
+    let value = sdk.Health { status: status.clone(), source_observed_at: std.sys.Clock.wall() }
+    sdk.CorePort.health(move value, deadline()) catch { e => fail .Health(e) }
+}
+
+priv fn register_routes(inventory_doc: Inventory) -> Vec<Route>
+needs { sdk.CorePort, sdk.Turn, std.sys.Clock } fails { WorkerError } {
+    let items: Vec<Route> = []
+    for device in inventory_doc.devices {
+        if sdk.Turn.cancelled() { break }
+        let reg = sdk.CorePort.register(device.binding.clone(), deadline()) catch {
+            sdk.RegistrationError.InvalidMapping => { continue }
+            e => fail .Registration(e)
+        }
+        if reg.entities.len() != device.entities.len() { continue }
+        let valid = true
+        let ids: Set<str> = Set.new()
+        for plan in device.entities {
+            let .Some(entry) = reg.entities.get_view(plan.descriptor.key()) else { valid = false; break }
+            if !ids.insert(entry.id.as_str().to_owned()) { valid = false; break }
+        }
+        if !valid { continue }
+        for plan in device.entities {
+            let entry = reg.entities.get_view(plan.descriptor.key()) ?? fail .InvalidEvidence
+            items.push(Route { ieee: device.ieee.clone(), friendly: device.friendly_name.clone(),
+                entity: entry.id.clone(), enabled: entry.enabled, plan: plan.clone() })
+        }
+    }
+    items
+}
+
+priv fn lookup_route(routes: Routes, id: sdk.EntityId) -> Option<view Route> from { routes } {
+    for i in 0..routes.items.len() {
+        if routes.items[i].entity == id && routes.items[i].enabled { return routes.items.get_view(i) }
+    }
+    .None
+}
+
+priv fn decode_presence(message: mqtt.Message) -> Option<Presence> {
+    std.bytes.validate_utf8(message.payload) ?? return .None
+    let doc = std.json.Cursor.new(message.payload)
+    check_object(doc, true) ?? return .None
+    let online = match string_field(doc, "state") ?? return .None {
+        "online" => true,
+        "offline" => false,
+        _ => return .None,
+    }
+    .Some(Presence { online, observed: message.received_at })
+}
+
+priv fn presence_entry(id: sdk.EntityId, evidence: Presence) -> sdk.AvailabilityEntry fails { WorkerError } {
+    let status: sdk.AvailabilityStatus = if evidence.online { .Available } else { .Unavailable(reason("device_offline")?) }
+    sdk.AvailabilityEntry { entity: id.clone(), status: move status, source_observed_at: evidence.observed }
+}
+
+priv fn announce(revision: sdk.HealthRevision, move entries: Vec<sdk.AvailabilityEntry>)
+needs { sdk.CorePort, std.sys.Clock, std.sys.Random } fails { WorkerError } {
+    if entries.is_empty() { return }
+    let uuid = std.Uuid.v7() ?? fail .InvalidEvidence
+    let id = sdk.AvailabilityId.parse("avl_$uuid") ?? fail .InvalidEvidence
+    let count = entries.len()
+    let update = sdk.Availability.new(id.clone(), move entries) ?? fail .InvalidEvidence
+    let ack = sdk.CorePort.availability(revision, move update, deadline()) catch { e => fail .Availability(move e) }
+    if ack.id() != id || ack.count() != count { fail .WrongReceipt }
+}
+
+priv fn missing_reason(doc: Inventory, binding: str) -> str {
+    let code = "device_missing"
+    for item in doc.devices {
+        if item.binding.key().as_str() == binding { code = "capability_missing" }
+    }
+    for item in doc.rejections {
+        if item.ieee.is_empty() || "z2m-${item.ieee[2..item.ieee.len()]}" != binding { continue }
+        if item.reason == .Disabled { return "device_disabled" }
+        code = "capability_missing"
+    }
+    code
+}
+
+// Read after registration so the first reconciliation also covers new
+// mappings. A current mapping with no explicit evidence stays unknown.
+priv fn reconcile_presence(doc: Inventory, routes: Routes, cache: Map<str, Presence>)
+needs { sdk.OwnedMappings, sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random } fails { WorkerError } {
+    let current: Map<str, str> = Map.new()
+    for item in routes.items {
+        let binding = "z2m-${item.ieee[2..item.ieee.len()]}"
+        current.insert("$binding/${item.plan.descriptor.key().as_str()}/${item.entity.as_str()}", item.ieee.clone())
+    }
+    let after: Option<sdk.MappingCursor> = .None
+    let seen: Set<str> = Set.new()
+    while !sdk.Turn.cancelled() {
+        let page = sdk.OwnedMappings.page(after, deadline()) catch { e => fail .Mapping(e) }
+        let entries: Vec<sdk.AvailabilityEntry> = []
+        for owned in page.items {
+            let binding = owned.binding.as_str().to_owned()
+            let key = "$binding/${owned.key.as_str()}/${owned.entity.as_str()}"
+            if !seen.insert(key.clone()) { fail .Mapping(.InvalidCursor) }
+            if current.lookup(key) is .Some(ieee) {
+                if cache.get_view(ieee) is .Some(evidence) { entries.push(presence_entry(owned.entity, evidence)?) }
+            } else {
+                let code = reason(missing_reason(doc, binding))?
+                entries.push(sdk.AvailabilityEntry { entity: owned.entity.clone(), status: .Unavailable(move code),
+                    source_observed_at: std.sys.Clock.wall() })
+            }
+        }
+        announce(routes.revision, move entries)?
+        if page.next.is_none() { break }
+        if page.items.is_empty() { fail .Mapping(.InvalidCursor) }
+        after = move page.next
+    }
+}

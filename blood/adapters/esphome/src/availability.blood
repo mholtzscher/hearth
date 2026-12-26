@@ -1,0 +1,64 @@
+namespace esphome
+
+@derive(Copy, Eq)
+priv enum Offline {
+    Unreachable, KeyRejected, Plaintext, Identity, Incompatible, DeepSleep, Planning,
+    Missing, Unconfigured, Blocked, Pending, KeyRequired,
+}
+
+priv fn reason_code(reason: Offline) -> str {
+    let code = match reason {
+        .Unreachable => "device_unreachable", .KeyRejected => "encryption_key_rejected",
+        .Plaintext => "plaintext_rejected", .Identity => "device_identity_mismatch",
+        .Incompatible => "incompatible_api", .DeepSleep => "deep_sleep_unsupported",
+        .Planning => "planning_failed", .Missing => "entity_missing",
+        .Unconfigured => "device_not_configured", .Blocked => "device_blocked",
+        .Pending => "discovery_pending", .KeyRequired => "encryption_key_required",
+    }
+    "adapter.hearth-adapter-esphome.$code"
+}
+
+priv struct Owned {
+    mac: str, device: sdk.DeviceId, key: sdk.EntityKey, entity: sdk.EntityId,
+    announced: bool = false, offline: Option<Offline> = .None,
+}
+
+priv struct Account { revision: sdk.HealthRevision, owned: Vec<Owned>, generation: Option<u64> = .None }
+
+priv fn budget() -> sdk.Deadline needs { std.sys.Clock } {
+    sdk.Deadline { monotonic_ns: std.sys.Clock.now().saturating_add(10_000_000_000) }
+}
+
+priv fn announce(revision: sdk.HealthRevision, move entries: Vec<sdk.AvailabilityEntry>)
+    needs { sdk.CorePort, std.sys.Clock, std.sys.Random } fails { RuntimeError } {
+    let uuid = std.Uuid.v7() ?? fail .Identity
+    let id = sdk.AvailabilityId.parse("avl_$uuid") ?? fail .Identity
+    let count = entries.len()
+    let batch = sdk.Availability.new(id.clone(), move entries) ?? fail .Mapping
+    let ack = sdk.CorePort.availability(revision, move batch, budget()) catch { err => fail .Availability(move err) }
+    if ack.id() != id || ack.count() != count { fail .Receipt }
+}
+
+priv fn presence(mut account: Account, mac: str, offline: Offline, online: Option<sdk.Registration>)
+    needs { sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random } fails { RuntimeError } {
+    let entries: Vec<sdk.AvailabilityEntry> = []
+    let at = std.sys.Clock.wall()
+    for item in mut account.owned {
+        if item.mac != mac { continue }
+        let status: Option<Offline> = .Some(offline)
+        if online is .Some(reg) && reg.entities.get_view(item.key) is .Some(row) && row.enabled { status = .None }
+        if item.announced && status == item.offline { continue }
+        let value: sdk.AvailabilityStatus = if status is .Some(reason) {
+            .Unavailable(sdk.HealthReason.parse(reason_code(reason)) ?? fail .Identity)
+        } else { .Available }
+        entries.push(sdk.AvailabilityEntry { entity: item.entity.clone(), status: move value, source_observed_at: at })
+        // A failed batch terminates this owner, so no unacknowledged cache survives.
+        item.announced = true
+        item.offline = status
+        if entries.len() == 256 {
+            if sdk.Turn.cancelled() { return }
+            announce(account.revision, std.mem.replace(mut entries, []))?
+        }
+    }
+    if !entries.is_empty() && !sdk.Turn.cancelled() { announce(account.revision, move entries)? }
+}

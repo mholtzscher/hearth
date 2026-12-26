@@ -1,0 +1,25 @@
+namespace musicassistant
+
+pub struct Settings { priv origin: str, priv token: str }
+
+pub fn Settings.new(server_url: str, move token: str) -> Option<Settings> {
+    if token.is_empty() || token.len() > 4096 { return .None }
+    for i in 0..token.len() {
+        let c = token.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != '.' && c != '_' && c != '~' && c != '-' { return .None }
+    }
+    let parts = std.text.splitn(server_url, "://", 2)
+    if parts.len() != 2 { return .None }
+    let scheme = std.text.ascii_lower_str(parts[0])
+    if scheme != "http" && scheme != "https" { return .None }
+    let end = parts[1].len() - (if parts[1].ends_with("/") { 1 } else { 0 })
+    let host = parts[1][0..end]
+    for i in 0..host.len() {
+        let c = host.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != '.' && c != '-' && c != '_' && c != '[' && c != ']' && c != ':' { return .None }
+    }
+    let origin = "$scheme://$host"
+    let parsed = std.url.parse(origin) ?? return .None
+    if parsed.host.is_empty() || host.ends_with(":") || parsed.port is .Some(0) { return .None }
+    .Some(Settings { origin, token })
+}

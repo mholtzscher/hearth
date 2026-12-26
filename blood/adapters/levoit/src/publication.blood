@@ -1,0 +1,143 @@
+namespace levoit
+
+@derive(Copy)
+pub enum WorkerError { Identity, Mapping, Closed, Rejected, Retry }
+
+priv struct Site { device: Option<Device>, ids: Map<str, sdk.Registered> }
+priv struct Worker {
+    client: Client,
+    plans: Vec<Field>,
+    sites: Map<str, Site>,
+    revision: Option<sdk.HealthRevision> = .None,
+    stopped: bool = false,
+    polling: str = "",
+    busy: Set<str>,
+}
+
+priv fn deadline(ns: u64 = 10000000000) -> sdk.Deadline needs { std.sys.Clock } {
+    sdk.Deadline { monotonic_ns: std.sys.Clock.now().saturating_add(ns) }
+}
+
+priv fn restore(mut w: Worker) needs { sdk.OwnedMappings, sdk.Turn, std.sys.Clock } fails { sdk.MappingError } {
+    let after: Option<sdk.MappingCursor> = .None
+    while !sdk.Turn.cancelled() {
+        let result = sdk.OwnedMappings.page(after, deadline())?
+        for item in result.items {
+            let key = item.binding.as_str().to_owned()
+            let site = w.sites.remove(key) ?? Site { device: .None, ids: Map.new() }
+            site.ids.insert(item.key.as_str().to_owned(), sdk.Registered { id: item.entity.clone(), enabled: true })
+            w.sites.insert(move key, move site)
+        }
+        after = move result.next
+        if after.is_none() { return }
+    }
+}
+
+priv fn register(mut w: Worker, d: Device) needs { sdk.CorePort, std.sys.Clock } fails { WorkerError } {
+    let site = descriptor(d, w.plans) ?? fail .Mapping
+    let result = sdk.CorePort.register(move site, deadline()) catch {
+        sdk.RegistrationError.Closed => fail .Closed,
+        sdk.RegistrationError.InvalidMapping => fail .Rejected,
+        _ => fail .Retry,
+    }
+    if result.entities.len() != w.plans.len() { fail .Mapping }
+    let ids: Map<str, sdk.Registered> = Map.new()
+    let seen: Set<sdk.EntityId> = Set.new()
+    for plan in w.plans {
+        let key = sdk.EntityKey.parse(plan.key) ?? fail .Mapping
+        let entry = result.entities.get(key) ?? fail .Mapping
+        if !seen.insert(entry.id.clone()) { fail .Mapping }
+        ids.insert(plan.key.clone(), move entry)
+    }
+    w.sites.insert(d.binding.clone(), Site { device: .Some(d.clone()), ids })
+}
+
+priv fn health_reason(code: str) -> sdk.HealthReason fails { WorkerError } {
+    sdk.HealthReason.parse("adapter.hearth-adapter-levoit.$code") ?? fail .Mapping
+}
+
+priv fn health(mut w: Worker, status: sdk.HealthStatus) needs { sdk.CorePort, std.sys.Clock } fails { WorkerError } {
+    w.revision = .None
+    let report = sdk.Health { status: status.clone(), source_observed_at: std.sys.Clock.wall() }
+    let revision = sdk.CorePort.health(move report, deadline()) catch {
+        sdk.HealthError.Closed | sdk.HealthError.StaleGeneration => fail .Closed,
+        _ => fail .Retry,
+    }
+    if status is .Healthy { w.revision = .Some(revision) }
+}
+
+priv fn availability(w: Worker, move entries: Vec<sdk.AvailabilityEntry>)
+needs { sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random } fails { WorkerError } {
+    let .Some(rev) = w.revision else { return }
+    if entries.is_empty() || sdk.Turn.cancelled() { return }
+    let uuid = std.Uuid.v7() ?? fail .Retry
+    let id = sdk.AvailabilityId.parse("avl_$uuid") ?? fail .Mapping
+    let count = entries.len()
+    let batch = sdk.Availability.new(id.clone(), move entries) ?? fail .Mapping
+    let ack = sdk.CorePort.availability(rev, move batch, deadline()) catch {
+        sdk.AvailabilityError.Closed | sdk.AvailabilityError.StaleGeneration => fail .Closed,
+        _ => fail .Retry,
+    }
+    if ack.id() != id || ack.count() != count { fail .Mapping }
+}
+
+priv fn unavailable(w: Worker, key: str, code: str)
+needs { sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random } fails { WorkerError } {
+    let site = w.sites.get(key) ?? fail .Mapping
+    let entries: Vec<sdk.AvailabilityEntry> = []
+    let at = std.sys.Clock.wall()
+    let reason = health_reason(code)?
+    for name in site.ids.keys_view() {
+        let entry = site.ids.get(name) ?? fail .Mapping
+        entries.push(sdk.AvailabilityEntry { entity: move entry.id, status: .Unavailable(reason.clone()), source_observed_at: at })
+    }
+    availability(w, move entries)?
+}
+
+priv fn report(entry: sdk.Registered, move value: sdk.StateValue, at: std.time.Timestamp, proof: Option<sdk.Evidence>)
+needs { sdk.CorePort, std.sys.Clock, std.sys.Random } fails { WorkerError } {
+    if !entry.enabled { return }
+    let uuid = std.Uuid.v7() ?? fail .Retry
+    let id = sdk.ObservationId.parse("obs_$uuid") ?? fail .Mapping
+    let obs = sdk.Observation.new(id.clone(), entry.id.clone(), move value, at, .None)
+    let until = deadline()
+    if proof is .Some(p) {
+        obs = sdk.linked(p, move obs) ?? fail .Retry
+        until = p.command().until()
+    }
+    let receipt = sdk.CorePort.report(move obs, until) catch {
+        sdk.ReportError.Closed => fail .Closed,
+        _ => fail .Retry,
+    }
+    if receipt.id() != id { fail .Mapping }
+    if receipt.decision() is .Rejected(.StaleRuntime) { fail .Closed }
+    if receipt.decision() is .Rejected(_) { fail .Retry }
+}
+
+priv fn publish(w: Worker, key: str, values: Map<str, sdk.StateValue>, linked: str = "", proof: Option<sdk.Evidence> = .None)
+needs { sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random } fails { WorkerError } {
+    let site = w.sites.get(key) ?? fail .Mapping
+    let entries: Vec<sdk.AvailabilityEntry> = []
+    let at = std.sys.Clock.wall()
+    if !linked.is_empty() {
+        let target = site.ids.get(linked) ?? fail .Mapping
+        report(target, values.get(linked) ?? fail .Mapping, at, proof)?
+        entries.push(sdk.AvailabilityEntry { entity: move target.id, status: .Available, source_observed_at: at })
+    }
+    for f in w.plans {
+        if sdk.Turn.cancelled() { return }
+        if linked == f.key { continue }
+        let entry = site.ids.get(f.key) ?? fail .Mapping
+        let status: sdk.AvailabilityStatus = .Available
+        if values.lookup(f.key) is .Some(v) {
+            report(entry, move v, at, .None)?
+        } else if !linked.is_empty() {
+            continue
+        } else {
+            status = .Unavailable(health_reason("measurement_unavailable")?)
+        }
+        entries.push(sdk.AvailabilityEntry { entity: move entry.id, status, source_observed_at: at })
+    }
+    availability(w, move entries)?
+}
+

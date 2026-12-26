@@ -1,0 +1,18 @@
+namespace musicassistant
+
+priv fn functions() -> sdk.Catalog fails { sdk.IdentityError, sdk.SchemaError, sdk.FunctionSpecError, sdk.CatalogError } {
+    let specs: Vec<sdk.FunctionSpec> = []
+    specs.push(sdk.FunctionSpec.new(sdk.FunctionKey.parse("play_media")?,
+        "Play a Music Assistant library track on one ungrouped player. Use play to insert and start it, or replace to replace the queue. Omit volume to leave it unchanged.",
+        sdk.ObjectSchema.parse(r#"{"type":"object","additionalProperties":false,"required":["player_id","media_uri","queue_mode"],"properties":{"player_id":{"type":"string","minLength":1,"maxLength":128},"media_uri":{"type":"string","minLength":17,"maxLength":36},"queue_mode":{"enum":["play","replace"]},"volume_percent":{"type":"integer","minimum":0,"maximum":100}}}"#)?,
+        sdk.ObjectSchema.parse(r#"{"type":"object","additionalProperties":false,"required":["status","player_id","media_uri"],"properties":{"status":{"const":"playing"},"player_id":{"type":"string","minLength":1,"maxLength":128},"media_uri":{"type":"string","minLength":17,"maxLength":36},"volume_percent":{"type":"integer","minimum":0,"maximum":100}}}"#)?, 18000)?)
+    specs.push(sdk.FunctionSpec.new(sdk.FunctionKey.parse("list_players")?,
+        "List enabled Music Assistant players visible to this account, including unavailable players.",
+        sdk.ObjectSchema.parse(r#"{"type":"object","additionalProperties":false}"#)?,
+        sdk.ObjectSchema.parse(r#"{"type":"object","additionalProperties":false,"required":["players","truncated"],"properties":{"players":{"type":"array","maxItems":30,"items":{"type":"object","additionalProperties":false,"required":["player_id","name","available","grouped"],"properties":{"player_id":{"type":"string","minLength":1,"maxLength":128},"name":{"type":"string","minLength":1,"maxLength":200},"available":{"type":"boolean"},"grouped":{"type":"boolean"}}}},"truncated":{"type":"boolean"}}}"#)?, 5000)?)
+    specs.push(sdk.FunctionSpec.new(sdk.FunctionKey.parse("search_media")?,
+        "Find titles in the Music Assistant library visible to this account. Returns up to ten matches, tracks first.",
+        sdk.ObjectSchema.parse(r#"{"type":"object","additionalProperties":false,"required":["query"],"properties":{"query":{"type":"string","minLength":1,"maxLength":120}}}"#)?,
+        sdk.ObjectSchema.parse(r#"{"type":"object","additionalProperties":false,"required":["matches"],"properties":{"matches":{"type":"array","maxItems":10,"items":{"type":"object","additionalProperties":false,"required":["name","media_type","uri"],"properties":{"name":{"type":"string","minLength":1,"maxLength":200},"media_type":{"enum":["track","album","artist","playlist","radio","audiobook","podcast"]},"uri":{"type":"string","minLength":1,"maxLength":128}}}}}}"#)?, 5000)?)
+    sdk.Catalog.new(move specs)?
+}

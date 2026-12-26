@@ -1,0 +1,94 @@
+--- a/src/service_daemon.rs
++++ b/src/service_daemon.rs
+@@ -517,6 +517,15 @@
+     /// See [`new`](Self::new) for the set of OS-level failures that may surface
+     /// here, including failing to bind both multicast sockets to `port`.
+     pub fn new_with_port(port: u16) -> Result<Self> {
++        Self::new_managed(port, Vec::new()).map(|(daemon, _)| daemon)
++    }
++
++    /// Start a joinable daemon. Empty filters retain the default interfaces.
++    /// Call shutdown before joining the returned thread.
++    pub fn new_managed(
++        port: u16,
++        filters: Vec<IfKind>,
++    ) -> Result<(Self, thread::JoinHandle<()>)> {
+         let poller = Poll::new().map_err(|e| e_fmt!("failed to create mio Poll: {e}"))?;
+         // Created before the thread starts so a registration failure is
+         // reported here, and so a command queued during startup is already
+@@ -540,15 +549,15 @@
+ 
+         let cmd_sender = sender.clone();
+         let thread_waker = waker.clone();
+-        thread::Builder::new()
++        let worker = thread::Builder::new()
+             .name("mDNS_daemon".to_string())
+             .spawn(move || {
+-                let zc = Zeroconf::new(thread_waker, poller, sockets, port, cmd_sender);
++                let zc = Zeroconf::new(thread_waker, poller, sockets, port, cmd_sender, filters);
+                 Self::daemon_thread(zc, receiver)
+             })
+             .map_err(|e| e_fmt!("thread builder failed to spawn: {}", e))?;
+ 
+-        Ok(Self { sender, waker })
++        Ok((Self { sender, waker }, worker))
+     }
+ 
+     /// Enqueues `cmd`, then wakes the daemon poller.
+@@ -1636,9 +1645,19 @@
+         sockets: MulticastSockets,
+         port: u16,
+         cmd_sender: Sender<Command>,
++        filters: Vec<IfKind>,
+     ) -> Self {
+         // Get interfaces.
+-        let my_ifaddrs = my_ip_interfaces(true);
++        let mut my_ifaddrs = my_ip_interfaces(true);
++        let mut if_selections = Vec::new();
++        if !filters.is_empty() {
++            my_ifaddrs.retain(|intf| filters.iter().any(|kind| kind.matches(intf)));
++            if_selections.push(IfSelection { if_kind: IfKind::All, selected: false });
++            if_selections.extend(filters.into_iter().map(|if_kind| IfSelection {
++                if_kind,
++                selected: true,
++            }));
++        }
+ 
+         // Create a socket for every IP addr.
+         // Note: it is possible that `my_ifaddrs` contains the same IP addr with different interface names,
+@@ -1681,9 +1700,6 @@
+         let ip_check_interval = IP_CHECK_INTERVAL_IN_SECS_DEFAULT as u64 * 1000;
+ 
+         let timers = BinaryHeap::new();
+-
+-        // Enable everything, including loopback interfaces.
+-        let if_selections = vec![];
+ 
+         Self {
+             port,
+@@ -6424,6 +6440,7 @@
+                 super::MulticastSockets::new(port),
+                 port,
+                 sender,
++                Vec::new(),
+             ),
+             receiver,
+         )
+--- a/src/service_info.rs
++++ b/src/service_info.rs
+@@ -1056,12 +1056,12 @@
+ fn decode_txt_unique(txt: &[u8]) -> Vec<TxtProperty> {
+     let mut properties = decode_txt(txt);
+ 
+-    // Remove duplicated keys and retain only the first appearance
+-    // of each key.
++    // Hearth rejects ambiguous ESPHome identities. Keep every MAC entry
++    // while retaining only the first occurrence of each other key.
+     let mut keys = HashSet::new();
+     properties.retain(|p| {
+         let key = p.key().to_lowercase();
+-        keys.insert(key) // returns True if key is new.
++        key == "mac" || keys.insert(key)
+     });
+     properties
+ }

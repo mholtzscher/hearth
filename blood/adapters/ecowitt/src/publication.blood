@@ -1,0 +1,57 @@
+namespace ecowitt
+
+priv fn limit(due: u64) -> sdk.Deadline needs { std.sys.Clock } {
+    sdk.Deadline { monotonic_ns: std.num.min(due, std.sys.Clock.now() + 10_000_000_000) }
+}
+
+priv fn announce(mut s: Station, h: mqtt.Handle, move entries: Vec<sdk.AvailabilityEntry>)
+needs { mqtt.Subscriber, sdk.Turn, sdk.CorePort, std.sys.Clock, std.sys.Random } fails { WorkerError } {
+    if entries.is_empty() || !connected(mut s, h)? { return }
+    let .Healthy(revision) = s.health else { return }
+    let uuid = std.Uuid.v7() ?? fail .InvalidEvidence
+    let id = sdk.AvailabilityId.parse("avl_$uuid") ?? fail .InvalidEvidence
+    let count = entries.len()
+    let batch = sdk.Availability.new(id.clone(), move entries) ?? fail .InvalidEvidence
+    let ack = sdk.CorePort.availability(revision, move batch, limit(s.silence)) catch {
+        sdk.AvailabilityError.StaleRevision => {
+            // Core superseded this batch. The next fresh report must obtain
+            // another revision and re-announce its measurements.
+            s.health = .Unknown
+            for field in mut s.fields { field.announced = .Unknown }
+            return
+        }
+        e => fail .Availability(move e)
+    }
+    if ack.id() != id || ack.count() != count { fail .WrongReceipt }
+}
+
+priv fn deliver(mut s: Station, h: mqtt.Handle, message: mqtt.Message, key: Passkey, ready: bool)
+needs { Identity, mqtt.Subscriber, sdk.Turn, sdk.CorePort, std.sys.Clock, std.sys.Random } fails { WorkerError } {
+    let .Some(result) = accept(mut s, message, key) else { return }
+    if ready && connected(mut s, h)? && message.received_ns >= s.cutoff &&
+        std.sys.Clock.now() < message.received_ns + s.window {
+        let batch = refresh(mut s, result.measurements, message)
+        if !(s.health is .Healthy(_)) {
+            let status = sdk.Health { status: .Healthy, source_observed_at: message.received_at }
+            let revision = sdk.CorePort.health(move status, limit(s.silence)) catch { e => fail .Health(e) }
+            s.health = .Healthy(revision)
+        }
+        announce(mut s, h, move batch)?
+    }
+    // Even sealed input has historical value. Never let it restore authority.
+    service_station(mut s, h)?
+    for m in result.measurements {
+        if sdk.Turn.cancelled() { return }
+        if !s.routes[m.index].enabled { continue }
+        let uuid = std.Uuid.v7() ?? fail .InvalidEvidence
+        let id = sdk.ObservationId.parse("obs_$uuid") ?? fail .InvalidEvidence
+        let reading = Measurement.observation(m.clone(), id.clone())
+        let receipt = sdk.CorePort.report(move reading, limit(next_due(s))) catch { e => fail .Report(move e) }
+        if receipt.id() != id { fail .WrongReceipt }
+        match receipt.decision() {
+            .Applied | .Unchanged | .Duplicate => {}
+            .Rejected(code) => fail .Rejected(code)
+        }
+        service_station(mut s, h)?
+    }
+}

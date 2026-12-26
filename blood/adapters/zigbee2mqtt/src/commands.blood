@@ -1,0 +1,252 @@
+namespace zigbee2mqtt
+
+priv enum Phase { Queued, Publishing(u64), Observing { since: u64, proof: sdk.Evidence }, Done }
+
+priv struct Attempt {
+    token: u64
+    request: sdk.Command
+    ieee: str
+    topic: str
+    property: str
+    payload: str
+    phase: Phase
+    held: Vec<sdk.Observation>
+}
+
+// A caller's earlier cutoff only retires its reply. The broker can still
+// acknowledge that ticket; keep it charged until PUBACK or transport timeout.
+@derive(Copy)
+priv struct Publication { ticket: mqtt.Ticket, token: u64, broker_deadline: u64 }
+
+priv enum Waiter {
+    Command { token: u64, reply: sdk.CommandReply },
+    Refresh { token: u64, call: sdk.Call, reply: sdk.CallReply },
+}
+
+priv struct Dispatch {
+    serial: u64
+    attempts: Vec<Attempt>
+    outstanding: Vec<Publication>
+    startup: u64
+}
+
+priv fn dispatch() -> Dispatch {
+    Dispatch { serial: 0, attempts: [], outstanding: [], startup: 0 }
+}
+
+priv fn reject(move reply: sdk.CommandReply, why: sdk.CommandReason) needs { std.sys.Clock } {
+    let _ = sdk.answer(move reply, .Rejected(why)) catch {
+        sdk.AnswerError.Late | sdk.AnswerError.Stopped => return,
+    }
+}
+
+priv fn abandon(move waiter: Waiter) needs { std.sys.Clock } {
+    match move waiter {
+        .Command { token: _, reply } => reject(move reply, .EntityUnavailable),
+        .Refresh { token: _, call: _, reply } => unknown_refresh(move reply),
+    }
+}
+
+priv fn make_attempt(token: u64, base: str, route: Route, request: sdk.Command) -> Option<Attempt> {
+    let value = wire_value(route.plan, request.operation()) ?? return .None
+    .Some(Attempt { token, request: request.clone(), ieee: route.ieee.clone(), topic: "$base/${route.friendly}",
+        property: route.plan.property.clone(), payload: property_json(route.plan.property, value),
+        phase: .Queued, held: [] })
+}
+
+priv fn writable(plan: EntityPlan) -> bool {
+    match plan.codec {
+        .Power(_) | .Brightness(_) | .Xy(_) | .Hs(_) | .ColorTemperature { mode: _, required: _ } |
+        .StartupTemperature | .NumberSetting | .EnumSetting | .Action => true,
+        .Temperature | .Numeric | .Binary(_) | .LinkQuality | .ColorMode | .Event => false,
+    }
+}
+
+priv fn queue_command(mut d: Dispatch, mut replies: Vec<Waiter>, routes: Routes, base: str,
+    request: sdk.Command, move reply: sdk.CommandReply) needs { std.sys.Clock } {
+    let .Some(route) = lookup_route(routes, request.entity()) else {
+        reject(move reply, .EntityUnavailable)
+        return
+    }
+    if d.attempts.len() >= 64 || !writable(route.plan) {
+        reject(move reply, .EntityUnavailable)
+        return
+    }
+    d.serial += 1
+    let .Some(attempt) = make_attempt(d.serial, base, route, request) else {
+        reject(move reply, .UpstreamRejected)
+        return
+    }
+    d.attempts.push(move attempt)
+    replies.push_linear(.Command { token: d.serial, reply: move reply })
+}
+
+priv fn publish(mut h: mqtt.BridgeHandle, mut pending: Vec<Publication>, token: u64,
+    topic: str, payload: str) -> bool needs { mqtt.Bridge, std.sys.Clock } {
+    if pending.len() >= 64 || mqtt.Bridge.sealed(h) { return false }
+    let ticket = mqtt.Bridge.publish(mut h, topic, payload) ?? return false
+    pending.push(Publication { ticket, token, broker_deadline: deadline().monotonic_ns })
+    true
+}
+
+priv fn request_get(mut h: mqtt.BridgeHandle, mut pending: Vec<Publication>, token: u64,
+    topic: str, property: str) -> bool needs { mqtt.Bridge, std.sys.Clock } {
+    publish(mut h, mut pending, token, "$topic/get", property_json(property, "\"\""))
+}
+
+// Insertion order establishes each Device FIFO. An earlier Device awaiting
+// evidence cannot block the first queued attempt on a different Device.
+priv fn runnable(attempts: Vec<Attempt>) -> Vec<u64> {
+    let busy: Set<str> = Set.new()
+    let tokens: Vec<u64> = []
+    for item in attempts {
+        if item.phase is .Done { continue }
+        if busy.insert(item.ieee.clone()) && item.phase is .Queued { tokens.push(item.token) }
+    }
+    tokens
+}
+
+priv fn send_ready(mut h: mqtt.BridgeHandle, mut d: Dispatch, routes: Routes, base: str) -> bool
+needs { mqtt.Bridge, std.sys.Clock, sdk.Turn } {
+    let ready = runnable(d.attempts)
+    for attempt in mut d.attempts {
+        if !ready.contains(attempt.token) || d.outstanding.len() >= 64 { continue }
+        let now = std.sys.Clock.now()
+        if now >= attempt.request.until().monotonic_ns || sdk.Turn.cancelled() { continue }
+        if !publish(mut h, mut d.outstanding, attempt.token, "${attempt.topic}/set", attempt.payload) { return false }
+        attempt.phase = .Publishing(now)
+    }
+    // Reserve publication capacity for commands during a large inventory refresh.
+    for _ in 0..8 {
+        if d.startup >= routes.items.len() || d.outstanding.len() >= 32 || sdk.Turn.cancelled() { break }
+        let item = routes.items[d.startup]
+        d.startup += 1
+        if !item.enabled || !item.plan.refresh { continue }
+        if !request_get(mut h, mut d.outstanding, 0, "$base/${item.friendly}", item.plan.property) { return false }
+    }
+    true
+}
+
+// A matching publication before PUBACK owns the next position for that
+// Entity. Later reports stay behind it, even if they reverse the match.
+// They are ordinary observations; only the first eligible match gets proof.
+priv fn correlate(mut attempts: Vec<Attempt>, message: mqtt.Message, reading: sdk.Observation)
+    -> Option<sdk.Observation> needs { std.sys.Clock } {
+    for item in mut attempts {
+        if item.request.entity() != reading.entity { continue }
+        if !item.held.is_empty() {
+            item.held.push(reading.clone())
+            return .None
+        }
+        if message.retained || std.sys.Clock.now() >= item.request.until().monotonic_ns ||
+            message.received_ns >= item.request.until().monotonic_ns ||
+            reading.adapter_received_at.ns < item.request.dispatched_at().ns ||
+            !matches(item.request.operation(), reading.value) { continue }
+        match item.phase {
+            .Queued | .Done => {}
+            .Publishing(since) => {
+                if message.received_ns <= since { continue }
+                item.held.push(reading.clone())
+                return .None
+            }
+            .Observing { since, proof } => {
+                if message.received_ns <= since { continue }
+                let linked = sdk.linked(proof, reading.clone()) ?? reading.clone()
+                item.phase = .Done
+                return .Some(move linked)
+            }
+        }
+    }
+    .Some(reading.clone())
+}
+
+priv fn resolve(mut replies: Vec<Waiter>, id: u64, accepted: bool) -> Option<sdk.Acceptance>
+needs { std.sys.Clock } {
+    let result: Option<sdk.Acceptance> = .None
+    let batch = std.mem.replace(mut replies, Vec.new_linear<Waiter>())
+    Vec.drain_with(move batch) { move item =>
+        match move item {
+            .Command { token, reply } => {
+                if token != id { replies.push_linear(.Command { token, reply: move reply }) }
+                else if accepted {
+                    result = (try sdk.answer(move reply, .Accepted)).ok()
+                } else { reject(move reply, .EntityUnavailable) }
+            }
+            .Refresh { token, call, reply } => {
+                if token != id { replies.push_linear(.Refresh { token, call: move call, reply: move reply }) }
+                else if accepted { refresh_success(call, move reply) }
+                else { unknown_refresh(move reply) }
+            }
+        }
+    }
+    result
+}
+
+priv fn accepted_attempt(mut attempt: Attempt, result: Option<sdk.Acceptance>) -> Vec<sdk.Observation>
+needs { std.sys.Clock } {
+    let held = std.mem.replace(mut attempt.held, [])
+    let .Publishing(since) = attempt.phase else { return held }
+    attempt.phase = .Done
+    if result is .Some(.Observe(proof)) {
+        if !held.is_empty() {
+            if (try sdk.linked(proof, held[0].clone())) is .Ok(linked) {
+                held[0] = linked.clone()
+            }
+        } else {
+            attempt.phase = .Observing { since, proof: proof.clone() }
+        }
+    }
+    held
+}
+
+priv fn acknowledge(mut h: mqtt.BridgeHandle, mut d: Dispatch, mut replies: Vec<Waiter>, ticket: mqtt.Ticket)
+    -> bool needs { mqtt.Bridge, std.sys.Clock, sdk.CorePort } fails { WorkerError } {
+    let token: u64 = 0
+    let remaining: Vec<Publication> = []
+    for publication in d.outstanding {
+        if publication.ticket == ticket { token = publication.token }
+        else { remaining.push(publication) }
+    }
+    d.outstanding = move remaining
+    complete_publication(mut h, mut d, mut replies, token)?
+}
+
+priv fn complete_publication(mut h: mqtt.BridgeHandle, mut d: Dispatch, mut replies: Vec<Waiter>, token: u64)
+    -> bool needs { mqtt.Bridge, std.sys.Clock, sdk.CorePort } fails { WorkerError } {
+    if token == 0 { return true }
+    let result = resolve(mut replies, token, true)
+    for item in mut d.attempts {
+        if item.token != token || !(item.phase is .Publishing(_)) { continue }
+        let report = accepted_attempt(mut item, result)
+        let ok = !(result is .Some(.Observe(_))) ||
+            request_get(mut h, mut d.outstanding, 0, item.topic, item.property)
+        for reading in move report { submit_reading(move reading)? }
+        return ok
+    }
+    true
+}
+
+priv fn expire(mut d: Dispatch, mut replies: Vec<Waiter>, invalidate: bool)
+needs { std.sys.Clock, sdk.CorePort } fails { WorkerError } {
+    let now = std.sys.Clock.now()
+    if !invalidate {
+        let dirty = for item in d.attempts {
+            if item.phase is .Done || now >= item.request.until().monotonic_ns { break true }
+        } else { false }
+        if !dirty { return }
+    }
+    let kept: Vec<Attempt> = []
+    for item in d.attempts {
+        if item.phase is .Done { continue }
+        if invalidate || now >= item.request.until().monotonic_ns {
+            let _ = resolve(mut replies, item.token, false)
+            for reading in item.held { submit_reading(reading.clone())? }
+        } else { kept.push(item.clone()) }
+    }
+    d.attempts = move kept
+    if invalidate {
+        let batch = std.mem.replace(mut replies, Vec.new_linear<Waiter>())
+        Vec.drain_with(move batch) { move waiter => abandon(move waiter) }
+        d.startup = 0
+    }
+}

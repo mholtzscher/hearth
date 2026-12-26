@@ -1,0 +1,45 @@
+namespace pirateweather
+
+@derive(Copy)
+priv enum Blocks { Periodic, Hourly, Daily }
+
+priv struct Client {
+    coordinates: str
+    key: str
+    interval: std.time.Duration
+    until: std.time.Timestamp
+}
+
+priv fn new_client(latitude: f64, longitude: f64, interval: std.time.Duration, key: str) -> Option<Client> {
+    if !(latitude >= -90.0 && latitude <= 90.0 && longitude >= -180.0 && longitude <= 180.0) ||
+        interval < std.time.seconds(900) || interval > std.time.seconds(86400) ||
+        key.is_empty() || key.trim() != key || key.contains("\r") || key.contains("\n") || key.contains("\0") {
+        return .None
+    }
+    .Some(Client {
+        coordinates: "${decimal(latitude)},${decimal(longitude)}", interval, key: key.clone(),
+        until: std.time.Timestamp { ns: std.i64.MIN },
+    })
+}
+
+priv fn endpoint(client: Client, blocks: Blocks) -> str {
+    let exclude = match blocks {
+        .Periodic => "minutely%2Calerts",
+        .Hourly => "currently%2Cminutely%2Cdaily%2Calerts",
+        .Daily => "currently%2Cminutely%2Chourly%2Calerts",
+    }
+    "https://api.pirateweather.net/forecast/KeyInHeader/${client.coordinates}?exclude=$exclude&lang=en&units=si&version=2"
+}
+
+// Coordinates are bounded by 180, so only tiny magnitudes need expansion
+// from scientific notation to the provider's fixed point spelling.
+priv fn decimal(value: f64) -> str {
+    let text = ""
+    std.text.push_f64_shortest_compact(mut text, value)
+    let e = text.find("e-") ?? return text
+    let exponent = std.num.parse_u64(text[e + 2..]) ?? return text
+    let result = if value < 0.0 { "-0." } else { "0." }
+    for _ in 1..exponent { result.push("0") }
+    result.push(text[0..e].clone().replace("-", "").replace(".", ""))
+    result
+}

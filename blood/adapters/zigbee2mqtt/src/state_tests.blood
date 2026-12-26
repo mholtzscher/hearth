@@ -1,0 +1,75 @@
+namespace zigbee2mqtt
+
+test "color pairs never inherit an axis or mode and round exact wire numbers" {
+    let lamp = expect_keys(endpoint_sample(), "power-ep1 brightness-ep1 colortemp-ep1 colorxy-ep1 colormode-ep1 power-ep2 colortemp-ep2 colorhs-ep2 colormode-ep2", .Light)?
+    let xy = lamp.entities[3]
+    for raw in [r#"{"color_left":{"x":0.3,"y":0.4}}"#, r#"{"color_mode_left":"xy","color_left":{"x":0.3}}"#,
+        r#"{"color_mode_left":"xy","color_left":{"y":0.4}}"#, r#"{"color_mode_left":"xy","color_left":{"x":1.00000000000000001,"y":0.4}}"#] {
+        assert decode_state(xy, std.json.Cursor.new(raw)).is_none()
+    }
+    let doc = std.json.Cursor.new(r#"{"color_mode_left":"xy","color_left":{"x":0.123449999999999999,"y":0.12345},"color_temp_left":300}"#)
+    let target = sdk.ColorXy.new(1234, 1235)?
+    assert decode_state(xy, doc) is .Some(.Light(.Xy { active, color })) && active && color == target
+    assert decode_state(lamp.entities[2], doc) is .Some(.Light(.Temperature { active, value })) && !active && value == 300
+    assert wire_value(xy, .Light(.Xy(target))) == .Some(r#"{"x":0.1234,"y":0.1235}"#)
+    let right = std.json.Cursor.new(r#"{"color_mode_right":"hs","color_right":{"hue":359.6,"saturation":50.5}}"#)
+    assert decode_state(lamp.entities[7], right) is .Some(.Light(.Hs { active, color })) && active && color.hue() == 0 && color.saturation() == 51
+}
+
+test "invalid siblings do not erase binary contacts, exact temperature or battery" {
+    let sensor = inventory(contact_sample())?.devices[0].clone()
+    let fields = std.json.Cursor.new(r#"{"temperature":-1.025,"contact":false,"battery":75.5,"linkquality":1.00000000000000001}"#)
+    assert decode_state(sensor.entities[0], fields) is .Some(.Sensor(.Temperature(-1025)))
+    assert decode_state(sensor.entities[1], fields) is .Some(.Numeric(n)) && n.value() == 75.5
+    assert decode_state(sensor.entities[2], fields) is .Some(.Sensor(.Binary(true)))
+    assert decode_state(sensor.entities[5], fields).is_none()
+    assert temperature("0.00100000000000001").is_none()
+}
+
+test "controls preserve declared spellings, brightness precision and startup sentinel" {
+    let lamp = inventory(gradient_sample())?.devices[0].clone()
+    assert wire_value(lamp.entities[0], .PowerSet(true)) == .Some("\"ON\"")
+    let percent = sdk.Brightness.check(50) ?? fail DiscoveryError.Malformed
+    let action: sdk.Operation = .Light(.Brightness(percent))
+    assert wire_value(lamp.entities[1], action).is_some()
+    assert !matches(action, .Light(.Brightness(sdk.Brightness.check(49) ?? fail DiscoveryError.Malformed)))
+    let startup = lamp.entities[6]
+    assert wire_value(startup, .Setting(.Value(sdk.SettingNumber.new(300.5)?))).is_none()
+    assert wire_value(startup, .Setting(.Choice(sdk.SettingLabel.new("previous")?))) == .Some("65535")
+    let doc = std.json.Cursor.new(r#"{"color_temp_startup":65535,"power_on_behavior":"off","effect":"blink"}"#)
+    assert decode_state(startup, doc) is .Some(.Setting(.Choice(label))) && label.value() == "previous"
+    assert decode_state(lamp.entities[8], doc).is_none()
+    assert wire_value(lamp.entities[8], .Setting(.Trigger(sdk.SettingLabel.new("blink")?))) == .Some("\"blink\"")
+}
+test "plug settings honor fractional values and checked enumeration; measured power has no command" {
+    let plug = inventory(plug_sample())?.devices[0].clone()
+    let doc = std.json.Cursor.new(r#"{"state":"OFF","power":22.75,"power_on_behavior":"previous","led_brightness":33.5,"linkquality":255.0}"#)
+    assert decode_state(plug.entities[0], doc) is .Some(.Power(false))
+    assert decode_state(plug.entities[1], doc) is .Some(.Setting(.Enumeration(label))) && label.value() == "previous"
+    assert decode_state(plug.entities[3], doc) is .Some(.Numeric(n)) && n.value() == 22.75
+    assert decode_state(plug.entities[8], doc) is .Some(.Setting(.Value(n))) && n.value() == 33.5
+    assert decode_state(plug.entities[12], doc) is .Some(.Numeric(n)) && n.value() == 255.0
+    assert wire_value(plug.entities[3], .PowerSet(true)).is_none()
+    assert wire_value(plug.entities[8], .Setting(.Value(sdk.SettingNumber.new(33.5)?))) == .Some("33.5")
+    assert wire_value(plug.entities[8], .Setting(.Value(sdk.SettingNumber.new(101.0)?))).is_none()
+    assert wire_value(plug.entities[1], .Setting(.Enumeration(sdk.SettingLabel.new("on")?))) == .Some("\"on\"")
+}
+
+test "native brightness levels, mireds, HS and color mode match the Zigbee2MQTT wire" {
+    let lamp = inventory(endpoint_sample())?.devices[0].clone()
+    let doc = std.json.Cursor.new(r#"{"brightness_left":64,"color_mode_right":"hs"}"#)
+    assert decode_state(lamp.entities[1], doc) is .Some(.Light(.Brightness(25)))
+    assert decode_state(lamp.entities[8], doc) is .Some(.Light(.Mode(.Hs)))
+    let level = wire_value(lamp.entities[1], .Light(.Brightness(sdk.Brightness(25)))) ?? fail DiscoveryError.Malformed
+    assert property_json(lamp.entities[1].property, level) == r#"{"brightness_left":64}"#
+    assert wire_value(lamp.entities[2], .Light(.Temperature(sdk.Mired(300)))) == .Some("300")
+    assert wire_value(lamp.entities[2], .Light(.Temperature(sdk.Mired(501)))).is_none()
+    assert wire_value(lamp.entities[7], .Light(.Hs(sdk.ColorHs.new(30, 60)?))) == .Some(r#"{"hue":30,"saturation":60}"#)
+}
+
+test "temperature-only lights may omit mode but cannot ignore a present invalid mode" {
+    let lamp = inventory(endpoint_sample().replace("color_xy", "unknown"))?.devices[0].clone()
+    let plan = lamp.entities[2]
+    assert decode_state(plan, std.json.Cursor.new(r#"{"color_temp_left":301}"#)) is .Some(.Light(.Temperature { active, value })) && active && value == 301
+    assert decode_state(plan, std.json.Cursor.new(r#"{"color_temp_left":301,"color_mode_left":"wrong"}"#)).is_none()
+}

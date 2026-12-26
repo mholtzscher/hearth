@@ -1,0 +1,73 @@
+namespace discord
+
+priv linear enum Target {
+    Notification(sdk.SendReply)
+    Function { reply: sdk.CallReply, key: str, output: sdk.ObjectSchema }
+}
+
+priv fn refuse(move reply: sdk.CallReply, code: str) needs { std.sys.Clock } {
+    let .Ok(reason) = try sdk.NoCall.parse(code) else {
+        let _ = sdk.discard_call(move reply)
+        return
+    }
+    let _ = sdk.finish_call(move reply, .NotExecuted(move reason))
+}
+
+priv fn result(key: str, output: sdk.ObjectSchema, outcome: sdk.SendOutcome, submitted: bool)
+-> sdk.CallOutcome fails { sdk.CallError } {
+    match outcome {
+        .Accepted(receipt) => {
+            let .Some(id) = receipt else { return .Unknown(sdk.CallUncertainty.parse("invalid_response")?) }
+            let fields: Map<str, sdk.Value> = Map.new()
+            fields.insert("destination", .Text(key.clone()))
+            fields.insert("receipt", .Text(id.as_str().to_owned()))
+            fields.insert("status", .Text("sent"))
+            if (try sdk.Object.from_map(fields)) is .Ok(object) {
+                if (try output.check(move object)) is .Ok(value) { return .Succeeded(move value) }
+            }
+            .Unknown(sdk.CallUncertainty.parse("invalid_response")?)
+        }
+        .Rejected(reason) => {
+            let code = match reason {
+                .DestinationUnknown => "destination_unknown"
+                .InvalidMessage => "invalid_message"
+                .ProviderForbidden => "provider_forbidden"
+                .ProviderRateLimited => "provider_rate_limited"
+                .ProviderRejected => "provider_rejected"
+            }
+            if submitted { return .Failed(sdk.CallFailure.parse(code)?) }
+            .NotExecuted(sdk.NoCall.parse(code)?)
+        }
+        .NotSent(reason) => {
+            let code = match reason {
+                .DestinationUnavailable => "function_unavailable"
+                .DeadlineExpired => "deadline_expired"
+                .AdapterBusy => "adapter_busy"
+            }
+            .NotExecuted(sdk.NoCall.parse(code)?)
+        }
+        .Unknown(reason) => {
+            let code = match reason {
+                .InvalidResponse => "invalid_response"
+                .TransportError => "transport_error"
+                .ProviderError => "provider_error"
+                .OutcomeTimeout => "outcome_timeout"
+                .CoreRestarted => "core_restarted"
+            }
+            .Unknown(sdk.CallUncertainty.parse(code)?)
+        }
+    }
+}
+
+priv fn respond(move target: Target, move outcome: sdk.SendOutcome, submitted: bool) needs { std.sys.Clock } {
+    match move target {
+        .Notification(reply) => { let _ = sdk.finish_send(move reply, move outcome) }
+        .Function { reply, key, output } => {
+            let .Ok(value) = try result(key, output, outcome, submitted) else {
+                let _ = sdk.discard_call(move reply)
+                return
+            }
+            let _ = sdk.finish_call(move reply, move value)
+        }
+    }
+}

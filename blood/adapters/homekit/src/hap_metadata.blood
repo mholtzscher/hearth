@@ -1,0 +1,164 @@
+namespace homekit
+
+priv fn hap_property(base: u64, c: Characteristic, write: bool) -> hap.Property {
+    let field = hap_field(c)
+    let read = c != .Identify && c != .HoldPosition
+    let events = read && field.offset >= 8 && c != .Version && c != .ServiceLabelIndex && c != .ServiceLabelNamespace
+    let p = hap.Property {
+        iid: base + field.offset, code: field.code.clone(), format: field.format,
+        permissions: hap.Permissions { read, write, events, timed: write && c == .LockTargetState },
+    }
+    p.initial = match p.format {
+        .Bool => .Bool(false),
+        .Float => .Float(0.0),
+        .Int32 => .Int(0),
+        .UInt8 | .UInt32 => .UInt(0),
+        _ => .Null,
+    }
+    match c {
+        .Brightness => {
+            p.unit = .Percentage
+            p.min = .Int(0)
+            p.max = .Int(100)
+            p.step = .Int(1)
+        },
+        .CurrentPosition | .TargetPosition | .BatteryLevel => {
+            p.unit = .Percentage
+            p.min = .UInt(0)
+            p.max = .UInt(100)
+            p.step = .UInt(1)
+        },
+        .ColorTemperature => { p.step = .UInt(1) },
+        .Hue => float_bounds(mut p, .ArcDegrees, 0.0, 360.0, 1.0),
+        .Saturation | .RotationSpeed | .CurrentRelativeHumidity | .TargetRelativeHumidity =>
+            float_bounds(mut p, .Percentage, 0.0, 100.0, 1.0),
+        .CurrentTemperature => float_bounds(mut p, .Celsius, -270.0, 100.0, 0.1),
+        .TargetTemperature | .HeatingThresholdTemperature | .CoolingThresholdTemperature => {
+            p.unit = .Celsius
+            p.step = .Float(0.1)
+            if c != .HeatingThresholdTemperature { p.initial = .Float(10.0) }
+        },
+        .CurrentAmbientLightLevel => {
+            float_bounds(mut p, .Lux, 0.0001, 100000.0, 0.0)
+            p.initial = .Float(0.0001)
+        },
+        .FilterLifeLevel => float_bounds(mut p, .None, 0.0, 100.0, 0.0),
+        .CarbonDioxideLevel => float_bounds(mut p, .None, 0.0, 100000.0, 0.0),
+        .PM25Density | .PM10Density => float_bounds(mut p, .MicrogramsPerCubicMeter, 0.0, 1000.0, 1.0),
+        .ServiceLabelIndex => {
+            p.min = .UInt(1)
+            p.max = .UInt(255)
+            p.step = .UInt(1)
+        },
+        .ProgrammableSwitchEvent | .Identify | .HoldPosition => { p.initial = .Null },
+        _ => (),
+    }
+    p
+}
+
+priv fn float_bounds(mut p: hap.Property, unit: hap.Unit, low: f64, high: f64, step: f64) {
+    p.unit = unit
+    p.min = .Float(low)
+    p.max = .Float(high)
+    if step > 0.0 { p.step = .Float(step) }
+}
+
+priv fn hap_press(name: str) -> Option<u64> {
+    match name {
+        "single" | "pressed" => .Some(0),
+        "double" | "pressed_2x" => .Some(1),
+        "hold" | "held" => .Some(2),
+        _ => .None,
+    }
+}
+
+priv fn hap_choices(c: Characteristic, support: sdk.Support) -> Vec<hap.Value> {
+    let codes: Vec<u64> = []
+    if c is .ProgrammableSwitchEvent && support is .EnumEvent(events) {
+        for name in events.names() {
+            if hap_press(name.as_str()) is .Some(n) && !codes.contains(n) { codes.push(n) }
+        }
+        codes.sort()
+    }
+    if c is .TargetHeatingCoolingState && support is .Climate(s) {
+        for mode in s.modes() {
+            if hap_mode(mode) is .Some(n) && !codes.contains(n) { codes.push(n) }
+        }
+    }
+    if c is .TargetAirPurifierState {
+        if support is .Setting(.Enumeration(s)) {
+            let auto = s.values().contains("auto")
+            if !auto || s.values().len() > 1 { codes.push(0) }
+            if auto { codes.push(1) }
+        } else { codes.push(0) }
+    }
+    let values: Vec<hap.Value> = []
+    for n in codes { values.push(.UInt(n)) }
+    values
+}
+
+priv fn configure_hap(mut p: hap.Property, c: Characteristic, support: sdk.Support) {
+    if c is .ColorTemperature && support is .Light(.Temperature(s)) {
+        p.min = .UInt(s.minimum().to_u64())
+        p.max = .UInt(s.maximum().to_u64())
+        p.initial = .UInt(140)
+    }
+    if c is .RotationSpeed && support is .Setting(.Enumeration(s)) {
+        p.step = .Float(100.0 / s.values().len().to_f64())
+    }
+    if support is .Climate(s) {
+        if c is .TargetTemperature || c is .HeatingThresholdTemperature || c is .CoolingThresholdTemperature {
+            p.min = .Float(celsius(s.temperatures().low()))
+            p.max = .Float(celsius(s.temperatures().high()))
+        }
+        if c is .TargetRelativeHumidity {
+            p.min = .Float(s.humidity_minimum())
+            p.max = .Float(s.humidity_maximum())
+        }
+    }
+    p.valid = hap_choices(c, support)
+}
+
+priv fn hap_writable(c: Characteristic, support: sdk.Support) -> bool {
+    match c {
+        .On | .Active | .LockPhysicalControls => support is .Power,
+        .Brightness => support is .Light(.Brightness),
+        .Hue | .Saturation => support is .Light(.Rgb) || support is .Light(.Xy) || support is .Light(.Hs),
+        .ColorTemperature => support is .Light(.Temperature(_)),
+        .LockTargetState => support is .Setting(.Lock(true)),
+        .TargetPosition => support is .Cover(s) && s.set,
+        .HoldPosition => support is .Cover(s) && s.stop,
+        .RotationSpeed | .TargetAirPurifierState => support is .Setting(.Enumeration(_)),
+        .TargetHeatingCoolingState => support is .Climate(s) && s.advertises(.Mode),
+        .TargetTemperature => support is .Climate(s) && s.advertises(.Target),
+        .HeatingThresholdTemperature | .CoolingThresholdTemperature => support is .Climate(s) && s.advertises(.Range),
+        .TargetRelativeHumidity => support is .Climate(s) && s.advertises(.Humidity),
+        _ => false,
+    }
+}
+
+// Legacy bindSet keeps a characteristic's default write permission when its
+// Entity is absent. Other mappings use supports() and therefore read-only.
+priv fn hap_absent_writable(c: Characteristic, bind_default: bool) -> bool {
+    if !bind_default { return false }
+    match c {
+        .On | .Brightness | .Hue | .Saturation | .ColorTemperature |
+        .Active | .LockPhysicalControls | .TargetAirPurifierState => true,
+        _ => false,
+    }
+}
+
+priv fn configure_absent(mut p: hap.Property, c: Characteristic, bind_default: bool) {
+    if c is .ColorTemperature {
+        p.min = .UInt(0)
+        p.max = .UInt(0)
+        p.initial = .UInt(140)
+    }
+    if c is .TargetTemperature {
+        p.min = .Float(0.0)
+        p.max = .Float(0.0)
+    }
+    if c is .TargetAirPurifierState && !bind_default {
+        p.valid = [.UInt(0)]
+    }
+}

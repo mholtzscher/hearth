@@ -1,0 +1,49 @@
+namespace zigbee2mqtt
+
+priv fn submit_reading(move reading: sdk.Observation)
+needs { sdk.CorePort, std.sys.Clock } fails { WorkerError } {
+    let id = reading.id.clone()
+    let ack = sdk.CorePort.report(move reading, deadline()) catch { e => fail .Report(move e) }
+    if ack.id() != id { fail .WrongReceipt }
+    if ack.decision() is .Rejected(code) { fail .ObservationRejected(code) }
+}
+
+priv fn publish_occurrence(route: Route, fields: std.json.Cursor, received: std.time.Timestamp)
+needs { sdk.CorePort, std.sys.Clock, std.sys.Random } fails { WorkerError } {
+    let .EnumEvent(choices) = route.plan.descriptor.support() else { return }
+    let label = string_field(fields, route.plan.property) ?? return
+    let name = sdk.EventName.parse(label) ?? return
+    if !choices.contains(name) { return }
+    let uuid = std.Uuid.v7() ?? fail .InvalidEvidence
+    let id = sdk.EventId.parse("evt_$uuid") ?? fail .InvalidEvidence
+    let correlation = sdk.CorrelationId.parse("cor_$uuid") ?? fail .InvalidEvidence
+    let event = choices.event(id.clone(), route.entity.clone(), move name, received, move correlation) ?? fail .InvalidEvidence
+    let ack = sdk.CorePort.event(move event, deadline()) catch { e => fail .Event(move e) }
+    if ack.id() != id { fail .WrongReceipt }
+    match ack.decision() {
+        .Recorded | .Duplicate => {}
+        .Conflict => fail .WrongReceipt,
+        .Rejected(code) => fail .EventRejected(code),
+    }
+}
+
+priv fn publish_state(items: Vec<Route>, input: Buffered, mut attempts: Vec<Attempt>)
+needs { sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random } fails { WorkerError } {
+    let msg = input.message
+    std.bytes.validate_utf8(msg.payload) ?? return
+    let fields = std.json.Cursor.new(msg.payload)
+    check_object(fields, true) ?? return
+    for item in items {
+        if sdk.Turn.cancelled() { return }
+        if item.friendly != input.friendly || !item.enabled { continue }
+        if item.plan.codec is .Event {
+            if !msg.retained { publish_occurrence(item, fields, msg.received_at)? }
+            continue
+        }
+        let state = decode_state(item.plan, fields) ?? continue
+        let uuid = std.Uuid.v7() ?? fail .InvalidEvidence
+        let id = sdk.ObservationId.parse("obs_$uuid") ?? fail .InvalidEvidence
+        let reading = sdk.Observation.new(move id, item.entity.clone(), move state, msg.received_at, .None)
+        if correlate(mut attempts, msg, reading) is .Some(report) { submit_reading(move report)? }
+    }
+}

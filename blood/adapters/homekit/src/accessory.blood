@@ -1,0 +1,79 @@
+namespace homekit
+
+priv const BRIDGE_AID: u64 = 1
+priv const INFO_IID: u64 = 1
+priv const IDENTIFY_IID: u64 = 2
+priv const PROTOCOL_IID: u64 = 8
+priv const VERSION_IID: u64 = 9
+
+priv fn hap_constant(base: u64, c: Characteristic, move value: hap.Value) -> hap.Property {
+    let p = hap_property(base, c, c is .Identify)
+    p.initial = move value
+    p
+}
+
+priv fn hap_info(name: str, model: str, serial: str) -> hap.Service {
+    hap.Service { iid: INFO_IID, code: "3E", properties: [
+        hap_constant(0, .Identify, .Null),
+        hap_constant(0, .Manufacturer, .Text("Hearth")),
+        hap_constant(0, .Model, .Text(model.clone())),
+        hap_constant(0, .Name, .Text(name.clone())),
+        hap_constant(0, .SerialNumber, .Text(serial.clone())),
+        hap_constant(0, .FirmwareRevision, .Text("-")),
+    ] }
+}
+
+priv fn accessory_name(e: Exposure, inv: sdk.BridgeInventory) -> str {
+    if !e.name.is_empty() { return e.name.clone() }
+    for device in inv.devices {
+        if device.id.as_str() == e.device_id && !device.name.is_empty() { return device.name.clone() }
+    }
+    e.device_id.clone()
+}
+
+priv fn hap_build(selected: Vec<Exposure>, inv: sdk.BridgeInventory, settings: Settings) -> HapPlan fails { hap.Status } {
+    let plan = HapPlan { index: Map.new() }
+    let protocol = hap.Service { iid: PROTOCOL_IID, code: "A2", properties: [hap_constant(0, .Version, .Text("1.1.0"))] }
+    plan.accessories.push(hap.Accessory { aid: BRIDGE_AID, services: [
+        hap_info(settings.bridge_name, "HomeKit Bridge", "-"), move protocol,
+    ] })
+    for e in selected {
+        let services: Vec<hap.Service> = [hap_info(accessory_name(e, inv), e.kind, e.device_id)]
+        hap_mapped(mut plan, mut services, e, inv, settings.display)?
+        hap_buttons(mut plan, mut services, e, inv, settings.display)?
+        if hap_assignment(e, "battery") is .Some(a) {
+            let svc = hap_service(e, a, "96", false)?
+            hap_bind(mut plan, mut svc, e, inv, a, settings.display, [.BatteryLevel, .ChargingState, .StatusLowBattery], false)
+            services.push(move svc)
+        }
+        plan.accessories.push(hap.Accessory { aid: e.aid, services: move services })
+    }
+    plan
+}
+
+priv fn hap_buttons(mut plan: HapPlan, mut services: Vec<hap.Service>, e: Exposure,
+    inv: sdk.BridgeInventory, display: Display) fails { hap.Status } {
+    let buttons: Vec<u64> = []
+    let by_slot = Map.new<u64, RoleAssignment>()
+    for a in e.entities {
+        if a.role != "button" { continue }
+        let slot = hap_slot(e, a)?
+        buttons.push(slot)
+        by_slot.insert(slot, a.clone())
+    }
+    buttons.sort()
+    for i in 0..buttons.len() {
+        let a = by_slot.get(buttons[i]) ?? fail .Missing
+        let svc = hap_service(e, a, "89", services.len() == 1)?
+        hap_bind(mut plan, mut svc, e, inv, a, display, [.ProgrammableSwitchEvent], false)
+        if buttons.len() > 1 {
+            svc.properties.push(hap_constant(svc.iid, .ServiceLabelIndex, .UInt(i + 1)))
+        }
+        services.push(move svc)
+    }
+    if buttons.len() > 1 {
+        let base: u64 = 65535 * 100
+        services.push(hap.Service { iid: base, code: "CC",
+            properties: [hap_constant(base, .ServiceLabelNamespace, .UInt(1))] })
+    }
+}

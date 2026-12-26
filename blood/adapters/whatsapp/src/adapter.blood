@@ -1,0 +1,44 @@
+namespace whatsapp
+
+@derive(Copy)
+pub struct InvalidToken {}
+
+priv fn valid_token(token: str) -> bool { token.len() <= 4096 && opaque(token) }
+
+pub fn run(recipient: Recipient, key: str, name: str, token: str)
+needs { sdk.CorePort, sdk.Inbox, sdk.Turn, std.sys.Clock, transport.Https }
+fails { InvalidToken, sdk.IdentityError, sdk.DestinationValueError, sdk.DestinationError, sdk.HealthError } {
+    if !valid_token(token) { fail InvalidToken {} }
+    let spec = sdk.DestinationSpec.new(sdk.DestinationKey.parse(key)?, name)?
+    let entries = sdk.Destinations.new([move spec])?
+    let until = sdk.Deadline { monotonic_ns: std.sys.Clock.now().saturating_add(10_000_000_000) }
+    if sdk.Turn.cancelled() { return }
+    let _ = sdk.CorePort.destinations(move entries, until)?
+    if sdk.Turn.cancelled() { return }
+    let _ = sdk.CorePort.health(sdk.Health {
+        status: .Healthy, source_observed_at: std.sys.Clock.wall(),
+    }, until)?
+    serve(recipient, key, token)
+}
+
+priv fn serve(recipient: Recipient, key: str, token: str) needs { sdk.Inbox, sdk.Turn, std.sys.Clock, transport.Https } {
+    let active = Vec.new_linear<Transfer>()
+    loop {
+        if sdk.Turn.cancelled() { break }
+        advance(mut active, token)
+        if sdk.Turn.cancelled() { break }
+        let wake = next_turn(active)
+        sdk.Turn.schedule(if active.is_empty_linear() { .None } else { .Some(wake) })
+        let work = sdk.Inbox.receive(wake) catch {
+            sdk.ReceiveError.Timeout => { continue }
+            sdk.ReceiveError.Closed => { break }
+        }
+        match move work {
+            .Command { request: _, reply } => { let _ = sdk.discard_command(move reply) }
+            .Function { request: _, reply } => { let _ = sdk.discard_call(move reply) }
+            .Notification { request, reply } => start(recipient, key, token, request, move reply, mut active)
+        }
+    }
+    sdk.Turn.schedule(.None)
+    Vec.drain_with(move active) { move item => complete(move item, .None, token) }
+}

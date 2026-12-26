@@ -1,0 +1,8 @@
+Package {
+    name: "providerid",
+    ffi: Ffi {
+        symbols: ["hearth_providerid_key"],
+        common: Link { c_sources: ["native/key.c"] },
+        linux: Link { libs: ["crypto"] },
+    },
+}

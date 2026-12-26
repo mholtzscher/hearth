@@ -1,0 +1,91 @@
+namespace ecowitt
+
+pub enum WorkerError {
+    InvalidConfig, InvalidEvidence, WrongReceipt,
+    Registration(sdk.RegistrationError), Health(sdk.HealthError),
+    Availability(sdk.AvailabilityError), Report(sdk.ReportError), Rejected(sdk.RejectionCode),
+}
+
+priv struct Broker { host: str, port: u16, topic: str, id: str }
+
+// A handle owns exactly one generation. Its queue reaches terminal state
+// before reconnect; cancellation and fatal errors join it via close.
+priv fn generation(mut s: Station, broker: Broker, key: Passkey) -> bool
+needs { Identity, mqtt.Subscriber, sdk.Turn, sdk.CorePort, std.sys.Clock, std.sys.Random } fails { WorkerError } {
+    let h = mqtt.Handle.new()
+    defer mqtt.Subscriber.close(move h)
+    s.signature = .None
+    s.cutoff = std.sys.Clock.now()
+    let establish_by = s.cutoff + 10_000_000_000
+    mqtt.Subscriber.open(mut h, broker.host, broker.port.to_u64(), broker.id, broker.topic) catch {
+        mqtt.OpenError.Unavailable => return false,
+        mqtt.OpenError.InvalidConfig | mqtt.OpenError.AlreadyOpen => fail .InvalidConfig,
+    }
+    let ready = false
+    let draining = false
+    while !sdk.Turn.cancelled() {
+        let now = std.sys.Clock.now()
+        if !ready && !draining && now >= establish_by {
+            mqtt.Subscriber.stop(mut h)
+            draining = true
+            invalidate(mut s, true)?
+        }
+        let due = if ready || draining { next_due(s) } else { establish_by }
+        let wait = std.num.min(due.saturating_sub(now), 50_000_000)
+        sdk.Turn.schedule(.Some(sdk.Deadline { monotonic_ns: now + wait }))
+        let event = mqtt.Subscriber.poll(mut h, (wait + 999_999) / 1_000_000)
+        sdk.Turn.schedule(.None)
+        if sdk.Turn.cancelled() { break }
+        service_station(mut s, h)?
+        match move event {
+            .Idle | .Oversized { retained: _ } => {}
+            .Ready => {
+                let at = std.sys.Clock.now()
+                if !ready && !draining && at < establish_by && !mqtt.Subscriber.sealed(h) {
+                    ready = true
+                    s.silence = at + s.window
+                }
+            }
+            .Delivery { message } => deliver(mut s, h, message, key, ready)?
+            .Overflow | .Disconnected | .Rejected | .Stopped => break
+        }
+    }
+    ready
+}
+
+priv fn pause(ms: u64) needs { sdk.Turn, std.sys.Clock, std.sys.Random } {
+    let sample = std.sys.Random.bytes(1) ?? [255]
+    let wait = ms / 2 + sample[0].to_u64() * (ms / 2) / 255
+    let due = std.sys.Clock.now() + wait * 1_000_000
+    sdk.Turn.schedule(.Some(sdk.Deadline { monotonic_ns: due }))
+    defer sdk.Turn.schedule(.None)
+    while !sdk.Turn.cancelled() {
+        let left = due.saturating_sub(std.sys.Clock.now())
+        if left == 0 { break }
+        std.sys.Clock.sleep(std.time.nanos(std.num.min(left, 50_000_000)))
+    }
+}
+
+pub fn run(adapter_id: str, host: str, port: u16, topic: str, gateway_name: str,
+    outdoor_array_name: str, upload_interval_seconds: u64, passkey: Passkey)
+needs { Identity, mqtt.Subscriber, sdk.Turn, sdk.CorePort, std.sys.Clock, std.sys.Random } fails { WorkerError } {
+    if upload_interval_seconds < 8 || upload_interval_seconds > 600 || adapter_id.is_empty() { fail .InvalidConfig }
+    let gateway = binding(.Gateway, gateway_name) ?? fail .InvalidConfig
+    let outdoor = binding(.OutdoorArray, outdoor_array_name) ?? fail .InvalidConfig
+    if sdk.Turn.cancelled() { return }
+    let first = sdk.CorePort.register(move gateway, limit(std.u64.MAX)) catch { e => fail .Registration(e) }
+    if sdk.Turn.cancelled() { return }
+    let second = sdk.CorePort.register(move outdoor, limit(std.u64.MAX)) catch { e => fail .Registration(e) }
+    let plan = routes(first, second) catch { e => fail .Registration(e) }
+    let s = new_station(move plan, upload_interval_seconds)
+    let broker = Broker { host: host.clone(), port, topic: topic.clone(), id: client_id(adapter_id) }
+    let delay: u64 = 250
+    while !sdk.Turn.cancelled() {
+        let established = generation(mut s, broker, passkey)?
+        if sdk.Turn.cancelled() { return }
+        invalidate(mut s, true)?
+        if established { delay = 250 }
+        pause(delay)
+        if !established { delay = std.num.min(delay * 2, 5000) }
+    }
+}

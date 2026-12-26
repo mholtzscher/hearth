@@ -1,0 +1,109 @@
+namespace hap;
+
+pub enum Value { Null, Bool(bool), UInt(u64), Int(i64), Float(f64), Text(str) }
+
+@derive(Copy)
+pub enum Error {
+    Argument, State, ShortBuffer, Io, Library, Discovery, Stopped, Panic, Absent,
+    Communication, Busy, WriteOnly, Timeout, Missing, Invalid, Malformed, Limit,
+}
+
+priv fn checked(code: i64) -> u64 fails { Error } {
+    if code >= 0 { return code.to_u64() }
+    match code {
+        -1 => fail .Argument,
+        -2 => fail .State,
+        -3 => fail .ShortBuffer,
+        -4 => fail .Io,
+        -5 => fail .Library,
+        -6 => fail .Discovery,
+        -7 => fail .Stopped,
+        -8 => fail .Panic,
+        -9 => fail .Absent,
+        -70402 => fail .Communication,
+        -70403 => fail .Busy,
+        -70405 => fail .WriteOnly,
+        -70408 => fail .Timeout,
+        -70409 => fail .Missing,
+        -70410 => fail .Invalid,
+        _ => fail .Malformed,
+    }
+}
+
+priv fn expect(code: i64, count: u64) fails { Error } {
+    if checked(code)? != count { fail .Malformed }
+}
+
+priv fn flag(code: i64) -> bool fails { Error } {
+    let n = checked(code)?
+    if n > 1 { fail .Malformed }
+    n == 1
+}
+
+priv fn bytes(text: str) -> Vec<u8> fails { Error } {
+    if text.len() > 1048576 { fail .Limit }
+    std.bytes.of_str(text)
+}
+
+priv fn utf8(data: Vec<u8>) -> str fails { Error } {
+    std.text.from_utf8(data) catch { std.Malformed { .. } => fail .Malformed }
+}
+
+priv struct Scalar {
+    priv tag: u64,
+    priv bits: u64 = 0,
+    priv number: f64 = 0.0,
+    priv data: Vec<u8> = [],
+}
+
+priv fn signed(bits: u64) -> i64 {
+    if bits <= std.i64.MAX.to_u64() { return bits.to_i64() }
+    -1 - (std.u64.MAX - bits).to_i64()
+}
+
+priv fn encode(value: Value, callback: bool) -> Scalar fails { Error } {
+    match value {
+        .Null => Scalar { tag: 0 },
+        .Bool(v) => Scalar { tag: 1, bits: if v { 1 } else { 0 } },
+        .UInt(v) => {
+            if callback && v > std.i64.MAX.to_u64() { fail .Argument }
+            Scalar { tag: 2, bits: v }
+        },
+        .Int(v) => {
+            if !callback && (v < -2147483648 || v > 2147483647) { fail .Argument }
+            let bits = if v < 0 { std.u64.MAX - (-(v + 1)).to_u64() } else { v.to_u64() }
+            Scalar { tag: 3, bits }
+        },
+        .Float(v) => {
+            if !v.is_finite() { fail .Argument }
+            Scalar { tag: 4, number: v }
+        },
+        .Text(v) => Scalar { tag: 5, data: bytes(v)? },
+    }
+}
+
+priv fn snapshot(h: u64, source: u64) -> Value needs { Raw } fails { Error } {
+    let tag = checked(Raw.hap_tag(h, source))?
+    if tag == 0 { return .Null }
+    if tag <= 3 {
+        let out = Vec.filled<u64>(1, 0)
+        expect(Raw.hap_bits(h, source, mut out), 0)?
+        if tag == 3 { return .Int(signed(out[0])) }
+        if tag == 2 { return .UInt(out[0]) }
+        if out[0] > 1 { fail .Malformed }
+        return .Bool(out[0] == 1)
+    }
+    if tag == 4 {
+        let out = Vec.filled<f64>(1, 0.0)
+        expect(Raw.hap_float(h, source, mut out), 0)?
+        if !out[0].is_finite() { fail .Malformed }
+        return .Float(out[0])
+    }
+    if tag != 5 { fail .Malformed }
+    let empty: Vec<u8> = []
+    let size = checked(Raw.hap_text(h, source, mut empty))?
+    if size > 1048576 { fail .Limit }
+    let data = Vec.filled<u8>(size, 0)
+    expect(Raw.hap_text(h, source, mut data), size)?
+    .Text(utf8(data)?)
+}

@@ -1,0 +1,36 @@
+namespace pirateweather
+
+priv fn forecast_call(catalog: sdk.Catalog, key: str, args: str) -> sdk.Call
+    fails { sdk.IdentityError, sdk.ObjectError, sdk.SchemaError, sdk.CallError } {
+    let .Some(spec) = catalog.lookup(sdk.FunctionKey.parse(key)?) else { fail .InvalidInput }
+    let checked = spec.input().check(sdk.Object.parse(args)?)?
+    sdk.Call.new(sdk.InvocationId.parse("afi_01912345-1234-7123-8123-123456789abc")?,
+        sdk.Revision.parse("afc_01912345-1234-7123-8123-123456789abc")?, spec.to_owned(), move checked,
+        sdk.Deadline { monotonic_ns: 1000 })?
+}
+
+test "forecast preflight accepts equivalent integers and rejects changed revision" {
+    let catalog = functions()?
+    let literals: Vec<str> = ["1", "1.0", "1e0"]
+    for n in literals {
+        let call = forecast_call(catalog, "get_hourly_forecast", "{\"hours\":$n}")?
+        let request = forecast_request(catalog, call.revision(), call)?
+        assert request.kind == .Hourly && request.count == 1
+        let changed = sdk.Revision.parse("afc_01912345-1234-7123-8123-123456789abd")?
+        assert (try forecast_request(catalog, changed, call)) is .Err(.CatalogChanged)
+    }
+}
+
+test "published forecast schemas enforce bounds and closed arguments" {
+    let catalog = functions()?
+    assert catalog.entries().len() == 2
+    let invalid: Vec<str> = [r#"{}"#, r#"{"hours":0}"#, r#"{"hours":49}"#, r#"{"hours":1.1}"#, r#"{"hours":"1"}"#, r#"{"hours":1,"extra":true}"#]
+    let hourly = forecast_spec(.Hourly)?
+    let daily = forecast_spec(.Daily)?
+    for args in invalid { assert !hourly.input().accepts(sdk.Object.parse(args)?) }
+    assert !daily.input().accepts(sdk.Object.parse(r#"{"days":9}"#)?)
+    for spec in catalog.entries() {
+        assert spec.timeout_ms() == 15000
+        assert spec.output().document().normalized().contains("Liquid-water-equivalent rate in mm/h; not an accumulation. Omitted when unavailable.")
+    }
+}

@@ -1,0 +1,104 @@
+namespace zwavejs
+
+// decode_level accepts only integral JSON numbers in the native 0..99 range.
+priv fn decode_level(data: str) -> Option<i64> {
+    let value = std.json.decode<f64>(data) ?? return .None
+    if !(value >= 0.0 && value <= 99.0) { return .None }
+    let level = value.to_i64()
+    if level.to_f64() != value { return .None }
+    .Some(level)
+}
+
+priv fn reading(plan: Plan, data: str) -> Option<sdk.StateValue> {
+    if plan.cc == 37 { return .Some(.Power(std.json.decode<bool>(data) ?? return .None)) }
+    if plan.cc != 38 { return .None }
+    let .Some(level) = decode_level(data) else { return .None }
+    if !plan.brightness { return .Some(.Power(level > 0)) }
+    let value = sdk.Brightness.check((level * 100 + 49) / 99) ?? return .None
+    .Some(.Light(.Brightness(value)))
+}
+
+priv fn publish(route: Route, data: str, proof: Option<sdk.Evidence>) -> bool
+needs { sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random } fails { Fault } {
+    if !route.enabled { return false }
+    let .Some(value) = reading(route.plan, data) else { return false }
+    check_turn()?
+    let uuid = std.Uuid.v7() ?? fail .Core
+    let id = sdk.ObservationId.parse("obs_$uuid") ?? fail .Core
+    let obs = sdk.Observation.new(id.clone(), route.id.clone(), value.clone(), std.sys.Clock.wall(), .None)
+    let matched = false
+    let until = due()
+    if proof is .Some(e) && e.command().entity() == route.id {
+        let op = e.command().operation()
+        matched = if route.plan.brightness {
+            exact_target(op, data)
+        } else {
+            op.satisfies(value)
+        }
+        until = e.command().until()
+        obs = sdk.linked(e, move obs) ?? return false
+    }
+    let receipt = sdk.CorePort.report(move obs, until) ?? fail .Core
+    if receipt.id() != id { fail .Core }
+    if receipt.decision() is .Rejected(.Disabled) { return false }
+    if receipt.decision() is .Rejected(_) { fail .Core }
+    matched
+}
+
+priv fn tap(route: Route, code: i64)
+needs { sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random } fails { Fault } {
+    if !route.enabled { return }
+    let name = route.plan.names.get(code) ?? return
+    check_turn()?
+    let uuid = std.Uuid.v7() ?? fail .Core
+    let id = sdk.EventId.parse("evt_$uuid") ?? fail .Core
+    let correlation = sdk.CorrelationId.parse("cor_$uuid") ?? fail .Core
+    let support = sdk.EventSupport.new([name.clone()]) ?? fail .Core
+    let event = support.event(id.clone(), route.id.clone(), move name, std.sys.Clock.wall(), move correlation) ?? fail .Core
+    let receipt = sdk.CorePort.event(move event, due()) ?? fail .Core
+    if receipt.id() != id { fail .Core }
+    match receipt.decision() {
+        .Recorded | .Duplicate | .Rejected(.EntityDisabled) => {}
+        _ => fail .Core,
+    }
+}
+
+priv fn receive_event(routes: Vec<Route>, doc: std.json.Cursor)
+needs { sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random } fails { Fault } {
+    let event = doc.field("event") ?? fail .Invalid
+    let source = text(event, "source")
+    let kind = text(event, "event")
+    if source == "controller" && (kind == "node added" || kind == "node removed") { fail .Offline }
+    if source != "node" { return }
+    let node = num(event, "nodeId")
+    if node == 0 { fail .Invalid }
+    match kind {
+        "ready" | "interview completed" | "value removed" | "metadata updated" |
+        "wake up" | "sleep" | "alive" | "dead" => fail .Offline,
+        "value notification" | "value updated" | "value added" => {}
+        _ => return,
+    }
+    let args = event.field("args") ?? return
+    let cc = num(args, "commandClass")
+    let ep = endpoint(args)
+    if ep == std.u64.MAX { return }
+    let property = text(args, "property")
+    let key = text(args, "propertyKey")
+    let pk = raw(args, "propertyKey")
+    let scene = cc == 91 && property == "scene" && decimal(key) && key.len() <= 8
+    let actuator = (cc == 37 || cc == 38) && (pk == "" || pk == "null")
+    if kind == "value added" && (scene || (actuator && (property == "currentValue" || property == "targetValue"))) {
+        fail .Offline
+    }
+    for route in routes {
+        let p = route.plan
+        if p.node != node || p.cc != cc || p.ep != ep { continue }
+        if kind == "value notification" && scene && key == p.scene {
+            let v = args.field("value") ?? return
+            tap(route, v.as_i64() ?? return)?
+        }
+        if kind == "value updated" && actuator && property == "currentValue" {
+            let _ = publish(route, raw(args, "newValue"), .None)?
+        }
+    }
+}

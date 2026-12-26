@@ -1,0 +1,123 @@
+namespace homekit
+
+priv const WRITE_WINDOW_NS: u64 = 25000000
+priv const MAX_WRITE_BATCHES: u64 = 32
+priv const MAX_BATCH_WRITES: u64 = 64
+
+priv struct WriteStep { assignment: RoleAssignment, intent: WriteIntent }
+@derive(Copy)
+priv struct WriteReceipt { address: HapAddress, serial: u64 }
+@derive(Copy)
+priv struct WriteFlight { ticket: sdk.BridgeTicket, deadline: u64 }
+
+priv struct WriteBatch {
+    aid: u64,
+    ready: u64,
+    immediate: bool,
+    grouped: bool,
+    receipts: Vec<WriteReceipt> = [],
+    steps: Vec<WriteStep> = [],
+    next: u64 = 0,
+    flight: Option<WriteFlight> = .None,
+    failure: Option<hap.Status> = .None,
+}
+
+priv fn write_deadline(now: u64, delay: u64) -> u64 {
+    if now > std.u64.MAX - delay { return std.u64.MAX }
+    now + delay
+}
+
+priv fn write_grouped(intent: WriteIntent) -> bool {
+    !(intent is .Immediate(_)) && !(intent is .Direct(_))
+}
+
+// A direct write closes the previous window. Immediate controls neither
+// join nor wait for the accessory's ordered chain.
+priv fn write_batch(mut batches: Vec<WriteBatch>, aid: u64, intent: WriteIntent, now: u64) -> u64 fails { hap.Status } {
+    let grouped = write_grouped(intent)
+    if grouped {
+        let i = batches.len()
+        while i > 0 {
+            i -= 1
+            let b = batches[i]
+            if b.aid != aid || b.immediate { continue }
+            if !b.grouped || now >= b.ready { break }
+            if b.receipts.len() >= MAX_BATCH_WRITES { fail .Busy }
+            return i
+        }
+    }
+    if batches.len() >= MAX_WRITE_BATCHES { fail .Busy }
+    let ready = if grouped { write_deadline(now, WRITE_WINDOW_NS) } else { now }
+    batches.push(WriteBatch { aid, ready, immediate: intent is .Immediate(_), grouped })
+    batches.len() - 1
+}
+
+priv fn write_merge(previous: WriteIntent, latest: WriteIntent) -> WriteIntent {
+    if previous is .Color(a) && latest is .Color(b) {
+        let merged = a
+        if b.hue.is_some() { merged.hue = b.hue }
+        if b.saturation.is_some() { merged.saturation = b.saturation }
+        return .Color(merged)
+    }
+    if previous is .Range(a) && latest is .Range(b) {
+        let merged = a
+        if b.low.is_some() { merged.low = b.low }
+        if b.high.is_some() { merged.high = b.high }
+        return .Range(merged)
+    }
+    latest.clone()
+}
+
+// Retain both color groups until the window closes: hue, mired, saturation
+// still supplies both halves of the winning HSV operation.
+priv fn collapse_writes(mut b: WriteBatch) {
+    if !b.grouped || b.steps.len() < 2 { return }
+    let power: Option<WriteStep> = .None
+    let brightness: Option<WriteStep> = .None
+    let temperature: Option<WriteStep> = .None
+    let color: Option<WriteStep> = .None
+    let range: Option<WriteStep> = .None
+    let hsv = false
+    for step in move std.mem.take(mut b.steps) {
+        match step.intent {
+            .Power(_) => { power = .Some(move step) },
+            .Brightness(_) => { brightness = .Some(move step) },
+            .Temperature(_) => {
+                hsv = false
+                temperature = .Some(move step)
+            },
+            .Color(_) => {
+                hsv = true
+                if color is .Some(old) { step.intent = write_merge(old.intent, step.intent) }
+                color = .Some(move step)
+            },
+            .Range(_) => {
+                if range is .Some(old) { step.intent = write_merge(old.intent, step.intent) }
+                range = .Some(move step)
+            },
+            .Direct(_) | .Immediate(_) => {},
+        }
+    }
+    if power is .Some(step) {
+        let off = step.intent is .Power(false)
+        b.steps.push(step.clone())
+        if off { return }
+    }
+    if brightness is .Some(step) { b.steps.push(step.clone()) }
+    if hsv && color is .Some(step) { b.steps.push(step.clone()) }
+    if !hsv && temperature is .Some(step) { b.steps.push(step.clone()) }
+    if range is .Some(step) { b.steps.push(step.clone()) }
+}
+
+priv fn write_operation(intent: WriteIntent, entity: sdk.BridgeEntity) -> sdk.Operation fails { hap.Status } {
+    let op: sdk.Operation = match intent {
+        .Direct(v) | .Immediate(v) => v.clone(),
+        .Power(v) => .PowerSet(v),
+        .Brightness(v) => .Light(.Brightness(v)),
+        .Temperature(v) => .Light(.Temperature(v)),
+        .Color(part) => complete_color(part, entity)?,
+        .Range(part) => complete_range(part, entity)?,
+    }
+    if !entity.support.supports(op) { fail .Invalid }
+    op
+}

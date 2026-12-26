@@ -1,0 +1,93 @@
+namespace levoit
+
+@derive(Copy, Eq)
+priv enum Fault { Invalid, Unknown, Expired, Throttled, Offline, Unsupported, Rejected, Unavailable, Stopped }
+
+priv fn reason(f: Fault) -> str {
+    match f {
+        .Invalid => "invalid_response",
+        .Expired => "session_expired",
+        .Throttled => "provider_throttled",
+        .Offline => "device_offline",
+        .Unsupported => "unsupported_authentication",
+        .Rejected => "authentication_rejected",
+        .Unknown | .Unavailable | .Stopped => "provider_unavailable",
+    }
+}
+
+priv fn classify(n: i64) -> Fault {
+    match n {
+        -11260022 | -11257129 => .Unsupported,
+        -11001000 => .Expired,
+        -16906000 | -11003000 => .Throttled,
+        11 | 4041004 | -11300027 | -11300000 | -11302000 | -11301000 | -11005000 | -11307000 => .Offline,
+        _ => if n / 1000 >= -11203 && n / 1000 <= -11200 { .Rejected } else { .Unknown },
+    }
+}
+
+priv fn absent(c: std.json.Cursor) -> bool {
+    let bytes = c.raw() ?? return false
+    bytes.len() == 4 && bytes[0] == 'n'
+}
+
+priv fn optional_int(c: std.json.Cursor, key: str) -> Option<i64> fails { Fault } {
+    let v = c.field(key) ?? return .None
+    if absent(v) { return .None }
+    .Some(v.as_i64() ?? fail .Invalid)
+}
+
+priv fn envelope(c: std.json.Cursor, ack: bool) -> std.json.Cursor fails { Fault } {
+    let reader = c
+    let seen: Set<str> = Set.new()
+    loop {
+        let .Some(pair) = reader.next_field() ?? fail .Invalid else { break }
+        if !seen.insert(pair.key_str() ?? fail .Invalid) { fail .Invalid }
+    }
+    if !reader.at_end() { fail .Invalid }
+    let .Some(n) = optional_int(c, "code")? else { fail .Invalid }
+    for key in ["error", "error_code", "errorCode"] {
+        let value = optional_int(c, key)? ?? 0
+        if n == 0 { n = value }
+    }
+    if n != 0 { fail classify(n) }
+    if ack { return c }
+    let result = c.field("result") ?? fail .Invalid
+    let probe = result
+    let _ = probe.next_field() ?? fail .Invalid
+    result
+}
+
+@derive(Copy)
+priv enum Payload { Outer, Status, Ack }
+
+priv fn decode(r: transport.Response, kind: Payload) -> Vec<u8> fails { Fault } {
+    if r.status == 429 { fail .Throttled }
+    if r.status == 401 { fail .Expired }
+    if r.status != 200 || r.read_error || r.timed_out { fail .Unknown }
+    if r.over_limit { fail .Invalid }
+    let outer = envelope(std.json.Cursor.new(r.body), false)?
+    let inner = std.json.Cursor.new(outer.raw() ?? fail .Invalid)
+    let result = match kind {
+        .Outer => outer,
+        .Status => envelope(inner, false)?,
+        .Ack => envelope(inner, true)?,
+    }
+    (result.raw() ?? fail .Invalid).to_vec()
+}
+
+priv fn text(c: std.json.Cursor, key: str) -> Option<str> {
+    let v = c.field(key) ?? return .None
+    try v.as_str()
+}
+
+priv fn required(c: std.json.Cursor, key: str) -> str fails { Fault } {
+    let .Some(s) = text(c, key) else { fail .Invalid }
+    if s.is_empty() { fail .Invalid }
+    s
+}
+
+priv fn optional_text(c: std.json.Cursor, key: str) -> str fails { Fault } {
+    let v = c.field(key) ?? return ""
+    if absent(v) { return "" }
+    v.as_str() ?? fail .Invalid
+}

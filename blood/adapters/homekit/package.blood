@@ -1,0 +1,8 @@
+Package {
+    name: "homekit",
+    deps: [Dep { name: "sdk" }, Dep { name: "hap", allow_ffi: true }],
+    ffi: Ffi {
+        symbols: ["hearth_bridge_read", "hearth_bridge_write", "hearth_bridge_clean"],
+        common: Link { c_sources: ["native/private.c"] },
+    },
+}

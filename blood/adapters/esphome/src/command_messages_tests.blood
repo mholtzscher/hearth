@@ -1,0 +1,64 @@
+namespace esphome
+
+priv fn check_command(command: NativeCommand, id: u16, expected: Vec<u8>) {
+    let frame = encode_command(1, 2, command) ?? { assert false; return }
+    assert frame.id == id
+    let bytes: Vec<u8> = [13, 1, 0, 0, 0]
+    for byte in expected { bytes.push(byte) }
+    assert frame.data == bytes
+}
+
+test "requests identify API 1.19 and issue empty control frames" {
+    let hello = encode_request(.Hello("A"))
+    let expected: Vec<u8> = [10, 1, 65, 16, 1, 24, 19]
+    assert hello.id == 1 && hello.data == expected
+    assert encode_request(.Authenticate).id == 3
+    assert encode_request(.Disconnect).id == 5
+    assert encode_request(.Disconnected).id == 6
+    assert encode_request(.Ping).id == 7
+    assert encode_request(.Pong).id == 8
+    assert encode_request(.DeviceInfo).id == 9
+    assert encode_request(.ListEntities).id == 11
+    assert encode_request(.SubscribeStates).id == 20
+}
+
+test "commands route by fixed key and platform-specific device field" {
+    check_command(.Switch(true), 33, [16, 1, 24, 2])
+    check_command(.Switch(false), 33, [24, 2])
+    check_command(.Lock(true), 60, [16, 1, 40, 2])
+    check_command(.Lock(false), 60, [40, 2])
+    check_command(.CoverStop, 30, [64, 1, 72, 2])
+    check_command(.CoverPosition(0.0), 30, [32, 1, 72, 2])
+    check_command(.CoverPosition(1.0), 30, [32, 1, 45, 0, 0, 128, 63, 72, 2])
+    check_command(.Number(0.2), 51, [21, 205, 204, 76, 62, 24, 2])
+    check_command(.Select(" A"), 54, [18, 2, 32, 65, 24, 2])
+}
+
+test "RGB and effects preserve master brightness and power" {
+    let light = LightCommand { rgb: .Some(RGB { red: 1.0 }), effect: .Some("A"), color_brightness: .Some(0.5) }
+    check_command(.Light(light), 32, [48, 1, 61, 0, 0, 128, 63, 144, 1, 1, 154, 1, 1, 65,
+        160, 1, 1, 173, 1, 0, 0, 0, 63, 176, 1, 1, 184, 1, 35, 224, 1, 2])
+    check_command(.Light(LightCommand { on: .Some(false), brightness: .Some(0.0) }), 32,
+        [16, 1, 32, 1, 224, 1, 2])
+}
+
+test "climate sends only the chosen family including zero-valued controls" {
+    check_command(.Climate(.Mode("off")), 48, [16, 1, 192, 1, 2])
+    check_command(.Climate(.Mode("HEAT_COOL")), 48, [16, 1, 24, 1, 192, 1, 2])
+    check_command(.Climate(.StandardFan("ON")), 48, [96, 1, 192, 1, 2])
+    check_command(.Climate(.CustomFan("A")), 48, [128, 1, 1, 138, 1, 1, 65, 192, 1, 2])
+    check_command(.Climate(.Temperature(0.0)), 48, [32, 1, 192, 1, 2])
+    check_command(.Climate(.Range { low: 0.0, high: 1.0 }), 48, [48, 1, 64, 1, 77, 0, 0, 128, 63, 192, 1, 2])
+    check_command(.Climate(.Humidity(1.0)), 48, [176, 1, 1, 189, 1, 0, 0, 128, 63, 192, 1, 2])
+}
+
+test "invalid controls cannot emit a command" {
+    assert (try encode_command(0, 0, .Climate(.Mode("bogus")))) is .Err(.UnknownMode)
+    assert (try encode_command(0, 0, .Climate(.StandardFan("bogus")))) is .Err(.UnknownFan)
+    assert (try encode_command(0, 0, .Climate(.CustomFan("Auto")))) is .Err(.AmbiguousFan)
+    assert (try encode_command(0, 0, .Climate(.Range { low: 2.0, high: 1.0 }))) is .Err(.OutOfRange)
+    assert (try encode_command(0, 0, .CoverPosition(-0.1))) is .Err(.OutOfRange)
+    assert (try encode_command(0, 0, .CoverPosition(std.f64.NAN))) is .Err(.NonFinite)
+    assert (try encode_command(0, 0, .Number(std.f64.INFINITY))) is .Err(.NonFinite)
+    assert (try encode_command(0, 0, .Climate(.Humidity(std.f64.NAN)))) is .Err(.NonFinite)
+}

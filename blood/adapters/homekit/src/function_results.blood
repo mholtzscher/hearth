@@ -1,0 +1,74 @@
+namespace homekit
+
+priv fn number_value(n: u64) -> sdk.Value fails { sdk.ObjectError } {
+    .Number(sdk.NumberLiteral.parse(std.text.show(n)) ?? fail .InvalidValue)
+}
+
+priv fn bounded_count(n: u64, mut truncated: bool) -> u64 {
+    if n > 512 {
+        truncated = true
+        return 512
+    }
+    n
+}
+
+priv fn assignment_values(items: Vec<RoleAssignment>, mut truncated: bool) -> sdk.Value fails { sdk.ObjectError } {
+    let values: Vec<sdk.Value> = []
+    let limit = bounded_count(items.len(), mut truncated)
+    for i in 0..limit {
+        let fields: Map<str, sdk.Value> = Map.new()
+        fields.insert("entity_id", .Text(items[i].entity_id.clone()))
+        fields.insert("role", .Text(items[i].role.clone()))
+        if items[i].inverted { fields.insert("inverted", .Boolean(true)) }
+        values.push(.Object(sdk.Object.from_map(fields)?))
+    }
+    .Items(move values)
+}
+
+priv fn accessory_status(e: Exposure, inv: sdk.BridgeInventory) -> str {
+    let reachable: u64 = 0
+    for item in e.entities {
+        let found = false
+        for entity in inv.entities {
+            if entity.id.as_str() != item.entity_id || entity.device_id.as_str() != e.device_id { continue }
+            found = true
+            if entity.enabled && entity.availability != .Unavailable &&
+                (entity.state.is_some() || entity.support is .EnumEvent(_)) {
+                reachable += 1
+            }
+            break
+        }
+        if !found { return "missing" }
+    }
+    if reachable == 0 { return "unreachable" }
+    if reachable < e.entities.len() { return "partially_unreachable" }
+    "reachable"
+}
+
+priv fn describe_accessory(e: Exposure, inv: sdk.BridgeInventory, mut truncated: bool)
+    -> sdk.Object fails { sdk.ObjectError } {
+    let name = e.name.clone()
+    let status = "missing"
+    for device in inv.devices {
+        if device.id.as_str() == e.device_id {
+            if name.is_empty() { name = device.name.clone() }
+            status = accessory_status(e, inv)
+            break
+        }
+    }
+    let fields: Map<str, sdk.Value> = Map.new()
+    fields.insert("device_id", .Text(e.device_id.clone()))
+    fields.insert("name", .Text(move name))
+    fields.insert("kind", .Text(e.kind.clone()))
+    fields.insert("aid", number_value(e.aid)?)
+    fields.insert("status", .Text(move status))
+    fields.insert("entities", assignment_values(e.entities, mut truncated)?)
+    sdk.Object.from_map(fields)?
+}
+
+priv fn removal_result(device: str, removed: bool) -> sdk.Object fails { sdk.ObjectError } {
+    let fields: Map<str, sdk.Value> = Map.new()
+    fields.insert("device_id", .Text(device.clone()))
+    fields.insert("status", .Text(if removed { "unexposed" } else { "not_exposed" }))
+    sdk.Object.from_map(fields)?
+}

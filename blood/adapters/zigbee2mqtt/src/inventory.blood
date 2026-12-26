@@ -1,0 +1,123 @@
+namespace zigbee2mqtt
+
+@derive(Copy, Eq)
+priv enum Reason {
+    Malformed, Unsupported, Disabled, InterviewIncomplete, MissingDefinition, InvalidIeee, InvalidName,
+    NoEligibleLight, NoEligibleRelay, NoEligibleEntity, TooManyEntities, InvalidDescriptor,
+    DuplicateIeee, DuplicateFriendly,
+}
+
+priv struct Rejection { ieee: str, model: str, reason: Reason }
+priv struct Inventory { devices: Vec<DevicePlan>, rejections: Vec<Rejection> }
+
+priv fn normalize_ieee(text: str) -> Option<str> {
+    let value = std.text.ascii_lower_str(text)
+    if value.len() != 18 || !value.starts_with("0x") { return .None }
+    for i in 2..18 {
+        let c = value.byte(i)
+        if !(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'f') { return .None }
+    }
+    .Some(move value)
+}
+
+priv fn valid_friendly(name: str) -> bool {
+    if name.is_empty() || name.len() > 255 || name == "bridge" { return false }
+    for c in name.chars() {
+        if c == 0 || c == '/' || c == '+' || c == '#' { return false }
+    }
+    true
+}
+
+priv fn plan_device(doc: std.json.Cursor, ieee: str, model: str) -> DevicePlan fails { Reason } {
+    check_object(doc) ?? fail .Malformed
+    let _ = string_field(doc, "ieee_address") ?? fail .Malformed
+    let family = string_field(doc, "type") ?? fail .Malformed
+    let disabled = raw_field(doc, "disabled")
+    if disabled == "true" { fail .Disabled }
+    if !disabled.is_empty() && disabled != "false" { fail .Malformed }
+    let supported = raw_field(doc, "supported")
+    if !supported.is_empty() && supported != "true" && supported != "false" { fail .Malformed }
+    if family == "Group" || supported != "true" { fail .Unsupported }
+    if (string_field(doc, "interview_state") ?? fail .Malformed) != "SUCCESSFUL" { fail .InterviewIncomplete }
+    let definition = doc.field("definition") ?? fail .MissingDefinition
+    if raw_field(doc, "definition") == "null" { fail .MissingDefinition }
+    check_object(definition) ?? fail .Malformed
+    let _ = string_field(definition, "model") ?? fail .Malformed
+    let _ = string_field(definition, "vendor") ?? fail .Malformed
+    let _ = string_field(definition, "description") ?? fail .Malformed
+    if ieee.is_empty() { fail .InvalidIeee }
+    let friendly = string_field(doc, "friendly_name") ?? fail .Malformed
+    if !valid_friendly(friendly) { fail .InvalidName }
+    let description = (string_field(doc, "description") ?? fail .Malformed).trim()
+    let title = if description.is_empty() { friendly.clone() } else { move description }
+    let roots = read_exposes(definition, "exposes", 16) ?? fail .Malformed
+    let idx = index_exposes(ieee, move roots, endpoints(doc) ?? fail .Malformed)
+    let plans = primary(idx, "light")
+    let kind: sdk.DeviceKind = .Light
+    if plans.is_empty() {
+        plans = primary(idx, "switch")
+        kind = if plans.is_empty() { .Sensor } else { .Relay }
+    }
+    supplements(idx, mut plans)
+    if plans.is_empty() {
+        let relay = false
+        for root in idx.roots {
+            if root.family == "light" { fail .NoEligibleLight }
+            if root.family == "switch" { relay = true }
+        }
+        if relay { fail .NoEligibleRelay }
+        fail .NoEligibleEntity
+    }
+    if plans.len() > 64 { fail .TooManyEntities }
+    let specs: Vec<sdk.EntitySpec> = []
+    for plan in plans { specs.push(plan.descriptor.clone()) }
+    let device = sdk.DeviceSpec.new(title, .Some(ieee.clone()), kind) ?? fail .InvalidDescriptor
+    let key = sdk.BindingKey.parse("z2m-${ieee[2..ieee.len()]}") ?? fail .InvalidDescriptor
+    let binding = sdk.binding(move key, move device, move specs) ?? fail .InvalidDescriptor
+    DevicePlan { binding: move binding, ieee: ieee.clone(), friendly_name: move friendly, model: model.clone(), entities: move plans }
+}
+
+priv fn isolate_duplicates(mut result: Inventory, candidates: Vec<DevicePlan>, counts: Map<str, u64>) {
+    let seen: Set<str> = Set.new()
+    let names: Map<str, u64> = Map.new()
+    for item in candidates {
+        if counts.lookup(item.ieee) == .Some(1) { increment(mut names, item.friendly_name) }
+        else if seen.insert(item.ieee.clone()) {
+            result.rejections.push(Rejection { ieee: item.ieee.clone(), model: item.model.clone(), reason: .DuplicateIeee })
+        }
+    }
+    for item in candidates {
+        if counts.lookup(item.ieee) != .Some(1) { continue }
+        if names.lookup(item.friendly_name) == .Some(1) { result.devices.push(item.clone()) }
+        else {
+            result.rejections.push(Rejection { ieee: item.ieee.clone(), model: item.model.clone(), reason: .DuplicateFriendly })
+        }
+    }
+}
+
+priv fn discover_inventory(bridge: BridgeInfo, body: [u8]) -> Inventory fails { DiscoveryError } {
+    if bridge.version.is_empty() { fail .Incompatible }
+    std.bytes.validate_utf8(body) ?? fail .Malformed
+    let docs = std.json.Cursor.new(body)
+    let result = Inventory { devices: [], rejections: [] }
+    let candidates: Vec<DevicePlan> = []
+    let counts: Map<str, u64> = Map.new()
+    loop {
+        let .Some(doc) = docs.next_elem() ?? fail .Malformed else { break }
+        if (string_field(doc, "type") ?? "") == "Coordinator" { continue }
+        let ieee = normalize_ieee(string_field(doc, "ieee_address") ?? "") ?? ""
+        let model = if (try doc.field("definition")) is .Ok(definition) {
+            string_field(definition, "model") ?? ""
+        } else { "" }
+        match try plan_device(doc, ieee, model) {
+            .Ok(device) => {
+                increment(mut counts, ieee)
+                candidates.push(move device)
+            }
+            .Err(reason) => result.rejections.push(Rejection { ieee: ieee.clone(), model: model.clone(), reason }),
+        }
+    }
+    if !docs.at_end() { fail .Malformed }
+    isolate_duplicates(mut result, candidates, counts)
+    result
+}

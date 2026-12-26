@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""Preflight and provision pinned native libraries under .data/blood-native."""
+import hashlib, json, os, platform, shlex, shutil, subprocess, sys, tempfile
+from pathlib import Path
+ROOT = Path(__file__).resolve().parents[1]
+PREFIX = ROOT / ".data/blood-native"
+SCRIPTS = ROOT / "scripts"
+HAP = ROOT / "blood/hap/native"
+ARCHIVES = ("llhttp.tar.gz", "noise-c.tar.gz", "edgelink-hap.crate", "mdns-sd.crate")
+USAGE = "usage: scripts/blood-native [--check]"
+def die(msg): sys.exit(f"blood-native: {msg}")
+def tool(name, hint): return shutil.which(name) or die(f"missing {name}: {hint}")
+def output(cmd, msg):
+    try:
+        return subprocess.check_output([str(x) for x in cmd], text=True, stderr=subprocess.STDOUT).strip()
+    except (OSError, subprocess.CalledProcessError) as error:
+        die(f"{msg}: {getattr(error, 'output', error)}")
+args = sys.argv[1:]
+if args in (["-h"], ["--help"]): print(USAGE); sys.exit(0)
+if args not in ([], ["--check"]): print(USAGE, file=sys.stderr); sys.exit(2)
+check_only, offline = args == ["--check"], os.environ.get("BLOOD_OFFLINE") == "1"
+hap_test = os.environ.get("HEARTH_HAP_TEST") == "1"
+if not HAP.is_dir() or any(not (SCRIPTS / s).is_file() for s in ("blood-llhttp", "blood-noise", "blood-hap")):
+    die("must run scripts/blood-native from the Hearth checkout")
+host = f"{platform.system()}-{platform.machine()}"
+if host not in ("Linux-x86_64", "Linux-aarch64", "Linux-arm64", "Darwin-arm64"):
+    die(f"unsupported host {host}; needs Linux amd64/arm64 trixie or macOS arm64")
+blood = tool("blood", "install pinned blood 0.0.23 with mise")
+version = (output([blood, "--version"], "cannot run blood --version").splitlines() or [""])[0]
+if not (version == "blood 0.0.23" or version.startswith("blood 0.0.23 ")):
+    die(f"blood 0.0.23 required, found: {version or 'unknown'}")
+raw_compiler = os.environ.get("HEARTH_CLANG") or "clang"
+cc = Path(raw_compiler) if "/" in raw_compiler else Path(tool(raw_compiler, "install clang/Xcode CLT or set HEARTH_CLANG"))
+cc = cc.absolute()
+if not (cc.is_file() and os.access(cc, os.X_OK)): die(f"HEARTH_CLANG not executable: {raw_compiler}")
+cc_version = output([cc, "--version"], f"cannot run compiler {cc}")
+first_cc = (cc_version.splitlines() or [""])[0]
+if "clang" not in cc_version.lower(): die(f"compiler {cc} is not clang: {first_cc}")
+for name, hint in (("tar", "tar"), ("ar", "binutils/ar"), ("cmake", "cmake"), ("make", "make"), ("patch", "patch"),
+                   ("cargo", "Rust 1.100.1 cargo"), ("rustc", "Rust 1.100.1 rustc")):
+    tool(name, f"install {hint}")
+if not offline: tool("curl", "install curl or set BLOOD_OFFLINE=1 with BLOOD_NATIVE_ARCHIVES")
+if not (shutil.which("sha256sum") or shutil.which("shasum")): die("missing sha256sum or shasum for pinned scripts")
+cargo_version = output(["cargo", "--version"], "cargo is not runnable; repair Rust toolchain")
+rustc_version = output(["rustc", "--version"], "rustc is not runnable; repair Rust toolchain")
+archives = os.environ.get("BLOOD_NATIVE_ARCHIVES") or ""
+if archives:
+    directory = Path(archives)
+    if not directory.is_dir(): die(f"BLOOD_NATIVE_ARCHIVES is not a directory: {directory}")
+    if sorted(p.name for p in directory.iterdir()) != sorted(ARCHIVES) or any(not (directory / n).is_file() for n in ARCHIVES):
+        die("BLOOD_NATIVE_ARCHIVES must contain exactly llhttp.tar.gz, noise-c.tar.gz, edgelink-hap.crate and mdns-sd.crate")
+includes = [p for p in os.environ.get("CPATH", "").split(os.pathsep) if p]
+libs = [p for p in os.environ.get("LIBRARY_PATH", "").split(os.pathsep) if p]
+pkg = os.environ.get("PKG_CONFIG") or shutil.which("pkg-config") or tool("pkgconf", "install pkgconf for libsodium discovery")
+for name in ("sqlite3", "libcurl", "libevent_core", "libsodium", "libmosquitto"):
+    result = subprocess.run([pkg, "--cflags-only-I", "--libs-only-L", name], text=True, capture_output=True)
+    for flag in shlex.split(result.stdout) if result.returncode == 0 else []:
+        if flag.startswith("-I"): includes.append(flag[2:])
+        elif flag.startswith("-L"): libs.append(flag[2:])
+brew = shutil.which("brew") if not offline and platform.system() == "Darwin" else None
+if brew:
+    for formula in (None, "sqlite", "curl", "libevent", "libsodium", "mosquitto"):
+        result = subprocess.run([brew, "--prefix"] + ([formula] if formula else []), text=True, capture_output=True)
+        if result.returncode == 0 and result.stdout.strip():
+            includes.append(result.stdout.strip() + "/include"); libs.append(result.stdout.strip() + "/lib")
+if platform.system() == "Darwin":
+    includes.append("/opt/homebrew/include")
+    libs.append("/opt/homebrew/lib")
+includes = list(dict.fromkeys(str(Path(p).absolute()) for p in includes if Path(p).is_dir()))
+libs = list(dict.fromkeys(str(Path(p).absolute()) for p in libs if Path(p).is_dir()))
+
+PROBE = r"""
+#include <string.h>
+#include <sqlite3.h>
+#include <curl/curl.h>
+#include <event2/event.h>
+#include <sodium.h>
+#include <mosquitto.h>
+#ifdef __APPLE__
+#include <CommonCrypto/CommonDigest.h>
+#else
+#include <openssl/evp.h>
+#endif
+int main(void) {
+    sqlite3 *db = 0; sqlite3_stmt *q = 0;
+    if (sqlite3_open(":memory:", &db) || sqlite3_prepare_v2(db, "SELECT json_valid('{\"ok\":true}')", -1, &q, 0) ||
+        sqlite3_step(q) != SQLITE_ROW || sqlite3_column_int(q, 0) != 1) return 1;
+    sqlite3_finalize(q); sqlite3_close(db);
+    const curl_version_info_data *v = curl_version_info(CURLVERSION_NOW);
+    if (!v || v->version_num < 0x080e01) return 2;
+    if (!(v->features & CURL_VERSION_ASYNCHDNS)) return 3;
+    if (!(v->features & CURL_VERSION_SSL)) return 4;
+    int https = 0, ws = 0;
+    for (const char *const *p = v->protocols; p && *p; ++p) { https |= !strcmp(*p, "https"); ws |= !strcmp(*p, "ws"); }
+    if (!https) return 5;
+    if (!ws) return 6;
+    struct event_base *base = event_base_new();
+    if (!base) return 7;
+    event_base_free(base);
+    if (sodium_init() < 0) return 8;
+    int major = 0; mosquitto_lib_init(); mosquitto_lib_version(&major, 0, 0); mosquitto_lib_cleanup();
+    if (major != 2) return 9;
+#ifdef __APPLE__
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    if (!CC_SHA256("x", 1, digest)) return 10;
+#else
+    unsigned char digest[32]; size_t n = 0;
+    if (!EVP_Q_digest(0, "SHA256", 0, (const unsigned char *)"x", 1, digest, &n) || n != sizeof digest) return 11;
+#endif
+    return 0;
+}
+"""
+checks = ("SQLite3 JSON support", "libcurl >= 8.14.1 (0x080e01)", "libcurl ASYNCHDNS", "libcurl SSL",
+          "libcurl https protocol", "libcurl ws protocol", "libevent_core event_base_new",
+          "libsodium sodium_init", "libmosquitto 2", "CommonCrypto CC_SHA256", "OpenSSL EVP_Q_digest SHA-256")
+probe_env = dict(os.environ, CPATH=os.pathsep.join(includes), LIBRARY_PATH=os.pathsep.join(libs))
+links = ["-lsqlite3", "-lcurl", "-levent_core", "-lsodium", "-lmosquitto"]
+if platform.system() != "Darwin": links.append("-lcrypto")
+with tempfile.TemporaryDirectory(prefix="blood-native.") as tmp:
+    source, binary = Path(tmp) / "probe.c", Path(tmp) / "probe"
+    source.write_text(PROBE)
+    result = subprocess.run([str(cc), "-std=c11", "-O0", str(source), "-o", str(binary), *links], env=probe_env, capture_output=True, text=True)
+    if result.returncode:
+        die("missing native C prerequisites (SQLite3 JSON, libcurl >= 8.14.1 ASYNCHDNS+SSL+https+ws, libevent_core, "
+            "libsodium, mosquitto, platform crypto; Debian trixie: clang cmake make patch libsqlite3-dev "
+            "libcurl4-openssl-dev libevent-dev libsodium-dev libmosquitto-dev libssl-dev; macOS: CLT + brew "
+            "cmake sqlite curl libevent libsodium mosquitto)\n" + (result.stderr or result.stdout).strip())
+    result = subprocess.run([str(binary)], env=probe_env, capture_output=True, text=True)
+    if result.returncode:
+        label = checks[result.returncode - 1] if 0 < result.returncode <= len(checks) else f"exit {result.returncode}"
+        die(f"native C prerequisite check failed: {label}\n" + (result.stderr or result.stdout).strip())
+if check_only: print(f"blood-native: prerequisites OK ({host})"); sys.exit(0)
+
+def sha(*parts):
+    digest = hashlib.sha256()
+    for part in parts:
+        digest.update(part if isinstance(part, bytes) else str(part).encode()); digest.update(b"\0")
+    return digest.hexdigest()
+def tree_hash(directory):
+    digest = hashlib.sha256()
+    for path in sorted(directory.rglob("*")):
+        if path.is_file(): digest.update(str(path.relative_to(directory)).encode() + b"\0" + path.read_bytes() + b"\0")
+    return digest.hexdigest()
+toolchain = sha(host, cc, cc_version, cargo_version, rustc_version)
+keys = {"llhttp": sha(toolchain, (SCRIPTS / "blood-llhttp").read_bytes()),
+        "noise": sha(toolchain, (SCRIPTS / "blood-noise").read_bytes()),
+        "hap": sha(toolchain, (SCRIPTS / "blood-hap").read_bytes(), tree_hash(HAP))}
+state_file = PREFIX / "state.json"
+state = {}
+try: state = json.loads(state_file.read_text())
+except (OSError, ValueError): pass
+if not isinstance(state, dict) or state.get("platform") != host: state = {}
+previous = state.get("keys") if isinstance(state.get("keys"), dict) else {}
+need_llhttp = previous.get("llhttp") != keys["llhttp"] or not (PREFIX / "include/llhttp.h").is_file() or not (PREFIX / "lib/libllhttp.a").is_file()
+need_noise = previous.get("noise") != keys["noise"] or not (PREFIX / "include/noise").is_dir() or not (PREFIX / "lib/libnoise_c.a").is_file()
+need_hap = previous.get("hap") != keys["hap"] or not (PREFIX / "lib/libhearth_hap.a").is_file() or (hap_test and not state.get("hap_validated"))
+needed = [n for n, flag in (("llhttp", need_llhttp), ("noise-c", need_noise), ("hap", need_hap)) if flag]
+if offline and needed and not archives:
+    die("BLOOD_OFFLINE=1 refuses to download; set BLOOD_NATIVE_ARCHIVES with exactly llhttp.tar.gz, "
+        "noise-c.tar.gz, edgelink-hap.crate and mdns-sd.crate (needed: " + ", ".join(needed) + ")")
+for sub in ("", "cache/tmp", "cache/cargo"): (PREFIX / sub).mkdir(parents=True, exist_ok=True)
+env = dict(probe_env, CC=str(cc), PKG_CONFIG=pkg, TMPDIR=str(PREFIX / "cache/tmp"), CARGO_HOME=str(PREFIX / "cache/cargo"),
+           CARGO_NET_OFFLINE="true" if offline else "false")
+def pinned(script, args, outputs):
+    if subprocess.run([str(SCRIPTS / script), str(PREFIX), *args], env=env).returncode: die(f"scripts/{script} failed")
+    if not all(Path(path).exists() for path in outputs): die(f"scripts/{script} completed without expected outputs")
+component_keys = dict(previous)
+hap_validated = bool(state.get("hap_validated")) if previous.get("hap") == keys["hap"] else False
+if need_llhttp:
+    pinned("blood-llhttp", [str(Path(archives) / "llhttp.tar.gz")] if archives else [], [PREFIX / "include/llhttp.h", PREFIX / "lib/libllhttp.a"])
+    component_keys["llhttp"] = keys["llhttp"]
+if need_noise:
+    pinned("blood-noise", [str(Path(archives) / "noise-c.tar.gz")] if archives else [], [PREFIX / "include/noise", PREFIX / "lib/libnoise_c.a"])
+    component_keys["noise"] = keys["noise"]
+if need_hap:
+    pinned("blood-hap", [str(Path(archives) / "edgelink-hap.crate"), str(Path(archives) / "mdns-sd.crate")] if archives else [], [PREFIX / "lib/libhearth_hap.a"])
+    component_keys["hap"] = keys["hap"]; hap_validated = hap_test
+tmp = state_file.with_suffix(".tmp")
+# Blood clears compiler search paths. Give blood-cc the same compiler and
+# system headers/libraries we just linked, even when building in a temp tree.
+tmp.write_text(json.dumps({"platform": host, "keys": component_keys, "hap_validated": hap_validated,
+                           "compiler": str(cc), "includes": includes, "libs": libs}, indent=2) + "\n")
+os.replace(tmp, state_file)
+print(f"BLOOD_CC={SCRIPTS / 'blood-cc'}")

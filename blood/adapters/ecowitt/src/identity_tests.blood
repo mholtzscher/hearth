@@ -1,0 +1,29 @@
+namespace ecowitt
+
+test "client ID uses the first six SHA-256 bytes in lowercase" {
+    provide { Identity } {
+        assert client_id("ecowitt") == "hearth-eco-e96cdbf2d100"
+        assert std.enc.hex_str(fingerprint("abc")) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    }
+}
+
+test "gateway and outdoor array keep distinct binding and entity identities" {
+    let gateway: Slot = .Gateway
+    let outdoor: Slot = .OutdoorArray
+    assert gateway.binding_key()?.as_str() == "gateway"
+    assert outdoor.binding_key()?.as_str() == "outdoor-array"
+    assert gateway.entity_external_id(sdk.EntityKey.parse("indoor-temperature")?) == "gateway/indoor-temperature"
+    assert outdoor.entity_external_id(sdk.EntityKey.parse("outdoor-temperature")?) == "outdoor-array/outdoor-temperature"
+}
+
+test "compare decoded station keys without trimming report fields" {
+    provide { Identity } {
+        let key = Passkey.parse("0123456789abcdef0123456789abcdef")?
+        key.verify("0123456789ABCDEF0123456789ABCDEF")?
+        assert (try key.verify("")) is .Err(.MissingIdentity)
+        assert (try key.verify(" 0123456789abcdef0123456789abcdef")) is .Err(.Malformed)
+        assert (try key.verify("0123456789abcdef0123456789abcdeg")) is .Err(.Malformed)
+        assert (try key.verify("00000000000000000000000000000000")) is .Err(.WrongPasskey)
+        assert (try Passkey.parse("00000000000000000000000000000000")) is .Err(.MissingIdentity)
+    }
+}

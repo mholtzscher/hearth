@@ -1,0 +1,63 @@
+namespace zwavejs
+
+test "malformed noncanonical zero unknown and repeated IDs end this socket" {
+    let trace = std.sync.Channel.new<str>(1)
+    defer std.sync.Channel.release(move trace)
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, Registry(0, trace), Control(std.u64.MAX) } {
+        let writes = Vec.new_linear<Write>()
+        defer abandon(move writes)
+        for value in ["\"0\"", "\"03\"", "\"+3\"", "\"-1\"", "\"3 \"", "\"1:3\"", "\"18446744073709551616\"",
+            "3", "null", "\"\"", "\"1\"", "\"2\"", "\"3\"", "\"99\""] {
+            let s = session(8, [])
+            let frame = "{\"messageId\":$value,\"success\":true,\"result\":{\"value\":true}}"
+            assert (try result_frame(mut s, mut writes, 8, std.json.Cursor.new(frame))).is_err()
+        }
+        assert trace.try_recv().is_err()
+    }
+}
+
+test "only one late reply is tolerated after a poll deadline and its ID never crosses sessions" {
+    let trace = std.sync.Channel.new<str>(1)
+    defer std.sync.Channel.release(move trace)
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, Registry(0, trace), Control(std.u64.MAX) } {
+        let base = std.sys.Clock.now()
+        let cell = std.sync.Channel.new<Option<sdk.CommandAnswer>>(1)
+        defer std.sync.Channel.release(move cell)
+        let id = sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789a0")?
+        let plan = Plan { node: 12, ep: 0, cc: 37, key: sdk.EntityKey.parse("power")?,
+            brightness: false, initial: "", scene: "", names: Map.new() }
+        let route = Route { id: id.clone(), plan: move plan, enabled: true }
+        let s = session(7, [move route])
+        let writes = Vec.new_linear<Write>()
+        defer abandon(move writes)
+        let request = sdk.Command.new(sdk.CommandId.parse("cmd_01912345-6789-7abc-8def-0123456789a4")?,
+            sdk.CorrelationId.parse("cor_01912345-6789-7abc-8def-0123456789aa")?, move id, .PowerSet(true), 7,
+            sdk.Deadline { monotonic_ns: base + 20 }, std.sys.Clock.wall())?
+        let work = sdk.command(move request, cell.sink())
+        match move work {
+            .Command { request: _, reply } => {
+                let .Observe(proof) = sdk.answer(move reply, .Accepted)? else { assert false; return }
+                s.polls.insert(12, Verification { proof: proof.clone(), route: 0, message: 4, next: base + 250_000_000 })
+            }
+            .Function { request: _, reply } => { let _ = sdk.discard_call(move reply) }
+            .Notification { request: _, reply } => { let _ = sdk.discard_send(move reply) }
+        }
+        assert cell.try_recv() is .Ok(.Some(.Accepted))
+        s.serial = 4
+        let frame = r#"{"messageId":"4","success":true,"result":{"value":true}}"#
+        result_frame(mut s, mut writes, 6, std.json.Cursor.new(frame))?
+        assert s.polls.contains(12) && trace.try_recv().is_err()
+        std.sys.Clock.sleep(std.time.nanos(20))
+        expire_polls(mut s, std.sys.Clock.now())?
+        assert !s.polls.contains(12) && s.abandoned.contains(4)
+        result_frame(mut s, mut writes, 7, std.json.Cursor.new(frame))?
+        assert !s.abandoned.contains(4)
+        assert (try result_frame(mut s, mut writes, 7, std.json.Cursor.new(frame))) is .Err(.Offline)
+        assert trace.try_recv().is_err()
+    }
+}
+
+test "canonical decimal includes the full unsigned range" {
+    let frame = r#"{"messageId":"18446744073709551615"}"#
+    assert result_id(std.json.Cursor.new(frame))? == std.u64.MAX
+}

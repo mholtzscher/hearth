@@ -1,0 +1,1 @@
+Package { name: "musicassistant", deps: [Dep { name: "providerid", allow_ffi: true }, Dep { name: "sdk" }, Dep { name: "transport", allow_ffi: true }] }

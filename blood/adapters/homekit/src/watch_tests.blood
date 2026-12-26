@@ -1,0 +1,273 @@
+namespace homekit
+
+test "only changes on exposed devices or assigned support reload" {
+    let e = hap_fixture(.Power, .Power(false))?
+    let device = sdk.BridgeDevice { id: e.device_id.clone(), name: "Desk", kind: .Relay }
+    let inv = sdk.BridgeInventory { devices: [device], entities: [e.clone()], read_at: std.time.Timestamp { ns: 1 } }
+    let exposure = Exposure { device_id: e.device_id.as_str().to_owned(), name: "Desk", aid: 8, kind: "switch",
+        entities: [RoleAssignment { entity_id: e.id.as_str().to_owned(), role: "on", inverted: false }],
+        slots: Map.new(), exposed_at: "" }
+    let next = inv.clone()
+    next.entities[0].enabled = false
+    next.entities[0].availability = .Unavailable
+    next.entities[0].state = .None
+    assert !topology_changed([exposure.clone()], inv, next)
+    next.entities[0].support = .Light(.Brightness)
+    assert topology_changed([exposure.clone()], inv, next)
+    next.entities[0].support = .Power
+    next.devices[0].name = "Room"
+    assert topology_changed([exposure.clone()], inv, next)
+    assert !topology_changed([], inv, next)
+    next.devices[0].name = "Desk"
+    next.entities.clear()
+    assert topology_changed([exposure], inv, next)
+}
+
+priv fn test_watch() -> Watch fails { hap.Status } {
+    let settings = Settings.new("Bridge", "/test", [], 15000000000, .Fahrenheit, 12345) ?? fail .Invalid
+    new_watch(settings)
+}
+
+priv struct ScriptedWatch {
+    cursor: Shared<Atomic<u64>>,
+    requests: Shared<Atomic<u64>>,
+}
+
+priv fn release_watch(move script: ScriptedWatch) {
+    let ScriptedWatch { cursor, requests } = move script
+    Shared.release_atomic(move cursor)
+    Shared.release_atomic(move requests)
+}
+
+priv fn watch_script() -> ScriptedWatch {
+    ScriptedWatch { cursor: Shared.new_atomic(0), requests: Shared.new_atomic(0) }
+}
+
+priv fn requests_seen(s: ScriptedWatch) -> u64 { s.requests.with { a => a.load(.Acquire) } }
+
+priv layer WatchPort(s: view ScriptedWatch, changes: view Vec<sdk.BridgeChange>, answer: i64): sdk.BridgePort {
+    fn next_change() -> Option<sdk.BridgeChange> fails { sdk.BridgeClosed } {
+        let i = s.cursor.with { a => a.load(.Acquire) }
+        if i >= changes.len() { return .None }
+        s.cursor.with { a => a.store(i + 1, .Release) }
+        changes.get_cloned(i)
+    }
+    fn snapshot(until: sdk.Deadline) fails { sdk.BridgeAdmissionError } {
+        let n = requests_seen(s)
+        s.requests.with { a => a.store(n + 1, .Release) }
+        if answer == -1 { fail .Busy }
+        if answer == -4 { fail .StaleGeneration }
+    }
+    fn next_snapshot() -> Option<sdk.BridgeInventory> fails { sdk.BridgeSnapshotError } {
+        if answer == -2 { fail .Storage }
+        if answer == -5 { fail .Deadline }
+        if answer == -3 { fail .Closed }
+        if answer == 0 { return .None }
+        .Some(sdk.BridgeInventory { devices: [], entities: [], read_at: std.time.Timestamp { ns: answer } })
+    }
+    fn execute(move entity: sdk.EntityId, move operation: sdk.Operation, until: sdk.Deadline)
+        -> sdk.BridgeTicket fails { sdk.BridgeAdmissionError } { fail .Closed }
+    fn next_completion() -> Option<sdk.BridgeCompletion> fails { sdk.BridgeClosed } { fail .Closed }
+}
+
+test "initial read and strict inventory age boundary" {
+    let w = test_watch()?
+    let s = watch_script()
+    defer release_watch(move s)
+    let changes: Vec<sdk.BridgeChange> = [.Gap]
+    provide { WatchPort(s, changes, 100) } {
+        let now = std.time.Timestamp { ns: 100 }
+        assert watch_advance(mut w, 0, now)?.inventory.is_none()
+        assert watch_advance(mut w, 1, now)?.inventory.is_some()
+        assert !watch_advance(mut w, 2, std.time.Timestamp { ns: 45000000100 })?.stale
+        assert watch_advance(mut w, 3, std.time.Timestamp { ns: 45000000101 })?.stale
+        watch_publish(mut w, HapPlan { index: Map.new() })
+    }
+}
+
+priv fn turn(mut w: Watch, s: ScriptedWatch, tick: u64, answer: i64, changes: Vec<sdk.BridgeChange>)
+    -> WatchBatch fails { sdk.BridgeClosed } {
+    s.cursor.with { a => a.store(0, .Release) }
+    provide { WatchPort(s, changes, answer) } {
+        watch_advance(mut w, tick, std.time.Timestamp { ns: 30000000000 })?
+    }
+}
+
+test "changes during outstanding snapshot require exactly one followup before periodic resync" {
+    let s = watch_script()
+    defer release_watch(move s)
+    let w = test_watch()?
+    assert turn(mut w, s, 0, 0, [.Gap, .Refresh, .Refresh])?.inventory.is_none()
+    assert turn(mut w, s, 1, 0, [.Refresh, .Refresh])?.inventory.is_none()
+    assert requests_seen(s) == 1
+    assert turn(mut w, s, 2, 10, [])?.inventory is .Some(a) && a.read_at.ns == 10
+    assert requests_seen(s) == 2
+    let b = turn(mut w, s, 3, 20, [])?
+    assert b.inventory is .Some(i) && i.read_at.ns == 20
+    assert b.wake.monotonic_ns == 15000000003
+    assert turn(mut w, s, 15000000002, 0, [])?.inventory.is_none()
+    assert requests_seen(s) == 2
+    assert turn(mut w, s, 15000000003, 0, [])?.inventory.is_none()
+    assert requests_seen(s) == 3
+}
+
+test "read failures and regressing snapshots retry after one second; fencing ends generation" {
+    let s = watch_script()
+    defer release_watch(move s)
+    let w = test_watch()?
+    assert turn(mut w, s, 0, -1, [.Gap])?.wake.monotonic_ns == 1000000000
+    assert turn(mut w, s, 999999999, 0, [.Refresh])?.stale
+    assert requests_seen(s) == 1
+    assert turn(mut w, s, 1000000000, 0, [])?.stale
+    assert turn(mut w, s, 1000000001, -2, [])?.wake.monotonic_ns == 2000000001
+    assert turn(mut w, s, 2000000001, 0, [])?.stale
+    assert turn(mut w, s, 2000000002, 200, [])?.inventory.is_some()
+    assert turn(mut w, s, 2000000003, 0, [.Refresh])?.inventory.is_none()
+    let old = turn(mut w, s, 2000000004, 199, [])?
+    assert old.inventory.is_none() && old.wake.monotonic_ns == 3000000004
+    assert (try turn(mut w, s, 3000000004, -4, [])) is .Err(.Closed)
+    let restart = test_watch()?
+    assert turn(mut restart, s, 0, 0, [.Gap])?.stale
+    assert (try turn(mut restart, s, 1, -3, [])) is .Err(.Closed)
+}
+
+priv fn action(name: str, ns: i64) -> sdk.BridgeChange fails { sdk.IdentityError } {
+    let uuid = "01912345-6789-7abc-8def-0123456789ab"
+    .Occurrence(sdk.BridgeOccurrence { entity: sdk.EntityId.parse("ent_$uuid")?, id: sdk.EventId.parse("evt_$uuid")?,
+        name: sdk.EventName.parse(name)?, emitted_at: std.time.Timestamp { ns }, receive_order: 1 })
+}
+
+priv fn button_watch() -> Watch fails { sdk.IdentityError, sdk.EventSupportError, hap.Status } {
+    let names: Vec<sdk.EventName> = []
+    for name in press_event_names() { names.push(sdk.EventName.parse(name)?) }
+    let e = hap_fixture(.EnumEvent(sdk.EventSupport.new(move names)?), .Power(true))?
+    let w = test_watch()?
+    watch_publish(mut w, hap_example("sensor", ["button"], e)?)
+    w
+}
+
+test "fresh repeated actions stay ordered; held extends through repeats until release or two seconds" {
+    let s = watch_script()
+    defer release_watch(move s)
+    let w = button_watch()?
+    assert turn(mut w, s, 0, 0, [.Gap])?.presses.is_empty()
+    assert turn(mut w, s, 1, 100, [])?.presses.is_empty()
+    let batch = turn(mut w, s, 2, 0, [
+        action("double", -1)?, action("single", 0)?, action("single", 0)?, action("pressed", 1)?,
+        action("pressed_2x", 2)?, action("double", 3)?, action("hold", 4)?, action("hold", 5)?,
+        action("held", 1000000000)?, action("held", 2999999999)?, action("held", 3000000000)?,
+        action("held", 5000000000)?, action("released", 5000000001)?, action("held", 5000000002)?,
+    ])?
+    let expected: Vec<u64> = [0, 0, 0, 1, 1, 2, 2, 2, 2, 2]
+    assert batch.presses.len() == expected.len()
+    for i in 0..expected.len() {
+        let p = batch.presses[i]
+        assert p.aid == 8 && p.iid == 149 && p.value == expected[i]
+    }
+    assert turn(mut w, s, 3, 0, [action("held", 5100000000)?])?.presses.is_empty()
+}
+
+test "gap interrupts read and discards backlog but retains subsequent live presses" {
+    let s = watch_script()
+    defer release_watch(move s)
+    let w = button_watch()?
+    assert turn(mut w, s, 0, 0, [.Gap, action("single", 1)?])?.presses.is_empty()
+    let lost = turn(mut w, s, 1, 100, [action("single", 2)?, .Gap, action("double", 3)?])?
+    assert lost.inventory.is_none() && lost.presses.is_empty() && requests_seen(s) == 2
+    let fresh = turn(mut w, s, 2, 101, [])?
+    assert fresh.inventory.is_some() && fresh.presses.len() == 1 && fresh.presses[0].value == 1
+    assert turn(mut w, s, 3, 0, [.Refresh])?.presses.is_empty()
+    assert turn(mut w, s, 4, 102, [])?.presses.is_empty()
+}
+
+test "bounded drain yields immediately and local overflow forces recovery" {
+    let s = watch_script()
+    defer release_watch(move s)
+    let w = button_watch()?
+    let changes: Vec<sdk.BridgeChange> = []
+    for _ in 0..64 { changes.push(action("single", 5)?) }
+    let full = turn(mut w, s, 4, 0, changes)?
+    assert full.wake.monotonic_ns == 4 && full.presses.is_empty()
+    assert turn(mut w, s, 5, 10, [action("double", 7)?])?.inventory.is_none()
+    let recovered = turn(mut w, s, 6, 11, [])?
+    assert recovered.presses.len() == 1 && recovered.presses[0].value == 1
+}
+
+test "thermostat humidity presence changes topology while its measured value does not" {
+    let bounds = sdk.ClimateRange.new(sdk.MilliCelsius(10000), sdk.MilliCelsius(28000))?
+    let support = sdk.ClimateSupport.new([.Off, .Heat], [], bounds,
+        sdk.ClimateHumidity(0.0), sdk.ClimateHumidity(100.0), [.Target])?
+    let state = sdk.ClimateState { mode: .Heat, current_humidity: .Some(sdk.ClimateHumidity(12.0)) }
+    let entity = hap_fixture(.Climate(support.clone()), .Climate(state.clone()))?
+    let e = Exposure { device_id: entity.device_id.as_str().to_owned(), kind: "thermostat", aid: 4,
+        entities: [RoleAssignment { entity_id: entity.id.as_str().to_owned(), role: "thermostat", inverted: false }],
+        slots: Map.new(), exposed_at: "" }
+    let inv = sdk.BridgeInventory { devices: [], entities: [entity], read_at: std.time.Timestamp { ns: 5 } }
+    let next = inv.clone()
+    state.current_humidity = .Some(sdk.ClimateHumidity(48.0))
+    next.entities[0] = hap_fixture(.Climate(support.clone()), .Climate(state.clone()))?
+    assert !topology_changed([e.clone()], inv, next)
+    state.current_humidity = .None
+    next.entities[0] = hap_fixture(.Climate(support), .Climate(state))?
+    assert topology_changed([e], inv, next)
+}
+
+test "startup queues live actions until the first plan is available" {
+    let s = watch_script()
+    defer release_watch(move s)
+    let w = test_watch()?
+    assert turn(mut w, s, 0, 0, [.Gap, action("single", 1)?])?.presses.is_empty()
+    let first = turn(mut w, s, 1, 20, [])?
+    assert first.inventory.is_some() && first.presses.is_empty() && first.wake.monotonic_ns == 1
+    let names = sdk.EventSupport.new([sdk.EventName.parse("single")?])?
+    let e = hap_fixture(.EnumEvent(names), .Power(false))?
+    watch_publish(mut w, hap_example("sensor", ["button"], e)?)
+    let ready = turn(mut w, s, 1, 0, [])?
+    assert ready.presses.len() == 1 && ready.presses[0].value == 0
+    assert turn(mut w, s, 2, 0, [])?.presses.is_empty()
+}
+
+test "numeric and enumerated support compare content including order" {
+    let e = hap_numeric_fixture(12.0)?
+    let another = hap_numeric_fixture(13.0)?
+    assert same_support(e.support, another.support)
+    let q = sdk.Quantity.new(.None, "%", 0.0, 99.0)?
+    assert !same_support(e.support, .Numeric(sdk.NumericSupport.new(q, .None)?))
+    let a = sdk.SettingSupport.enumeration(["slow", "fast"])?
+    let b = sdk.SettingSupport.enumeration(["fast", "slow"])?
+    assert same_setting(a, a) && !same_setting(a, b)
+}
+
+test "snapshot deadline backs off and retries without invalidating the previous inventory" {
+    let s = watch_script()
+    defer release_watch(move s)
+    let w = test_watch()?
+    assert turn(mut w, s, 0, 0, [.Gap])?.stale
+    assert turn(mut w, s, 1, 100, [])?.inventory.is_some()
+    assert turn(mut w, s, 2, 0, [.Refresh])?.inventory.is_none()
+    let expired = turn(mut w, s, 3, -5, [])?
+    assert expired.inventory.is_none() && !expired.stale
+    assert expired.wake.monotonic_ns == 1000000003
+    assert turn(mut w, s, 1000000003, 0, [])?.inventory.is_none()
+    assert turn(mut w, s, 1000000004, 101, [])?.inventory is .Some(inv) && inv.read_at.ns == 101
+}
+
+test "missing and returning assigned entity or device triggers reload" {
+    let exposure = hap_missing_group("switch", ["on"])
+    let entity = hap_fixture(.Power, .Power(false))?
+    let empty = hap_empty_inventory()
+    let device = sdk.BridgeDevice {
+        id: sdk.DeviceId.parse("dev_01912345-6789-7abc-8def-0123456789ab")?, name: "Desk", kind: .Relay,
+    }
+    let present = sdk.BridgeInventory {
+        devices: [device], entities: [entity], read_at: std.time.Timestamp { ns: 1 },
+    }
+    let no_device = sdk.BridgeInventory {
+        devices: [], entities: [hap_fixture(.Power, .Power(false))?], read_at: std.time.Timestamp { ns: 1 },
+    }
+    assert topology_changed([exposure.clone()], present, empty)
+    assert topology_changed([exposure.clone()], empty, present)
+    assert topology_changed([exposure.clone()], present, no_device)
+    assert topology_changed([exposure.clone()], no_device, present)
+    assert !topology_changed([exposure], present, present)
+}

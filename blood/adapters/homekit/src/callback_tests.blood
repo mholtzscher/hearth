@@ -1,0 +1,186 @@
+namespace homekit
+
+test "controller distinguishes static, missing, invalid and unreachable reads from pending targets" {
+    let e = hap_fixture(.Setting(.Lock(true)), .Setting(.Lock(.Unlocked)))?
+    let plan = hap_example("lock", ["lock"], e)?
+    let inv = write_inv(e)
+    let q = new_writes()
+    let r = hap.Request { id: 1, aid: 8, iid: 2, write: .None }
+    assert controller_answer(plan, inv, mut q, r, 1) is .Failed(.Invalid)
+    r.iid = 999
+    assert controller_answer(plan, inv, mut q, r, 1) is .Failed(.Missing)
+    r.iid = 4
+    assert controller_answer(plan, inv, mut q, r, 1) is .Read(.Text("lock"))
+    r.iid = 115
+    assert controller_answer(plan, inv, mut q, r, 1) is .Read(.UInt(0))
+    assert controller_answer(plan, inv, mut q, write_request(115, .UInt(1)), 1) is .Written
+    assert controller_answer(plan, inv, mut q, r, 1) is .Read(.UInt(1))
+    inv.entities[0].enabled = false
+    assert controller_answer(plan, inv, mut q, r, 1) is .Failed(.Communication)
+}
+
+priv fn callback_count(step: Shared<Atomic<u64>>) -> u64 {
+    step.with { a => a.load(.Acquire) }
+}
+
+priv fn record_callback(step: Shared<Atomic<u64>>, n: u64) {
+    assert callback_count(step) + 1 == n
+    step.with { a => a.store(n, .Release) }
+}
+
+priv struct CallbackScript { count: Shared<Atomic<u64>> }
+
+priv fn release_callbacks(move script: CallbackScript) {
+    let CallbackScript { count } = move script
+    Shared.release_atomic(move count)
+}
+
+priv layer OfflineHap(move script: CallbackScript): hap.Hap needs { hap.Hap } {
+    defer release_callbacks(move script)
+    fn take(mut server: hap.Server) -> Option<hap.Request> fails { hap.Error } {
+        let id = callback_count(script.count) + 1
+        .Some(hap.Request { id, aid: 8, iid: 108, write: .Some(.Bool(true)) })
+    }
+    fn live(mut server: hap.Server, id: u64) -> bool fails { hap.Error } { id != 1 }
+    fn answer(mut server: hap.Server, id: u64, answer: hap.Answer) fails { hap.Error } {
+        record_callback(script.count, id)
+        if id == 1 { assert answer is .Failed(.Timeout) } else { assert answer is .Written }
+        if id <= 2 { fail .Timeout }
+    }
+    fn publish(mut server: hap.Server, aid: u64, iid: u64, value: hap.Value) -> bool fails { hap.Error } {
+        assert iid == 114 || iid == 115
+        record_callback(script.count, iid - 113)
+        true
+    }
+    fn restore(mut server: hap.Server, aid: u64, iid: u64, value: hap.Value) fails { hap.Error } {
+        assert value is .Bool(false)
+        assert iid == 108
+        record_callback(script.count, 1)
+    }
+    fn button(mut server: hap.Server, aid: u64, iid: u64, event: hap.Button) fails { hap.Error } {
+        assert event is .Long
+        if callback_count(script.count) == 3 { fail .Busy }
+        record_callback(script.count, callback_count(script.count) + 1)
+    }
+    fn prepare(mut server: hap.Server, interfaces: Vec<str>, accessories: Vec<hap.Accessory>) fails { hap.Error } { fail .State }
+    fn start(mut server: hap.Server, c: hap.Config) fails { hap.Error } { fail .State }
+    fn close(move server: hap.Server) fails { hap.Error } {
+        hap.Hap.close(move server)?
+    }
+    fn active(mut server: hap.Server) -> bool fails { hap.Error } { fail .State }
+    fn controllers(mut server: hap.Server) -> u64 fails { hap.Error } { fail .State }
+    fn configuration(mut server: hap.Server) -> u64 fails { hap.Error } { fail .State }
+    fn device_id(mut server: hap.Server) -> Vec<u8> fails { hap.Error } { fail .State }
+    fn address(mut server: hap.Server) -> str fails { hap.Error } { fail .State }
+    fn cached(mut server: hap.Server, aid: u64, iid: u64) -> hap.Value fails { hap.Error } { fail .State }
+}
+
+test "one turn consumes sixteen IDs, skips expired work and keeps late admissions" {
+    let step: Shared<Atomic<u64>> = Shared.new_atomic(0)
+    defer Shared.release_atomic(move step)
+    let e = hap_fixture(.Power, .Power(false))?
+    let plan = hap_example("switch", ["on"], e)?
+    let q = new_writes()
+    provide { hap.Live } {
+        provide { OfflineHap(CallbackScript { count: step.share() }) } {
+            let server = hap.Server.new()
+            defer { assert (try hap.Hap.close(move server)).is_ok() }
+            serve_callbacks(mut server, plan, write_inv(e), mut q, 1)?
+            assert q.serial == 15
+            assert callback_count(step) == 16
+        }
+    }
+}
+
+test "failed ordinary writes restore unchanged state and repeated presses retain queue pressure" {
+    let step: Shared<Atomic<u64>> = Shared.new_atomic(0)
+    defer Shared.release_atomic(move step)
+    let e = hap_fixture(.Power, .Power(false))?
+    let plan = hap_example("switch", ["on"], e)?
+    let inv = write_inv(e)
+    let q = new_writes()
+    provide { hap.Live } {
+        provide { OfflineHap(CallbackScript { count: step.share() }) } {
+            let server = hap.Server.new()
+            defer { assert (try hap.Hap.close(move server)).is_ok() }
+            assert submit_write(mut q, plan, inv, write_request(108, .Bool(true)), 1) is .Written
+            settle_writes(mut server, mut plan, inv, abandon_writes(mut q))?
+            assert callback_count(step) == 1
+            let press = ReadyPress { aid: 8, iid: 120, value: 2 }
+            send_presses(mut server, [press, press])?
+            assert (try send_presses(mut server, [press])) is .Err(.Busy)
+            assert callback_count(step) == 3
+        }
+    }
+}
+
+test "refresh suppresses pending lock until successful completion" {
+    let step: Shared<Atomic<u64>> = Shared.new_atomic(0)
+    defer Shared.release_atomic(move step)
+    let e = hap_fixture(.Setting(.Lock(true)), .Setting(.Lock(.Unlocked)))?
+    let plan = hap_example("lock", ["lock"], e)?
+    let inv = write_inv(e)
+    let q = new_writes()
+    provide { hap.Live } {
+        provide { OfflineHap(CallbackScript { count: step.share() }) } {
+            let server = hap.Server.new()
+            defer { assert (try hap.Hap.close(move server)).is_ok() }
+            assert submit_write(mut q, plan, inv, write_request(115, .UInt(1)), 1) is .Written
+            refresh_values(mut server, mut plan, inv, q)?
+            assert callback_count(step) == 1
+            let done: Vec<WriteResult> = []
+            let batch = q.batches[0].clone()
+            finish_writes(mut q, batch, mut done)
+            settle_writes(mut server, mut plan, inv, done)?
+            assert callback_count(step) == 2
+        }
+    }
+}
+
+test "absent assigned controls answer communication while static and unmapped stay distinct" {
+    let e = hap_missing_group("switch", ["on", "on"])
+    e.name = "Kitchen"
+    let plan = hap_build_missing(e)?
+    let inv = hap_empty_inventory()
+    let q = new_writes()
+    let read = hap.Request { id: 1, aid: 8, iid: 208, write: .None }
+    assert controller_answer(plan, inv, mut q, read, 1) is .Failed(.Communication)
+    assert controller_answer(plan, inv, mut q, write_request(208, .Bool(true)), 1) is .Failed(.Communication)
+    assert controller_answer(plan, inv, mut q, write_request(108, .Bool(true)), 1) is .Failed(.Communication)
+    assert q.serial == 0 && q.batches.is_empty()
+    let info = hap.Request { id: 1, aid: 8, iid: 5, write: .None }
+    assert controller_answer(plan, inv, mut q, info, 1) is .Read(.Text("Kitchen"))
+    info.iid = 6
+    assert controller_answer(plan, inv, mut q, info, 1) is .Read(.Text("dev_01912345-6789-7abc-8def-0123456789ab"))
+    let root = hap.Request { id: 1, aid: 1, iid: 9, write: .None }
+    assert controller_answer(plan, inv, mut q, root, 1) is .Read(.Text("1.1.0"))
+    read.iid = 999
+    assert controller_answer(plan, inv, mut q, read, 1) is .Failed(.Missing)
+    assert controller_answer(plan, inv, mut q, write_request(999, .Bool(true)), 1) is .Failed(.Missing)
+}
+
+test "pending state is not readable absent and is abandoned before return" {
+    let lock = hap_fixture(.Setting(.Lock(true)), .Setting(.Lock(.Unlocked)))?
+    let inv = sdk.BridgeInventory { devices: [], entities: [lock], read_at: std.time.Timestamp { ns: 1 } }
+    let e = hap_missing_group("lock", ["lock"])
+    let plan = hap_with_inventory(e, inv)?
+    let q = new_writes()
+    assert submit_write(mut q, plan, inv, write_request(115, .UInt(1)), 1) is .Written
+    let read = hap.Request { id: 1, aid: 8, iid: 115, write: .None }
+    assert controller_answer(plan, inv, mut q, read, 1) is .Read(.UInt(1))
+    inv.entities.clear()
+    assert controller_answer(plan, inv, mut q, read, 1) is .Failed(.Communication)
+    assert controller_answer(plan, inv, mut q, write_request(115, .UInt(1)), 1) is .Failed(.Communication)
+    assert q.serial == 1 && q.batches.len() == 1
+    let cancelled = abandon_writes(mut q)
+    assert cancelled.len() == 1 && cancelled[0].failure is .Some(.Communication)
+    assert q.latest.len() == 0 && q.batches.is_empty()
+    let absent = hap_with_inventory(e, inv)?
+    assert absent.targets[0].cached is .Null
+    let fresh = hap_fixture(.Setting(.Lock(true)), .Setting(.Lock(.Unlocked)))?
+    let returned_inv = sdk.BridgeInventory { devices: [], entities: [fresh], read_at: std.time.Timestamp { ns: 1 } }
+    let returned = hap_with_inventory(e, returned_inv)?
+    assert returned.targets[1].cached is .UInt(0)
+    let q2 = new_writes()
+    assert controller_answer(returned, returned_inv, mut q2, read, 1) is .Read(.UInt(0))
+}

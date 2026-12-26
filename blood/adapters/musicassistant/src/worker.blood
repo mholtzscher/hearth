@@ -1,0 +1,167 @@
+namespace musicassistant
+
+priv fn deadline(delay: u64) -> sdk.Deadline needs { std.sys.Clock } {
+    sdk.Deadline { monotonic_ns: std.sys.Clock.now().saturating_add(delay) }
+}
+
+priv linear enum Owner {
+    Poll
+    Command(sdk.CommandReply)
+    Observe(sdk.Evidence)
+    Function { call: sdk.Call, reply: sdk.CallReply }
+}
+
+priv enum Phase {
+    Inventory, ListPlayers, Library(Search), Track { target: Target, step: Playback },
+    Control { entity: sdk.EntityId, op: sdk.MediaOperation },
+    Submit { id: str, method: Rpc },
+    Confirm { id: str },
+}
+
+priv linear struct Job {
+    owner: Owner, phase: Phase, message: str, until: sdk.Deadline, ready: u64,
+    handle: transport.Handle, expires: u64,
+}
+
+priv fn job(move owner: Owner, move phase: Phase, message: str, until: sdk.Deadline, ready: u64 = 0) -> Job {
+    Job { owner: move owner, phase: move phase, message: message.clone(), until, ready,
+        handle: transport.Handle.new(200), expires: 0 }
+}
+
+priv fn discard(move owner: Owner) needs { std.sys.Clock } {
+    match move owner {
+        .Poll | .Observe(_) => {}
+        .Command(reply) => { let _ = sdk.discard_command(move reply) }
+        .Function { call: _, reply } => { let _ = sdk.discard_call(move reply) }
+    }
+}
+
+priv fn result(call: sdk.Call, outcome: Outcome) -> sdk.CallOutcome fails { sdk.CallError } {
+    match outcome {
+        .NotExecuted(code) => .NotExecuted(sdk.NoCall.parse(code)?)
+        .Failed(code) => .Failed(sdk.CallFailure.parse(code)?)
+        .Unknown(code) => .Unknown(sdk.CallUncertainty.parse(code)?)
+        .Success(text) => {
+            let obj = sdk.Object.parse(text) ?? return .Failed(sdk.CallFailure.parse("invalid_response")?)
+            call.result(move obj)
+        }
+    }
+}
+
+priv fn finish(move owner: Owner, outcome: Outcome) needs { std.sys.Clock } {
+    match move owner {
+        .Function { call, reply } => {
+            let .Ok(answer) = try result(call, outcome) else {
+                let _ = sdk.discard_call(move reply)
+                return
+            }
+            let _ = sdk.finish_call(move reply, move answer)
+        }
+        .Command(reply) => { let _ = sdk.discard_command(move reply) }
+        .Poll | .Observe(_) => {}
+    }
+}
+
+priv fn admit(move work: sdk.AdapterWork, catalog: sdk.Catalog, revision: sdk.Revision, mut jobs: Vec<Job>)
+    needs { std.sys.Clock } {
+    match move work {
+        .Notification { request: _, reply } => { let _ = sdk.discard_send(move reply) }
+        .Command { request, reply } => {
+            let .Media(op) = request.operation() else {
+                reject(.Command(move reply), .UpstreamRejected)
+                return
+            }
+            jobs.push_linear(job(.Command(move reply), .Control { entity: request.entity().to_owned(), op },
+                request.id().as_str().to_owned(), request.until()))
+        }
+        .Function { request, reply } => {
+            let key = request.key().as_str().to_owned()
+            let message = request.id().as_str().to_owned()
+            let until = request.until()
+            let compatible = request.compatible(revision, catalog)
+            let args = request.arguments().object().to_owned()
+            let owner: Owner = .Function { call: move request, reply: move reply }
+            if !compatible {
+                let code = if key == "play_media" || key == "list_players" || key == "search_media" {
+                    "catalog_changed"
+                } else { "function_unavailable" }
+                finish(move owner, .NotExecuted(move code))
+                return
+            }
+            if key == "list_players" {
+                jobs.push_linear(job(move owner, .ListPlayers, message, until))
+            } else if key == "search_media" {
+                let query = argument(args, "query").trim()
+                if !bounded(query, 120) { finish(move owner, .NotExecuted("invalid_input")); return }
+                let s = Search { query, index: 0, result: Matches { matches: [] } }
+                let end = sdk.Deadline { monotonic_ns: std.num.min(until.monotonic_ns, deadline(4_000_000_000).monotonic_ns) }
+                jobs.push_linear(job(move owner, .Library(move s), message, end))
+            } else {
+                let .Some(t) = target(args) else { finish(move owner, .NotExecuted("invalid_input")); return }
+                let end = sdk.Deadline { monotonic_ns: std.num.min(until.monotonic_ns, deadline(15_000_000_000).monotonic_ns) }
+                jobs.push_linear(job(move owner, .Track { target: t.clone(), step: .Verify }, message, end))
+            }
+        }
+    }
+}
+
+// Only inventory, controls and verified playback share player I/O. Discovery
+// and verification run concurrently even while confirmation is pending.
+priv fn exclusive(phase: Phase) -> bool {
+    match phase {
+        .ListPlayers | .Library(_) | .Track { target: _, step: .Verify } => false
+        _ => true
+    }
+}
+
+priv fn request_for(phase: Phase, a: Account) -> Option<Rpc> {
+    match phase {
+        .Inventory | .ListPlayers => .Some(inventory())
+        .Library(s) => .Some(library(s))
+        .Track { target: t, step } => .Some(rpc(step, t))
+        .Control { entity, op: _ } => {
+            let .Some(id) = a.routes.lookup(entity) else { return .None }
+            .Some(player_call("players/get", id))
+        }
+        .Submit { id: _, method } => .Some(method.clone())
+        .Confirm { id } => .Some(player_call("players/get", id))
+    }
+}
+
+priv fn reject(move owner: Owner, reason: sdk.CommandReason) needs { std.sys.Clock } {
+    match move owner {
+        .Command(reply) => {
+            let _ = sdk.answer(move reply, .Rejected(reason)) catch {
+                sdk.AnswerError.Late | sdk.AnswerError.Stopped => return,
+            }
+        }
+        .Function { call: _, reply } => { let _ = sdk.discard_call(move reply) }
+        .Poll | .Observe(_) => {}
+    }
+}
+
+priv fn accepted(move owner: Owner, id: str, message: str, until: sdk.Deadline, mut next: Vec<Job>)
+    needs { std.sys.Clock } {
+    match move owner {
+        .Command(reply) => {
+            let .Ok(.Observe(proof)) = try sdk.answer(move reply, .Accepted) else { return }
+            next.push_linear(job(.Observe(move proof), .Confirm { id: id.clone() }, message, until))
+        }
+        .Function { call: _, reply } => { let _ = sdk.discard_call(move reply) }
+        .Poll | .Observe(_) => {}
+    }
+}
+
+priv fn confirm(mut a: Account, origin: str, proof: sdk.Evidence, id: str, response: Response)
+    -> bool needs { sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random } fails { PublicationError } {
+    let .Some(p) = read_player(response, id) else { return true }
+    if p.available != .Some(true) || p.r#type != .Some("player") || grouping(p) != .Standalone { return true }
+    let command = proof.command()
+    let .Media(op) = command.operation() else { return true }
+    let received = std.sys.Clock.wall()
+    let sample = basic_state(p) ?? fail .Invalid
+    if !op.satisfies(sample) { return false }
+    let value = state(mut a.heads, origin, id, p, received) ?? fail .Invalid
+    publish(command.entity(), move value, received, .Some(proof.clone()), command.until())?
+    true
+}

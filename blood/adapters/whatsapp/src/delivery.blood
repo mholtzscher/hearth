@@ -1,0 +1,81 @@
+namespace whatsapp
+
+priv linear struct Transfer {
+    handle: transport.Handle,
+    reply: sdk.SendReply,
+    cutoff: u64,
+}
+
+priv fn start(recipient: Recipient, key: str, token: str, request: sdk.Send, move reply: sdk.SendReply, mut active: Vec<Transfer>)
+needs { sdk.Turn, std.sys.Clock, transport.Https } {
+    if !active.is_empty_linear() {
+        let _ = sdk.finish_send(move reply, .NotSent(.AdapterBusy))
+        return
+    }
+    if request.destination() != key {
+        let _ = sdk.finish_send(move reply, .Rejected(.DestinationUnknown))
+        return
+    }
+    let body = payload(recipient, request)
+    if sdk.Turn.cancelled() {
+        let _ = sdk.finish_send(move reply, .NotSent(.DestinationUnavailable))
+        return
+    }
+    let now = std.sys.Clock.now()
+    let cutoff = std.num.min(request.until().monotonic_ns, now.saturating_add(10_000_000_000))
+    if now >= cutoff {
+        let _ = sdk.finish_send(move reply, .NotSent(.DeadlineExpired))
+        return
+    }
+    // Only curl rounds up to milliseconds; enforce the exact SDK cutoff on every turn.
+    let handle = transport.Handle.new(200)
+    transport.Https.start(mut handle, .Post, "https://api.whatsapp.com/agent/v1/messages", token,
+        body, 65536, (cutoff - now + 999_999) / 1_000_000) catch {
+        transport.StartError {} => {
+            transport.Https.close(move handle)
+            let _ = sdk.finish_send(move reply, .Unknown(.TransportError))
+            return
+        }
+    }
+    active.push_linear(Transfer { handle: move handle, reply: move reply, cutoff })
+}
+
+priv fn complete(move item: Transfer, response: Option<transport.Response>, token: str)
+needs { transport.Https, std.sys.Clock, sdk.Turn } {
+    let Transfer { handle, reply, cutoff } = move item
+    transport.Https.close(move handle)
+    let outcome: sdk.SendOutcome = if response is .Some(value) {
+        classify(value, token)
+    } else { .Unknown(.TransportError) }
+    if sdk.Turn.cancelled() || std.sys.Clock.now() >= cutoff {
+        let _ = sdk.finish_send(move reply, .Unknown(.TransportError))
+    } else {
+        let _ = sdk.finish_send(move reply, move outcome)
+    }
+}
+
+// Poll the single active handle without waiting. The inbox is the only blocking operation.
+priv fn advance(mut active: Vec<Transfer>, token: str) needs { sdk.Turn, transport.Https, std.sys.Clock } {
+    if active.is_empty_linear() { return }
+    let batch = std.mem.replace(mut active, Vec.new_linear<Transfer>())
+    Vec.drain_with(move batch) { move item =>
+        if sdk.Turn.cancelled() || std.sys.Clock.now() >= item.cutoff {
+            complete(move item, .None, token)
+        } else {
+            let result = transport.Https.poll(mut item.handle, 0)
+            if result.is_none() && std.sys.Clock.now() < item.cutoff {
+                active.push_linear(move item)
+            } else {
+                complete(move item, result, token)
+            }
+        }
+    }
+}
+
+priv fn next_turn(active: Vec<Transfer>) -> sdk.Deadline needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let delay: u64 = if active.is_empty_linear() { 1_000_000_000 } else { 2_000_000 }
+    let at = now.saturating_add(delay)
+    for item in active { at = std.num.min(at, item.cutoff) }
+    sdk.Deadline { monotonic_ns: at }
+}

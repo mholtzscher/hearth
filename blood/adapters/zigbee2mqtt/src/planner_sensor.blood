@@ -1,0 +1,117 @@
+namespace zigbee2mqtt
+
+priv struct NumericMapping {
+    name: str
+    key: str
+    title: str
+    kind: sdk.QuantityKind
+    unit: str
+    maximum: f64
+}
+
+priv fn numeric(name: str, key: str, title: str, kind: sdk.QuantityKind, unit: str, maximum: f64) -> NumericMapping {
+    NumericMapping { name: name.clone(), key: key.clone(), title: title.clone(), kind, unit: unit.clone(), maximum }
+}
+
+priv fn ambient() -> Vec<NumericMapping> {
+    [
+        numeric("humidity", "humidity", "Humidity", .RelativeHumidity, "%", 100.0),
+        numeric("illuminance", "illuminance", "Illuminance", .Illuminance, "lx", 1e9),
+        numeric("battery", "battery", "Battery", .BatteryLevel, "%", 100.0),
+    ]
+}
+
+priv fn electrical() -> Vec<NumericMapping> {
+    [
+        numeric("ac_frequency", "acfrequency", "AC Frequency", .Frequency, "Hz", 1000.0),
+        numeric("power", "electricalpower", "Electrical Power", .ElectricalPower, "W", 1e9),
+        numeric("power_factor", "powerfactor", "Power Factor", .PowerFactor, "ratio", 1.0),
+        numeric("energy", "energy", "Energy", .Energy, "kWh", 1e15),
+        numeric("current", "current", "Current", .ElectricCurrent, "A", 1e6),
+        numeric("voltage", "voltage", "Voltage", .Voltage, "V", 1e6),
+    ]
+}
+
+priv fn readable(idx: Index, item: Expose) -> bool {
+    (item.access & 3) == 1 && single_property(idx, item)
+}
+
+priv fn measurement(idx: Index, item: Expose, spec: NumericMapping, use_bounds: bool) -> Option<EntityPlan> {
+    let expected = if spec.kind == .PowerFactor { "" } else { spec.unit.clone() }
+    let implicit_lqi = spec.kind == .LinkQuality && item.unit.is_empty()
+    if !readable(idx, item) || (!implicit_lqi && item.unit != expected) { return .None }
+    let at = resolve_scope(item.endpoint, idx.points) ?? return .None
+    let low = 0.0
+    let high = spec.maximum
+    if use_bounds && (!item.minimum.is_empty() || !item.maximum.is_empty()) {
+        low = std.num.parse_f64(item.minimum) ?? return .None
+        high = std.num.parse_f64(item.maximum) ?? return .None
+        if low >= high { return .None }
+    }
+    let support = sdk.NumericSupport.sensor(.Some(spec.kind), spec.unit, low, high, .None) ?? return .None
+    let codec: Codec = if spec.kind == .LinkQuality { .LinkQuality } else { .Numeric }
+    entity(idx, at, spec.key, spec.title, item.property, (item.access & 4) != 0, .Numeric(move support), move codec)
+}
+
+priv fn binary_kind(name: str, pair: Pair) -> Option<sdk.BinaryKind> {
+    if pair.on is .Bool(on) && pair.off is .Bool(off) {
+        if name == "contact" && !on && off { return .Some(.Contact) }
+        if name == "vibration" && on && !off { return .Some(.Vibration) }
+    }
+    .None
+}
+
+priv fn binary_sensors(idx: Index, mut plans: Vec<EntityPlan>, name: str, title: str) {
+    for item in idx.roots {
+        if item.name != name || item.family != "binary" || !readable(idx, item) { continue }
+        let at = resolve_scope(item.endpoint, idx.points) ?? continue
+        let pair = item.pair ?? continue
+        let kind = binary_kind(name, pair)
+        append_entity(mut plans, entity(idx, at, name.replace("_", ""), title, item.property,
+            (item.access & 4) != 0, .Sensor(.Binary(kind)), .Binary(pair.clone())))
+    }
+}
+
+priv fn action_event(idx: Index) -> Option<EntityPlan> {
+    let item = unique(idx.roots, "enum", "action") ?? return .None
+    if item.access != 1 || !single_property(idx, item) ||
+        (item.property != "action" && !item.property.starts_with("action_")) { return .None }
+    let at = resolve_scope(item.endpoint, idx.points) ?? return .None
+    let names: Vec<sdk.EventName> = []
+    for i in 0..item.values.len() { names.push(sdk.EventName.parse(item.values[i]) ?? return .None) }
+    let events = sdk.EventSupport.new(move names) ?? return .None
+    entity(idx, at, "action", "Action", item.property, false, .EnumEvent(move events), .Event)
+}
+
+priv fn supplements(idx: Index, mut plans: Vec<EntityPlan>) {
+    let sensors: Vec<EntityPlan> = []
+    for item in idx.roots {
+        if item.family != "numeric" || item.name != "temperature" || item.unit != "°C" || !readable(idx, item) { continue }
+        let at = resolve_scope(item.endpoint, idx.points) ?? continue
+        append_entity(mut sensors, entity(idx, at, "temperature", "Temperature", item.property,
+            (item.access & 4) != 0, .Sensor(.Temperature), .Temperature))
+    }
+    for spec in ambient() {
+        for item in idx.roots {
+            if item.family == "numeric" && item.name == spec.name {
+                append_entity(mut sensors, measurement(idx, item, spec, false))
+            }
+        }
+    }
+    binary_sensors(idx, mut sensors, "occupancy", "Occupancy")
+    binary_sensors(idx, mut sensors, "contact", "Contact Open")
+    binary_sensors(idx, mut sensors, "water_leak", "Water Leak")
+    binary_sensors(idx, mut sensors, "vibration", "Vibration")
+    binary_sensors(idx, mut sensors, "battery_low", "Battery Low")
+    binary_sensors(idx, mut sensors, "tamper", "Tamper")
+    let counts: Map<str, u64> = Map.new()
+    for sensor in sensors { increment(mut counts, sensor.descriptor.key().as_str().to_owned()) }
+    for sensor in sensors {
+        if counts.lookup(sensor.descriptor.key().as_str()) == .Some(1) { plans.push(sensor.clone()) }
+    }
+    if unique(idx.roots, "numeric", "linkquality") is .Some(item) {
+        let spec = numeric("linkquality", "linkquality", "Link Quality", .LinkQuality, "lqi", 255.0)
+        append_entity(mut plans, measurement(idx, item, spec, false))
+    }
+    append_entity(mut plans, action_event(idx))
+}

@@ -1,0 +1,138 @@
+namespace homekit
+
+priv fn hap_optional(mut plan: HapPlan, mut svc: hap.Service, e: Exposure, inv: sdk.BridgeInventory,
+    display: Display, role: str, fields: Vec<Characteristic>, absent_write: bool) {
+    if hap_assignment(e, role) is .Some(a) {
+        hap_bind(mut plan, mut svc, e, inv, a, display, fields, absent_write)
+    }
+}
+
+priv fn hap_mapped(mut plan: HapPlan, mut services: Vec<hap.Service>, e: Exposure,
+    inv: sdk.BridgeInventory, display: Display) fails { hap.Status } {
+    match e.kind {
+        "sensor" => hap_sensors(mut plan, mut services, e, inv, display)?,
+        "switch" | "outlet" => {
+            for a in e.entities {
+                if a.role != "on" { continue }
+                let outlet = e.kind == "outlet"
+                let svc = hap_service(e, a, if outlet { "47" } else { "49" }, services.len() == 1)?
+                let fields: Vec<Characteristic> = [.On]
+                if outlet { fields.push(.OutletInUse) }
+                hap_bind(mut plan, mut svc, e, inv, a, display, fields, true)
+                services.push(move svc)
+            }
+        },
+        "lightbulb" => {
+            let a = hap_assignment(e, "on") ?? fail .Missing
+            let svc = hap_service(e, a, "43", true)?
+            hap_bind(mut plan, mut svc, e, inv, a, display, [.On], true)
+            hap_optional(mut plan, mut svc, e, inv, display, "brightness", [.Brightness], true)
+            hap_optional(mut plan, mut svc, e, inv, display, "color_temperature", [.ColorTemperature], true)
+            hap_optional(mut plan, mut svc, e, inv, display, "color", [.Hue, .Saturation], true)
+            services.push(move svc)
+        },
+        "lock" => {
+            let a = hap_assignment(e, "lock") ?? fail .Missing
+            let svc = hap_service(e, a, "45", true)?
+            hap_bind(mut plan, mut svc, e, inv, a, display, [.LockCurrentState, .LockTargetState], false)
+            services.push(move svc)
+        },
+        "window_covering" => {
+            let a = hap_assignment(e, "position") ?? fail .Missing
+            let svc = hap_service(e, a, "8C", true)?
+            let fields: Vec<Characteristic> = [.CurrentPosition, .TargetPosition, .PositionState]
+            if hap_find(inv, a) is .Some(entity) && hap_writable(.HoldPosition, entity.support) {
+                fields.push(.HoldPosition)
+            }
+            hap_bind(mut plan, mut svc, e, inv, a, display, fields, false)
+            services.push(move svc)
+        },
+        "thermostat" => {
+            let a = hap_assignment(e, "thermostat") ?? fail .Missing
+            let svc = hap_service(e, a, "4A", true)?
+            let fields: Vec<Characteristic> = [.CurrentHeatingCoolingState, .TargetHeatingCoolingState,
+                .CurrentTemperature, .TargetTemperature, .TemperatureDisplayUnits]
+            if hap_find(inv, a) is .Some(entity) {
+                if hap_writable(.HeatingThresholdTemperature, entity.support) {
+                    fields.push(.HeatingThresholdTemperature)
+                    fields.push(.CoolingThresholdTemperature)
+                }
+                if entity.state is .Some(s) && s.value is .Climate(v) && v.current_humidity.is_some() {
+                    fields.push(.CurrentRelativeHumidity)
+                }
+                if hap_writable(.TargetRelativeHumidity, entity.support) { fields.push(.TargetRelativeHumidity) }
+            }
+            hap_bind(mut plan, mut svc, e, inv, a, display, fields, false)
+            services.push(move svc)
+        },
+        "air_purifier" => hap_purifier(mut plan, mut services, e, inv, display)?,
+        _ => fail .Invalid,
+    }
+}
+
+priv fn hap_purifier(mut plan: HapPlan, mut services: Vec<hap.Service>, e: Exposure,
+    inv: sdk.BridgeInventory, display: Display) fails { hap.Status } {
+    let a = hap_assignment(e, "active") ?? fail .Missing
+    let svc = hap_service(e, a, "BB", true)?
+    hap_bind(mut plan, mut svc, e, inv, a, display, [.Active, .CurrentAirPurifierState], true)
+    let mode_assignment = hap_assignment(e, "mode")
+    let has_mode = mode_assignment.is_some()
+    let mode = mode_assignment ?? a.clone()
+    hap_bind(mut plan, mut svc, e, inv, mode, display, [.TargetAirPurifierState], has_mode)
+    if hap_assignment(e, "speed") is .Some(speed) {
+        if hap_find(inv, speed) is .Some(entity) {
+            if entity.support is .Setting(.Enumeration(choices)) && !choices.values().is_empty() {
+                hap_bind(mut plan, mut svc, e, inv, speed, display, [.RotationSpeed], true)
+            }
+        }
+    }
+    hap_optional(mut plan, mut svc, e, inv, display, "child_lock", [.LockPhysicalControls], true)
+    services.push(move svc)
+    if hap_assignment(e, "pm25") is .Some(pm) {
+        let quality = hap_service(e, pm, "8D", false)?
+        hap_bind(mut plan, mut quality, e, inv, pm, display, [.AirQuality, .PM25Density], false)
+        services.push(move quality)
+    }
+    if hap_assignment(e, "filter_life") is .Some(filter) {
+        let maintenance = hap_service(e, filter, "BA", false)?
+        hap_bind(mut plan, mut maintenance, e, inv, filter, display, [.FilterChangeIndication, .FilterLifeLevel], false)
+        services.push(move maintenance)
+    }
+}
+
+priv fn hap_sensors(mut plan: HapPlan, mut services: Vec<hap.Service>, e: Exposure,
+    inv: sdk.BridgeInventory, display: Display) fails { hap.Status } {
+    for a in e.entities {
+        let fields: Vec<Characteristic> = []
+        let code = match a.role {
+            "temperature" => { fields.push(.CurrentTemperature); "8A" },
+            "humidity" => { fields.push(.CurrentRelativeHumidity); "82" },
+            "illuminance" => { fields.push(.CurrentAmbientLightLevel); "84" },
+            "carbon_dioxide" => { fields.push(.CarbonDioxideDetected); fields.push(.CarbonDioxideLevel); "97" },
+            "contact" => { fields.push(.ContactSensorState); "80" },
+            "motion" => { fields.push(.MotionDetected); "85" },
+            "occupancy" => { fields.push(.OccupancyDetected); "86" },
+            "leak" => { fields.push(.LeakDetected); "83" },
+            _ => continue,
+        }
+        let svc = hap_service(e, a, code, services.len() == 1)?
+        hap_bind(mut plan, mut svc, e, inv, a, display, fields, false)
+        services.push(move svc)
+    }
+    // Quality source precedence is independent of the persisted service slot.
+    let source: Option<RoleAssignment> = .None
+    let first: u64 = 65535
+    for role in ["aqi", "pm25", "pm10"] {
+        if hap_assignment(e, role) is .Some(a) {
+            first = std.num.min(first, hap_slot(e, a)?)
+            if source.is_none() { source = .Some(a.clone()) }
+        }
+    }
+    if source is .Some(a) {
+        let svc = hap.Service { iid: first * 100, code: "8D", primary: services.len() == 1, properties: [] }
+        hap_bind(mut plan, mut svc, e, inv, a, display, [.AirQuality], false)
+        hap_optional(mut plan, mut svc, e, inv, display, "pm25", [.PM25Density], false)
+        hap_optional(mut plan, mut svc, e, inv, display, "pm10", [.PM10Density], false)
+        services.push(move svc)
+    }
+}

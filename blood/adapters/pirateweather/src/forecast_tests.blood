@@ -1,0 +1,50 @@
+namespace pirateweather
+
+test "daily State follows New York spring transition while malformed hourly fails independently" {
+    provide { std.sys.Host } {
+        let root = provider_document(r#"{"flags":{"units":"si"},"timezone":"America/New_York","hourly":{"data":[{"time":0,"summary":"sun"}]},"daily":{"data":[{"time":1710045000,"temperatureMin":-3.125},{"time":1710131400,"temperatureMax":0}]}}"#)?
+        assert hourly_state(root).is_none()
+        let daily = daily_state(root)
+        assert daily is .Some(d) && d.periods().len() == 2
+        if daily is .Some(f) {
+            assert f.periods()[0].date().as_str() == "2024-03-09"
+            assert f.periods()[1].date().as_str() == "2024-03-11"
+            assert f.periods()[0].temperature_min() == .Some(-3.125)
+            assert f.periods()[1].temperature_max() == .Some(0.0)
+        }
+    }
+}
+
+test "hourly State keeps boundary UTC years, valid siblings and zero without provider-only text" {
+    provide { std.sys.Host } {
+        let root = provider_document(r#"{"flags":{"units":"si"},"timezone":"UTC","hourly":{"data":[{"time":-62135596800,"temperature":-273.15,"apparentTemperature":-999,"icon":"moon","summary":""},{"time":253402300799,"humidity":0,"temperature":1001}]}}"#)?
+        assert daily_state(root).is_none()
+        assert forecast_offset(zones.Zone.utc(), 253402300799) == 0
+        let hourly = hourly_state(root)
+        assert hourly.is_some()
+        if hourly is .Some(f) {
+            let p = f.periods()
+            assert p[0].weather().starts_at().as_str() == "0001-01-01T00:00:00Z"
+            assert p[1].weather().starts_at().as_str() == "9999-12-31T23:59:59Z"
+            assert p[0].temperature() == .Some(-273.15) && p[0].apparent_temperature().is_none()
+            assert p[0].weather().condition().is_none() && p[0].weather().summary().is_none()
+            assert p[1].temperature().is_none() && p[1].weather().measurements().lookup(.Humidity) == .Some(0.0)
+        }
+    }
+}
+
+test "forecast rejects invalid timezone, empty periods, invalid time, absent numbers and nonincreasing starts" {
+    provide { std.sys.Host } {
+        let cases: Vec<str> = [
+            r#"{"timezone":"Local","hourly":{"data":[{"time":0,"humidity":0}]}}"#,
+            r#"{"timezone":"not/a-zone","hourly":{"data":[{"time":0,"humidity":0}]}}"#,
+            r#"{"timezone":"UTC","hourly":{"data":[]}}"#,
+            r#"{"timezone":"UTC","hourly":{"data":[{"time":253402300800,"humidity":0}]}}"#,
+            r#"{"timezone":"UTC","hourly":{"data":[{"time":1.0,"humidity":0}]}}"#,
+            r#"{"timezone":"UTC","hourly":{"data":[{"time":0,"temperature":-999}]}}"#,
+            r#"{"timezone":"UTC","hourly":{"data":[{"time":1,"humidity":0},{"time":1,"humidity":1}]}}"#,
+            r#"{"timezone":"UTC","hourly":{"data":[{"time":2,"humidity":0},{"time":1,"humidity":1}]}}"#,
+        ]
+        for body in cases { assert hourly_state(std.json.Cursor.new(body)).is_none() }
+    }
+}

@@ -1,0 +1,130 @@
+namespace august
+
+priv fn document(body: [u8]) -> std.json.Cursor fails { Failure } {
+    let root = std.json.Cursor.new(body)
+    let reader = root
+    loop {
+        let .Some(_) = reader.next_field() ?? fail .Invalid else { break }
+    }
+    if !reader.at_end() { fail .Invalid }
+    root
+}
+
+priv fn text(doc: std.json.Cursor, key: str) -> str {
+    let field = doc.field(key) ?? return ""
+    field.as_str() ?? ""
+}
+
+priv fn bounded(value: str) -> bool {
+    let n: u64 = 0
+    for _ in value.chars() {
+        n += 1
+        if n > 128 { return false }
+    }
+    n > 0
+}
+
+@derive(Copy)
+priv enum Membership { Missing, Guest, Owner }
+
+// Validate unselected rows too before accepting omissions.
+priv fn inventory(body: [u8], locks: Vec<Lock>) -> Vec<Membership> fails { Failure } {
+    let reader = std.json.Cursor.new(body)
+    let rows: Vec<Membership> = Vec.filled(locks.len(), .Missing)
+    let seen: Vec<str> = []
+    loop {
+        let .Some(pair) = reader.next_field() ?? fail .Invalid else { break }
+        let raw = pair.key_str() ?? fail .Invalid
+        if raw.len() != 32 { fail .Invalid }
+        for i in 0..32 {
+            if !std.text.is_ascii_hexdigit(raw.byte(i)) { fail .Invalid }
+        }
+        let id = std.text.ascii_upper_str(raw)
+        let role = text(pair.value, "UserType")
+        if role.is_empty() || !bounded(text(pair.value, "LockName")) { fail .Invalid }
+        for i in 0..locks.len() {
+            if locks[i].lock_id == id { rows[i] = if role == "superuser" { .Owner } else { .Guest } }
+        }
+        seen.push(move id)
+    }
+    if !reader.at_end() { fail .Invalid }
+    seen.sort()
+    for i in 1..seen.len() {
+        if seen[i] == seen[i - 1] { fail .Invalid }
+    }
+    rows
+}
+
+priv fn bolt(value: str) -> Option<sdk.LockState> {
+    match value {
+        "locked" | "lock" | "kAugLockState_Locked" => .Some(.Locked),
+        "unlocked" | "unlock" | "kAugLockState_Unlocked" => .Some(.Unlocked),
+        "locking" | "kAugLockState_Locking" => .Some(.Locking),
+        "unlocking" | "kAugLockState_Unlocking" => .Some(.Unlocking),
+        "jammed" | "kAugLockState_UnknownStaticPosition" | "FAILED_BRIDGE_ERROR_LOCK_JAMMED" => .Some(.Jammed),
+        "unknown" | "kAugLockState_Unknown" => .Some(.Unknown),
+        _ => .None,
+    }
+}
+
+priv fn door(value: str) -> Option<bool> {
+    match value {
+        "open" | "kAugLockDoorState_Open" | "kAugDoorState_Open" => .Some(true),
+        "closed" | "kAugLockDoorState_Closed" | "kAugDoorState_Closed" => .Some(false),
+        _ => .None,
+    }
+}
+
+@derive(Copy)
+priv struct Report {
+    priv online: Option<bool> = .None,
+    priv source: Option<std.time.Timestamp> = .None,
+    priv lock: Option<sdk.LockState> = .None,
+    priv open: Option<bool> = .None,
+    priv battery_present: bool = false,
+    priv battery: Option<f64> = .None,
+}
+
+priv fn status(doc: std.json.Cursor, push: bool = false) -> Report {
+    let result = Report {}
+    if !push {
+        if (try doc.field("battery")) is .Ok(field) {
+            result.battery_present = true
+            let n = field.as_f64() ?? -1.0
+            if n >= 0.0 && n <= 1.0 { result.battery = .Some(n * 100.0) }
+        }
+        if (try doc.field("Bridge")) is .Ok(b) {
+            let operative = if (try b.field("operative")) is .Ok(flag) { flag.as_bool() ?? false } else { false }
+            let current = if (try b.field("status")) is .Ok(state) { text(state, "current") } else { "" }
+            result.online = .Some(operative && current == "online")
+        }
+    }
+    if (try doc.field("dateTime")).is_ok() {
+        let time = std.time.parse_rfc3339(text(doc, "dateTime")) ?? return result
+        result.source = .Some(time)
+    }
+    let key = if push && (try doc.field("lockAction")).is_ok() { "lockAction" } else { "status" }
+    result.lock = bolt(text(doc, key))
+    result.open = door(text(doc, "doorState"))
+    result
+}
+
+priv struct Detail { priv name: str, priv channel: str, priv report: Report }
+
+priv fn detail(body: [u8], id: str) -> Detail fails { Failure } {
+    let doc = document(body)?
+    let name = text(doc, "LockName")
+    let model = text(doc, "skuNumber")
+    if std.text.ascii_upper_str(text(doc, "LockID")) != id || !bounded(name) ||
+        !bounded(model) || !bounded(text(doc, "currentFirmwareVersion")) { fail .Invalid }
+    if model != "AUG-SL05-M01-G01" { fail .Model }
+    let outer = status(doc)
+    let report = Report { online: outer.online, battery: outer.battery, battery_present: outer.battery_present }
+    if (try doc.field("LockStatus")) is .Ok(nested) {
+        let fields = status(nested)
+        report.lock = fields.lock
+        report.open = fields.open
+        report.source = fields.source
+    }
+    Detail { name, channel: text(doc, "pubsubChannel"), report }
+}

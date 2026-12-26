@@ -1,0 +1,140 @@
+namespace pirateweather
+
+test "forecast failure preserves whether a request started" {
+    assert failure("provider_throttled", true)? is .Failed(code) && code.as_str() == "provider_throttled"
+    assert failure("provider_throttled", false)? is .NotExecuted(code) && code.as_str() == "provider_throttled"
+}
+
+priv layer WorkerControl(stop: u64): sdk.Turn needs { std.sys.Clock } {
+    fn cancelled() -> bool { std.sys.Clock.now() >= stop }
+    fn schedule(next: Option<sdk.Deadline>) {}
+}
+
+priv layer Registry: sdk.CorePort needs { std.sys.Clock } {
+    fn register(move site: sdk.Binding, until: sdk.Deadline) -> sdk.Registration fails { sdk.RegistrationError } {
+        assert site.device().name() == "Home" && site.entities().len() == 13
+        tick(0)
+        registered_site() ?? fail .InvalidMapping
+    }
+    fn catalog(move catalog: sdk.Catalog, until: sdk.Deadline) -> sdk.Revision fails { sdk.CatalogError } {
+        assert catalog.entries().len() == 2
+        tick(1)
+        sdk.Revision.parse("afc_01912345-1234-7123-8123-123456789abc") ?? fail .Storage
+    }
+    fn event(move event: sdk.EntityEvent, until: sdk.Deadline) -> sdk.EventReceipt fails { sdk.EventError } { fail .Closed }
+    fn destinations(move entries: sdk.Destinations, until: sdk.Deadline)
+    -> sdk.DestinationMap fails { sdk.DestinationError } { fail .Closed }
+
+    fn health(move status: sdk.Health, until: sdk.Deadline) -> sdk.HealthRevision fails { sdk.HealthError } {
+        if status.status is .Unhealthy(reason) {
+            tick(0)
+            assert reason.as_str() == "adapter.hearth-adapter-pirateweather.invalid_response"
+            return sdk.HealthRevision.new(18) ?? fail .Storage
+        }
+        tick(8)
+        assert status.status is .Healthy
+        sdk.HealthRevision.new(19) ?? fail .Storage
+    }
+    fn availability(revision: sdk.HealthRevision, move update: sdk.Availability, until: sdk.Deadline)
+    -> sdk.AvailabilityReceipt fails { sdk.AvailabilityError } {
+        tick(9)
+        assert revision.value() == 19
+        assert update.entries().len() == 13 && update.entries()[0].status is .Available
+        assert update.entries()[11].status is .Unavailable(_)
+        assert update.entries()[12].status is .Available
+        update.receipt(std.sys.Clock.wall())
+    }
+    fn report(move reading: sdk.Observation, until: sdk.Deadline) -> sdk.Receipt fails { sdk.ReportError } {
+        if std.sys.Clock.now() == 10 {
+            tick(10)
+            assert reading.value is .Sensor(.Temperature(t)) && t == 2500
+            assert reading.source_updated_at.is_some()
+        } else {
+            tick(11)
+            assert reading.value is .Forecast(.Daily(_))
+            assert reading.source_updated_at.is_none()
+        }
+        sdk.Receipt.observation(move reading.id, .Applied)
+    }
+}
+
+priv fn tick(at: u64) needs { std.sys.Clock } {
+    assert std.sys.Clock.now() == at
+    std.sys.Clock.sleep(std.time.nanos(1))
+}
+
+priv layer Requests(cell: view std.sync.Channel<Option<sdk.CallOutcome>>): sdk.Inbox needs { std.sys.Clock } {
+    fn receive(until: sdk.Deadline) -> sdk.AdapterWork fails { sdk.ReceiveError } {
+        if std.sys.Clock.now() == 3 {
+            let catalog = functions() ?? fail .Closed
+            let request = forecast_call(catalog, "get_hourly_forecast", r#"{"hours":1}"#) ?? fail .Closed
+            return sdk.call(move request, cell.sink())
+        }
+        if std.sys.Clock.now() == 6 {
+            assert cell.try_recv() is .Ok(.Some(.Succeeded(result))) && result.object().lookup("location_name") is .Some(.Text(name)) && name == "Home"
+            tick(6)
+            fail .Timeout
+        }
+        assert std.sys.Clock.now() == 12 && until.monotonic_ns == 900000000012
+        fail .Closed
+    }
+}
+
+priv layer ForecastHttp: transport.Https needs { transport.Https, std.sys.Clock } {
+    fn start(mut handle: transport.Handle, method: transport.Method, url: str, bearer: str, json: [u8], max_bytes: u64, timeout_ms: u64)
+    fails { transport.StartError } {
+        assert method is .Forecast && bearer == "fixture"
+        if std.sys.Clock.now() == 2 {
+            tick(2)
+            assert timeout_ms == 10000 && !url.contains("currently")
+        } else {
+            tick(3)
+            assert timeout_ms == 1 && url.contains("daily")
+        }
+    }
+    fn poll(mut handle: transport.Handle, max_wait_ms: u64) -> Option<transport.Response> {
+        assert max_wait_ms == 0
+        let at = std.sys.Clock.now()
+        if at == 4 { tick(4); return .None }
+        let r = synthetic(200)
+        if at == 5 {
+            tick(5)
+            r.body = std.bytes.of_str(r#"{"flags":{"units":"si"},"timezone":"UTC","hourly":{"data":[{"time":0,"temperature":99}]}}"#)
+        } else {
+            tick(7)
+            let seconds = std.sys.Clock.wall().ns / 1000000000
+            let body = "{\"currently\":{\"time\":$seconds,\"temperature\":2.5},"
+            body.push(r#""flags":{"units":"si"},"timezone":"UTC","daily":{"data":[{"time":0,"temperatureMin":3}]}}"#)
+            r.body = std.bytes.of_str(body)
+        }
+        .Some(move r)
+    }
+    fn close(move handle: transport.Handle) { transport.cancel(move handle) }
+}
+
+test "fresh hourly Function completes during periodic acquisition without publishing its own State or health" {
+    provide { std.sys.Host, transport.Live } {
+        provide { std.sys.Clock.Test, std.sys.Random.Fixed } {
+            let cell = std.sync.Channel.new<Option<sdk.CallOutcome>>(1)
+            defer std.sync.Channel.release(move cell)
+            provide { Registry, WorkerControl(20), ForecastHttp, Requests(cell) } {
+                run("Home", 1.0, 2.0, 900000000000, "fixture")?
+            }
+            assert std.sys.Clock.now() == 12
+        }
+    }
+}
+
+test "stop while periodic and forecast handles are pending discards the reply without publishing" {
+    provide { std.sys.Host, transport.Live } {
+        provide { std.sys.Clock.Test, std.sys.Random.Fixed } {
+            let cell = std.sync.Channel.new<Option<sdk.CallOutcome>>(1)
+            defer std.sync.Channel.release(move cell)
+            provide { Registry, WorkerControl(4), ForecastHttp, Requests(cell) } {
+                run("Home", 1.0, 2.0, 900000000000, "fixture")?
+            }
+            assert std.sys.Clock.now() == 4
+            assert cell.try_recv() is .Ok(.None)
+        }
+    }
+}

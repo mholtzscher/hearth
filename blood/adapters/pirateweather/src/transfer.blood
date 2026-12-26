@@ -1,0 +1,60 @@
+namespace pirateweather
+
+priv linear struct Invocation { request: ForecastRequest, reply: sdk.CallReply }
+priv linear enum Target { Periodic, Function(Invocation) }
+priv linear struct Job { transfer: Transfer, target: Target }
+
+priv fn cancel_job(move job: Job) needs { transport.Https, std.sys.Clock } {
+    let Job { transfer, target } = move job
+    close(move transfer)
+    match move target {
+        .Periodic => {}
+        .Function(call) => {
+            let Invocation { reply, .. } = move call
+            let _ = sdk.discard_call(move reply)
+        }
+    }
+}
+
+priv fn begin_periodic(client: Client, mut active: Vec<Job>) -> Option<Outcome>
+needs { transport.Https, std.sys.Clock } {
+    match move start(client, .Periodic, deadline(10_000_000_000)) {
+        .Pending(t) => {
+            active.push_linear(Job { transfer: move t, target: .Periodic })
+            .None
+        }
+        .Done(outcome) => .Some(move outcome)
+    }
+}
+
+// Only the single periodic transfer can return evidence to the worker.
+priv fn advance(mut client: Client, name: str, mut active: Vec<Job>) -> Option<Outcome>
+needs { transport.Https, sdk.Turn, std.sys.Clock, std.sys.Fs } {
+    if active.is_empty_linear() { return .None }
+    let result: Option<Outcome> = .None
+    let batch = std.mem.replace(mut active, Vec.new_linear<Job>())
+    Vec.drain_with(move batch) { move job =>
+        if sdk.Turn.cancelled() {
+            cancel_job(move job)
+        } else {
+            let Job { transfer, target } = move job
+            let step = poll(mut client, move transfer)
+            match move step {
+                .Pending(t) => active.push_linear(Job { transfer: move t, target: move target })
+                .Done(outcome) => match move target {
+                    .Periodic => { result = .Some(move outcome) }
+                    .Function(call) => respond(move call, name, outcome)
+                }
+            }
+        }
+    }
+    result
+}
+
+priv fn next_turn(due: Option<sdk.Deadline>, active: Vec<Job>) -> sdk.Deadline needs { std.sys.Clock } {
+    if active.is_empty_linear() { return due ?? deadline(0) }
+    let wake = deadline(2_000_000)
+    if due is .Some(at) { wake.monotonic_ns = std.num.min(wake.monotonic_ns, at.monotonic_ns) }
+    for job in active { wake.monotonic_ns = std.num.min(wake.monotonic_ns, job.transfer.cutoff) }
+    wake
+}

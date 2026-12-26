@@ -1,0 +1,548 @@
+namespace zwavejs
+
+test "native scale only and binary precedence" {
+    let raw_frame = r#"{"type":"result","messageId":"2","success":true,"result":{"state":{"controller":{"homeId":439041101,"isHealNetworkActive":false,"supportsLongRange":true},"driver":{"ready":true},"nodes":[{"nodeId":1,"index":0,"ready":true,"status":4,"interviewStage":"Complete","isControllerNode":true,"isListening":true,"name":"","location":"","label":"","endpoints":[{"index":0}],"values":[]},{"nodeId":23,"index":0,"ready":true,"status":4,"interviewStage":"Complete","isControllerNode":false,"isListening":true,"name":"Hallway Dimmer","location":"Hallway","label":"Dimmer","manufacturerId":271,"productType":1,"productId":2,"firmwareVersion":"1.2","endpoints":[{"index":0},{"index":1,"endpointLabel":"Second"}],"values":[{"commandClass":38,"property":"currentValue","metadata":{"type":"number","readable":true,"writeable":false,"min":0,"max":99},"value":15},{"commandClass":38,"property":"targetValue","metadata":{"type":"number","readable":false,"writeable":true},"value":80},{"commandClass":37,"endpoint":1,"property":"currentValue","metadata":{"type":"boolean","readable":true,"writeable":false},"value":true},{"commandClass":37,"endpoint":1,"property":"targetValue","metadata":{"type":"boolean","readable":false,"writeable":true},"value":true},{"commandClass":38,"endpoint":1,"property":"currentValue","metadata":{"type":"number","readable":true,"writeable":false,"min":0,"max":99},"value":42},{"commandClass":38,"endpoint":1,"property":"targetValue","metadata":{"type":"number","readable":false,"writeable":true},"value":42}]},{"nodeId":30,"index":0,"ready":true,"status":4,"interviewStage":"Complete","isControllerNode":false,"isListening":true,"name":"Percent Dimmer","location":"","label":"Dimmer","endpoints":[{"index":0}],"values":[{"commandClass":38,"property":"currentValue","metadata":{"type":"number","readable":true,"writeable":false,"min":0,"max":100},"value":50},{"commandClass":38,"property":"targetValue","metadata":{"type":"number","readable":false,"writeable":true},"value":50}]}]}}}"#
+    let nodes = std.json.Cursor.new(raw_frame).field("result")?.field("state")?.field("nodes")?
+    let _ = nodes.next_elem()?
+    let .Some(node) = nodes.next_elem()? else { assert false; return }
+    let .Some(device) = discover(home_key(439041101), node) else { assert false; return }
+    assert device.site.key().as_str() == "zwave-1a2b3c4d-node-23"
+    assert device.plans.len() == 4 && device.plans[2].cc == 37
+    let .Some(percent) = nodes.next_elem()? else { assert false; return }
+    assert discover("1a2b3c4d", percent).is_none()
+}
+
+priv fn script_step(base: u64) -> u64 needs { std.sys.Clock } {
+    let elapsed = std.sys.Clock.now() - base
+    if elapsed >= 1_000_000_004 { elapsed - 1_000_000_004 } else { elapsed }
+}
+
+priv layer Registry(base: u64, trace: view std.sync.Channel<str>): sdk.CorePort needs { std.sys.Clock } {
+    fn register(move site: sdk.Binding, until: sdk.Deadline) -> sdk.Registration fails { sdk.RegistrationError } {
+        assert trace.try_send("register").is_ok()
+        assert site.key().as_str() == "zwave-1a2b3c4d-node-12"
+        assert site.device().name() == "Hallway Switch"
+        assert site.entities().len() == 3
+        assert site.entities()[1].external_id() == "1a2b3c4d/node/12/ep/0/scene/001"
+        let suffix = if std.sys.Clock.now() - base > 100 { "b" } else { "a" }
+        let entries: Map<sdk.EntityKey, sdk.Registered> = Map.new()
+        for i in 0..3 {
+            let id = sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789${suffix}$i") ?? fail .Storage
+            entries.insert(site.entities()[i].key().to_owned(), sdk.Registered { id: move id, enabled: true })
+        }
+        let device = sdk.DeviceId.parse("dev_01912345-6789-7abc-8def-0123456789ab") ?? fail .Storage
+        sdk.Registration { device: move device, entities: move entries }
+    }
+
+    fn report(move reading: sdk.Observation, until: sdk.Deadline) -> sdk.Receipt fails { sdk.ReportError } {
+        let step = script_step(base)
+        assert reading.entity.as_str().ends_with(if std.sys.Clock.now() - base > 100 { "b0" } else { "a0" })
+        if step == 3 {
+            assert reading.evidence().is_none() && reading.value is .Power(false)
+        } else if step == 10 {
+            assert reading.evidence().is_none() && reading.value is .Power(true)
+        } else {
+            assert step == 12 && reading.value is .Power(true)
+            assert reading.evidence() is .Some(proof) && proof.command().generation() == 7
+        }
+        assert trace.try_send(if reading.evidence().is_some() { "linked" } else { "state" }).is_ok()
+        sdk.Receipt.observation(reading.id.clone(), .Applied)
+    }
+
+    fn availability(revision: sdk.HealthRevision, move update: sdk.Availability, until: sdk.Deadline)
+    -> sdk.AvailabilityReceipt fails { sdk.AvailabilityError } {
+        assert update.entries().len() == 3
+        for item in update.entries() { assert item.status is .Available }
+        assert trace.try_send("availability").is_ok()
+        update.receipt(std.sys.Clock.wall())
+    }
+
+    fn event(move event: sdk.EntityEvent, until: sdk.Deadline) -> sdk.EventReceipt fails { sdk.EventError } {
+        assert script_step(base) == 4
+        assert event.entity().as_str().ends_with(if std.sys.Clock.now() - base > 100 { "b1" } else { "a1" }) && event.name().as_str() == "pressed_2x"
+        assert trace.try_send("tap").is_ok()
+        event.receipt(.Recorded)
+    }
+
+    fn catalog(move catalog: sdk.Catalog, until: sdk.Deadline) -> sdk.Revision fails { sdk.CatalogError } {
+        fail .Closed
+    }
+
+    fn health(move status: sdk.Health, until: sdk.Deadline) -> sdk.HealthRevision fails { sdk.HealthError } {
+        if status.status is .Healthy { assert script_step(base) == 3 }
+        assert trace.try_send(if status.status is .Healthy { "healthy" } else { "offline" }).is_ok()
+        sdk.HealthRevision.new(1) ?? fail .Storage
+    }
+
+    fn destinations(move entries: sdk.Destinations, until: sdk.Deadline)
+    -> sdk.DestinationMap fails { sdk.DestinationError } { fail .Closed }
+}
+
+priv layer Control(stop: u64): sdk.Turn needs { std.sys.Clock } {
+    fn cancelled() -> bool { std.sys.Clock.now() >= stop }
+    fn schedule(next: Option<sdk.Deadline>) {
+        if next is .Some(d) { assert d.monotonic_ns <= std.sys.Clock.now() + 8_000_000 }
+    }
+}
+
+priv layer Mapping: sdk.OwnedMappings {
+    fn page(after: Option<sdk.MappingCursor>, until: sdk.Deadline) -> sdk.MappingPage fails { sdk.MappingError } {
+        sdk.MappingPage { items: [], next: .None }
+    }
+}
+
+@derive(Copy)
+priv enum Exchange { Normal, LateSet, WrongPoll, Reconnect }
+
+priv layer Requests(base: u64, cell: view std.sync.Channel<Option<sdk.CommandAnswer>>, exchange: Exchange): sdk.Inbox needs { std.sys.Clock } {
+    fn receive(until: sdk.Deadline) -> sdk.AdapterWork fails { sdk.ReceiveError } {
+        let step = script_step(base)
+        if step >= 15 || (exchange is .LateSet && step >= 8) || (exchange is .WrongPoll && step >= 11) { fail .Closed }
+        if step != 4 && step != 5 { fail .Timeout }
+        let id = sdk.CommandId.parse("cmd_01912345-6789-7abc-8def-0123456789a$step") ?? fail .Closed
+        let correlation = sdk.CorrelationId.parse("cor_01912345-6789-7abc-8def-0123456789aa") ?? fail .Closed
+        let entity = sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789a0") ?? fail .Closed
+        let end = if exchange is .LateSet && step == 4 { base + 8 } else { base + 100 }
+        let request = sdk.Command.new(move id, move correlation, move entity, .PowerSet(step == 4), 7,
+            sdk.Deadline { monotonic_ns: end }, std.sys.Clock.wall()) ?? fail .Closed
+        sdk.command(move request, cell.sink())
+    }
+}
+
+priv layer Peer(base: u64, exchange: Exchange): transport.WebSocket needs { transport.WebSocket, std.sys.Clock } {
+    fn start(url: str, timeout_ms: u64) -> transport.Socket fails { transport.SocketStartError } {
+        assert timeout_ms == 10000
+        transport.Socket.inert()
+    }
+    fn send(mut socket: transport.Socket, text: str) fails { transport.SendRejected } {
+        let step = script_step(base)
+        match step {
+            1 => { assert text == r#"{"messageId":"1","command":"initialize","schemaVersion":29,"additionalUserAgentComponents":{"hearth":"0.1.0"}}"# }
+            2 => { assert text == r#"{"messageId":"2","command":"start_listening"}"# }
+            5 => { assert text == r#"{"messageId":"3","command":"node.set_value","nodeId":12,"valueId":{"commandClass":37,"property":"targetValue"},"value":true}"# }
+            8 => { assert text == r#"{"messageId":"4","command":"node.poll_value","nodeId":12,"valueId":{"commandClass":37,"property":"currentValue"}}"# }
+            12 => { assert text == r#"{"messageId":"5","command":"node.set_value","nodeId":12,"valueId":{"commandClass":37,"property":"targetValue"},"value":false}"# }
+            _ => { assert false }
+        }
+    }
+    fn poll(mut socket: transport.Socket, wait_ms: u64) -> transport.SocketEvent {
+        std.sys.Clock.sleep(std.time.nanos(1))
+        if exchange is .WrongPoll && std.sys.Clock.now() == base + 11 {
+            return .Text(r#"{"type":"result","messageId":"40","success":true,"result":{"value":true}}"#)
+        }
+        if exchange is .Reconnect && std.sys.Clock.now() == base + 4 {
+            return .Text(r#"{"type":"event","event":{"source":"node","event":"sleep","nodeId":12}}"#)
+        }
+        match script_step(base) {
+            1 => .Text(r#"{"type":"version","driverVersion":"15.0.0","serverVersion":"3.10.1","homeId":439041101,"minSchemaVersion":0,"maxSchemaVersion":50}"#),
+            2 => .Text(r#"{"type":"result","messageId":"1","success":true,"result":{}}"#),
+            3 => .Text(r#"{"type":"result","messageId":"2","success":true,"result":{"state":{"controller":{"homeId":439041101,"isHealNetworkActive":false,"supportsLongRange":true},"driver":{"ready":true},"nodes":[{"nodeId":1,"index":0,"ready":true,"status":4,"interviewStage":"Complete","isControllerNode":true,"isListening":true,"name":"","location":"","label":"","manufacturerId":0,"productType":0,"productId":0,"endpoints":[{"index":0}],"values":[]},{"nodeId":12,"index":0,"ready":true,"status":4,"interviewStage":"Complete","isControllerNode":false,"isListening":true,"name":"Hallway Switch","location":"Hallway","label":"Scene Switch","manufacturerId":134,"productType":3,"productId":4,"firmwareVersion":"1.20","endpoints":[{"index":0}],"values":[{"commandClass":37,"property":"currentValue","metadata":{"type":"boolean","readable":true,"writeable":false},"value":false},{"commandClass":37,"property":"targetValue","metadata":{"type":"boolean","readable":false,"writeable":true},"value":false},{"commandClass":91,"property":"scene","propertyKey":"001","metadata":{"type":"number","readable":true,"writeable":false,"label":"Scene 001","min":0,"max":255,"states":{"0":"KeyPressed","1":"KeyReleased","2":"KeyHeldDown","3":"KeyPressed2x","4":"KeyPressed3x","5":"KeyPressed4x","6":"KeyPressed5x"}},"value":0},{"commandClass":91,"property":"scene","propertyKey":"002","metadata":{"type":"number","readable":true,"writeable":false,"label":"Scene 002","min":0,"max":255,"states":{"0":"KeyPressed","1":"KeyReleased","2":"KeyHeldDown","3":"KeyPressed2x","4":"KeyPressed3x","5":"KeyPressed4x","6":"KeyPressed5x"}},"value":0},{"commandClass":91,"property":"scene","propertyKey":"003","metadata":{"type":"number","readable":true,"writeable":false,"label":"Scene 003","min":0,"max":255,"states":{"0":"VendorOnlyTap"}},"value":0},{"commandClass":91,"property":"slowRefresh","metadata":{"type":"boolean","readable":true,"writeable":true,"label":"Send held down notifications at a slow rate"},"value":false}]}]}}}"#),
+            4 => .Text(r#"{"type":"event","event":{"source":"node","event":"value notification","nodeId":12,"args":{"commandClass":91,"commandClassName":"Central Scene","property":"scene","propertyKey":"001","propertyName":"scene","propertyKeyName":"001","value":3}}}"#),
+            6 | 9 | 13 => .Sent,
+            8 => .Text(r#"{"type":"result","messageId":"3","success":true,"result":{"result":{"status":254}}}"#),
+            10 => .Text(r#"{"type":"event","event":{"source":"node","event":"value updated","nodeId":12,"args":{"commandClass":37,"property":"currentValue","newValue":true}}}"#),
+            12 => .Text(r#"{"type":"result","messageId":"4","success":true,"result":{"value":true}}"#),
+            14 => .Text(r#"{"type":"result","messageId":"5","success":false,"errorCode":"invalid_value"}"#),
+            _ => .Pending,
+        }
+    }
+    fn dispatch(socket: transport.Socket) -> transport.SocketDispatch { .Before }
+    fn close(move socket: transport.Socket) { transport.WebSocket.close(move socket) }
+}
+
+
+test "scene and switch reports use canonical routes and only matching poll releases node FIFO" {
+    let exchange: Exchange = .Normal
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, transport.WebSocketLive } {
+        let base = std.sys.Clock.now()
+        let cell = std.sync.Channel.new<Option<sdk.CommandAnswer>>(3)
+        defer std.sync.Channel.release(move cell)
+        let trace = std.sync.Channel.new<str>(16)
+        defer std.sync.Channel.release(move trace)
+        provide { Registry(base, trace), Control(base + 20), Mapping, Requests(base, cell, exchange), Peer(base, exchange) } {
+            run(Settings { url: "ws://host:3000" })
+        }
+
+        assert std.sys.Clock.now() == base + 15
+        for expected in "register healthy availability state tap state linked".split(" ") {
+            assert trace.try_recv() is .Ok(actual) && actual == expected
+        }
+        assert trace.try_recv().is_err()
+        assert cell.try_recv() is .Ok(.Some(.Accepted))
+        assert cell.try_recv() is .Ok(.Some(.Rejected(.UpstreamRejected)))
+        assert cell.try_recv().is_err()
+    }
+}
+
+test "late set result seals socket and discards queued follower" {
+    let exchange: Exchange = .LateSet
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, transport.WebSocketLive } {
+        let base = std.sys.Clock.now()
+        let cell = std.sync.Channel.new<Option<sdk.CommandAnswer>>(3)
+        defer std.sync.Channel.release(move cell)
+        let trace = std.sync.Channel.new<str>(16)
+        defer std.sync.Channel.release(move trace)
+        provide { Registry(base, trace), Control(base + 20), Mapping, Requests(base, cell, exchange), Peer(base, exchange) } {
+            run(Settings { url: "ws://host:3000" })
+        }
+
+        assert std.sys.Clock.now() == base + 8
+        for expected in "register healthy availability state tap offline".split(" ") {
+            assert trace.try_recv() is .Ok(actual) && actual == expected
+        }
+        assert trace.try_recv().is_err()
+        assert cell.try_recv() is .Ok(.None)
+        assert cell.try_recv().is_err()
+    }
+}
+
+priv layer Retry(base: u64): sdk.Inbox needs { std.sys.Clock } {
+    fn receive(until: sdk.Deadline) -> sdk.AdapterWork fails { sdk.ReceiveError } {
+        let elapsed = std.sys.Clock.now() - base
+        if elapsed == 4 {
+            std.sys.Clock.sleep(std.time.nanos(1_000_000_000))
+            fail .Timeout
+        }
+        fail .Closed
+    }
+}
+
+test "sleep invalidates generation and requires fresh inventory and registration before another scene" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, transport.WebSocketLive } {
+        let base = std.sys.Clock.now()
+        let trace = std.sync.Channel.new<str>(16)
+        defer std.sync.Channel.release(move trace)
+        provide { Registry(base, trace), Control(base + 1_000_000_010), Mapping, Retry(base), Peer(base, .Reconnect) } {
+            run(Settings { url: "ws://host:3000" })
+        }
+        assert std.sys.Clock.now() == base + 1_000_000_008
+        for expected in "register healthy availability state offline register healthy availability state tap".split(" ") {
+            assert trace.try_recv() is .Ok(actual) && actual == expected
+        }
+        assert trace.try_recv().is_err()
+    }
+}
+
+test "handshake rejects missing home malformed bounds and unsupported schema" {
+    assert (try version(std.json.Cursor.new(r#"{"minSchemaVersion":0,"maxSchemaVersion":29}"#))) is .Err(.Invalid)
+    assert (try version(std.json.Cursor.new(r#"{"homeId":4,"minSchemaVersion":1,"maxSchemaVersion":28}"#))) is .Err(.Schema)
+    assert (try version(std.json.Cursor.new(r#"{"homeId":4,"minSchemaVersion":30,"maxSchemaVersion":40}"#))) is .Err(.Schema)
+    assert version(std.json.Cursor.new(r#"{"homeId":4,"minSchemaVersion":29,"maxSchemaVersion":29}"#))? == 4
+}
+
+test "set accepts only specified numeric supervision statuses" {
+    let accepted: Vec<u64> = [1, 254, 255]
+    for status in accepted {
+        assert set_accepted(std.json.Cursor.new("{\"success\":true,\"result\":{\"result\":{\"status\":$status}}}"))?
+    }
+    let refused: Vec<u64> = [0, 2, 3, 4, 5]
+    for status in refused {
+        assert !set_accepted(std.json.Cursor.new("{\"success\":true,\"result\":{\"result\":{\"status\":$status}}}"))?
+    }
+    for bad in ["null", "6", "\"255\"", "true"] {
+        assert (try set_accepted(std.json.Cursor.new("{\"success\":true,\"result\":{\"result\":{\"status\":$bad}}}"))) is .Err(.Invalid)
+    }
+}
+
+test "native brightness conversion rounds half-up while multilevel power restores previous level" {
+    let p = Plan { node: 9, ep: 2, cc: 38, key: sdk.EntityKey.parse("brightness-ep2")?,
+        brightness: true, initial: "", scene: "", names: Map.new() }
+    let .Some(percent) = sdk.Brightness.check(50) else { assert false; return }
+    assert target(p, .Light(.Brightness(percent))) == .Some("50")
+    assert reading(p, "49") is .Some(.Light(.Brightness(level))) && level == 49
+    assert reading(p, "50") is .Some(.Light(.Brightness(level))) && level == 51
+    assert reading(p, "51") is .Some(.Light(.Brightness(level))) && level == 52
+    for value in ["100", "255", "1.1", "null", "\"15\"", "true"] { assert reading(p, value).is_none() }
+    for percentage in 0..=100 {
+        let .Some(selected) = sdk.Brightness.check(percentage.to_i64()) else { assert false; continue }
+        let want = (percentage * 99 + 50) / 100
+        assert target(p, .Light(.Brightness(selected))) == .Some("$want")
+    }
+    for native in 0..=99 {
+        let want = (native * 100 + 49) / 99
+        assert reading(p, "$native") is .Some(.Light(.Brightness(level))) && level == want.to_i64()
+    }
+    p.brightness = false
+    assert target(p, .PowerSet(true)) == .Some("255")
+    assert target(p, .PowerSet(false)) == .Some("0")
+    assert reading(p, "0.0") is .Some(.Power(false))
+    assert reading(p, "1") is .Some(.Power(true))
+    assert wire(p, 3, "255").contains(r#""endpoint":2"#)
+}
+
+priv layer Foreign: sdk.OwnedMappings {
+    fn page(after: Option<sdk.MappingCursor>, until: sdk.Deadline) -> sdk.MappingPage fails { sdk.MappingError } {
+        let item = sdk.OwnedMapping {
+            binding: sdk.BindingKey.parse("zwave-00000001-node-4") ?? fail .Storage,
+            device: sdk.DeviceId.parse("dev_01912345-6789-7abc-8def-0123456789ab") ?? fail .Storage,
+            key: sdk.EntityKey.parse("power") ?? fail .Storage,
+            entity: sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789ab") ?? fail .Storage,
+        }
+        sdk.MappingPage { items: [move item], next: .None }
+    }
+}
+
+test "version and retained network must each agree with the complete inventory" {
+    let trace = std.sync.Channel.new<str>(16)
+    defer std.sync.Channel.release(move trace)
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, Registry(0, trace), Control(std.u64.MAX), Foreign } {
+        let snapshot = r#"{"result":{"state":{"controller":{"homeId":2},"nodes":[]}}}"#
+        assert (try reconcile(1, snapshot)) is .Err(.Invalid)
+        assert (try reconcile(2, snapshot)) is .Err(.Network)
+        assert (try reconcile(2, r#"{"result":{"state":{"controller":{"homeId":2}}}}"#)) is .Err(.Invalid)
+    }
+}
+
+test "an empty network is healthy" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed } {
+        let base = std.sys.Clock.now()
+        std.sys.Clock.sleep(std.time.nanos(3))
+        let trace = std.sync.Channel.new<str>(16)
+        defer std.sync.Channel.release(move trace)
+        provide { Registry(base, trace), Control(std.u64.MAX), Mapping } {
+            let snapshot = r#"{"result":{"state":{"controller":{"homeId":2},"nodes":[]}}}"#
+            assert reconcile(2, snapshot)?.is_empty()
+        }
+    }
+}
+
+priv layer Silent: transport.WebSocket needs { transport.WebSocket, std.sys.Clock } {
+    fn start(url: str, timeout_ms: u64) -> transport.Socket fails { transport.SocketStartError } {
+        transport.Socket.inert()
+    }
+    fn send(mut socket: transport.Socket, text: str) fails { transport.SendRejected } { assert false }
+    fn poll(mut socket: transport.Socket, wait_ms: u64) -> transport.SocketEvent {
+        assert wait_ms <= 4
+        std.sys.Clock.sleep(std.time.nanos(1_000_000))
+        .Pending
+    }
+    fn dispatch(socket: transport.Socket) -> transport.SocketDispatch { .Before }
+    fn close(move socket: transport.Socket) { transport.WebSocket.close(move socket) }
+}
+
+test "silent establishment has a single absolute deadline and observes earlier cancellation" {
+    provide { std.sys.Clock.Test, transport.WebSocketLive } {
+        let base = std.sys.Clock.now()
+        provide { Silent, Control(base + 5_000_000) } {
+            let socket = transport.Socket.inert()
+            defer transport.WebSocket.close(move socket)
+            assert (try establish(mut socket, base + 3_000_000)) is .Err(.Offline)
+            assert std.sys.Clock.now() == base + 3_000_000
+            assert (try establish(mut socket, base + 10_000_000)) is .Err(.Stop)
+            assert std.sys.Clock.now() == base + 5_000_000
+        }
+    }
+}
+
+test "ambiguous duplicate slots and malformed metadata isolate just that capability" {
+    let data = r#"{"nodeId":4,"ready":true,"isListening":true,"interviewStage":"Complete","values":[{"commandClass":37,"property":"currentValue","metadata":{"type":"boolean","readable":true}},{"commandClass":37,"property":"targetValue","metadata":{"type":"boolean","writeable":true}},{"commandClass":37,"property":"targetValue","metadata":{"type":"boolean","writeable":true}},{"commandClass":38,"property":"currentValue","metadata":{"type":"number","readable":true,"min":0,"max":99}},{"commandClass":38,"property":"targetValue","metadata":{"type":"number","writeable":true}}]}"#
+    let .Some(device) = discover("000000aa", std.json.Cursor.new(data)) else { assert false; return }
+    assert device.plans.len() == 2 && device.plans[0].cc == 38
+    let malformed = data.replace(r#""min":0"#, r#""label":123,"min":0"#)
+    assert discover("000000aa", std.json.Cursor.new(malformed)).is_none()
+    assert discover("000000aa", std.json.Cursor.new(data.replace("Complete", "Interviewing"))).is_none()
+    assert discover("000000aa", std.json.Cursor.new(data.replace(r#""isListening":true"#, r#""isListening":false"#))).is_none()
+}
+
+test "unrelated values leave routes intact while additions and liveness events invalidate them" {
+    let trace = std.sync.Channel.new<str>(4)
+    defer std.sync.Channel.release(move trace)
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, Registry(0, trace), Control(std.u64.MAX) } {
+        for args in [r#"{"commandClass":91,"property":"slowRefresh"}"#,
+            r#"{"commandClass":37,"property":"targetValue","propertyKey":4}"#,
+            r#"{"commandClass":38,"endpoint":-1,"property":"currentValue"}"#] {
+            let frame = "{\"event\":{\"source\":\"node\",\"nodeId\":7,\"event\":\"value added\",\"args\":$args}}"
+            receive_event([], std.json.Cursor.new(frame))?
+        }
+        for args in [r#"{"commandClass":91,"property":"scene","propertyKey":"001"}"#,
+            r#"{"commandClass":37,"property":"targetValue"}"#, r#"{"commandClass":38,"property":"currentValue"}"#] {
+            let frame = "{\"event\":{\"source\":\"node\",\"nodeId\":7,\"event\":\"value added\",\"args\":$args}}"
+            assert (try receive_event([], std.json.Cursor.new(frame))) is .Err(.Offline)
+        }
+        for name in ["alive", "dead", "sleep", "wake up", "ready", "interview completed", "value removed", "metadata updated"] {
+            let frame = "{\"event\":{\"source\":\"node\",\"nodeId\":7,\"event\":\"$name\"}}"
+            assert (try receive_event([], std.json.Cursor.new(frame))) is .Err(.Offline)
+        }
+        assert trace.try_recv().is_err()
+    }
+}
+
+test "non-listening and incomplete nodes have explicit unavailable reasons" {
+    assert status(std.json.Cursor.new(r#"{"status":3}"#)) == "node_dead"
+    assert status(std.json.Cursor.new(r#"{"status":1,"isListening":true}"#)) == "node_asleep"
+    assert status(std.json.Cursor.new(r#"{"status":4,"isListening":true,"ready":false}"#)) == "node_not_ready"
+    assert status(std.json.Cursor.new(r#"{"status":0,"isListening":true,"ready":true,"interviewStage":"Complete"}"#)) == "node_unknown"
+    assert status(std.json.Cursor.new(r#"{"status":2,"isListening":true,"ready":true,"interviewStage":"Complete"}"#)) == ""
+}
+
+priv layer BrightnessCore(trace: view std.sync.Channel<str>): sdk.CorePort {
+    fn register(move site: sdk.Binding, until: sdk.Deadline) -> sdk.Registration fails { sdk.RegistrationError } {
+        fail .Closed
+    }
+
+    fn report(move reading: sdk.Observation, until: sdk.Deadline) -> sdk.Receipt fails { sdk.ReportError } {
+        let linked = reading.evidence().is_some()
+        let tag = match reading.value.clone() {
+            .Light(.Brightness(level)) => if linked {
+                if level == 49 { "linked:49" } else if level == 51 { "linked:51" } else { "linked:other" }
+            } else if level == 49 { "state:49" } else if level == 51 { "state:51" } else { "state:other" },
+            .Power(true) => if linked { "linked:power" } else { "state:on" },
+            .Power(false) => if linked { "linked:power" } else { "state:off" },
+            _ => "other",
+        }
+        assert trace.try_send(tag).is_ok()
+        sdk.Receipt.observation(reading.id.clone(), .Applied)
+    }
+
+    fn availability(revision: sdk.HealthRevision, move update: sdk.Availability, until: sdk.Deadline)
+    -> sdk.AvailabilityReceipt fails { sdk.AvailabilityError } { fail .Closed }
+
+    fn event(move event: sdk.EntityEvent, until: sdk.Deadline) -> sdk.EventReceipt fails { sdk.EventError } {
+        fail .Closed
+    }
+
+    fn catalog(move catalog: sdk.Catalog, until: sdk.Deadline) -> sdk.Revision fails { sdk.CatalogError } {
+        fail .Closed
+    }
+
+    fn health(move status: sdk.Health, until: sdk.Deadline) -> sdk.HealthRevision fails { sdk.HealthError } {
+        fail .Closed
+    }
+
+    fn destinations(move entries: sdk.Destinations, until: sdk.Deadline)
+    -> sdk.DestinationMap fails { sdk.DestinationError } { fail .Closed }
+}
+
+test "brightness poll links canonical neighbor but holds reservation until exact native target" {
+    let trace = std.sync.Channel.new<str>(8)
+    defer std.sync.Channel.release(move trace)
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed } {
+        let base = std.sys.Clock.now()
+        let power_id = sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789a1")?
+        let brightness_id = sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789a0")?
+        let power = Route {
+            id: power_id,
+            plan: Plan { node: 12, ep: 0, cc: 38, key: sdk.EntityKey.parse("power")?,
+                brightness: false, initial: "", scene: "", names: Map.new() },
+            enabled: true,
+        }
+        let brightness = Route {
+            id: brightness_id.clone(),
+            plan: Plan { node: 12, ep: 0, cc: 38, key: sdk.EntityKey.parse("brightness")?,
+                brightness: true, initial: "", scene: "", names: Map.new() },
+            enabled: true,
+        }
+        let s = session(4, [power, brightness])
+        s.serial = 4
+        let writes = Vec.new_linear<Write>()
+        defer abandon(move writes)
+        let cell = std.sync.Channel.new<Option<sdk.CommandAnswer>>(1)
+        defer std.sync.Channel.release(move cell)
+        let .Some(percent) = sdk.Brightness.check(50) else { assert false; return }
+        let request = sdk.Command.new(sdk.CommandId.parse("cmd_01912345-6789-7abc-8def-0123456789a4")?,
+            sdk.CorrelationId.parse("cor_01912345-6789-7abc-8def-0123456789aa")?, brightness_id,
+            .Light(.Brightness(percent)), 7,
+            sdk.Deadline { monotonic_ns: base + 1_000_000 }, std.sys.Clock.wall())?
+        let work = sdk.command(move request, cell.sink())
+        match move work {
+            .Command { request: _, reply } => {
+                let .Observe(proof) = sdk.answer(move reply, .Accepted)? else { assert false; return }
+                s.polls.insert(12, Verification { proof: proof.clone(), route: 1, message: 4,
+                    next: base + 250_000_000 })
+            }
+            .Function { request: _, reply } => { let _ = sdk.discard_call(move reply) }
+            .Notification { request: _, reply } => { let _ = sdk.discard_send(move reply) }
+        }
+        provide { BrightnessCore(trace), Control(std.u64.MAX) } {
+            std.sys.Clock.sleep(std.time.nanos(10))
+            let stale = r#"{"messageId":"4","success":true,"result":{"value":49}}"#
+            result_frame(mut s, mut writes, 4, std.json.Cursor.new(stale))?
+            assert trace.try_recv() is .Ok(power_tag) && power_tag == "state:on"
+            assert trace.try_recv() is .Ok(linked_tag) && linked_tag == "linked:49"
+            assert trace.try_recv().is_err()
+            assert s.polls.contains(12)
+            let waiting = s.polls.get(12)?
+            assert waiting.message == 0 && waiting.next == base + 250_000_000
+            let .Some(active) = s.polls.remove(12) else { assert false; return }
+            let next = active.clone()
+            next.message = 5
+            next.next = base + 500_000_000
+            s.polls.insert(12, move next)
+            s.serial = 5
+            let fresh = r#"{"messageId":"5","success":true,"result":{"value":50}}"#
+            result_frame(mut s, mut writes, 4, std.json.Cursor.new(fresh))?
+            assert trace.try_recv() is .Ok(power_tag2) && power_tag2 == "state:on"
+            assert trace.try_recv() is .Ok(linked_tag2) && linked_tag2 == "linked:51"
+            assert trace.try_recv().is_err()
+            assert !s.polls.contains(12)
+        }
+    }
+}
+
+test "mismatching poll stays linked and schedules a fresh verification without resending the write" {
+    let trace = std.sync.Channel.new<str>(4)
+    defer std.sync.Channel.release(move trace)
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed } {
+        let base = std.sys.Clock.now()
+        let cell = std.sync.Channel.new<Option<sdk.CommandAnswer>>(1)
+        defer std.sync.Channel.release(move cell)
+        let id = sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789a0")?
+        let plan = Plan { node: 12, ep: 0, cc: 37, key: sdk.EntityKey.parse("power")?,
+            brightness: false, initial: "", scene: "", names: Map.new() }
+        let route = Route { id: id.clone(), plan: move plan, enabled: true }
+        let s = session(4, [move route])
+        s.serial = 4
+        let writes = Vec.new_linear<Write>()
+        defer abandon(move writes)
+        let request = sdk.Command.new(sdk.CommandId.parse("cmd_01912345-6789-7abc-8def-0123456789a4")?,
+            sdk.CorrelationId.parse("cor_01912345-6789-7abc-8def-0123456789aa")?, move id, .PowerSet(false), 7,
+            sdk.Deadline { monotonic_ns: base + 500_000_000 }, std.sys.Clock.wall())?
+        let work = sdk.command(move request, cell.sink())
+        match move work {
+            .Command { request: _, reply } => {
+                writes.push_linear(Write { reply: move reply, route: 0, value: "false", order: 3,
+                    deadline: base + 500_000_000, message: 3 })
+            }
+            .Function { request: _, reply } => { let _ = sdk.discard_call(move reply) }
+            .Notification { request: _, reply } => { let _ = sdk.discard_send(move reply) }
+        }
+        finish_set(mut s, mut writes, 3, true)
+        assert writes.is_empty_linear() && cell.try_recv() is .Ok(.Some(.Accepted))
+        let .Some(active) = s.polls.remove(12) else { assert false; return }
+        let item = active.clone()
+        item.message = 4
+        item.next = base + 250_000_000
+        s.polls.insert(12, move item)
+        std.sys.Clock.sleep(std.time.nanos(12))
+        provide { Registry(base, trace), Control(std.u64.MAX) } {
+            let frame = r#"{"messageId":"4","success":true,"result":{"value":true}}"#
+            result_frame(mut s, mut writes, 4, std.json.Cursor.new(frame))?
+            assert (try result_frame(mut s, mut writes, 4, std.json.Cursor.new(frame))).is_err()
+            assert trace.try_recv() is .Ok(tag) && tag == "linked"
+            assert trace.try_recv().is_err()
+            let waiting = s.polls.get(12)?
+            assert waiting.message == 0 && waiting.next == base + 250_000_000
+        }
+    }
+}
+
+test "unknown poll ID seals the generation after optimistic state without linking or sending the follower" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, transport.WebSocketLive } {
+        let base = std.sys.Clock.now()
+        let cell = std.sync.Channel.new<Option<sdk.CommandAnswer>>(3)
+        defer std.sync.Channel.release(move cell)
+        let trace = std.sync.Channel.new<str>(16)
+        defer std.sync.Channel.release(move trace)
+        provide { Registry(base, trace), Control(base + 20), Mapping, Requests(base, cell, .WrongPoll), Peer(base, .WrongPoll) } {
+            run(Settings { url: "ws://host:3000" })
+        }
+        assert std.sys.Clock.now() == base + 11
+        for expected in "register healthy availability state tap state offline".split(" ") {
+            assert trace.try_recv() is .Ok(actual) && actual == expected
+        }
+        assert trace.try_recv().is_err()
+        assert cell.try_recv() is .Ok(.Some(.Accepted))
+        assert cell.try_recv() is .Ok(.None)
+        assert cell.try_recv().is_err()
+    }
+}

@@ -1,0 +1,43 @@
+namespace homekit
+
+priv fn text_argument(args: sdk.Object, key: str) -> str {
+    if args.lookup(key) is .Some(.Text(value)) { return value.clone() }
+    ""
+}
+
+priv fn desired_exposure(args: sdk.Object, inv: sdk.BridgeInventory) -> Exposure fails { PlanError } {
+    let id = text_argument(args, "device_id")
+    let kind = text_argument(args, "kind")
+    for device in inv.devices {
+        if device.id.as_str() != id { continue }
+        if kind.is_empty() { kind = default_accessory_kind(device.kind) }
+        if !compatible_kind(device, inv, kind) { fail PlanError { reason: "kind_incompatible" } }
+        let entities: Vec<RoleAssignment> = []
+        if args.lookup("entities") is .Some(.Items(items)) {
+            for item in items {
+                let .Object(fields) = item else { fail PlanError { reason: "invalid_arguments" } }
+                entities.push(RoleAssignment {
+                    entity_id: text_argument(fields, "entity_id"), role: text_argument(fields, "role"),
+                    inverted: fields.lookup("inverted") is .Some(.Boolean(true)),
+                })
+            }
+        } else {
+            let p = propose(device, inv, kind)
+            if !p.unresolved.is_empty() { fail PlanError { reason: "roles_unresolved" } }
+            entities = p.assigned
+        }
+        let desired = Exposure {
+            device_id: id.clone(), kind: kind.clone(), name: text_argument(args, "name"),
+            entities: move entities, aid: std.u64.MAX, slots: Map.new(), exposed_at: "",
+        }
+        validate_exposure(desired, inv)?
+        // Reserve the widest possible AID before asking the worker to persist.
+        let truncated = false
+        if desired.entities.len() > 512 || (try describe_accessory(desired, inv, mut truncated)).is_err() {
+            fail PlanError { reason: "result_too_large" }
+        }
+        desired.aid = 0
+        return desired
+    }
+    fail PlanError { reason: "device_not_found" }
+}

@@ -1,0 +1,25 @@
+namespace pirateweather
+
+test "forecast function preserves provider strings while state filters condition and summary" {
+    let w = weather(std.json.Cursor.new("{\"summary\":\"\",\"icon\":\"moon\",\"precipType\":\"rain\",\"humidity\":0,\"pressure\":2000,\"windSpeed\":200,\"windGust\":201,\"windBearing\":360,\"precipIntensity\":10000,\"precipProbability\":1,\"cloudCover\":0.25,\"uvIndex\":100}"))
+    let state = weather_forecast(w, sdk.ForecastStart.parse("2026-11-09T12:00:00Z")?)?
+    assert state.summary().is_none() && state.condition().is_none()
+    assert state.measurements().len() == 8
+    assert state.measurements().lookup(.CloudCover) == .Some(25.0)
+    assert state.measurements().lookup(.Humidity) == .Some(0.0)
+    let result: Map<str, sdk.Value> = Map.new()
+    weather_add_fields(w, mut result)?
+    assert result.lookup("summary") is .Some(.Text(s)) && s == ""
+    assert result.lookup("icon") is .Some(.Text(icon)) && icon == "moon"
+    assert result.lookup("precipitation_type") is .Some(.Text(kind)) && kind == "rain"
+    assert result.lookup("precipitation_probability") is .Some(.Number(n)) && n.cardinality()? == 100
+}
+
+test "forecast rejects nonnumeric metrics and counts text by Unicode scalar" {
+    let doc = std.json.Cursor.new("{\"summary\":\"éé\",\"icon\":\"rain\",\"precipType\":42,\"humidity\":\"1\",\"windSpeed\":false,\"uvIndex\":-999,\"pressure\":null,\"cloudCover\":1.1}")
+    let w = weather(doc)
+    assert w.measurements.is_empty() && w.precipitation_type.is_none()
+    assert text(doc, "summary", 2) == .Some("éé") && text(doc, "summary", 1).is_none()
+    let state = weather_forecast(w, sdk.ForecastStart.parse("2026-11-09T12:00:00Z")?)?
+    assert state.condition() is .Some(c) && c.as_str() == "rain"
+}

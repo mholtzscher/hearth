@@ -1,0 +1,9 @@
+namespace zigbee2mqtt
+
+test "the bridge base topic is a single slug without MQTT wildcards" {
+    assert Settings.new("::1", 1883, "zigbee2mqtt").is_some()
+    for topic in ["home/bridge", "+", "#", ""] {
+        assert Settings.new("broker", 1883, topic.clone()).is_none()
+    }
+    assert Settings.new("broker", 0, "bridge").is_none()
+}

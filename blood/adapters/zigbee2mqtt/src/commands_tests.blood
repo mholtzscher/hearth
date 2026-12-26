@@ -1,0 +1,251 @@
+namespace zigbee2mqtt
+
+priv fn test_command(op: sdk.Operation) -> sdk.Command fails { sdk.IdentityError, sdk.CommandError } {
+    sdk.Command.new(
+        sdk.CommandId.parse("cmd_01912345-6789-7abc-8def-0123456789ab")?,
+        sdk.CorrelationId.parse("cor_01912345-6789-7abc-8def-0123456789ab")?,
+        sample_id()?, op, 7, sdk.Deadline { monotonic_ns: 100 }, std.time.Timestamp { ns: 1 })?
+}
+
+priv fn test_reading(on: bool) -> sdk.Observation fails { sdk.IdentityError } {
+    let key = if on { "obs_01912345-6789-7abc-8def-0123456789ab" } else { "obs_01912345-6789-7abc-8def-0123456789ac" }
+    sdk.Observation.new(sdk.ObservationId.parse(key)?, sample_id()?, .Power(on), std.time.Timestamp { ns: 2 }, .None)
+}
+
+priv fn test_route(index: u64) -> Route fails { DiscoveryError, sdk.IdentityError } {
+    let doc = inventory(gradient_sample())?
+    Route { ieee: "0x00124b0000000001", friendly: "lamp", entity: sample_id()?, enabled: true,
+        plan: doc.devices[0].entities[index].clone() }
+}
+
+priv fn admit_test(mut d: Dispatch, mut replies: Vec<Waiter>, routes: Routes, move work: sdk.AdapterWork)
+needs { std.sys.Clock } {
+    match move work {
+        .Command { request, reply } => queue_command(mut d, mut replies, routes, "z", request, move reply),
+        .Notification { request: _, reply } => { let _ = sdk.discard_send(move reply); assert false }
+        .Function { request: _, reply } => { let _ = sdk.discard_call(move reply); assert false }
+    }
+}
+
+test "first match and subsequent reversal wait for the exact PUBACK or become ordinary on expiry or rejection" {
+    for outcome in 0..3 {
+        provide { std.sys.Clock.Test } {
+            let cell = std.sync.Channel.new<Option<sdk.CommandAnswer>>(1)
+            defer std.sync.Channel.release(move cell)
+            let replies = Vec.new_linear<Waiter>()
+            defer Vec.drain_with(move replies) { move item => abandon(move item) }
+            let routes = Routes { items: [test_route(0)?], revision: sdk.HealthRevision.new(1)? }
+            let d = dispatch()
+            admit_test(mut d, mut replies, routes, sdk.command(test_command(.PowerSet(true))?, cell.sink()))
+            assert d.attempts.len() == 1
+            assert d.attempts[0].payload == r#"{"state":"ON"}"#
+            d.attempts[0].phase = .Publishing(1)
+            let before = test_reading(true)?
+            let reversal = test_reading(false)?
+            assert correlate(mut d.attempts, packet("", true), before) is .Some(unlinked) && unlinked.evidence().is_none()
+            assert correlate(mut d.attempts, packet("", false, 1), before).is_some()
+            assert correlate(mut d.attempts, packet(""), before).is_none()
+            assert correlate(mut d.attempts, packet("", false, 3), reversal).is_none()
+            assert cell.try_recv().is_err() && resolve(mut replies, 2, true).is_none()
+            if outcome == 2 { std.sys.Clock.Test.advance(std.time.nanos(100)) }
+            let acceptance = resolve(mut replies, 1, outcome != 1)
+            let batch = accepted_attempt(mut d.attempts[0], acceptance)
+            assert batch.len() == 2 && batch[0].value is .Power(true) && batch[1].value is .Power(false)
+            assert batch[0].evidence().is_some() == (outcome == 0)
+            assert batch[1].evidence().is_none()
+            if outcome == 0 { assert cell.try_recv() is .Ok(.Some(.Accepted)) }
+            else if outcome == 1 { assert cell.try_recv() is .Ok(.Some(.Rejected(.EntityUnavailable))) }
+            else { assert cell.try_recv().is_err() }
+        }
+    }
+}
+
+test "one IEEE remains serialized while a second progresses and late evidence cannot satisfy" {
+    provide { std.sys.Clock.Test } {
+        let cell = std.sync.Channel.new<Option<sdk.CommandAnswer>>(1)
+        defer std.sync.Channel.release(move cell)
+        let replies = Vec.new_linear<Waiter>()
+        defer Vec.drain_with(move replies) { move item => abandon(move item) }
+        let routes = Routes { items: [test_route(0)?], revision: sdk.HealthRevision.new(1)? }
+        let d = dispatch()
+        admit_test(mut d, mut replies, routes, sdk.command(test_command(.PowerSet(true))?, cell.sink()))
+        let next = make_attempt(2, "z", routes.items[0], test_command(.PowerSet(false))?) ?? fail DiscoveryError.Malformed
+        let other = next.clone()
+        other.ieee = "0x00124b0000000002"
+        other.token = 3
+        d.attempts.push(move next)
+        d.attempts.push(move other)
+        assert runnable(d.attempts) == [1, 3]
+        d.attempts[0].phase = .Publishing(1)
+        let answer = resolve(mut replies, 1, true)
+        assert accepted_attempt(mut d.attempts[0], answer).is_empty()
+        assert runnable(d.attempts) == [3]
+        let reading = test_reading(true)?
+        assert correlate(mut d.attempts, packet("", false, 100), reading) is .Some(late) && late.evidence().is_none()
+        assert correlate(mut d.attempts, packet(""), reading) is .Some(ok) && ok.evidence().is_some()
+        assert runnable(d.attempts) == [2, 3]
+        assert correlate(mut d.attempts, packet(""), reading) is .Some(again) && again.evidence().is_none()
+    }
+}
+
+test "stateless effect completes at acceptance without evidence or refresh" {
+    provide { std.sys.Clock.Test } {
+        let cell = std.sync.Channel.new<Option<sdk.CommandAnswer>>(1)
+        defer std.sync.Channel.release(move cell)
+        let replies = Vec.new_linear<Waiter>()
+        defer Vec.drain_with(move replies) { move item => abandon(move item) }
+        let routes = Routes { items: [test_route(8)?], revision: sdk.HealthRevision.new(1)? }
+        let d = dispatch()
+        let op: sdk.Operation = .Setting(.Trigger(sdk.SettingLabel.new("blink")?))
+        admit_test(mut d, mut replies, routes, sdk.command(test_command(op)?, cell.sink()))
+        assert d.attempts[0].payload == r#"{"effect":"blink"}"#
+        d.attempts[0].phase = .Publishing(1)
+        let result = resolve(mut replies, 1, true)
+        assert result is .Some(.Complete) && cell.try_recv() is .Ok(.Some(.Accepted))
+        assert accepted_attempt(mut d.attempts[0], result).is_empty()
+        assert d.attempts[0].phase is .Done
+    }
+}
+
+test "refresh contract pins canonical entity identity and answers only the admitted call" {
+    provide { std.sys.Clock.Test } {
+        let catalog = refresh_catalog()?
+        let spec = catalog.entries()[0]
+        let args = spec.input().check(sdk.Object.parse(r#"{"entity_id":"ent_01912345-6789-7abc-8def-0123456789ab"}"#)?)?
+        let revision = sdk.Revision.parse("afc_01912345-6789-7abc-8def-0123456789ab")?
+        let call = sdk.Call.new(sdk.InvocationId.parse("afi_01912345-6789-7abc-8def-0123456789ab")?,
+            revision.clone(), spec.clone(), move args, sdk.Deadline { monotonic_ns: 100 })?
+        assert call.compatible(revision, catalog) && refresh_id(call) == .Some(sample_id()?)
+        let cell = std.sync.Channel.new<Option<sdk.CallOutcome>>(1)
+        defer std.sync.Channel.release(move cell)
+        let replies = Vec.new_linear<Waiter>()
+        defer Vec.drain_with(move replies) { move item => abandon(move item) }
+        let work = sdk.call(move call, cell.sink())
+        match move work {
+            .Function { request, reply } => replies.push_linear(.Refresh { token: 9, call: move request, reply: move reply }),
+            .Command { request: _, reply } => { let _ = sdk.discard_command(move reply); assert false }
+            .Notification { request: _, reply } => { let _ = sdk.discard_send(move reply); assert false }
+        }
+        let _ = resolve(mut replies, 8, true)
+        assert cell.try_recv().is_err()
+        let _ = resolve(mut replies, 9, true)
+        let .Ok(.Some(.Succeeded(out))) = cell.try_recv() else { assert false; return }
+        assert out.object().lookup("request_status") is .Some(.Text(text)) && text == "published"
+    }
+}
+
+test "PUBACK accepts before mandatory get; invalidation rejects and exact deadline expiry flushes ordinary" {
+    for outcome in 0..3 {
+        let script = Script { step: Shared.new_atomic(if outcome == 0 { 30 } else { 32 }) }
+        defer release_script(move script)
+        let out = std.sync.Channel.new<sdk.Observation>(2)
+        defer std.sync.Channel.release(move out)
+        provide { mqtt.BridgeLive, std.sys.Clock.Test, Recorder(script, out) } {
+            provide { Broker(Script { step: script.step.share() }) } {
+                let h = mqtt.BridgeHandle.new()
+                defer mqtt.Bridge.close(move h)
+                let cell = std.sync.Channel.new<Option<sdk.CommandAnswer>>(1)
+                defer std.sync.Channel.release(move cell)
+                let replies = Vec.new_linear<Waiter>()
+                defer Vec.drain_with(move replies) { move item => abandon(move item) }
+                let routes = Routes { items: [test_route(0)?], revision: sdk.HealthRevision.new(1)? }
+                let d = dispatch()
+                admit_test(mut d, mut replies, routes, sdk.command(test_command(.PowerSet(true))?, cell.sink()))
+                d.attempts[0].phase = .Publishing(1)
+                assert correlate(mut d.attempts, packet(""), test_reading(true)?).is_none()
+                assert correlate(mut d.attempts, packet(""), test_reading(false)?).is_none()
+                assert out.try_recv().is_err() && cell.try_recv().is_err()
+                if outcome == 0 {
+                    // The broker refuses the follow-up read. The /set was already
+                    // accepted and only the first observation may be linked.
+                    assert !complete_publication(mut h, mut d, mut replies, 1)?
+                    assert cell.try_recv() is .Ok(.Some(.Accepted))
+                    assert step(script) == 33
+                } else if outcome == 1 {
+                    expire(mut d, mut replies, true)?
+                    assert cell.try_recv() is .Ok(.Some(.Rejected(.EntityUnavailable)))
+                    assert d.attempts.is_empty() && step(script) == 34
+                    assert complete_publication(mut h, mut d, mut replies, 1)?
+                    assert cell.try_recv().is_err()
+                } else {
+                    std.sys.Clock.Test.advance(std.time.nanos(100))
+                    expire(mut d, mut replies, false)?
+                    assert cell.try_recv().is_err()
+                    assert d.attempts.is_empty() && step(script) == 34
+                    assert resolve(mut replies, 1, true).is_none()
+                    assert complete_publication(mut h, mut d, mut replies, 1)?
+                    assert cell.try_recv().is_err() && step(script) == 34
+                }
+                let .Ok(first) = out.try_recv() else { assert false; return }
+                let .Ok(second) = out.try_recv() else { assert false; return }
+                assert first.id.as_str() == "obs_01912345-6789-7abc-8def-0123456789ab"
+                assert first.value is .Power(true)
+                if outcome == 0 {
+                    if first.evidence() is .Some(proof) {
+                        let request = proof.command()
+                        assert request.id().as_str() == "cmd_01912345-6789-7abc-8def-0123456789ab"
+                        assert request.correlation().as_str() == "cor_01912345-6789-7abc-8def-0123456789ab"
+                        assert request.entity() == first.entity && request.entity().as_str() == "ent_01912345-6789-7abc-8def-0123456789ab"
+                        assert request.generation() == 7
+                    } else { assert false }
+                } else { assert first.evidence().is_none() }
+                assert second.id.as_str() == "obs_01912345-6789-7abc-8def-0123456789ac"
+                assert second.value is .Power(false)
+                assert second.evidence().is_none()
+                assert out.try_recv().is_err()
+            }
+        }
+    }
+}
+
+test "unrelated Entity report remains unlinked while command holds readings" {
+    let script = Script { step: Shared.new_atomic(32) }
+    defer release_script(move script)
+    let out = std.sync.Channel.new<sdk.Observation>(1)
+    defer std.sync.Channel.release(move out)
+    provide { std.sys.Clock.Test, Recorder(script, out) } {
+        let cell = std.sync.Channel.new<Option<sdk.CommandAnswer>>(1)
+        defer std.sync.Channel.release(move cell)
+        let replies = Vec.new_linear<Waiter>()
+        defer Vec.drain_with(move replies) { move item => abandon(move item) }
+        let routes = Routes { items: [test_route(0)?], revision: sdk.HealthRevision.new(1)? }
+        let d = dispatch()
+        admit_test(mut d, mut replies, routes, sdk.command(test_command(.PowerSet(true))?, cell.sink()))
+        d.attempts[0].phase = .Publishing(1)
+        assert correlate(mut d.attempts, packet(""), test_reading(true)?).is_none()
+        assert correlate(mut d.attempts, packet(""), test_reading(false)?).is_none()
+        assert out.try_recv().is_err()
+        let other = sdk.Observation.new(
+            sdk.ObservationId.parse("obs_01912345-6789-7abc-8def-0123456789ad")?,
+            sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789ac")?,
+            .Power(false), std.time.Timestamp { ns: 2 }, .None)
+        let passed = correlate(mut d.attempts, packet(""), other)
+        let .Some(reading) = passed else { assert false; return }
+        assert reading.evidence().is_none() && d.attempts[0].held.len() == 2
+        submit_reading(move reading)?
+        let .Ok(seen) = out.try_recv() else { assert false; return }
+        assert seen.entity.as_str() == "ent_01912345-6789-7abc-8def-0123456789ac"
+        assert seen.value is .Power(false) && seen.evidence().is_none()
+        assert step(script) == 33
+        assert out.try_recv().is_err()
+    }
+}
+
+test "read-only and disabled routes cannot enqueue an MQTT write" {
+    provide { std.sys.Clock.Test } {
+        let replies = Vec.new_linear<Waiter>()
+        defer Vec.drain_with(move replies) { move item => abandon(move item) }
+        let d = dispatch()
+        let indices: Vec<u64> = [0, 10]
+        for index in indices {
+            let cell = std.sync.Channel.new<Option<sdk.CommandAnswer>>(1)
+            defer std.sync.Channel.release(move cell)
+            let route = test_route(index)?
+            route.enabled = index != 0
+            let routes = Routes { items: [move route], revision: sdk.HealthRevision.new(1)? }
+            admit_test(mut d, mut replies, routes, sdk.command(test_command(.PowerSet(true))?, cell.sink()))
+            assert cell.try_recv() is .Ok(.Some(.Rejected(.EntityUnavailable)))
+            assert d.attempts.is_empty() && replies.is_empty_linear()
+        }
+    }
+}

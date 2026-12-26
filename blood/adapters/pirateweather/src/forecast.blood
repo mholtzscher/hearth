@@ -1,0 +1,50 @@
+namespace pirateweather
+
+priv fn forecast_block(kind: sdk.ForecastSupport) -> str {
+    match kind { .Hourly => "hourly", .Daily => "daily" }
+}
+
+priv fn decode_forecast(root: std.json.Cursor, kind: sdk.ForecastSupport, count: u64)
+    -> Forecast needs { std.sys.Fs } fails { WeatherError } {
+    if count == 0 || count > kind.limit() { fail .InvalidResponse }
+    let .Some(timezone) = text(root, "timezone", 128) else { fail .InvalidResponse }
+    let zone = zones.Zone.load(timezone) ?? fail .InvalidResponse
+    let block = root.field(forecast_block(kind)) ?? fail .InvalidResponse
+    let data = block.field("data") ?? fail .InvalidResponse
+    let periods: Vec<Period> = []
+    let previous: i64 = -62135596801
+    while periods.len() < count {
+        let .Some(doc) = data.next_elem() ?? fail .InvalidResponse else { break }
+        let seconds = source_seconds(doc)?
+        if seconds <= previous { fail .InvalidResponse }
+        periods.push(period(doc, kind, zone, seconds)?)
+        previous = seconds
+    }
+    if periods.is_empty() { fail .InvalidResponse }
+    Forecast { timezone: move timezone, periods: move periods }
+}
+
+// Each block fails independently so an unavailable sibling cannot erase evidence.
+priv fn hourly_state(root: std.json.Cursor) -> Option<sdk.HourlyForecast> needs { std.sys.Fs } {
+    let kind: sdk.ForecastSupport = .Hourly
+    let forecast = decode_forecast(root, kind, kind.limit()) ?? return .None
+    let periods: Vec<sdk.HourlyPeriod> = []
+    for p in forecast.periods {
+        let .Hourly(actual, apparent) = p.temperatures else { return .None }
+        let w = weather_forecast(p.conditions, p.start.clone()) ?? return .None
+        periods.push(sdk.HourlyPeriod.new(move w, actual, apparent) ?? return .None)
+    }
+    (try sdk.HourlyForecast.new(move periods)).ok()
+}
+
+priv fn daily_state(root: std.json.Cursor) -> Option<sdk.DailyForecast> needs { std.sys.Fs } {
+    let kind: sdk.ForecastSupport = .Daily
+    let forecast = decode_forecast(root, kind, kind.limit()) ?? return .None
+    let periods: Vec<sdk.DailyPeriod> = []
+    for p in forecast.periods {
+        let .Daily(date, low, high) = p.temperatures else { return .None }
+        let w = weather_forecast(p.conditions, p.start.clone()) ?? return .None
+        periods.push(sdk.DailyPeriod.new(move w, date.clone(), low, high) ?? return .None)
+    }
+    (try sdk.DailyForecast.new(move periods)).ok()
+}

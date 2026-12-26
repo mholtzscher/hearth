@@ -1,0 +1,79 @@
+namespace esphome
+
+priv linear struct Pending {
+    reply: sdk.CommandReply,
+    key: u32, platform: Platform, frame: Frame, until: u64,
+    stop: bool, effect: bool, writing: bool,
+}
+
+priv fn reject_command(move reply: sdk.CommandReply, reason: sdk.CommandReason) needs { std.sys.Clock } {
+    let _ = sdk.answer(move reply, .Rejected(reason)) catch {
+        sdk.AnswerError.Late | sdk.AnswerError.Stopped => return,
+    }
+}
+
+priv fn admit(mut workers: Vec<Worker>, mut account: Account, move work: sdk.AdapterWork)
+    needs { sdk.Turn, std.sys.Clock } {
+    match move work {
+        .Notification { request: _, reply } => { let _ = sdk.discard_send(move reply) },
+        .Function { request: _, reply } => { let _ = sdk.discard_call(move reply) },
+        .Command { request, reply } => {
+            let generation = request.generation()
+            if sdk.Turn.cancelled() || std.sys.Clock.now() >= request.until().monotonic_ns ||
+                (account.generation is .Some(active) && generation != active) {
+                reject_command(move reply, .EntityUnavailable)
+                return
+            }
+            account.generation = .Some(generation)
+            for row in account.owned {
+                if row.entity != request.entity() { continue }
+                for worker in mut workers {
+                    if worker.endpoint.mac != row.mac || worker.session.phase != .Online { continue }
+                    let result = try prepare(worker, row.key, request.operation())
+                    match move result {
+                        .Err(reason) => { reject_command(move reply, reason) },
+                        .Ok(job) => {
+                            worker.queue.push_linear(Pending { reply: move reply, key: job.key, platform: job.platform,
+                                frame: move job.frame, until: request.until().monotonic_ns, stop: job.stop,
+                                effect: job.effect, writing: false })
+                        },
+                    }
+                    return
+                }
+                reject_command(move reply, .EntityUnavailable)
+                return
+            }
+            reject_command(move reply, .UpstreamRejected)
+        },
+    }
+}
+
+priv struct Prepared { key: u32, platform: Platform, frame: Frame, stop: bool, effect: bool }
+
+priv fn prepare(w: Worker, key: sdk.EntityKey, op: sdk.Operation) -> Prepared fails { sdk.CommandReason } {
+    let .Some(active) = w.session.installed else { fail .EntityUnavailable }
+    let registered = active.registration.entities.get_view(key) ?? fail .EntityUnavailable
+    if !registered.enabled { fail .EntityUnavailable }
+    let job = prepare_command(active.plan, key, op) ?? fail .UpstreamRejected
+    for i in 0..active.plan.targets.len() {
+        if active.plan.binding.entities()[i].key() != key { continue }
+        let platform = active.plan.targets[i].platform
+        let stop = job.command is .CoverStop
+        let effect = job.command is .Light(light) && light.effect.is_some()
+        let count: u64 = 0
+        let total: u64 = 0
+        for item in w.queue {
+            total += 1
+            if item.key == job.key && item.platform == platform { count += 1 }
+        }
+        if !stop {
+            for item in w.session.evidence {
+                if item.key == job.key && item.platform == platform { count += 1 }
+            }
+        }
+        if count >= 16 || total >= 128 { fail .EntityUnavailable }
+        let frame = encode_command(job.key, 0, job.command) ?? fail .UpstreamRejected
+        return Prepared { key: job.key, platform, frame, stop, effect }
+    }
+    fail .EntityUnavailable
+}

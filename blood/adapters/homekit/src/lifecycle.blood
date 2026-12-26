@@ -1,0 +1,95 @@
+namespace homekit
+
+priv struct Bridge {
+    settings: Settings,
+    store: Store,
+    watch: Watch,
+    inventory: sdk.BridgeInventory,
+    plan: HapPlan,
+    writes: WriteQueue,
+    events: Events = Events {},
+    active: bool = false,
+    stale: bool = false,
+    reload: Option<u64> = .None,
+    lost: Option<u64> = .None,
+    health: Option<str> = .None,
+    pending: Set<str>,
+}
+
+priv fn selected_devices(store: Store) -> Vec<Exposure> {
+    let items: Vec<Exposure> = []
+    for id in store.data.exposures.keys_view() {
+        if store.data.exposures.lookup(id) is .Some(e) { items.push(move e) }
+    }
+    items.sort_by { a, b => a.aid.cmp(b.aid) }
+    items
+}
+
+priv fn schedule_reload(mut b: Bridge, now: u64) {
+    if b.reload.is_some() { return }
+    b.reload = .Some(now.saturating_add(2_000_000_000))
+    b.watch.published = false
+    b.watch.pending.clear()
+    b.events = Events {}
+    let _ = abandon_writes(mut b.writes)
+}
+
+priv fn start_server(mut server: hap.Server, mut b: Bridge) needs { hap.Hap } fails { hap.Error } {
+    let plan = hap_build(selected_devices(b.store), b.inventory, b.settings) ?? fail .Invalid
+    let setup = b.store.pairing()
+    hap.Hap.prepare(mut server, b.settings.interfaces, plan.accessories)?
+    hap.Hap.start(mut server, hap.Config {
+        directory: setup.directory, listen: "0.0.0.0:${b.settings.listen_port}",
+        name: setup.name, pin: setup.pin, setup_id: setup.setup_id,
+    })?
+    if !hap.Hap.active(mut server)? { fail .Stopped }
+    let _ = hap.Hap.controllers(mut server)?
+    b.plan = move plan
+    b.writes = new_writes()
+    b.events = Events {}
+    b.active = true
+    b.reload = .None
+    watch_publish(mut b.watch, b.plan)
+}
+
+priv fn stop_server(mut server: hap.Server, mut b: Bridge) needs { hap.Hap } fails { RuntimeError } {
+    b.active = false
+    b.watch.published = false
+    b.watch.pending.clear()
+    let _ = abandon_writes(mut b.writes)
+    let old = std.mem.replace(mut server, hap.Server.new())
+    hap.Hap.close(move old) ?? fail .Close
+}
+
+priv fn restart(mut server: hap.Server, mut b: Bridge) -> bool
+    needs { hap.Hap, std.sys.Clock } fails { RuntimeError } {
+    if (try start_server(mut server, mut b)).is_ok() { return true }
+    stop_server(mut server, mut b)?
+    b.reload = .None
+    schedule_reload(mut b, std.sys.Clock.now())
+    false
+}
+
+priv fn pairing_status(mut server: hap.Server, b: Bridge) -> PairingStatus needs { hap.Hap } {
+    if !b.active || b.reload.is_some() { return .Busy }
+    let count = hap.Hap.controllers(mut server) ?? return .Busy
+    .Ready { count, setup: b.store.pairing() }
+}
+
+priv fn rotate(mut server: hap.Server, mut b: Bridge) -> MutationResult
+    needs { hap.Hap, PrivateFiles, std.sys.Random, std.sys.Clock } fails { RuntimeError } {
+    stop_server(mut server, mut b)?
+    let rotated = try b.store.rotate_pairing()
+    after_rotation(mut server, mut b, rotated)?
+}
+
+priv fn after_rotation(mut server: hap.Server, mut b: Bridge, rotated: Result<(), StoreError>) -> MutationResult
+    needs { hap.Hap, PrivateFiles, std.sys.Clock } fails { RuntimeError } {
+    if rotated is .Err(.DurabilityUncertain) { return .Store(.DurabilityUncertain) }
+    let cleaned = rotated.is_err() || (try b.store.clean_retired()).is_ok()
+    if !restart(mut server, mut b)? || !cleaned { return .ReloadFailed }
+    if rotated is .Err(e) { return .Store(e) }
+    let status = pairing_status(mut server, b)
+    if status is .Busy { return .ReloadFailed }
+    .Reset(move status)
+}

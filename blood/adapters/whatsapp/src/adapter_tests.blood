@@ -1,0 +1,94 @@
+namespace whatsapp
+
+priv layer Registry(epoch: u64): sdk.CorePort needs { std.sys.Clock } {
+    fn register(move site: sdk.Binding, until: sdk.Deadline) -> sdk.Registration fails { sdk.RegistrationError } {
+        fail .Closed
+    }
+
+    fn report(move reading: sdk.Observation, until: sdk.Deadline) -> sdk.Receipt fails { sdk.ReportError } {
+        fail .Closed
+    }
+
+    fn availability(revision: sdk.HealthRevision, move update: sdk.Availability, until: sdk.Deadline)
+    -> sdk.AvailabilityReceipt fails { sdk.AvailabilityError } {
+        fail .Closed
+    }
+
+    fn event(move event: sdk.EntityEvent, until: sdk.Deadline) -> sdk.EventReceipt fails { sdk.EventError } {
+        fail .Closed
+    }
+
+    fn catalog(move catalog: sdk.Catalog, until: sdk.Deadline) -> sdk.Revision fails { sdk.CatalogError } {
+        fail .Closed
+    }
+
+    fn health(move status: sdk.Health, until: sdk.Deadline) -> sdk.HealthRevision fails { sdk.HealthError } {
+        assert std.sys.Clock.now() == epoch + 1
+        std.sys.Clock.sleep(std.time.nanos(1))
+        assert status.status is .Healthy
+        let .Ok(revision) = try sdk.HealthRevision.new(1) else { fail .Storage }
+        revision
+    }
+
+    fn destinations(move entries: sdk.Destinations, until: sdk.Deadline)
+    -> sdk.DestinationMap fails { sdk.DestinationError } {
+        assert std.sys.Clock.now() == epoch
+        std.sys.Clock.sleep(std.time.nanos(1))
+        assert entries.entries().len() == 1 && entries.entries()[0].name() == "Home"
+        let key = entries.entries()[0].key().to_owned()
+        assert key.as_str() == "home"
+        let .Ok(id) = try sdk.DestinationId.parse("ndst_01950000-0000-7000-8000-000000000002") else { fail .InvalidMapping }
+        let .Ok(map) = try entries.mapping([sdk.DestinationMapping { key: move key, id: move id }]) else { fail .InvalidMapping }
+        map
+    }
+}
+
+priv layer Control(stop: u64): sdk.Turn needs { std.sys.Clock } {
+    fn cancelled() -> bool { std.sys.Clock.now() >= stop }
+    fn schedule(next: Option<sdk.Deadline>) {
+        if next is .Some(d) { assert d.monotonic_ns <= std.sys.Clock.now() + 8_000_000 }
+    }
+}
+
+priv layer Requests(first: view std.sync.Channel<Option<sdk.SendOutcome>>,
+    second: view std.sync.Channel<Option<sdk.SendOutcome>>, base: u64): sdk.Inbox needs { std.sys.Clock } {
+    fn receive(until: sdk.Deadline) -> sdk.AdapterWork fails { sdk.ReceiveError } {
+        let elapsed = std.sys.Clock.now() - base
+        if elapsed > 2 {
+            assert first.try_recv().is_err()
+            assert second.try_recv() is .Ok(.Some(.NotSent(.AdapterBusy)))
+            std.sys.Clock.sleep(std.time.nanos(100))
+            fail .Timeout
+        }
+        if elapsed == 0 { assert until.monotonic_ns >= base + 100_000_000 }
+        std.sys.Clock.sleep(std.time.nanos(1))
+        let .Ok(attempt) = try sdk.AttemptId.parse("ntf_01912345-1234-7123-8123-123456789abc") else { fail .Closed }
+        let .Ok(request) = try sdk.Send.new(attempt, "home", "", "hello", sdk.Deadline { monotonic_ns: base + 10000000 }, std.time.Timestamp { ns: 1777687200000000123 }) else { fail .Closed }
+        if elapsed == 0 { return sdk.notification(move request, first.sink()) }
+        sdk.notification(move request, second.sink())
+    }
+}
+
+test "second notification is refused immediately while the first remains blocked until shutdown" {
+    provide { std.sys.Clock.Test, transport.Live } {
+        let epoch = std.sys.Clock.now()
+        let base = epoch + 2
+        let first = std.sync.Channel.new<Option<sdk.SendOutcome>>(1)
+        defer std.sync.Channel.release(move first)
+        let second = std.sync.Channel.new<Option<sdk.SendOutcome>>(1)
+        defer std.sync.Channel.release(move second)
+        provide { Registry(epoch), Control(base + 100), Requests(first, second, base), Fixture(base + 4, 1, 10) } {
+            let .Some(recipient) = Recipient.check("user:319") else { assert false; return }
+            run(recipient, "home", "Home", "fixture-token")?
+        }
+        assert first.try_recv() is .Ok(.Some(.Unknown(.TransportError)))
+    }
+}
+
+test "bearer rejects controls and limits encoded bytes" {
+    assert valid_token(std.text.repeat("é", 2048))
+    assert !valid_token(std.text.repeat("é", 2049))
+    for bad in ["", "a b", "abc\r\nInjected:", "a\u{9f}b", "a　b"] {
+        assert !valid_token(bad)
+    }
+}

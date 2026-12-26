@@ -1,0 +1,44 @@
+namespace accuweather
+
+priv struct Snapshot {
+    key: str,
+    value: Option<sdk.StateValue>,
+}
+
+priv fn series_values(numbers: Map<str, u64>) -> Map<sdk.SeriesKey, f64> fails { sdk.OutlookError } {
+    let values: Map<sdk.SeriesKey, f64> = Map.new()
+    for key in numbers.keys_view() {
+        let n = numbers.get(key) ?? fail .InvalidValue
+        values.insert(sdk.SeriesKey.parse(key)?, n.to_f64())
+    }
+    values
+}
+
+priv fn observations(catalog: Vec<Item>, days: Vec<Day>, starts_today: bool) -> Vec<Snapshot>
+fails { sdk.MeasurementError, sdk.OutlookError } {
+    let result: Vec<Snapshot> = []
+    for item in catalog {
+        let level: Option<sdk.StateValue> = .None
+        let count: Option<sdk.StateValue> = .None
+        if starts_today {
+            if days[0].values.lookup(item.field) is .Some(n) {
+                level = .Some(.Numeric(level_support(item)?.measure(n.to_f64())?))
+            }
+            if days[0].details.lookup(item.field) is .Some(n) {
+                let support = sdk.NumericSupport.new(count_quantity()?, .None)?
+                count = .Some(.Numeric(support.measure(n.to_f64())?))
+            }
+        }
+        result.push(Snapshot { key: "${item.key}-level", value: move level })
+        if item.counted {
+            result.push(Snapshot { key: "${item.key}-count", value: move count })
+        }
+    }
+    let support = outlook_support()?
+    let periods: Vec<sdk.Period> = []
+    for day in days {
+        periods.push(support.period(sdk.Date.parse(day.date)?, series_values(day.values)?, series_values(day.details)?)?)
+    }
+    result.push(Snapshot { key: OUTLOOK, value: .Some(.DailyOutlook(support.forecast(move periods)?)) })
+    result
+}

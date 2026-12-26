@@ -1,0 +1,32 @@
+namespace pirateweather
+
+test "invalid current data with a usable forecast publishes only unhealthy health" {
+    provide { std.sys.Host } {
+        provide { std.sys.Clock.Test, std.sys.Random.Fixed } {
+            let mapped = routes(registered_site()?)?
+            let body = r#"{"flags":{"units":"si"},"timezone":"UTC","hourly":{"data":[{"time":0,"temperature":1}]}}"#
+            let result = Outcome.Ready { body: std.bytes.of_str(body), received: std.sys.Clock.wall() }
+            provide { Registry, WorkerControl(20) } {
+                periodic(mapped, Set.new(), std.time.seconds(900), result)?
+            }
+            assert std.sys.Clock.now() == 1
+        }
+    }
+}
+
+test "cancellation after health or availability stops before the next publication" {
+    for stop in 9..=10 {
+        provide { std.sys.Host } {
+            provide { std.sys.Clock.Test, std.sys.Random.Fixed } {
+                std.sys.Clock.sleep(std.time.nanos(8))
+                let mapped = routes(registered_site()?)?
+                let body = r#"{"flags":{"units":"si"},"currently":{"time":2000,"temperature":2.5},"timezone":"UTC","daily":{"data":[{"time":0,"temperatureMin":1}]}}"#
+                let result = Outcome.Ready { body: std.bytes.of_str(body), received: std.time.Timestamp { ns: 2000000000000 } }
+                provide { Registry, WorkerControl(stop) } {
+                    periodic(mapped, Set.new(), std.time.seconds(900), result)?
+                }
+                assert std.sys.Clock.now() == stop
+            }
+        }
+    }
+}

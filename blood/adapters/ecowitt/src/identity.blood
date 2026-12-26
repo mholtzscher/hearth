@@ -1,0 +1,58 @@
+namespace ecowitt
+
+pub shareable extern service Identity {
+    fn sha256(data: [u8], mut digest: [u8]) = "hearth_ecowitt_sha256"
+    fn equal(a: [u8], b: [u8]) -> i32 = "hearth_ecowitt_equal"
+}
+
+priv fn fingerprint(data: [u8]) -> Vec<u8> needs { Identity } {
+    let digest: Vec<u8> = Vec.filled(32, 0)
+    Identity.sha256(data, mut digest.items.slice_mut(0, 32))
+    digest
+}
+
+pub fn client_id(adapter_id: str) -> str needs { Identity } {
+    let digest = fingerprint(adapter_id)
+    "hearth-eco-${std.enc.hex_str(digest.view_of()[0..6])}"
+}
+
+@derive(Copy)
+pub enum Slot { Gateway, OutdoorArray }
+
+pub fn Slot.external_id(slot: Slot) -> str {
+    match slot {
+        .Gateway => "gateway",
+        .OutdoorArray => "outdoor-array",
+    }
+}
+
+pub fn Slot.binding_key(slot: Slot) -> sdk.BindingKey fails { sdk.IdentityError } {
+    sdk.BindingKey.parse(slot.external_id())?
+}
+
+pub fn Slot.entity_external_id(slot: Slot, key: sdk.EntityKey) -> str {
+    "${slot.external_id()}/${key.as_str()}"
+}
+
+pub struct Passkey { priv bytes: Vec<u8> }
+
+@derive(Copy)
+pub enum PasskeyError { MissingIdentity, Malformed, WrongPasskey }
+
+priv fn decode(value: str) -> Vec<u8> fails { PasskeyError } {
+    if value.is_empty() { fail .MissingIdentity }
+    if value.len() != 32 { fail .Malformed }
+    std.enc.hex_decode_vec(value) ?? { fail .Malformed }
+}
+
+/// Configuration supplies the trimmed file contents. The all-zero key is unset.
+pub fn Passkey.parse(value: str) -> Passkey fails { PasskeyError } {
+    let bytes = decode(value)?
+    if value == "00000000000000000000000000000000" { fail .MissingIdentity }
+    Passkey { bytes: move bytes }
+}
+
+pub fn Passkey.verify(expected: Passkey, report: str) needs { Identity } fails { PasskeyError } {
+    let bytes = decode(report)?
+    if Identity.equal(bytes, expected.bytes) == 0 { fail .WrongPasskey }
+}

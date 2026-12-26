@@ -1,0 +1,158 @@
+namespace hap;
+
+pub linear struct Server { priv id: u64 }
+pub fn Server.new() -> Server { Server { id: 0 } }
+
+pub struct Config {
+    pub directory: str,
+    pub listen: str,
+    pub name: str,
+    pub pin: str,
+    pub setup_id: str,
+}
+
+@derive(Copy)
+pub enum Button { Single, Double, Long }
+@derive(Copy)
+pub enum Status { Communication, Busy, Timeout, Missing, Invalid }
+pub enum Answer { Read(Value), Written, Failed(Status) }
+
+pub struct Request {
+    pub id: u64,
+    pub aid: u64,
+    pub iid: u64,
+    pub write: Option<Value>,
+}
+
+priv fn status_code(status: Status) -> i64 {
+    match status {
+        .Communication => -70402,
+        .Busy => -70403,
+        .Timeout => -70408,
+        .Missing => -70409,
+        .Invalid => -70410,
+    }
+}
+
+priv fn field(h: u64, index: u64) -> u64 needs { Raw } fails { Error } {
+    let out = Vec.filled<u64>(1, 0)
+    expect(Raw.hap_request(h, index, mut out), 0)?
+    out[0]
+}
+
+/// Always close, including on prepare/start failure. Publish returns true
+/// for queued updates. Restore forces an event even for unchanged values
+/// after a failed command; each button press queues separately. Check live
+/// before work. Native consumes the current ID on answer, even on timeout.
+pub shareable service Hap {
+    fn prepare(mut server: Server, interfaces: Vec<str>, accessories: Vec<Accessory>) fails { Error };
+    fn start(mut server: Server, c: Config) fails { Error };
+    fn close(move server: Server) fails { Error };
+    fn active(mut server: Server) -> bool fails { Error };
+    fn controllers(mut server: Server) -> u64 fails { Error };
+    fn configuration(mut server: Server) -> u64 fails { Error };
+    fn device_id(mut server: Server) -> Vec<u8> fails { Error };
+    fn address(mut server: Server) -> str fails { Error };
+    fn cached(mut server: Server, aid: u64, iid: u64) -> Value fails { Error };
+    fn publish(mut server: Server, aid: u64, iid: u64, value: Value) -> bool fails { Error };
+    fn restore(mut server: Server, aid: u64, iid: u64, value: Value) fails { Error };
+    fn button(mut server: Server, aid: u64, iid: u64, event: Button) fails { Error };
+    fn take(mut server: Server) -> Option<Request> fails { Error };
+    fn live(mut server: Server, id: u64) -> bool fails { Error };
+    fn answer(mut server: Server, id: u64, answer: Answer) fails { Error };
+}
+
+priv layer Native: Hap needs { Raw } {
+    fn prepare(mut server: Server, interfaces: Vec<str>, accessories: Vec<Accessory>) fails { Error } {
+        if server.id != 0 { fail .State }
+        server.id = Raw.hap_new()
+        if server.id == 0 { fail .Library }
+        for name in interfaces { expect(Raw.hap_interface(server.id, bytes(name)?), 0)? }
+        for a in accessories { append(server.id, a)? }
+    }
+
+    fn start(mut server: Server, c: Config) fails { Error } {
+        expect(Raw.hap_start(server.id, bytes(c.directory)?, bytes(c.listen)?,
+            bytes(c.name)?, bytes(c.pin)?, bytes(c.setup_id)?), 0)?
+    }
+
+    fn close(move server: Server) fails { Error } {
+        let Server { id } = move server
+        if id != 0 { expect(Raw.hap_close(id), 0)? }
+    }
+
+    fn active(mut server: Server) -> bool fails { Error } {
+        flag(Raw.hap_active(server.id))?
+    }
+
+    fn controllers(mut server: Server) -> u64 fails { Error } {
+        checked(Raw.hap_controllers(server.id))?
+    }
+
+    fn configuration(mut server: Server) -> u64 fails { Error } {
+        checked(Raw.hap_configuration(server.id))?
+    }
+
+    fn device_id(mut server: Server) -> Vec<u8> fails { Error } {
+        let data = Vec.filled<u8>(6, 0)
+        expect(Raw.hap_device_id(server.id, mut data), 6)?
+        move data
+    }
+
+    fn address(mut server: Server) -> str fails { Error } {
+        let data = Vec.filled<u8>(256, 0)
+        let size = checked(Raw.hap_address(server.id, mut data))?
+        if size > data.len() { fail .Malformed }
+        utf8(data.slice(0, size))?
+    }
+
+    fn cached(mut server: Server, aid: u64, iid: u64) -> Value fails { Error } {
+        expect(Raw.hap_cached(server.id, aid, iid), 0)?
+        snapshot(server.id, 0)?
+    }
+
+    fn publish(mut server: Server, aid: u64, iid: u64, value: Value) -> bool fails { Error } {
+        let s = encode(value, false)?
+        flag(Raw.hap_publish(server.id, aid, iid, s.tag, s.bits, s.number, s.data))?
+    }
+
+    fn restore(mut server: Server, aid: u64, iid: u64, value: Value) fails { Error } {
+        let s = encode(value, false)?
+        expect(Raw.hap_restore(server.id, aid, iid, s.tag, s.bits, s.number, s.data), 1)?
+    }
+
+    fn button(mut server: Server, aid: u64, iid: u64, event: Button) fails { Error } {
+        let n: u64 = match event { .Single => 0, .Double => 1, .Long => 2 }
+        expect(Raw.hap_button(server.id, aid, iid, n), 1)?
+    }
+
+    fn take(mut server: Server) -> Option<Request> fails { Error } {
+        let h = server.id
+        let kind = checked(Raw.hap_take(h))?
+        if kind == 0 { return .None }
+        let id = field(h, 0)?
+        errdefer { let _ = Raw.hap_fail(h, id, -70402) }
+        if kind > 2 { fail .Malformed }
+        let aid = field(h, 1)?
+        let iid = field(h, 2)?
+        let write: Option<Value> = if kind == 2 { .Some(snapshot(h, 1)?) } else { .None }
+        .Some(Request { id, aid, iid, write })
+    }
+
+    fn live(mut server: Server, id: u64) -> bool fails { Error } {
+        flag(Raw.hap_live(server.id, id))?
+    }
+
+    fn answer(mut server: Server, id: u64, answer: Answer) fails { Error } {
+        match answer {
+            .Read(value) => {
+                let s = encode(value, true)?
+                expect(Raw.hap_reply(server.id, id, s.tag, s.bits, s.number, s.data), 0)?
+            },
+            .Written => expect(Raw.hap_written(server.id, id), 0)?,
+            .Failed(status) => expect(Raw.hap_fail(server.id, id, status_code(status)), 0)?,
+        }
+    }
+}
+
+pub bundle Live = { Raw, Native, NativeDns }

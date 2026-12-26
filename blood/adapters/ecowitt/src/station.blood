@@ -1,0 +1,64 @@
+namespace ecowitt
+
+@derive(Copy)
+priv enum Condition { Unknown, Healthy(sdk.HealthRevision), Silent, Offline }
+
+priv struct Station {
+    routes: Vec<Route>,
+    fields: Vec<Field>,
+    window: u64,
+    health: Condition = .Unknown,
+    silence: u64 = std.u64.MAX,
+    cutoff: u64 = 0,
+    signature: Option<ReportSignature> = .None,
+}
+
+priv fn new_station(move plan: Vec<Route>, seconds: u64) -> Station {
+    let fields = Vec.filled(plan.len(), Field {})
+    Station { routes: move plan, fields, window: seconds * 3_000_000_000 }
+}
+
+priv fn accept(mut s: Station, message: mqtt.Message, key: Passkey) -> Option<Projection> needs { Identity } {
+    if message.retained { return .None }
+    let report = parse_report(message.payload, message.received_at, key) ?? { return .None }
+    if s.signature is .Some(last) {
+        if last == report.signature { return .None }
+    }
+    s.signature = .Some(report.signature.clone())
+    .Some(project(s.routes, report, message.received_at))
+}
+
+priv fn invalidate(mut s: Station, offline: bool)
+needs { sdk.Turn, sdk.CorePort, std.sys.Clock } fails { WorkerError } {
+    if offline && s.health is .Offline { return }
+    if !offline { s.cutoff = s.silence }
+    s.silence = std.u64.MAX
+    s.health = if offline { .Offline } else { .Silent }
+    for f in mut s.fields { f.announced = .Unknown }
+    let code = if offline { "hearth.external_system_unavailable" } else { "adapter.hearth-adapter-ecowitt.station_silent" }
+    let reason = sdk.HealthReason.parse(code) ?? fail .InvalidEvidence
+    if sdk.Turn.cancelled() { return }
+    let status = sdk.Health { status: .Unhealthy(move reason), source_observed_at: std.sys.Clock.wall() }
+    let _ = sdk.CorePort.health(move status, limit(s.silence)) catch { e => fail .Health(e) }
+}
+
+// Loss outranks silence. Check again after each blocking acknowledgement.
+priv fn connected(mut s: Station, h: mqtt.Handle) -> bool
+needs { mqtt.Subscriber, sdk.Turn, sdk.CorePort, std.sys.Clock } fails { WorkerError } {
+    if sdk.Turn.cancelled() { return false }
+    if mqtt.Subscriber.sealed(h) {
+        invalidate(mut s, true)?
+        return false
+    }
+    if std.sys.Clock.now() >= s.silence { invalidate(mut s, false)? }
+    !sdk.Turn.cancelled() && !mqtt.Subscriber.sealed(h)
+}
+
+priv fn service_station(mut s: Station, h: mqtt.Handle)
+needs { mqtt.Subscriber, sdk.Turn, sdk.CorePort, std.sys.Clock, std.sys.Random } fails { WorkerError } {
+    if !connected(mut s, h)? { return }
+    let now = std.sys.Clock.now()
+    if now < next_due(s) { return }
+    let entries = stale(mut s, now, std.sys.Clock.wall())?
+    announce(mut s, h, move entries)?
+}

@@ -1,0 +1,113 @@
+namespace esphome
+
+@derive(Copy, Eq)
+priv enum Phase { Waiting, Opening, Hello, Authentication, Info, Inventory, Subscribing, Online }
+
+priv struct Session {
+    phase: Phase = .Waiting,
+    started: u64 = 0,
+    until: u64 = 0,
+    info: DeviceInfo = DeviceInfo {},
+    inventory: Vec<EntityInfo> = [],
+    installed: Option<Installed> = .None,
+    evidence: Vec<Attempt> = [],
+    lights: Map<u32, bool> = Map.new(),
+}
+
+priv linear struct Worker {
+    endpoint: Endpoint,
+    socket: Connection,
+    session: Session,
+    retry: u64,
+    queue: Vec<Pending>,
+}
+
+priv fn worker(endpoint: Endpoint) -> Worker {
+    Worker { endpoint: endpoint.clone(), socket: Connection.new(), session: Session {},
+        retry: 0, queue: Vec.new_linear<Pending>() }
+}
+
+priv fn abandon(move queue: Vec<Pending>) needs { std.sys.Clock } {
+    Vec.drain_with(move queue) { move item =>
+        let Pending { reply, .. } = move item
+        reject_command(move reply, .EntityUnavailable)
+    }
+}
+
+priv fn close_worker(move w: Worker) needs { NativeApi, std.sys.Clock } {
+    let Worker { socket, queue, .. } = move w
+    NativeApi.close(move socket)
+    abandon(move queue)
+}
+
+priv fn recover(mut w: Worker, mut account: Account, reason: Offline)
+    needs { NativeApi, sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random } fails { RuntimeError } {
+    NativeApi.close(std.mem.replace(mut w.socket, Connection.new()))
+    abandon(std.mem.replace(mut w.queue, Vec.new_linear<Pending>()))
+    let now = std.sys.Clock.now()
+    if w.session.phase == .Online && now.saturating_sub(w.session.started) >= 60_000_000_000 { w.retry = 0 }
+    w.retry = std.num.min(60_000_000_000, std.num.max(1_000_000_000, w.retry * 2))
+    // Retry one failed handshake promptly; persistently incompatible devices wait at the ceiling.
+    if reason != .Unreachable && w.retry > 1_000_000_000 { w.retry = 60_000_000_000 }
+    let sample = std.sys.Random.bytes(1) ?? [127]
+    let delay = w.retry / 2 + w.retry * sample[0].to_u64() / 510
+    w.session = Session { until: now.saturating_add(delay) }
+    presence(mut account, w.endpoint.mac, reason, .None)?
+}
+
+priv fn link_failure(error: LinkError) -> Offline {
+    match error {
+        .IdentityMismatch => .Identity, .Incompatible => .Incompatible, .KeyRejected => .KeyRejected,
+        .PlaintextDevice => .Plaintext, _ => .Unreachable,
+    }
+}
+
+priv fn request(mut socket: Connection, value: Request) needs { NativeApi } fails { Offline } {
+    let frame = encode_request(value)
+    NativeApi.send(mut socket, frame.id, frame.data) catch { err => fail link_failure(err) }
+}
+
+priv fn step(mut w: Worker, settings: Settings, mut account: Account)
+    needs { NativeApi, providerid.Native, sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random }
+    fails { RuntimeError, Offline } {
+    let now = std.sys.Clock.now()
+    if w.session.phase == .Waiting {
+        if now < w.session.until { return }
+        w.session.phase = .Opening
+        w.session.until = now.saturating_add(10_000_000_000)
+        NativeApi.open(mut w.socket, w.endpoint.host, w.endpoint.port, w.endpoint.mac, w.endpoint.policy, 10000) catch { err => fail link_failure(err) }
+        return
+    }
+    if w.session.phase != .Online && now >= w.session.until { fail .Unreachable }
+    expire_queue(mut w.queue, now)?
+    let event = NativeApi.poll(mut w.socket)
+    if event is .Failed(error) { fail link_failure(error) }
+    if sdk.Turn.cancelled() { return }
+    if w.session.phase == .Subscribing {
+        if !flushed(mut w.socket, event)? { return }
+        w.session.phase = .Online
+        w.session.started = std.sys.Clock.now()
+        if w.session.installed is .Some(current) {
+            presence(mut account, w.endpoint.mac, .Missing, .Some(current.registration.clone()))?
+        } else { presence(mut account, w.endpoint.mac, .Missing, .None)? }
+    }
+    if w.session.phase == .Online {
+        prune(mut w.session.evidence, std.sys.Clock.now())
+        confirm(mut w, event)?
+    }
+    match move event {
+        .Ready => {
+            if w.session.phase != .Opening { fail .Incompatible }
+            request(mut w.socket, .Hello("Hearth"))?
+            w.session.phase = .Hello
+        },
+        .Message(frame) => {
+            let incoming = decode_message(frame.id, frame.data) ?? fail Offline.Unreachable
+            handle(mut w, settings, mut account, move incoming)?
+        },
+        .Pending => {
+            if w.session.phase == .Online && !sdk.Turn.cancelled() { dispatch(mut w)? }
+        },
+        .Failed(_) => fail .Unreachable,
+    }
+}

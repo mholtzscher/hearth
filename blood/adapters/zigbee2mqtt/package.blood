@@ -1,0 +1,1 @@
+Package { name: "zigbee2mqtt", deps: [Dep { name: "providerid", allow_ffi: true }, Dep { name: "sdk" }, Dep { name: "mqtt", allow_ffi: true }] }

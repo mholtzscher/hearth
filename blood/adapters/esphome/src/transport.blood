@@ -1,0 +1,81 @@
+namespace esphome
+
+pub linear struct Connection { priv handle: u64 }
+pub fn Connection.new() -> Connection { Connection { handle: 0 } }
+
+pub struct Frame { pub id: u16, pub data: Vec<u8> }
+@derive(Copy, Eq)
+pub enum LinkError { Io, Timeout, Invalid, IdentityMismatch, KeyRejected, PlaintextDevice, TooLarge, Busy, Incompatible }
+pub enum LinkEvent { Pending, Ready, Message(Frame), Failed(LinkError) }
+
+priv shareable extern service NativeLink {
+    fn start(host: [u8], port: u64, mac: [u8], plain: u64, key: [u8], timeout: u64) -> u64 = "hearth_esp_start";
+    fn poll(handle: u64) -> u64 = "hearth_esp_poll";
+    fn copy(handle: u64, mut out: [u8]) = "hearth_esp_copy";
+    fn send(handle: u64, id: u64, data: [u8]) -> u64 = "hearth_esp_send";
+    fn close(handle: u64) = "hearth_esp_close";
+}
+
+/// Poll until Ready, then keep polling to flush writes and service pings.
+/// Send queues one frame; retry Busy after polling. Close cancels any phase.
+pub shareable service NativeApi {
+    fn open(mut c: Connection, host: str, port: u16, mac: str, policy: Policy, timeout_ms: u64) fails { LinkError };
+    fn poll(mut c: Connection) -> LinkEvent;
+    fn send(mut c: Connection, id: u16, data: [u8]) fails { LinkError };
+    fn close(move c: Connection);
+}
+
+priv fn link_error(code: u64) -> LinkError {
+    match code {
+        3 => .Io
+        4 => .Timeout
+        6 => .IdentityMismatch
+        7 => .KeyRejected
+        8 => .PlaintextDevice
+        9 => .TooLarge
+        10 => .Busy
+        11 => .Incompatible
+        _ => .Invalid
+    }
+}
+
+priv layer SocketLink: NativeApi needs { NativeLink } {
+    fn open(mut c: Connection, host: str, port: u16, mac: str, policy: Policy, timeout_ms: u64) fails { LinkError } {
+        if c.handle != 0 || host.len() > 255 { fail .Invalid }
+        let normalized = canonical_mac(mac) ?? fail .Invalid
+        let expected = std.bytes.of_str(normalized.replace(":", ""))
+        let address = std.bytes.of_str(host)
+        c.handle = match policy {
+            .Encrypted(key) => NativeLink.start(address, port.to_u64(), expected, 0, key, timeout_ms)
+            .Plaintext => NativeLink.start(address, port.to_u64(), expected, 1, [], timeout_ms)
+            .Inherit => fail .Invalid
+        }
+        if c.handle == 0 { fail .Io }
+    }
+
+    fn poll(mut c: Connection) -> LinkEvent {
+        let result = NativeLink.poll(c.handle)
+        match result & 255 {
+            0 => .Pending
+            1 => .Ready
+            2 => {
+                let data = Vec.filled<u8>(result >> 24, 0)
+                NativeLink.copy(c.handle, mut data)
+                .Message(Frame { id: ((result >> 8) & 65535).to_u16(), data })
+            }
+            code => .Failed(link_error(code))
+        }
+    }
+
+    fn send(mut c: Connection, id: u16, data: [u8]) fails { LinkError } {
+        let code = NativeLink.send(c.handle, id.to_u64(), data)
+        if code != 0 { fail link_error(code) }
+    }
+
+    fn close(move c: Connection) {
+        let Connection { handle } = move c
+        NativeLink.close(handle)
+    }
+}
+
+pub bundle NativeApiLive = { NativeLink, SocketLink }

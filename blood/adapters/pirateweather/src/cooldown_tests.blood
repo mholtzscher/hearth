@@ -1,0 +1,26 @@
+namespace pirateweather
+
+test "bounded dates and seconds distinguish zero from fallback" {
+    let now = std.time.parse_rfc3339("2026-11-12T00:00:00Z")?
+    let values: Vec<str> = ["", "invalid", "-1", "2678401", "999999999999999", "Wed, 11 Nov 2026 23:59:59 GMT"]
+    for value in values {
+        let client = sample_client()
+        cooldown(mut client, now, value, "1", "1800")
+        assert client.until == std.time.add(now, std.time.seconds(900))?
+    }
+    assert retry_after("0", now) == .Some(std.time.seconds(0))
+    assert retry_after("2678400", now) == .Some(std.time.seconds(2678400))
+    assert retry_after("Thu, 12 Nov 2026 00:03:00 GMT", now) == .Some(std.time.seconds(180))
+    assert retry_after("Thu, 12 Nov 2026 00:00:00 GMT", now) == .Some(std.time.seconds(0))
+    assert retry_after("Mon, 14 Dec 2026 00:00:00 GMT", now).is_none()
+}
+
+test "longest valid exhausted reset survives shorter subsequent responses" {
+    let client = sample_client()
+    let now = std.time.Timestamp { ns: 0 }
+    cooldown(mut client, now, "60", "0", "7200")
+    cooldown(mut client, now, "120", "0", "2678401")
+    assert client.until.ns == 7200000000000
+    cooldown(mut client, now, "8000", "0", "5")
+    assert client.until.ns == 8000000000000
+}

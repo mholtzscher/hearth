@@ -1,0 +1,53 @@
+namespace discord
+
+pub struct Destination { pub key: str, pub name: str, pub webhook: str }
+
+@derive(Copy)
+pub struct InvalidDestination {}
+
+pub fn run(destinations: Vec<Destination>, until: sdk.Deadline)
+needs { sdk.CorePort, sdk.Inbox, sdk.Turn, std.sys.Clock, transport.Https }
+fails { InvalidDestination, sdk.IdentityError, sdk.DestinationValueError, sdk.DestinationError, sdk.HealthError,
+    sdk.SchemaError, sdk.FunctionSpecError, sdk.CatalogError } {
+    let specs: Vec<sdk.DestinationSpec> = []
+    let routes: Map<str, str> = Map.new()
+    for dest in destinations {
+        let key = sdk.DestinationKey.parse(dest.key)?
+        specs.push(sdk.DestinationSpec.new(move key, dest.name)?)
+        routes.insert(dest.key.clone(), webhook_url(dest.webhook)?)
+    }
+    let entries = sdk.Destinations.new(move specs)?
+    let catalog = functions(routes)?
+    if sdk.Turn.cancelled() { return }
+    let _ = sdk.CorePort.destinations(move entries, until)?
+    if sdk.Turn.cancelled() { return }
+    let revision = sdk.CorePort.catalog(catalog.clone(), until)?
+    if sdk.Turn.cancelled() { return }
+    let _ = sdk.CorePort.health(sdk.Health {
+        status: .Healthy, source_observed_at: std.sys.Clock.wall(),
+    }, until)?
+    serve(routes, catalog, revision)
+}
+
+priv fn serve(routes: Map<str, str>, catalog: sdk.Catalog, revision: sdk.Revision)
+needs { sdk.Inbox, sdk.Turn, std.sys.Clock, transport.Https } {
+    let active = Vec.new_linear<Transfer>()
+    loop {
+        if sdk.Turn.cancelled() { break }
+        advance(mut active)
+        if sdk.Turn.cancelled() { break }
+        let wake = next_turn(active)
+        sdk.Turn.schedule(if active.is_empty_linear() { .None } else { .Some(wake) })
+        let work = sdk.Inbox.receive(wake) catch {
+            sdk.ReceiveError.Timeout => { continue }
+            sdk.ReceiveError.Closed => { break }
+        }
+        match move work {
+            .Command { request: _, reply } => { let _ = sdk.discard_command(move reply) }
+            .Function { request, reply } => invoke(routes, catalog, revision, request, move reply, mut active)
+            .Notification { request, reply } => start(routes, request.content(), request.until(), .Notification(move reply), mut active)
+        }
+    }
+    sdk.Turn.schedule(.None)
+    Vec.drain_with(move active) { move item => complete(move item, .None) }
+}

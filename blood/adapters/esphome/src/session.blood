@@ -1,0 +1,60 @@
+namespace esphome
+
+priv fn handle(mut w: Worker, settings: Settings, mut account: Account, move incoming: Incoming)
+    needs { NativeApi, providerid.Native, sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random }
+    fails { Offline, RuntimeError } {
+    match move incoming {
+        .Hello(server) if w.session.phase == .Hello => {
+            if !server.compatible() { fail .Incompatible }
+            if server.minor < 14 {
+                request(mut w.socket, .Authenticate)?
+                w.session.phase = .Authentication
+            } else {
+                request(mut w.socket, .DeviceInfo)?
+                w.session.phase = .Info
+            }
+        },
+        .Authentication { invalid_password } if w.session.phase == .Authentication => {
+            if invalid_password { fail .KeyRejected }
+            request(mut w.socket, .DeviceInfo)?
+            w.session.phase = .Info
+        },
+        .DeviceInfo(info) if w.session.phase == .Info => {
+            if normalize_mac(info.mac) != .Some(w.endpoint.mac.clone()) { fail Offline.Identity }
+            if info.has_deep_sleep { fail .DeepSleep }
+            w.session.info = move info
+            request(mut w.socket, .ListEntities)?
+            w.session.phase = .Inventory
+        },
+        .Entity(entity) if w.session.phase == .Inventory => {
+            if w.session.inventory.len() >= 1024 { fail .Planning }
+            w.session.inventory.push(move entity)
+        },
+        .Done if w.session.phase == .Inventory => {
+            let result = try plan_device(settings, w.endpoint.mac, w.session.info, w.session.inventory)
+            w.session.inventory.clear()
+            match move result {
+                .Ok(plan) => {
+                    if sdk.Turn.cancelled() { return }
+                    w.session.installed = .Some(install(mut account, w.endpoint.mac, plan.clone())?)
+                },
+                .Err(.Empty) => (),
+                .Err(_) => fail .Planning,
+            }
+            if sdk.Turn.cancelled() { return }
+            request(mut w.socket, .SubscribeStates)?
+            w.session.phase = .Subscribing
+            w.session.until = std.sys.Clock.now().saturating_add(2_000_000_000)
+        },
+        .State(update) if w.session.phase == .Online => publish(mut w.session, update)?,
+        .Disconnect => {
+            request(mut w.socket, .Disconnected)?
+            let _ = NativeApi.poll(mut w.socket)
+            fail .Unreachable
+        },
+        .Disconnected => fail .Unreachable,
+        .Ping => request(mut w.socket, .Pong)?,
+        .Pong | .Ignored => (),
+        _ => fail .Incompatible,
+    }
+}

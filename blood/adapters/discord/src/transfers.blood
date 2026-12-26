@@ -1,0 +1,79 @@
+namespace discord
+
+priv linear struct Transfer {
+    handle: transport.Handle,
+    reply: Target,
+    cutoff: u64,
+}
+
+priv fn start(routes: Map<str, str>, request: sdk.SendContent, until: sdk.Deadline, move reply: Target, mut active: Vec<Transfer>)
+needs { sdk.Turn, std.sys.Clock, transport.Https } {
+    let .Some(url) = routes.lookup(request.destination()) else {
+        respond(move reply, .Rejected(.DestinationUnknown), false)
+        return
+    }
+    let .Some(body) = payload(request.title(), request.message()) else {
+        respond(move reply, .Rejected(.InvalidMessage), false)
+        return
+    }
+    if sdk.Turn.cancelled() {
+        respond(move reply, .NotSent(.DestinationUnavailable), false)
+        return
+    }
+    let now = std.sys.Clock.now()
+    let cutoff = std.num.min(until.monotonic_ns, now.saturating_add(10_000_000_000))
+    if now >= cutoff {
+        respond(move reply, .NotSent(.DeadlineExpired), false)
+        return
+    }
+    // Curl's timer is only the provider ceiling. Never round the SDK deadline.
+    let handle = transport.Handle.new(200)
+    transport.Https.start(mut handle, .PostNoAuth, url, "", body, 65536, 10000) catch {
+        transport.StartError {} => {
+            transport.Https.close(move handle)
+            respond(move reply, .Unknown(.TransportError), false)
+            return
+        }
+    }
+    active.push_linear(Transfer { handle: move handle, reply: move reply, cutoff })
+}
+
+priv fn complete(move item: Transfer, response: Option<transport.Response>)
+needs { transport.Https, std.sys.Clock, sdk.Turn } {
+    let Transfer { handle, reply, cutoff } = move item
+    transport.Https.close(move handle)
+    let outcome: sdk.SendOutcome = if response is .Some(value) {
+        classify(value)
+    } else { .Unknown(.TransportError) }
+    if sdk.Turn.cancelled() || std.sys.Clock.now() >= cutoff {
+        respond(move reply, .Unknown(.TransportError), true)
+    } else {
+        respond(move reply, move outcome, true)
+    }
+}
+
+// Poll each handle once without waiting. The inbox is the only blocking operation.
+priv fn advance(mut active: Vec<Transfer>) needs { sdk.Turn, transport.Https, std.sys.Clock } {
+    if active.is_empty_linear() { return }
+    let batch = std.mem.replace(mut active, Vec.new_linear<Transfer>())
+    Vec.drain_with(move batch) { move item =>
+        if sdk.Turn.cancelled() || std.sys.Clock.now() >= item.cutoff {
+            complete(move item, .None)
+        } else {
+            let result = transport.Https.poll(mut item.handle, 0)
+            if result.is_none() && std.sys.Clock.now() < item.cutoff {
+                active.push_linear(move item)
+            } else {
+                complete(move item, result)
+            }
+        }
+    }
+}
+
+priv fn next_turn(active: Vec<Transfer>) -> sdk.Deadline needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let delay: u64 = if active.is_empty_linear() { 1_000_000_000 } else { 2_000_000 }
+    let at = now.saturating_add(delay)
+    for item in active { at = std.num.min(at, item.cutoff) }
+    sdk.Deadline { monotonic_ns: at }
+}

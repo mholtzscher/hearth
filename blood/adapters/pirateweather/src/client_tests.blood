@@ -1,0 +1,122 @@
+namespace pirateweather
+
+priv fn synthetic(status: u64) -> transport.Response {
+    transport.Response { status, body: [123, 125], read_error: false, over_limit: false, retry_after: "60" }
+}
+
+priv fn failed(result: Outcome) -> str {
+    let .Failed { reason, started } = result else { return "" }
+    assert started
+    reason.clone()
+}
+
+test "HTTP failures retain attempt evidence and enforce the byte ceiling" {
+    let client = sample_client()
+    let now = std.time.Timestamp { ns: 123 }
+    let statuses: Vec<u64> = [0, 201, 301, 401, 403, 500]
+    for status in statuses {
+        let expected = if status == 401 || status == 403 { "provider_authentication" } else { "provider_unavailable" }
+        assert failed(finish(mut client, synthetic(status), now)) == expected
+    }
+    let response = synthetic(200)
+    response.read_error = true
+    assert failed(finish(mut client, move response, now)) == "provider_unavailable"
+    let large = synthetic(200)
+    large.body = Vec.filled<u8>(1048577, 0)
+    assert failed(finish(mut client, move large, now)) == "invalid_response"
+    let exact = synthetic(200)
+    exact.body = Vec.filled<u8>(1048576, 0)
+    assert finish(mut client, move exact, now) is .Ready { body, received } && received == now && body.len() == 1048576
+}
+
+priv layer SyntheticHttp(timeout: u64, latency: u64): transport.Https needs { transport.Https, std.sys.Clock } {
+    fn start(mut handle: transport.Handle, method: transport.Method, url: str, bearer: str, json: [u8], max_bytes: u64, timeout_ms: u64)
+    fails { transport.StartError } {
+        if timeout == 0 { fail transport.StartError {} }
+        assert method is .Forecast && bearer == "synthetic" && json.is_empty()
+        assert url == endpoint(sample_client(), .Hourly) && !url.contains(bearer)
+        assert max_bytes == 1048576 && timeout_ms == timeout
+    }
+    fn poll(mut handle: transport.Handle, max_wait_ms: u64) -> Option<transport.Response> {
+        assert max_wait_ms == 0
+        if latency == 0 { return .None }
+        std.sys.Clock.sleep(std.time.nanos(latency))
+        .Some(synthetic(429))
+    }
+    fn close(move handle: transport.Handle) { transport.cancel(move handle) }
+}
+
+priv fn done(move progress: Progress) -> Outcome needs { transport.Https } {
+    match move progress {
+        .Pending(t) => { close(move t); assert false; .Failed { reason: "", started: false } }
+        .Done(outcome) => move outcome
+    }
+}
+
+priv fn attempt(mut client: Client, budget: u64) -> Outcome needs { transport.Https, std.sys.Clock } {
+    let deadline = sdk.Deadline { monotonic_ns: std.sys.Clock.now() + budget }
+    let step = start(client, .Hourly, deadline)
+    match move step {
+        .Pending(t) => done(poll(mut client, move t))
+        .Done(outcome) => move outcome
+    }
+}
+
+test "exclusive caller and provider cutoff reject late poll and shared cooldown blocks new work" {
+    provide { std.sys.Clock.Test, transport.Live } {
+        let client = sample_client()
+        provide { SyntheticHttp(1, 999) } {
+            assert failed(attempt(mut client, 999)) == "provider_unavailable"
+        }
+        provide { SyntheticHttp(10000, 10000000000) } {
+            assert failed(attempt(mut client, 15000000000)) == "provider_unavailable"
+        }
+        provide { SyntheticHttp(10000, 1) } {
+            assert failed(attempt(mut client, 15000000000)) == "provider_throttled"
+            let deadline = sdk.Deadline { monotonic_ns: std.sys.Clock.now() + 1000 }
+            assert done(start(client, .Periodic, deadline)) is .Failed { reason, started } && !started && reason == "provider_throttled"
+        }
+    }
+}
+
+test "pending polls retain the original cutoff and cancellation consumes the transfer" {
+    provide { std.sys.Clock.Test, transport.Live } {
+        let client = sample_client()
+        provide { SyntheticHttp(0, 0) } {
+            assert attempt(mut client, 0) is .Failed { reason, started } && reason == "canceled" && !started
+            assert attempt(mut client, 2000) is .Failed { reason, started } && reason == "provider_unavailable" && !started
+        }
+        provide { SyntheticHttp(1, 0) } {
+            let deadline = sdk.Deadline { monotonic_ns: std.sys.Clock.now() + 999 }
+            let initial = start(client, .Hourly, deadline)
+            match move initial {
+                .Done(_) => assert false
+                .Pending(t) => {
+                    std.sys.Clock.sleep(std.time.nanos(500))
+                    let next = poll(mut client, move t)
+                    match move next {
+                        .Done(_) => assert false
+                        .Pending(queued) => {
+                            assert queued.cutoff == deadline.monotonic_ns
+                            close(move queued)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "only exhausted quota extends a 429 cooldown beyond Retry-After" {
+    let now = std.time.Timestamp { ns: 100 }
+    let client = sample_client()
+    let remaining: Vec<str> = ["1", "0"]
+    for count in remaining {
+        let response = synthetic(429)
+        response.rate_limit_remaining = count.clone()
+        response.rate_limit_reset = "7200"
+        assert failed(finish(mut client, move response, now)) == "provider_throttled"
+        let seconds: i64 = if count == "0" { 7200 } else { 60 }
+        assert client.until == std.time.add(now, std.time.seconds(seconds))?
+    }
+}

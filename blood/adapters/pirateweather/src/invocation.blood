@@ -1,0 +1,59 @@
+namespace pirateweather
+
+priv fn failure(code: str, started: bool) -> sdk.CallOutcome fails { sdk.CallError } {
+    if started { return .Failed(sdk.CallFailure.parse(code)?) }
+    .NotExecuted(sdk.NoCall.parse(code)?)
+}
+
+priv fn answer(move reply: sdk.CallReply, move result: Result<sdk.CallOutcome, sdk.CallError>)
+needs { std.sys.Clock, sdk.Turn } {
+    if sdk.Turn.cancelled() {
+        let _ = sdk.discard_call(move reply)
+        return
+    }
+    match move result {
+        .Ok(value) => { let _ = sdk.finish_call(move reply, move value) }
+        .Err(_) => { let _ = sdk.discard_call(move reply) }
+    }
+}
+
+priv fn respond(move call: Invocation, name: str, outcome: Outcome)
+needs { std.sys.Clock, sdk.Turn, std.sys.Fs } {
+    let Invocation { request, reply } = move call
+    let result: Result<sdk.CallOutcome, sdk.CallError> = match outcome {
+        .Failed { reason, started } => try failure(reason, started)
+        .Ready { body, received } => {
+            if (try forecast_result(request, body, name, received)) is .Ok(value) {
+                .Ok(.Succeeded(move value))
+            } else { try failure("invalid_response", true) }
+        }
+    }
+    answer(move reply, move result)
+}
+
+priv fn invoke(client: Client, name: str, catalog: sdk.Catalog, revision: sdk.Revision, request: sdk.Call,
+    move reply: sdk.CallReply, mut active: Vec<Job>)
+needs { transport.Https, sdk.Turn, std.sys.Clock, std.sys.Fs } {
+    let forecast = forecast_request(catalog, revision, request) catch {
+        e => {
+            let code = match e {
+                .Unavailable => "function_unavailable"
+                .CatalogChanged => "catalog_changed"
+                .InvalidArguments => "invalid_arguments"
+            }
+            answer(move reply, try failure(code, false))
+            return
+        }
+    }
+    if sdk.Turn.cancelled() {
+        let _ = sdk.discard_call(move reply)
+        return
+    }
+    let blocks: Blocks = if forecast.kind == .Hourly { .Hourly } else { .Daily }
+    let step = start(client, blocks, request.until())
+    let call = Invocation { request: move forecast, reply: move reply }
+    match move step {
+        .Pending(t) => active.push_linear(Job { transfer: move t, target: .Function(move call) })
+        .Done(outcome) => respond(move call, name, outcome)
+    }
+}

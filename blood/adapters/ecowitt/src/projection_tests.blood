@@ -1,0 +1,28 @@
+namespace ecowitt
+
+test "unknown, absent and malformed readings leave real zero and valid siblings intact" {
+    provide { Identity } {
+        let report = sample_report("${sample_body()}&tempf=null&uv=unknown&humidity=0&winddir=361&hrain_piezo=0.25&extra=5")?
+        let rs = routes(registered(.Gateway)?, registered(.OutdoorArray)?)?
+        let received = std.time.Timestamp { ns: 1789223404000000000 }
+        let p = project(rs, report, received)
+        assert p.invalid == 3
+        assert p.measurements.len() == 2
+        assert p.measurements[0].index == 5
+        assert p.measurements[0].value is .Sensor(.Number(v)) && v.value() == 0.0
+        assert p.measurements[1].value is .Numeric(rain) && rain.value() == 6.35
+        let entry = rs[5].availability(.Available, received)
+        let m = p.measurements[0].clone()
+        let obs = Measurement.observation(move m, sdk.ObservationId.parse("obs_01912345-6789-7abc-8def-0123456789ab")?)
+        assert obs.entity == entry.entity
+        assert obs.adapter_received_at == received
+        assert obs.source_updated_at == report.source_at
+    }
+}
+
+test "fixed units preserve exact factors" {
+    let c = catalog()
+    assert reading(c[0].quantity, "68")? is .Sensor(.Temperature(t)) && t == 20000
+    assert reading(c[2].quantity, "30")? is .Sensor(.Number(p)) && p.value() == 1015.916600001
+    assert reading(c[7].quantity, "10")? is .Sensor(.Number(s)) && s.value() == 4.4704
+}

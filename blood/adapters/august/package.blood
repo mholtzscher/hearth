@@ -1,0 +1,1 @@
+Package { name: "august", deps: [Dep { name: "sdk" }, Dep { name: "transport", allow_ffi: true }] }

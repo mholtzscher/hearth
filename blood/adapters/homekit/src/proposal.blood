@@ -1,0 +1,99 @@
+namespace homekit
+
+priv struct Proposal {
+    priv kind: str,
+    priv assigned: Vec<RoleAssignment> = [],
+    priv unresolved: Vec<UnresolvedRole> = [],
+    priv unmapped: Vec<str> = [],
+}
+
+priv struct UnresolvedRole {
+    priv role: str = "",
+    priv reason: str,
+    priv candidates: Vec<str> = [],
+}
+
+priv fn candidate_indices(rule: RoleRule, inventory: sdk.BridgeInventory, selected: Vec<u64>) -> Vec<u64> {
+    let indices: Vec<u64> = []
+    if rule.explicit { return indices }
+    let best: u64 = 3
+    for i in selected {
+        let support = inventory.entities[i].support
+        if !role_matches(rule, support, true) { continue }
+        let rank: u64 = match support {
+            .Light(.Xy) => 2,
+            .Light(.Rgb) => 1,
+            _ => 0,
+        }
+        if rank < best {
+            indices.clear()
+            best = rank
+        }
+        if rank == best { indices.push(i) }
+    }
+    indices
+}
+
+priv fn add_role(mut proposal: Proposal, rule: RoleRule, inventory: sdk.BridgeInventory,
+    indices: Vec<u64>, claims: Vec<u64>) {
+    if indices.is_empty() {
+        if rule.required {
+            proposal.unresolved.push(UnresolvedRole { role: rule.role.clone(), reason: "missing_required" })
+        }
+        return
+    }
+    let ambiguous = !rule.repeatable && indices.len() > 1
+    let ids: Vec<str> = []
+    for i in indices {
+        if claims[i] != 1 { ambiguous = true }
+        ids.push(inventory.entities[i].id.as_str().to_owned())
+    }
+    if ambiguous && rule.role != "battery" {
+        proposal.unresolved.push(UnresolvedRole {
+            role: rule.role.clone(), reason: "ambiguous", candidates: move ids,
+        })
+        return
+    }
+    for id in ids {
+        if ambiguous {
+            proposal.unmapped.push(id.clone())
+        } else {
+            proposal.assigned.push(RoleAssignment { role: rule.role.clone(), entity_id: id.clone() })
+        }
+    }
+}
+
+priv fn propose(device: sdk.BridgeDevice, inventory: sdk.BridgeInventory, kind: str) -> Proposal {
+    let proposal = Proposal { kind: if kind.is_empty() { default_accessory_kind(device.kind) } else { kind.clone() } }
+    let selected: Vec<u64> = []
+    for i in 0..inventory.entities.len() {
+        if inventory.entities[i].device_id == device.id { selected.push(i) }
+    }
+    selected.sort_by { a, b => inventory.entities[a].id.as_str().cmp(inventory.entities[b].id.as_str()) }
+    let rules = role_rules(proposal.kind)
+    let claims: Vec<u64> = Vec.filled(inventory.entities.len(), 0)
+    let candidates: Vec<Vec<u64>> = []
+    // Count every competing role before committing any assignment.
+    for rule in rules {
+        let indices = candidate_indices(rule, inventory, selected)
+        for i in indices { claims[i] += 1 }
+        candidates.push(move indices)
+    }
+    for i in 0..rules.len() {
+        add_role(mut proposal, rules[i], inventory, candidates[i], claims)
+    }
+    for i in selected {
+        let entity = inventory.entities[i]
+        if proposal.kind == "sensor" && is_binary_support(entity.support) {
+            proposal.unresolved.push(UnresolvedRole {
+                role: "binary_sensor", reason: "class_required", candidates: [entity.id.as_str().to_owned()],
+            })
+        } else if claims[i] == 0 {
+            proposal.unmapped.push(entity.id.as_str().to_owned())
+        }
+    }
+    if proposal.kind == "sensor" && !has_primary(proposal.assigned) && proposal.unresolved.is_empty() {
+        proposal.unresolved.push(UnresolvedRole { reason: "missing_required" })
+    }
+    proposal
+}

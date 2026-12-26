@@ -1,0 +1,288 @@
+namespace zwavejs
+
+priv const NO_TURN: u64 = std.u64.MAX
+
+priv layer TurnProbe(stop: u64, log: view std.sync.Channel<u64>): sdk.Turn needs { std.sys.Clock } {
+    fn cancelled() -> bool { std.sys.Clock.now() >= stop }
+    fn schedule(next: Option<sdk.Deadline>) {
+        let at = match next {
+            .Some(deadline) => deadline.monotonic_ns
+            .None => NO_TURN
+        }
+        assert log.try_send(at).is_ok()
+    }
+}
+
+priv layer TurnCore(ticks: u64, ids: view std.sync.Channel<str>): sdk.CorePort needs { std.sys.Clock, std.sys.Clock.TestControl } {
+    fn register(move site: sdk.Binding, until: sdk.Deadline) -> sdk.Registration fails { sdk.RegistrationError } {
+        std.sys.Clock.Test.advance(std.time.nanos(ticks))
+        let entries: Map<sdk.EntityKey, sdk.Registered> = Map.new()
+        for spec in site.entities() {
+            let .Ok(text) = ids.try_recv() else { fail .Storage }
+            let id = sdk.EntityId.parse(text) ?? fail .Storage
+            entries.insert(spec.key().to_owned(), sdk.Registered { id: move id, enabled: true })
+        }
+        let device = sdk.DeviceId.parse("dev_01912345-6789-7abc-8def-0123456789ab") ?? fail .Storage
+        sdk.Registration { device: move device, entities: move entries }
+    }
+
+    fn report(move reading: sdk.Observation, until: sdk.Deadline) -> sdk.Receipt fails { sdk.ReportError } {
+        std.sys.Clock.Test.advance(std.time.nanos(ticks))
+        sdk.Receipt.observation(reading.id.clone(), .Applied)
+    }
+
+    fn availability(revision: sdk.HealthRevision, move update: sdk.Availability, until: sdk.Deadline)
+    -> sdk.AvailabilityReceipt fails { sdk.AvailabilityError } {
+        std.sys.Clock.Test.advance(std.time.nanos(ticks))
+        update.receipt(std.sys.Clock.wall())
+    }
+
+    fn event(move event: sdk.EntityEvent, until: sdk.Deadline) -> sdk.EventReceipt fails { sdk.EventError } {
+        fail .Closed
+    }
+
+    fn catalog(move catalog: sdk.Catalog, until: sdk.Deadline) -> sdk.Revision fails { sdk.CatalogError } {
+        fail .Closed
+    }
+
+    fn health(move status: sdk.Health, until: sdk.Deadline) -> sdk.HealthRevision fails { sdk.HealthError } {
+        std.sys.Clock.Test.advance(std.time.nanos(ticks))
+        sdk.HealthRevision.new(1) ?? fail .Storage
+    }
+
+    fn destinations(move entries: sdk.Destinations, until: sdk.Deadline) -> sdk.DestinationMap fails { sdk.DestinationError } {
+        fail .Closed
+    }
+}
+
+priv layer TurnMapping: sdk.OwnedMappings {
+    fn page(after: Option<sdk.MappingCursor>, until: sdk.Deadline) -> sdk.MappingPage fails { sdk.MappingError } {
+        sdk.MappingPage { items: [], next: .None }
+    }
+}
+
+priv layer TurnCloseInbox(seen: view std.sync.Channel<u64>): sdk.Inbox {
+    fn receive(until: sdk.Deadline) -> sdk.AdapterWork fails { sdk.ReceiveError } {
+        assert seen.try_send(until.monotonic_ns).is_ok()
+        fail .Closed
+    }
+}
+
+@derive(Copy)
+priv enum TurnWire { Handshake, Silent, Session }
+
+priv fn release_polls(move polls: Shared<Atomic<u64>>) { Shared.release_atomic(move polls) }
+
+priv layer TurnSocket(mode: TurnWire, move polls: Shared<Atomic<u64>>): transport.WebSocket
+needs { transport.WebSocket, std.sys.Clock, std.sys.Clock.TestControl } {
+    defer release_polls(move polls)
+    fn start(url: str, timeout_ms: u64) -> transport.Socket fails { transport.SocketStartError } {
+        assert timeout_ms == 10000
+        transport.Socket.inert()
+    }
+    fn send(mut socket: transport.Socket, text: str) fails { transport.SendRejected } {
+        if text.contains("initialize") { assert text.contains("schemaVersion") }
+        else { assert text == r#"{"messageId":"2","command":"start_listening"}"# }
+    }
+    fn poll(mut socket: transport.Socket, wait_ms: u64) -> transport.SocketEvent {
+        if mode is .Silent {
+            assert wait_ms == 4
+            std.sys.Clock.Test.advance(std.time.nanos(1_000_000))
+            return .Pending
+        }
+        let step = polls.with { value => value.fetch_add(1, .AcqRel) }
+        if step > 2 {
+            assert wait_ms == 0 && mode is .Session
+            return .Pending
+        }
+        assert wait_ms == 4
+        std.sys.Clock.Test.advance(std.time.nanos(1_000_000))
+        match step {
+            0 => .Text(r#"{"type":"version","driverVersion":"15.0.0","serverVersion":"3.10.1","homeId":4,"minSchemaVersion":0,"maxSchemaVersion":50}"#),
+            1 => .Text(r#"{"type":"result","messageId":"1","success":true,"result":{}}"#),
+            2 => .Text(r#"{"type":"result","messageId":"2","success":true,"result":{"state":{"controller":{"homeId":4},"nodes":[]}}}"#),
+            _ => { assert false; .Pending }
+        }
+    }
+    fn dispatch(socket: transport.Socket) -> transport.SocketDispatch { .Before }
+    fn close(move socket: transport.Socket) { transport.WebSocket.close(move socket) }
+}
+
+priv fn turn_snapshot() -> str {
+    r#"{"result":{"state":{"controller":{"homeId":439041101},"nodes":[{"nodeId":12,"ready":true,"status":4,"interviewStage":"Complete","isControllerNode":false,"isListening":true,"name":"Hallway Switch","endpoints":[{"index":0}],"values":[{"commandClass":37,"property":"currentValue","metadata":{"type":"boolean","readable":true,"writeable":false},"value":false},{"commandClass":37,"property":"targetValue","metadata":{"type":"boolean","readable":false,"writeable":true},"value":false}]},{"nodeId":13,"ready":true,"status":4,"interviewStage":"Complete","isControllerNode":false,"isListening":true,"name":"Kitchen Switch","endpoints":[{"index":0}],"values":[{"commandClass":37,"property":"currentValue","metadata":{"type":"boolean","readable":true,"writeable":false},"value":false},{"commandClass":37,"property":"targetValue","metadata":{"type":"boolean","readable":false,"writeable":true},"value":false}]}]}}}"#
+}
+
+test "cooperative cancellation check never schedules or replaces a turn" {
+    provide { std.sys.Clock.Test } {
+        let base = std.sys.Clock.now()
+        let log = std.sync.Channel.new<u64>(16)
+        defer std.sync.Channel.release(move log)
+        provide { TurnProbe(base + 10, log) } {
+            assert (try check_turn()) is .Ok(())
+            assert log.try_recv().is_err()
+            service_turn(base + 5)?
+            assert log.try_recv() is .Ok(at) && at == base + 5
+            assert log.try_recv().is_err()
+            std.sys.Clock.Test.advance(std.time.nanos(10))
+            assert (try check_turn()) is .Err(.Stop)
+            assert (try service_turn(base + 20)) is .Err(.Stop)
+            assert log.try_recv().is_err()
+        }
+    }
+}
+
+test "connect arms bounded handshake turns then clears before reconciliation" {
+    provide { std.sys.Clock.Test, transport.WebSocketLive } {
+        let base = std.sys.Clock.now()
+        let log = std.sync.Channel.new<u64>(16)
+        defer std.sync.Channel.release(move log)
+        let polls: Shared<Atomic<u64>> = Shared.new_atomic(0)
+        defer Shared.release_atomic(move polls)
+        provide { TurnProbe(NO_TURN, log), TurnSocket(.Handshake, polls.share()) } {
+            let socket = transport.Socket.inert()
+            defer transport.WebSocket.close(move socket)
+            let (home, snapshot) = establish(mut socket, base + 10_000_000)?
+            assert home == 4 && snapshot.contains("controller")
+            assert log.try_recv() is .Ok(at) && at == base + 4_000_000
+            assert log.try_recv() is .Ok(at) && at == base + 5_000_000
+            assert log.try_recv() is .Ok(at) && at == base + 6_000_000
+            assert log.try_recv() is .Ok(at) && at == NO_TURN
+            assert log.try_recv().is_err()
+            assert std.sys.Clock.now() == base + 3_000_000
+        }
+    }
+}
+
+test "cancelled connect observes stop before arming another handshake turn" {
+    provide { std.sys.Clock.Test, transport.WebSocketLive } {
+        let base = std.sys.Clock.now()
+        let log = std.sync.Channel.new<u64>(16)
+        defer std.sync.Channel.release(move log)
+        let polls: Shared<Atomic<u64>> = Shared.new_atomic(0)
+        defer Shared.release_atomic(move polls)
+        provide { TurnProbe(base + 2_000_000, log), TurnSocket(.Silent, polls.share()) } {
+            let socket = transport.Socket.inert()
+            defer transport.WebSocket.close(move socket)
+            assert (try establish(mut socket, base + 10_000_000)) is .Err(.Stop)
+            assert std.sys.Clock.now() == base + 2_000_000
+            assert log.try_recv() is .Ok(at) && at == base + 4_000_000
+            assert log.try_recv() is .Ok(at) && at == base + 5_000_000
+            assert log.try_recv() is .Ok(at) && at == NO_TURN
+            assert log.try_recv().is_err()
+        }
+    }
+}
+
+priv fn turn_entities() -> std.sync.Channel<str> {
+    let ids = std.sync.Channel.new<str>(4)
+    assert ids.try_send("ent_01912345-6789-7abc-8def-0123456789a0").is_ok()
+    assert ids.try_send("ent_01912345-6789-7abc-8def-0123456789a1").is_ok()
+    ids
+}
+
+test "large progressing multi-device inventory arms no turn and still checks cancellation" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed } {
+        let base = std.sys.Clock.now()
+        let log = std.sync.Channel.new<u64>(64)
+        defer std.sync.Channel.release(move log)
+        let ids = turn_entities()
+        defer std.sync.Channel.release(move ids)
+        provide { TurnProbe(NO_TURN, log), TurnCore(20_000_000_000, ids), TurnMapping } {
+            let routes = reconcile(439041101, turn_snapshot())?
+            assert routes.len() == 2
+            assert std.sys.Clock.now() == base + 120_000_000_000
+            assert log.try_recv().is_err()
+        }
+    }
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed } {
+        let base = std.sys.Clock.now()
+        let log = std.sync.Channel.new<u64>(64)
+        defer std.sync.Channel.release(move log)
+        let ids = turn_entities()
+        defer std.sync.Channel.release(move ids)
+        provide { TurnProbe(base + 10_000_000_000, log), TurnCore(20_000_000_000, ids), TurnMapping } {
+            assert (try reconcile(439041101, turn_snapshot())) is .Err(.Stop)
+            assert std.sys.Clock.now() == base + 20_000_000_000
+            assert log.try_recv().is_err()
+        }
+    }
+}
+
+test "blocked sibling publication keeps the existing turn deadline without rescheduling" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed } {
+        let base = std.sys.Clock.now()
+        let log = std.sync.Channel.new<u64>(64)
+        defer std.sync.Channel.release(move log)
+        let ids = std.sync.Channel.new<str>(1)
+        defer std.sync.Channel.release(move ids)
+        let cell = std.sync.Channel.new<Option<sdk.CommandAnswer>>(1)
+        defer std.sync.Channel.release(move cell)
+        provide { TurnProbe(NO_TURN, log), TurnCore(20_000_000_000, ids) } {
+            service_turn(base + 2_000_000)?
+            let id = sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789a0")?
+            let peer = sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789a1")?
+            let plan = Plan { node: 12, ep: 0, cc: 37, key: sdk.EntityKey.parse("power")?,
+                brightness: false, initial: "", scene: "", names: Map.new() }
+            let routes: Vec<Route> = [
+                Route { id: id.clone(), plan: plan.clone(), enabled: true },
+                Route { id: peer.clone(), plan: move plan, enabled: true },
+            ]
+            let s = session(4, move routes)
+            let writes = Vec.new_linear<Write>()
+            defer abandon(move writes)
+            s.serial = 4
+            let request = sdk.Command.new(sdk.CommandId.parse("cmd_01912345-6789-7abc-8def-0123456789a4")?,
+                sdk.CorrelationId.parse("cor_01912345-6789-7abc-8def-0123456789aa")?, id.clone(), .PowerSet(true), 7,
+                sdk.Deadline { monotonic_ns: base + 500_000_000 }, std.sys.Clock.wall())?
+            let work = sdk.command(move request, cell.sink())
+            let proof = match move work {
+                .Command { request: _, reply } => {
+                    let .Observe(item) = sdk.answer(move reply, .Accepted)? else { assert false; return }
+                    item
+                }
+                .Function { request: _, reply } => { let _ = sdk.discard_call(move reply); assert false; return }
+                .Notification { request: _, reply } => { let _ = sdk.discard_send(move reply); assert false; return }
+            }
+            assert cell.try_recv() is .Ok(.Some(.Accepted))
+            s.polls.insert(12, Verification { proof: proof.clone(), route: 0, message: 4, next: base + 250_000_000 })
+            let frame = r#"{"messageId":"4","success":true,"result":{"value":true}}"#
+            result_frame(mut s, mut writes, 4, std.json.Cursor.new(frame))?
+            assert std.sys.Clock.now() == base + 40_000_000_000
+            assert log.try_recv() is .Ok(at) && at == base + 2_000_000
+            assert log.try_recv().is_err()
+        }
+    }
+}
+
+test "connected session arms its next protocol turn at the service boundary" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, transport.WebSocketLive } {
+        let base = std.sys.Clock.now()
+        let log = std.sync.Channel.new<u64>(16)
+        defer std.sync.Channel.release(move log)
+        let seen = std.sync.Channel.new<u64>(4)
+        defer std.sync.Channel.release(move seen)
+        let ids = std.sync.Channel.new<str>(1)
+        defer std.sync.Channel.release(move ids)
+        let polls: Shared<Atomic<u64>> = Shared.new_atomic(0)
+        defer Shared.release_atomic(move polls)
+        provide { TurnProbe(NO_TURN, log), TurnCore(20_000_000_000, ids), TurnMapping,
+            TurnCloseInbox(seen), TurnSocket(.Session, polls.share()) } {
+            let socket = transport.Socket.inert()
+            defer transport.WebSocket.close(move socket)
+            let ready = false
+            connected(mut socket, 1, base + 10_000_000, mut ready)?
+            assert ready
+            let due = base + 20_005_000_000
+            assert seen.try_recv() is .Ok(at) && at == due
+            assert seen.try_recv().is_err()
+            assert log.try_recv() is .Ok(at) && at == base + 4_000_000
+            assert log.try_recv() is .Ok(at) && at == base + 5_000_000
+            assert log.try_recv() is .Ok(at) && at == base + 6_000_000
+            assert log.try_recv() is .Ok(at) && at == NO_TURN
+            assert log.try_recv() is .Ok(at) && at == due
+            assert log.try_recv() is .Ok(at) && at == NO_TURN
+            assert log.try_recv().is_err()
+            assert std.sys.Clock.now() == base + 20_003_000_000
+        }
+    }
+}

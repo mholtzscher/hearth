@@ -1,0 +1,25 @@
+namespace august
+
+priv fn account(move locks: Vec<Lock>, inventory: u64) -> Option<Settings> {
+    Settings.new("a@b", "x", "00000000-0000-4000-8000-000000000001", move locks, 300000000000, inventory)
+}
+
+test "lock identity ignores hex case and both identity and binding must be unique" {
+    let a = Lock.new(sdk.BindingKey.parse("front")?, std.text.repeat("a", 32), "", false) ?? { assert false; return }
+    let b = Lock.new(sdk.BindingKey.parse("back")?, std.text.repeat("A", 32), "", false) ?? { assert false; return }
+    let c = Lock.new(sdk.BindingKey.parse("front")?, std.text.repeat("B", 32), "", false) ?? { assert false; return }
+    assert account([a.clone(), b.clone()], 900000000000).is_none()
+    assert account([a.clone(), c.clone()], 900000000000).is_none()
+    assert account([b, c], 300000000000).is_some()
+    assert account([a], 299999999999).is_none()
+}
+
+test "August monitoring rejects commands and malformed or nil installation IDs" {
+    let id = std.text.repeat("a", 32)
+    assert Lock.new(sdk.BindingKey.parse("front")?, id, "", true).is_none()
+    let lock = Lock.new(sdk.BindingKey.parse("front")?, id, "", false) ?? { assert false; return }
+    for bad in ["", "x", id, "00000000-0000-0000-0000-000000000000", "00000000-0000-4000-8000-00000000000g",
+        "00000000_0000-4000-8000-000000000001"] {
+        assert Settings.new("a@b", "x", bad.clone(), [lock.clone()], 60000000000, 60000000000).is_none()
+    }
+}

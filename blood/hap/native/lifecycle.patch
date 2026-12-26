@@ -1,0 +1,371 @@
+--- a/src/event.rs
++++ b/src/event.rs
+@@ -11,23 +11,39 @@
+     CharacteristicValueChanged { aid: u64, iid: u64, value: Value },
+ }
+ 
++type Listener = Box<dyn (Fn(&Event) -> BoxFuture<()>) + Send + Sync>;
++
+ #[derive(Default)]
+ pub struct EventEmitter {
+-    listeners: Vec<Box<dyn (Fn(&Event) -> BoxFuture<()>) + Send + Sync>>,
++    listeners: Vec<Listener>,
++    connections: std::collections::HashMap<tokio::task::Id, Listener>,
+ }
+ 
+ impl EventEmitter {
+     pub fn new() -> EventEmitter {
+-        EventEmitter { listeners: vec![] }
++        Self::default()
+     }
+ 
+     pub fn add_listener(&mut self, listener: Box<dyn (Fn(&Event) -> BoxFuture<()>) + Send + Sync>) {
+         self.listeners.push(listener);
+     }
+ 
++    pub(crate) fn add_connection(&mut self, listener: Listener) {
++        self.connections.insert(tokio::task::id(), listener);
++    }
++
++    pub(crate) fn remove_connection(&mut self, id: tokio::task::Id) {
++        self.connections.remove(&id);
++    }
++
++    #[cfg(test)]
++    pub(crate) fn connection_count(&self) -> usize {
++        self.connections.len()
++    }
++
+     pub async fn emit(&self, event: &Event) {
+         debug!("emitting event: {:?}", event);
+ 
+-        join_all(self.listeners.iter().map(|listener| listener(&event))).await;
++        join_all(self.listeners.iter().chain(self.connections.values()).map(|listener| listener(&event))).await;
+     }
+ }
+--- a/src/server/ip.rs
++++ b/src/server/ip.rs
+@@ -104,6 +104,41 @@
+     /// }
+     /// ```
+     pub async fn new<S: Storage + Send + Sync + 'static>(config: Config, storage: S) -> Result<Self> {
++        Self::create(config, storage, true).await
++    }
++
++    /// Use when the host owns discovery. No multicast sockets or responder tasks.
++    pub async fn new_without_mdns<S: Storage + Send + Sync + 'static>(config: Config, storage: S) -> Result<Self> {
++        Self::create(config, storage, false).await
++    }
++
++    pub fn database_pointer(&self) -> pointer::AccessoryDatabase {
++        self.accessory_database.clone()
++    }
++
++    /// Bind before reporting readiness. Pass the returned socket to serve_on.
++    pub async fn bind(&self) -> Result<tokio::net::TcpListener> {
++        self.http_server.bind().await
++    }
++
++    /// For new_without_mdns. Send or drop the per-run sender, then await this future before restarting.
++    pub async fn serve_on(
++        &self,
++        listener: tokio::net::TcpListener,
++        stop: tokio::sync::oneshot::Receiver<()>,
++    ) -> Result<()> {
++        if !self.mdns_responder.lock().await.is_disabled() {
++            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "serve_on requires new_without_mdns").into());
++        }
++        self.http_server.serve(listener, stop.map(|_| ())).await
++    }
++
++    #[cfg(test)]
++    async fn connection_listener_count(&self) -> usize {
++        self.http_server.connection_listener_count().await
++    }
++
++    async fn create<S: Storage + Send + Sync + 'static>(config: Config, storage: S, advertise: bool) -> Result<Self> {
+         let config = Arc::new(Mutex::new(config));
+         let storage: pointer::Storage = Arc::new(Mutex::new(Box::new(storage)));
+ 
+@@ -129,7 +164,11 @@
+         }
+         drop(s);
+ 
+-        let mdns_responder = Arc::new(Mutex::new(MdnsResponder::new(config.clone()).await));
++        let mdns_responder = Arc::new(Mutex::new(if advertise {
++            MdnsResponder::new(config.clone()).await
++        } else {
++            MdnsResponder::disabled(config.clone())
++        }));
+         let mdns_responder_ = mdns_responder.clone();
+ 
+         event_emitter.add_listener(Box::new(move |event| {
+@@ -231,6 +270,9 @@
+         let mdns_responder = self.mdns_responder.clone();
+ 
+         let handle = async move {
++            if mdns_responder.lock().await.is_disabled() {
++                return http_handle.await;
++            }
+             let mdns_handle = mdns_responder.lock().await.run_handle();
+ 
+             // EdgeLinkd patch: `try_join!` would wait forever on the mDNS task even after the
+@@ -312,3 +354,62 @@
+     //     Ok(())
+     // }
+ }
++
++#[cfg(test)]
++mod lifecycle {
++    use crate::{server::{IpServer, Server}, storage::FileStorage, Config, Error};
++    use std::{io::ErrorKind, net::Ipv4Addr, time::Duration};
++    use tokio::{net::{TcpListener, TcpStream}, sync::oneshot, time::timeout};
++
++    async fn wait_for_count(server: &IpServer, expected: usize) {
++        while server.connection_listener_count().await != expected {
++            tokio::task::yield_now().await;
++        }
++    }
++
++    #[tokio::test]
++    async fn owned_loopback_lifecycle() {
++        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
++            .join("..").join(format!("fixture-{}", uuid::Uuid::new_v4()));
++        timeout(Duration::from_secs(10), async {
++            let storage = FileStorage::new(&dir).await.unwrap();
++            let config = Config { host: Ipv4Addr::LOCALHOST.into(), port: 0, ..Config::default() };
++            let server = IpServer::new_without_mdns(config, storage).await.unwrap();
++            assert!(server.mdns_responder.lock().await.is_disabled());
++            let _database = server.database_pointer();
++            server.bump_configuration_number().await.unwrap();
++            let listener = server.bind().await.unwrap();
++            let addr = listener.local_addr().unwrap();
++            assert!(addr.ip().is_loopback());
++            assert_ne!(addr.port(), 0);
++            server.config_pointer().lock().await.port = addr.port();
++            assert!(matches!(server.bind().await, Err(Error::Io(e)) if e.kind() == ErrorKind::AddrInUse));
++
++            let (stop, stopped) = oneshot::channel();
++            stop.send(()).unwrap();
++            server.serve_on(listener, stopped).await.unwrap();
++            assert_eq!(server.connection_listener_count().await, 0);
++
++            for send_stop in [true, false] {
++                let listener = server.bind().await.unwrap();
++                assert_eq!(listener.local_addr().unwrap(), addr);
++                let (stop, stopped) = oneshot::channel();
++                let owner = server.clone();
++                let join = tokio::spawn(async move { owner.serve_on(listener, stopped).await });
++                let idle = TcpStream::connect(addr).await.unwrap();
++                wait_for_count(&server, 1).await;
++                let transient = TcpStream::connect(addr).await.unwrap();
++                wait_for_count(&server, 2).await;
++                drop(transient);
++                wait_for_count(&server, 1).await;
++                if send_stop { stop.send(()).unwrap(); } else { drop(stop); }
++                join.await.unwrap().unwrap();
++                assert_eq!(server.connection_listener_count().await, 0);
++                idle.readable().await.unwrap();
++                assert_eq!(idle.try_read(&mut [0; 1]).unwrap(), 0);
++            }
++            drop(TcpListener::bind(addr).await.unwrap());
++        }).await.expect("lifecycle timed out");
++        std::fs::remove_dir_all(dir).unwrap();
++    }
++}
+--- a/src/transport/http/server.rs
++++ b/src/transport/http/server.rs
+@@ -1,6 +1,6 @@
+ use futures::{
+     channel::oneshot,
+-    future::{self, BoxFuture, Future, FutureExt, TryFutureExt},
++    future::{self, BoxFuture, Future, FutureExt},
+     lock::Mutex,
+ };
+ use hyper::{server::conn::Http, service::Service, Body, Method, Request, Response, StatusCode};
+@@ -181,34 +181,51 @@
+         self.shutdown.notify_one();
+     }
+ 
++    pub async fn bind(&self) -> Result<TcpListener> {
++        let config = self.config.lock().await;
++        let addr = SocketAddr::new(config.host, config.port);
++        drop(config);
++        info!("binding TCP listener on {}", addr);
++        Ok(TcpListener::bind(addr).await?)
++    }
++
++    #[cfg(test)]
++    pub async fn connection_listener_count(&self) -> usize {
++        self.event_emitter.lock().await.connection_count()
++    }
++
+     pub fn run_handle(&self) -> BoxFuture<Result<()>> {
+-        let config = self.config.clone();
+-        let storage = self.storage.clone();
+-        let accessory_database = self.accessory_database.clone();
+-        let event_emitter = self.event_emitter.clone();
+-        let mdns_responder = self.mdns_responder.clone();
+-        let shutdown = self.shutdown.clone();
+-
+         async move {
+-            let config_lock = config.lock().await;
+-            let socket_addr = SocketAddr::new(config_lock.host, config_lock.port);
+-            drop(config_lock);
+-
+-            info!("binding TCP listener on {}", &socket_addr);
+-            let listener = TcpListener::bind(socket_addr).await?;
+-
+-            mdns_responder.lock().await.update_records().await;
+-
+-            loop {
+-                // EdgeLinkd patch: `accept` is cancel-safe, so a pending shutdown simply ends
+-                // the loop and closes the listener.
+-                let (stream, _socket_addr) = tokio::select! {
+-                    _ = shutdown.notified() => break,
+-                    accepted = listener.accept() => accepted?,
+-                };
+-
+-                debug!("incoming TCP stream from {}", stream.peer_addr()?);
+-
++            let listener = self.bind().await?;
++            self.mdns_responder.lock().await.update_records().await;
++            self.serve(listener, self.shutdown.notified()).await
++        }
++        .boxed()
++    }
++
++    pub async fn serve(&self, listener: TcpListener, stop: impl Future<Output = ()> + Send) -> Result<()> {
++        tokio::pin!(stop);
++        let mut connections = tokio::task::JoinSet::<()>::new();
++        let result = loop {
++            let (stream, addr) = tokio::select! {
++                biased;
++                _ = &mut stop => break Ok(()),
++                Some(done) = connections.join_next_with_id(), if !connections.is_empty() => {
++                    self.reap(done).await;
++                    continue;
++                }
++                accepted = listener.accept() => match accepted {
++                    Ok(peer) => peer,
++                    Err(e) => break Err(e.into()),
++                },
++            };
++            debug!("incoming TCP stream from {}", addr);
++            let config = self.config.clone();
++            let storage = self.storage.clone();
++            let accessory_database = self.accessory_database.clone();
++            let event_emitter = self.event_emitter.clone();
++
++            connections.spawn(async move {
+                 let (
+                     encrypted_stream,
+                     stream_incoming,
+@@ -231,7 +248,7 @@
+                     session_sender,
+                 );
+ 
+-                event_emitter.lock().await.add_listener(Box::new(move |event| {
++                event_emitter.lock().await.add_connection(Box::new(move |event| {
+                     let event_subscriptions_ = event_subscriptions.clone();
+                     let stream_outgoing_ = stream_outgoing.clone();
+                     async move {
+@@ -265,13 +282,32 @@
+                 http.http1_keep_alive(true);
+                 http.http1_preserve_header_case(true);
+ 
+-                tokio::spawn(encrypted_stream.map_err(|e| error!("{:?}", e)).map(|_| ()));
+-                tokio::spawn(http.serve_connection(stream_wrapper, api).map_err(|e| error!("{:?}", e)).map(|_| ()));
++                // Both halves live in this task; EOF or cancellation drops the sibling.
++                tokio::select! {
++                    result = encrypted_stream => if let Err(e) = result { debug!("TCP connection ended: {:?}", e); },
++                    result = http.serve_connection(stream_wrapper, api) => {
++                        if let Err(e) = result { debug!("HTTP connection ended: {:?}", e); }
++                    }
++                }
++            });
++        };
++
++        drop(listener);
++        connections.abort_all();
++        while let Some(done) = connections.join_next_with_id().await {
++            self.reap(done).await;
++        }
++        result
++    }
++
++    async fn reap(&self, done: std::result::Result<(tokio::task::Id, ()), tokio::task::JoinError>) {
++        let id = match done {
++            Ok((id, ())) => id,
++            Err(e) => {
++                if e.is_panic() { error!("HAP connection task panicked"); }
++                e.id()
+             }
+-
+-            #[allow(unreachable_code)]
+-            Ok(())
+-        }
+-        .boxed()
+-    }
+-}
++        };
++        self.event_emitter.lock().await.remove_connection(id);
++    }
++}
+--- a/src/transport/mdns.rs
++++ b/src/transport/mdns.rs
+@@ -6,7 +6,7 @@
+ /// An mDNS Responder. Used to announce the Accessory's name and HAP TXT records to potential controllers.
+ pub struct MdnsResponder {
+     config: pointer::Config,
+-    responder: Responder,
++    responder: Option<Responder>,
+     service: Option<Service>,
+     task: Option<Box<dyn futures::Future<Output = ()> + Unpin + std::marker::Send>>,
+ }
+@@ -16,11 +16,20 @@
+     pub async fn new(config: pointer::Config) -> Self {
+         let (responder, task) = libmdns::Responder::with_default_handle().expect("creating mDNS responder");
+ 
+-        MdnsResponder { config, responder, service: None, task: Some(task) }
++        MdnsResponder { config, responder: Some(responder), service: None, task: Some(task) }
++    }
++
++    pub fn disabled(config: pointer::Config) -> Self {
++        Self { config, responder: None, service: None, task: None }
++    }
++
++    pub fn is_disabled(&self) -> bool {
++        self.responder.is_none()
+     }
+ 
+     /// Derives new mDNS TXT records from the server's `Config`.
+     pub async fn update_records(&mut self) {
++        let Some(responder) = &mut self.responder else { return };
+         debug!("attempting to set mDNS records");
+ 
+         self.service = None;
+@@ -33,7 +42,7 @@
+ 
+         drop(c);
+ 
+-        self.service = Some(self.responder.register(
++        self.service = Some(responder.register(
+             "_hap._tcp".into(),
+             name,
+             port,
+@@ -56,12 +65,13 @@
+ 
+     /// Returns the mDNS task to throw on a scheduler.
+     pub fn run_handle(&mut self) -> Box<dyn futures::Future<Output = ()> + Unpin + std::marker::Send> {
++        if self.is_disabled() { return Box::new(futures::future::pending()); }
+         match self.task.take() {
+             Some(task) => task,
+             // if the task handle is gone, recreate the whole responder
+             None => {
+                 let (responder, task) = libmdns::Responder::with_default_handle().expect("creating mDNS responder");
+-                self.responder = responder;
++                self.responder = Some(responder);
+ 
+                 task
+             }

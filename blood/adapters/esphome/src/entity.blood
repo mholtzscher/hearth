@@ -1,0 +1,72 @@
+namespace esphome
+
+priv fn add_entity(mut p: Planner, e: EntityInfo, reference: str) needs { providerid.Native } fails { PlanError } {
+    let name = if e.name.is_empty() { p.name.clone() } else { e.name.clone() }
+    let identity = "0/$reference"
+    let support: sdk.Support = match e.platform {
+        .Sensor => {
+            let .Some(row) = sensor_row(e.device_class, e.unit) else {
+                p.skipped.push(Skipped { reference: reference.clone(), reason: .Unit })
+                return
+            }
+            return append_entity(mut p, e, name, identity, move row.support, row.conversion)?
+        },
+        .BinarySensor => .Sensor(.Binary(.None)),
+        .TextSensor => .Sensor(.Text),
+        .Switch => return append_entity(mut p, e, name, "$identity#power", .Power, .Identity)?,
+        .Light => return add_light(mut p, e, name, identity)?,
+        .Cover => .Cover(sdk.CoverSupport { set: true, stop: e.supports_stop }),
+        .Lock => .Setting(.Lock(!e.requires_code)),
+        .Number | .Select | .Climate => {
+            let .Some(s) = configurable(e, reference, mut p.skipped) else {
+                p.skipped.push(Skipped { reference: reference.clone(), reason: .Capability })
+                return
+            }
+            s
+        },
+        .Other => fail .Invalid,
+    }
+    append_entity(mut p, e, name, identity, move support, .Identity)?
+}
+
+priv fn configurable(e: EntityInfo, reference: str, mut skipped: Vec<Skipped>) -> Option<sdk.Support> {
+    if e.platform == .Climate {
+        let info = e.climate ?? return .None
+        return .Some(.Climate(climate_support(info, reference, mut skipped) ?? return .None))
+    }
+    if e.platform == .Select {
+        return .Some(.Setting(sdk.SettingSupport.enumeration(e.options.clone()) ?? return .None))
+    }
+    let range = e.number ?? return .None
+    let unit: Option<str> = if e.unit.is_empty() { .None } else { .Some(e.unit.clone()) }
+    .Some(.Setting(sdk.SettingSupport.numeric(range.minimum, range.maximum, .None, move unit, []) ?? return .None))
+}
+
+priv fn append_entity(mut p: Planner, e: EntityInfo, name: str, identity: str, move support: sdk.Support,
+    conversion: Conversion) needs { providerid.Native } fails { PlanError } {
+    if p.entities.len() >= 64 { fail .Limit }
+    let key = planned_key(name, identity)?
+    let spec = sdk.EntitySpec.new(move key, "${p.mac}/$identity", display_name(name), move support, .None) ?? fail .Invalid
+    p.entities.push(move spec)
+    p.targets.push(Target { key: e.key, platform: e.platform, conversion, climate: e.climate.clone() })
+}
+
+priv fn add_light(mut p: Planner, e: EntityInfo, name: str, identity: str) needs { providerid.Native } fails { PlanError } {
+    append_entity(mut p, e, name, "$identity#power", .Power, .Identity)?
+    let brightness = false
+    let rgb = false
+    for mode in e.color_modes {
+        if mode < 0 { fail .Invalid }
+        brightness = brightness || (mode & 2) != 0
+        rgb = rgb || (mode & 32) != 0
+    }
+    if brightness { append_entity(mut p, e, "$name Brightness", "$identity#brightness", .Light(.Brightness), .Identity)? }
+    if rgb { append_entity(mut p, e, "$name Color", "$identity#color", .Light(.Rgb), .Identity)? }
+    if !e.effects.is_empty() {
+        let choices: Vec<str> = []
+        if !e.effects.contains("None") { choices.push("None") }
+        for effect in e.effects { choices.push(effect.clone()) }
+        let effects = sdk.SettingSupport.enumeration(move choices) ?? fail .Invalid
+        append_entity(mut p, e, "$name Effect", "$identity#effect", .Setting(move effects), .Identity)?
+    }
+}

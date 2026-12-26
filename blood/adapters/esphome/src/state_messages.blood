@@ -1,0 +1,86 @@
+namespace esphome
+
+priv fn read_state(id: u16, data: [u8]) -> Incoming fails { proto.Error, InvalidMessage } {
+    let device_field: u32 = match id {
+        21 | 25 | 27 | 50 | 53 => 4,
+        22 => 6,
+        24 => 14,
+        26 | 59 => 3,
+        47 => 16,
+        _ => return .Ignored,
+    }
+    let key: u32 = 0
+    let device_id: u32 = 0
+    let missing = false
+    let number: f64 = 0.0
+    let text = ""
+    let active = false
+    let code: i32 = 0
+    let climate = ClimateState {}
+    let light = LightState {}
+    let r = proto.Reader.new(data, proto.Options.standard())?
+    while r.next(data)? is .Some(f) {
+        let n = f.number()
+        if n == 1 { key = r.fixed32(data, f)? }
+        else if n == device_field { device_id = r.uint32(data, f)? }
+        else {
+            match id {
+                22 => {
+                    if n == 3 { number = decimal(r.float(data, f)?) }
+                    if n == 5 { code = r.enum_i32(data, f)? }
+                },
+                59 => { if n == 2 { code = r.enum_i32(data, f)? } },
+                47 => {
+                    if n == 17 { missing = r.bool(data, f)? }
+                    else { snapshot_field(mut climate, r, data, f)? }
+                },
+                24 => match n {
+                    2 => { light.on = r.bool(data, f)? },
+                    3 => { light.brightness = decimal(r.float(data, f)?) },
+                    4 => { light.rgb.red = decimal(r.float(data, f)?) },
+                    5 => { light.rgb.green = decimal(r.float(data, f)?) },
+                    6 => { light.rgb.blue = decimal(r.float(data, f)?) },
+                    9 => { light.effect = r.string(data, f)? },
+                    10 => { light.color_brightness = decimal(r.float(data, f)?) },
+                    11 => { code = r.enum_i32(data, f)? },
+                    _ => (),
+                },
+                _ => {
+                    if n == 2 {
+                        match id {
+                            21 | 26 => { active = r.bool(data, f)? },
+                            25 | 50 => { number = decimal(r.float(data, f)?) },
+                            _ => { text = r.string(data, f)? },
+                        }
+                    } else if n == 3 || n == 4 { missing = r.bool(data, f)? }
+                },
+            }
+        }
+    }
+    let value: NativeState = match id {
+        21 => .BinarySensor(active),
+        22 => {
+            let operation = enum_name(["idle", "opening", "closing"], code)
+            missing = operation.is_empty()
+            .Cover { position: number, operation }
+        },
+        24 => {
+            if code < 0 { fail InvalidMessage {} }
+            light.color_mode = code.to_u32()
+            .Light(light)
+        },
+        25 => .Sensor(number),
+        26 => .Switch(active),
+        27 => .TextSensor(text),
+        47 => .Climate(climate),
+        50 => .Number(number),
+        53 => .Select(text),
+        59 => {
+            let state = enum_name(["unknown", "locked", "unlocked", "jammed", "locking", "unlocking"], code)
+            missing = state.is_empty()
+            .Lock(state)
+        },
+        _ => return .Ignored,
+    }
+    .State(StateUpdate { key, device_id, missing, value })
+}

@@ -1,0 +1,171 @@
+namespace discord
+
+priv fn home_routes() -> Map<str, str> {
+    let routes: Map<str, str> = Map.new()
+    routes.insert("home", "https://discord.com/api/webhooks/1/token?wait=true")
+    move routes
+}
+
+test "send_message catalog exposes sorted local keys and closed v0.46 contracts" {
+    let routes = home_routes()
+    routes.insert("away", "private")
+    let catalog = functions(routes)?
+    let spec = catalog.entries()[0]
+    assert spec.key().as_str() == "send_message" && spec.timeout_ms() == 10000
+    assert spec.description() == "Send a one-off message to a configured Discord destination. Reuses the notification webhook path with one POST and no retry."
+    let input = sdk.Object.parse(r#"{"additionalProperties":false,"properties":{"destination":{"description":"Local destination key from the adapter configuration; notification destination display names are not accepted.","enum":["away","home"],"maxLength":63,"minLength":1,"type":"string"},"text":{"maxLength":2000,"minLength":1,"type":"string"},"title":{"maxLength":256,"type":"string"}},"required":["destination","text"],"type":"object"}"#)?
+    assert spec.input().document().equivalent(input)
+    let output = sdk.Object.parse(r#"{"additionalProperties":false,"properties":{"destination":{"maxLength":63,"minLength":1,"type":"string"},"receipt":{"maxLength":256,"minLength":1,"type":"string"},"status":{"const":"sent"}},"required":["destination","receipt","status"],"type":"object"}"#)?
+    assert spec.output().document().equivalent(output)
+}
+
+priv fn sample_call(revision: str, until: sdk.Deadline, text: str) -> sdk.Call
+fails { sdk.IdentityError, sdk.SchemaError, sdk.FunctionSpecError, sdk.CatalogError, sdk.ObjectError, sdk.CallError } {
+    let catalog = functions(home_routes())?
+    let spec = catalog.entries()[0]
+    let fields: Map<str, sdk.Value> = Map.new()
+    fields.insert("destination", .Text("home"))
+    fields.insert("text", .Text(text.clone()))
+    let args = spec.input().check(sdk.Object.from_map(fields)?)?
+    sdk.Call.new(sdk.InvocationId.parse("afi_01912345-1234-7123-8123-123456789abc")?,
+        sdk.Revision.parse(revision)?, spec.clone(), move args, until)?
+}
+
+priv const REVISION: str = "afc_01912345-1234-7123-8123-123456789abc"
+
+priv layer Mixed(first_call: bool, call: view sdk.Call, calls: view std.sync.Channel<Option<sdk.CallOutcome>>,
+    sends: view std.sync.Channel<Option<sdk.SendOutcome>>, base: u64): sdk.Inbox needs { std.sys.Clock } {
+    fn receive(until: sdk.Deadline) -> sdk.AdapterWork fails { sdk.ReceiveError } {
+        let elapsed = std.sys.Clock.now() - base
+        if elapsed > 2 {
+            if first_call {
+                assert calls.try_recv().is_err()
+                assert sends.try_recv() is .Ok(.Some(.Accepted(.Some(_))))
+            } else {
+                assert sends.try_recv().is_err()
+                let .Ok(.Some(.Succeeded(value))) = calls.try_recv() else { assert false; fail .Closed }
+                assert value.object().normalized() == r#"{"destination":"home","receipt":"123456789","status":"sent"}"#
+            }
+            fail .Closed
+        }
+        std.sys.Clock.sleep(std.time.nanos(1))
+        if (elapsed == 0) == first_call { return sdk.call(call.to_owned(), calls.sink()) }
+        let .Ok(attempt) = try sdk.AttemptId.parse("ntf_01912345-1234-7123-8123-123456789abc") else { fail .Closed }
+        let .Ok(send) = try sdk.Send.new(attempt, "home", "", "hello", call.until(), std.time.Timestamp { ns: 1777687200000000123 }) else { fail .Closed }
+        sdk.notification(move send, sends.sink())
+    }
+}
+
+test "a blocked call or notification allows the other kind to complete before shutdown" {
+    provide { std.sys.Clock.Test, transport.Live } {
+        for first_call in [true, false] {
+            let base = std.sys.Clock.now()
+            let until = sdk.Deadline { monotonic_ns: base + 10_000_000 }
+            let call = sample_call(REVISION, until, "hello")?
+            let calls = std.sync.Channel.new<Option<sdk.CallOutcome>>(1)
+            defer std.sync.Channel.release(move calls)
+            let sends = std.sync.Channel.new<Option<sdk.SendOutcome>>(1)
+            defer std.sync.Channel.release(move sends)
+            provide { Registry, Control(base + 100), Mixed(first_call, call, calls, sends, base), Fixture(base + 4, 1) } {
+                run([Destination { key: "home", name: "Home", webhook: "https://discord.com/api/webhooks/1/token" }], until)?
+            }
+            if first_call {
+                assert calls.try_recv() is .Ok(.Some(.Unknown(reason))) && reason.as_str() == "transport_error"
+            } else {
+                assert sends.try_recv() is .Ok(.Some(.Unknown(.TransportError)))
+            }
+        }
+    }
+}
+
+priv fn dispatch(move call: sdk.Call, cell: std.sync.Channel<Option<sdk.CallOutcome>>, mut active: Vec<Transfer>)
+needs { transport.Https, std.sys.Clock, sdk.Turn }
+fails { sdk.IdentityError, sdk.SchemaError, sdk.FunctionSpecError, sdk.CatalogError } {
+    let routes = home_routes()
+    let catalog = functions(routes)?
+    let revision = sdk.Revision.parse(REVISION)?
+    let work = sdk.call(move call, cell.sink())
+    match move work {
+        .Command { request: _, reply } => { let _ = sdk.discard_command(move reply); assert false }
+        .Notification { request: _, reply } => { let _ = sdk.discard_send(move reply); assert false }
+        .Function { request, reply } => invoke(routes, catalog, revision, request, move reply, mut active)
+    }
+}
+
+test "stale revision and locally invalid text cannot begin a transfer" {
+    provide { std.sys.Clock.Test, transport.Live } {
+        let base = std.sys.Clock.now()
+        let until = sdk.Deadline { monotonic_ns: base + 10_000_000 }
+        let cell = std.sync.Channel.new<Option<sdk.CallOutcome>>(1)
+        defer std.sync.Channel.release(move cell)
+        let anchor = cell.sink()
+        defer std.sync.Sink.release(move anchor)
+        provide { Control(base + 100), Fixture(base, 1) } {
+            let stale = sample_call("afc_01912345-1234-7123-8123-123456789abd", until, "hello")?
+            let blank = sample_call(REVISION, until, "  ")?
+            let active = Vec.new_linear<Transfer>()
+            defer Vec.drain_with(move active) { move item => complete(move item, .None) }
+            dispatch(move stale, cell, mut active)?
+            assert cell.try_recv() is .Ok(.Some(.NotExecuted(reason))) && reason.as_str() == "catalog_changed"
+            dispatch(move blank, cell, mut active)?
+            assert cell.try_recv() is .Ok(.Some(.NotExecuted(reason))) && reason.as_str() == "invalid_message"
+            assert active.is_empty_linear()
+        }
+    }
+}
+
+test "call reply eligibility ends at the original nanosecond or provider ceiling" {
+    provide { std.sys.Clock.Test, transport.Live } {
+        let limits: Vec<u64> = [999, 10_000_000_000]
+        for limit in limits {
+            for delay in [limit - 1, limit, limit + 1] {
+                let base = std.sys.Clock.now()
+                let until = sdk.Deadline { monotonic_ns: base + (if limit == 999 { limit } else { 11_000_000_000 }) }
+                let call = sample_call(REVISION, until, "hello")?
+                let cell = std.sync.Channel.new<Option<sdk.CallOutcome>>(1)
+                defer std.sync.Channel.release(move cell)
+                provide { Control(base + 12_000_000_000), Fixture(base, delay) } {
+                    let active = Vec.new_linear<Transfer>()
+                    defer Vec.drain_with(move active) { move item => complete(move item, .None) }
+                    dispatch(move call, cell, mut active)?
+                    assert next_turn(active).monotonic_ns <= base + std.num.min(limit, 8_000_000)
+                    advance(mut active)
+                    assert active.is_empty_linear()
+                }
+                if delay < limit {
+                    assert cell.try_recv() is .Ok(.Some(.Succeeded(_)))
+                } else if limit == 999 {
+                    assert cell.try_recv().is_err()
+                } else {
+                    assert cell.try_recv() is .Ok(.Some(.Unknown(reason))) && reason.as_str() == "transport_error"
+                }
+            }
+        }
+    }
+}
+
+test "call distinguishes local refusal from provider rejection and uncertainty without echoing bodies" {
+    let catalog = functions(home_routes())?
+    let output = catalog.entries()[0].output()
+    let local = result("home", output, .Rejected(.InvalidMessage), false)?
+    assert local is .NotExecuted(code) && code.as_str() == "invalid_message"
+    let refusals: Vec<u64> = [400, 401, 403, 404, 422, 429]
+    for status in refusals {
+        let outcome = result("home", output, classify(reply(status, "private")), true)?
+        let .Failed(reason) = outcome else { assert false; return }
+        let expected = match status {
+            400 => "invalid_message"
+            401 | 403 => "provider_forbidden"
+            404 => "destination_unknown"
+            429 => "provider_rate_limited"
+            _ => "provider_rejected"
+        }
+        assert reason.as_str() == expected
+    }
+    let uncertain: Vec<u64> = [200, 204, 302, 500]
+    for status in uncertain {
+        let outcome = result("home", output, classify(reply(status, r#"{"id":"private"}"#)), true)?
+        let .Unknown(reason) = outcome else { assert false; return }
+        assert reason.as_str() == (if status == 200 { "invalid_response" } else { "provider_error" })
+    }
+}

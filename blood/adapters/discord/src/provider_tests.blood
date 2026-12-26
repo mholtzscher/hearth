@@ -1,0 +1,45 @@
+namespace discord
+
+test "one escaped embed disables mentions and omits absent title" {
+    assert std.text.from_utf8(payload("", "@everyone") ?? [])? == r#"{"embeds":[{"description":"@everyone"}],"allowed_mentions":{"parse":[]}}"#
+    assert std.text.from_utf8(payload("a\"", " b\n") ?? [])? == r#"{"embeds":[{"title":"a\"","description":" b\n"}],"allowed_mentions":{"parse":[]}}"#
+    assert payload(std.text.repeat("😀", 128), std.text.repeat("🌙", 2000)).is_some()
+    assert payload(std.text.repeat("😀", 129), "x").is_none()
+    assert payload(std.text.repeat("a", 257), "x").is_none()
+    for value in ["", "　\n ", std.text.repeat("a", 2001)] { assert payload("title", value).is_none() }
+}
+
+priv fn reply(status: u64, body: str) -> transport.Response {
+    transport.Response { status, body: std.bytes.of_str(body), read_error: false, over_limit: false, retry_after: "60" }
+}
+
+test "refusals are final and redirects and server errors are uncertain" {
+    assert classify(reply(400, "")) is .Rejected(.InvalidMessage)
+    assert classify(reply(401, "")) is .Rejected(.ProviderForbidden)
+    assert classify(reply(403, "")) is .Rejected(.ProviderForbidden)
+    assert classify(reply(404, "")) is .Rejected(.DestinationUnknown)
+    assert classify(reply(429, "")) is .Rejected(.ProviderRateLimited)
+    assert classify(reply(422, "")) is .Rejected(.ProviderRejected)
+    assert classify(reply(0, "")) is .Unknown(.TransportError)
+    assert classify(reply(307, "")) is .Unknown(.ProviderError)
+    assert classify(reply(500, "")) is .Unknown(.ProviderError)
+    assert classify(reply(204, "")) is .Unknown(.ProviderError)
+}
+
+test "only complete bounded 200 responses with decimal string receipts are accepted" {
+    let id = std.text.repeat("1", 256)
+    let json = "{\"id\":\"$id\",\"extra\":true}"
+    let body = "$json${std.text.repeat(" ", 65536 - json.len())}"
+    let .Accepted(.Some(receipt)) = classify(reply(200, body)) else { assert false; return }
+    assert receipt.as_str() == id
+    for bad in ["", "{}", "$json{}", "$body ", json.replace(id, "${id}1"), r#"{"id":1}"#,
+        r#"{"id":""}"#, r#"{"id":"12a"}"#, r#"{"id":"１２"}"#] {
+        assert classify(reply(200, bad)) is .Unknown(.InvalidResponse)
+    }
+    let response = reply(200, json)
+    response.over_limit = true
+    assert classify(response) is .Unknown(.InvalidResponse)
+    response.over_limit = false
+    response.read_error = true
+    assert classify(response) is .Unknown(.TransportError)
+}

@@ -1,0 +1,137 @@
+namespace homekit
+
+priv layer TestCore(failed: bool): sdk.CorePort {
+    fn register(move site: sdk.Binding, until: sdk.Deadline) -> sdk.Registration fails { sdk.RegistrationError } {
+        fail .Closed
+    }
+
+    fn report(move reading: sdk.Observation, until: sdk.Deadline) -> sdk.Receipt fails { sdk.ReportError } {
+        fail .Closed
+    }
+
+    fn availability(revision: sdk.HealthRevision, move update: sdk.Availability, until: sdk.Deadline)
+    -> sdk.AvailabilityReceipt fails { sdk.AvailabilityError } {
+        fail .Closed
+    }
+
+    fn event(move event: sdk.EntityEvent, until: sdk.Deadline) -> sdk.EventReceipt fails { sdk.EventError } {
+        fail .Closed
+    }
+
+    fn catalog(move catalog: sdk.Catalog, until: sdk.Deadline) -> sdk.Revision fails { sdk.CatalogError } {
+        assert catalog.entries().len() == 5
+        let .Ok(revision) = try sdk.Revision.parse("afc_01912345-1234-7123-8123-123456789abc") else { fail .Storage }
+        revision
+    }
+
+    fn health(move status: sdk.Health, until: sdk.Deadline) -> sdk.HealthRevision fails { sdk.HealthError } {
+        if status.status is .Unhealthy(reason) {
+            assert failed && reason.as_str() == "adapter.hearth-adapter-homekit.hap_server_failed"
+        }
+        let .Ok(revision) = try sdk.HealthRevision.new(1) else { fail .Storage }
+        revision
+    }
+
+    fn destinations(move entries: sdk.Destinations, until: sdk.Deadline)
+    -> sdk.DestinationMap fails { sdk.DestinationError } {
+        fail .Closed
+    }
+}
+
+priv layer Poll: sdk.Turn needs { std.sys.Clock } {
+    fn cancelled() -> bool { false }
+    fn schedule(next: Option<sdk.Deadline>) {
+        if next is .Some(d) { assert d.monotonic_ns <= std.sys.Clock.now() + 10_000_000 }
+    }
+}
+
+priv layer Changes: sdk.BridgePort needs { std.sys.Clock } {
+    fn next_change() -> Option<sdk.BridgeChange> fails { sdk.BridgeClosed } { .None }
+    fn snapshot(until: sdk.Deadline) fails { sdk.BridgeAdmissionError } {}
+    fn next_snapshot() -> Option<sdk.BridgeInventory> fails { sdk.BridgeSnapshotError } {
+        let entity = hap_fixture(.Power, .Power(true)) ?? fail .Storage
+        let device = sdk.BridgeDevice { id: entity.device_id.clone(), name: "Desk", kind: .Relay }
+        .Some(sdk.BridgeInventory { devices: [device], entities: [entity], read_at: std.sys.Clock.wall() })
+    }
+    fn execute(move entity: sdk.EntityId, move operation: sdk.Operation, until: sdk.Deadline)
+        -> sdk.BridgeTicket fails { sdk.BridgeAdmissionError } { fail .Closed }
+    fn next_completion() -> Option<sdk.BridgeCompletion> fails { sdk.BridgeClosed } { .None }
+}
+
+priv layer Listener(move script: CallbackScript, failed: bool): hap.Hap needs { hap.Hap } {
+    defer release_callbacks(move script)
+    fn prepare(mut server: hap.Server, interfaces: Vec<str>, accessories: Vec<hap.Accessory>) fails { hap.Error } {
+        assert accessories.len() == (if callback_count(script.count) == 0 { 2 } else { 1 })
+    }
+    fn start(mut server: hap.Server, c: hap.Config) fails { hap.Error } {
+        assert c.listen == "0.0.0.0:21063"
+        if c.directory.ends_with("/hap-1") { assert callback_count(script.count) == 2 }
+        record_callback(script.count, callback_count(script.count) + 1)
+        if failed && callback_count(script.count) == 3 { fail .Discovery }
+    }
+    fn close(move server: hap.Server) fails { hap.Error } {
+        record_callback(script.count, callback_count(script.count) + 1)
+        hap.Hap.close(move server)?
+    }
+    fn take(mut server: hap.Server) -> Option<hap.Request> fails { hap.Error } { .None }
+    fn active(mut server: hap.Server) -> bool fails { hap.Error } { true }
+    fn controllers(mut server: hap.Server) -> u64 fails { hap.Error } { 0 }
+    fn live(mut server: hap.Server, id: u64) -> bool fails { hap.Error } { fail .State }
+    fn answer(mut server: hap.Server, id: u64, answer: hap.Answer) fails { hap.Error } { fail .State }
+    fn publish(mut server: hap.Server, aid: u64, iid: u64, value: hap.Value) -> bool fails { hap.Error } { fail .State }
+    fn restore(mut server: hap.Server, aid: u64, iid: u64, value: hap.Value) fails { hap.Error } { fail .State }
+    fn button(mut server: hap.Server, aid: u64, iid: u64, event: hap.Button) fails { hap.Error } { fail .State }
+    fn configuration(mut server: hap.Server) -> u64 fails { hap.Error } { fail .State }
+    fn device_id(mut server: hap.Server) -> Vec<u8> fails { hap.Error } { fail .State }
+    fn address(mut server: hap.Server) -> str fails { hap.Error } { fail .State }
+    fn cached(mut server: hap.Server, aid: u64, iid: u64) -> hap.Value fails { hap.Error } { fail .State }
+}
+
+priv layer Removal(call: view sdk.Call, replies: view std.sync.Channel<Option<sdk.CallOutcome>>,
+    base: u64): sdk.Inbox needs { std.sys.Clock } {
+    fn receive(until: sdk.Deadline) -> sdk.AdapterWork fails { sdk.ReceiveError } {
+        let now = std.sys.Clock.now()
+        if now >= base + 2_005_000_000 { fail .Closed }
+        assert replies.try_recv().is_err()
+        if now == base + 5_000_000 {
+            std.sys.Clock.sleep(std.time.nanos(1))
+            return sdk.call(call.to_owned(), replies.sink())
+        }
+        std.sys.Clock.sleep(std.time.nanos(until.monotonic_ns - now))
+        fail .Timeout
+    }
+}
+
+test "removal stays pending through poll turns and failed reload never reports success" {
+    for failed in [false, true] {
+        provide { std.sys.Host, PrivateFiles, hap.Live } {
+            let dir = std.r#test.TempDir.new()?
+            defer dir.close()?
+            let settings = fixture(dir.join("bridge")?)?
+            let store = Store.open(settings)?
+            let e = hap_fixture(.Power, .Power(true))?
+            let assignment = RoleAssignment { entity_id: e.id.as_str().to_owned(), role: "on" }
+            let _ = store.expose(e.device_id.as_str().to_owned(), "switch", "", [assignment])?
+            let step: Shared<Atomic<u64>> = Shared.new_atomic(0)
+            defer Shared.release_atomic(move step)
+            let replies = std.sync.Channel.new<Option<sdk.CallOutcome>>(1)
+            defer std.sync.Channel.release(move replies)
+            let raw = management_call(functions()?, "unexpose_device", r#"{"device_id":"dev_01912345-6789-7abc-8def-0123456789ab"}"#)?
+            provide { std.sys.Clock.Test, Poll, Changes, TestCore(failed),
+                Listener(CallbackScript { count: step.share() }, failed) } {
+                let base = std.sys.Clock.now()
+                let call = sdk.Call.new(raw.id().to_owned(), raw.revision().to_owned(), raw.spec().to_owned(),
+                    raw.arguments().to_owned(), sdk.Deadline { monotonic_ns: base + 5_000_000_000 })?
+                provide { Removal(call, replies, base) } { run(move settings)? }
+            }
+            if failed {
+                assert callback_count(step) == 5
+                assert replies.try_recv() is .Ok(.Some(.Failed(code))) && code.as_str() == "reload_failed"
+            } else {
+                assert callback_count(step) == 4
+                assert replies.try_recv() is .Ok(.Some(.Succeeded(_)))
+            }
+            assert replies.try_recv().is_err()
+        }
+    }
+}

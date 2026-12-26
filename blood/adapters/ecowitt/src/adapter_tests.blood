@@ -1,0 +1,99 @@
+namespace ecowitt
+
+@derive(Copy)
+priv enum Scenario { Reconnect, Expired, Superseded, Timeout }
+
+priv struct Script { step: Shared<Atomic<u64>>, scenario: Scenario }
+
+priv fn at(s: Script) -> u64 { s.step.with { a => a.load(.Acquire) } }
+priv fn advance(s: Script, expected: u64) {
+    assert at(s) == expected
+    s.step.with { a => a.store(expected + 1, .Release) }
+}
+
+priv layer Control(s: view Script): sdk.Turn {
+    fn cancelled() -> bool { match s.scenario {
+            .Reconnect => at(s) >= 22,
+            .Expired => at(s) >= 11,
+            .Superseded => at(s) >= 13,
+            .Timeout => at(s) >= 7,
+        } }
+    fn schedule(next: Option<sdk.Deadline>) {}
+}
+
+priv fn release(move s: Script) {
+    let Script { step, .. } = move s
+    Shared.release_atomic(move step)
+}
+
+priv layer Clock(move s: Script): std.sys.Clock {
+    defer release(move s)
+    fn now() -> u64 {
+        if s.scenario is .Expired && at(s) >= 7 { return 24_000_000_001 }
+        if s.scenario is .Timeout && at(s) >= 4 { return 10_000_000_001 }
+        if at(s) >= 16 { 300_000_001 } else { 1 }
+    }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: 1789223404000000000 } }
+    fn zone_offset(t: std.time.Timestamp) -> i64 { 0 }
+    fn sleep(d: std.time.Duration) { advance(s, 15) }
+}
+
+priv layer BrokerScript(move s: Script): mqtt.Subscriber needs { mqtt.Subscriber } {
+    defer release(move s)
+    fn open(mut handle: mqtt.Handle, host: str, port: u64, client_id: str, topic: str) fails { mqtt.OpenError } {
+        assert host == "broker" && port == 1883 && topic == "station"
+        assert client_id == "hearth-eco-e96cdbf2d100"
+        if at(s) == 2 { advance(s, 2) } else { advance(s, 16) }
+    }
+    fn poll(mut handle: mqtt.Handle, wait_ms: u64) -> mqtt.Event {
+        assert wait_ms == 50
+        let step = at(s)
+        advance(s, step)
+        if s.scenario is .Timeout {
+            if step == 3 { return .Idle }
+            assert step == 6
+            return .Stopped
+        }
+        if step == 3 || step == 17 { return .Ready }
+        if step == 13 { return .Overflow }
+        assert step == 4 || step == 5 || step == 9 || step == 10 || step == 18
+        let message = delivery(if step == 18 { 300_000_001 } else { 1 })
+        message.retained = step == 4
+        if step == 10 || step == 18 || (step == 9 && !(s.scenario is .Reconnect)) {
+            if s.scenario is .Expired { message.received_ns = 10 }
+            message.payload = std.bytes.of_str("${sample_body()}&humidity=1")
+        }
+        .Delivery { message: move message }
+    }
+    fn sealed(handle: mqtt.Handle) -> bool { (s.scenario is .Reconnect && at(s) >= 11 && at(s) <= 14) || (s.scenario is .Timeout && at(s) >= 5) }
+    fn stop(mut handle: mqtt.Handle) { advance(s, 4) }
+    fn close(move handle: mqtt.Handle) {
+        mqtt.Subscriber.close(move handle)
+        match s.scenario {
+            .Reconnect => { if at(s) == 14 { advance(s, 14) } else { advance(s, 22) } }
+            .Timeout => advance(s, 7)
+            .Expired => advance(s, 11)
+            .Superseded => advance(s, 13)
+        }
+    }
+}
+
+priv fn exercise(scenario: Scenario) -> u64 needs { Identity, mqtt.Subscriber } fails { WorkerError, PasskeyError } {
+    let s = Script { step: Shared.new_atomic(0), scenario }
+    defer release(move s)
+    provide { Clock(Script { step: s.step.share(), scenario }), std.sys.Random.Fixed, Control(s), Core(s) } {
+        provide { BrokerScript(Script { step: s.step.share(), scenario }) } {
+            let key = Passkey.parse("0123456789abcdef0123456789abcdef")?
+            run("ecowitt", "broker", 1883, "station", "Home", "Roof", 8, key)?
+        }
+    }
+    at(s)
+}
+
+test "register before open, drain sealed history, reconnect with reset signature and close on cancellation" {
+    provide { Identity, mqtt.Live } { assert exercise(.Reconnect)? == 23 }
+}
+
+test "establishment timeout stops and drains the subscriber before close" {
+    provide { Identity, mqtt.Live } { assert exercise(.Timeout)? == 8 }
+}

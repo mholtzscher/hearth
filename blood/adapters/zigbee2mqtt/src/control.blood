@@ -1,0 +1,69 @@
+namespace zigbee2mqtt
+
+priv fn scalar_json(value: Scalar) -> str {
+    match value {
+        .Null => "null",
+        .Bool(flag) => std.json.encode(flag),
+        .Text(text) => std.json.encode(text),
+        .Number(n) => n.as_str().to_owned(),
+    }
+}
+
+priv fn unit_json(n: i64) -> str {
+    if n == 0 { return "0" }
+    if n == 10000 { return "1" }
+    let digits = "${10000 + n}"
+    let end = digits.len()
+    while end > 1 && digits.byte(end - 1) == '0' { end -= 1 }
+    "0.${digits[1..end]}"
+}
+
+priv fn wire_value(plan: EntityPlan, op: sdk.Operation) -> Option<str> {
+    if !plan.descriptor.support().supports(op) { return .None }
+    match op {
+        .PowerSet(on) => {
+            let .Power(pair) = plan.codec else { return .None }
+            .Some(if on { scalar_json(pair.on) } else { scalar_json(pair.off) })
+        }
+        .Light(action) => match action {
+            .Brightness(percent) => {
+                let .Brightness(high) = plan.codec else { return .None }
+                let scaled = std.num.min(std.f64.floor(high), std.f64.round(percent.to_f64() * high / 100.0))
+                let text = std.json.encode(scaled)
+                if text.ends_with(".0") { return .Some(text[0..text.len() - 2].clone()) }
+                .Some(move text)
+            }
+            .Temperature(n) => {
+                let mired: i64 = n
+                .Some("$mired")
+            },
+            .Xy(c) => .Some("{\"x\":${unit_json(c.x())},\"y\":${unit_json(c.y())}}"),
+            .Hs(c) => .Some("{\"hue\":${c.hue()},\"saturation\":${c.saturation()}}"),
+            .Rgb(_) => .None,
+        }
+        .Setting(action) => match action {
+            .Value(n) => {
+                if plan.codec is .StartupTemperature {
+                    if std.f64.floor(n.value()) != n.value() { return .None }
+                    return .Some("${n.value().to_i64()}")
+                }
+                .Some(std.json.encode(n.value()))
+            }
+            .Choice(_) => .Some("65535"),
+            .Enumeration(label) | .Trigger(label) => .Some(std.json.encode(label.value().to_owned())),
+            .Lock(_) => .None,
+        }
+        _ => .None,
+    }
+}
+
+priv fn property_json(property: str, value: str) -> str {
+    "{${std.json.encode(property)}:$value}"
+}
+
+priv fn matches(op: sdk.Operation, state: sdk.StateValue) -> bool {
+    if op is .Light(.Brightness(target)) {
+        return state is .Light(.Brightness(actual)) && actual == target
+    }
+    op.satisfies(state)
+}

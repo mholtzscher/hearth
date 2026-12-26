@@ -1,0 +1,10 @@
+namespace pirateweather
+
+// Both the Device external ID and binding key survive location setting changes.
+pub fn location_key() -> sdk.BindingKey fails { sdk.IdentityError } {
+    sdk.BindingKey.parse("location")?
+}
+
+pub fn entity_external_id(key: sdk.EntityKey) -> str {
+    "location/${key.as_str()}"
+}

@@ -1,0 +1,38 @@
+namespace esphome
+
+priv fn reported_temperature(raw: Option<f64>, unit: str) -> Option<sdk.MilliCelsius> {
+    temperature(milli_value(raw ?? return .None, unit))
+}
+
+priv fn reported_fan(info: ClimateInfo, support: sdk.ClimateSupport, state: ClimateState) -> Option<sdk.ClimateFanMode> {
+    let label = if state.custom_fan_mode is .Some(custom) {
+        if !info.custom_fan_modes.contains(custom) { return .None }
+        custom
+    } else {
+        let standard = state.standard_fan_mode ?? return .None
+        if !info.standard_fan_modes.contains(standard) { return .None }
+        standard
+    }
+    for fan in support.fan_modes() {
+        if fan.as_str() == label { return .Some(fan.clone()) }
+    }
+    .None
+}
+
+priv fn climate_value(info: ClimateInfo, support: sdk.Support, state: ClimateState) -> Option<sdk.StateValue> {
+    let .Climate(s) = support else { return .None }
+    let value = sdk.ClimateState { mode: sdk.ClimateMode.parse(state.mode) ?? return .None,
+        fan_mode: reported_fan(info, s, state) }
+    if info.activity && state.activity is .Some(name) {
+        value.activity = .Some(sdk.ClimateActivity.parse(name) ?? return .None)
+    }
+    if info.current_temperature { value.current_temperature = reported_temperature(state.current_temperature, info.temperature_unit) }
+    if info.two_point_target || info.requires_two_point {
+        value.target_temperature_low = reported_temperature(state.target_temperature_low, info.temperature_unit)
+        value.target_temperature_high = reported_temperature(state.target_temperature_high, info.temperature_unit)
+    } else { value.target_temperature = reported_temperature(state.target_temperature, info.temperature_unit) }
+    if info.current_humidity && state.current_humidity is .Some(h) { value.current_humidity = sdk.ClimateHumidity.check(h) }
+    if info.target_humidity && state.target_humidity is .Some(h) { value.target_humidity = sdk.ClimateHumidity.check(h) }
+    if !s.accepts(value) { return .None }
+    .Some(.Climate(move value))
+}

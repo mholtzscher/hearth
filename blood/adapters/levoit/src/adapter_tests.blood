@@ -1,0 +1,240 @@
+namespace levoit
+
+priv layer Control(stop: u64): sdk.Turn needs { std.sys.Clock } {
+    fn cancelled() -> bool { std.sys.Clock.now() >= stop }
+    fn schedule(next: Option<sdk.Deadline>) {}
+}
+
+priv layer Mappings: sdk.OwnedMappings {
+    fn page(after: Option<sdk.MappingCursor>, until: sdk.Deadline) -> sdk.MappingPage fails { sdk.MappingError } {
+        sdk.MappingPage { items: [], next: .None }
+    }
+}
+
+priv fn fixture_id(i: u64) -> sdk.EntityId fails { sdk.IdentityError } {
+    sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789a$i")?
+}
+
+priv layer Registry: sdk.CorePort needs { std.sys.Clock } {
+    fn register(move site: sdk.Binding, until: sdk.Deadline) -> sdk.Registration fails { sdk.RegistrationError } {
+        assert site.device().kind() is .AirPurifier && site.entities().len() == 7
+        let entities: Map<sdk.EntityKey, sdk.Registered> = Map.new()
+        for f in site.entities() {
+            let id = fixture_id(entities.len()) ?? fail .InvalidMapping
+            entities.insert(f.key().to_owned(), sdk.Registered { id, enabled: true })
+        }
+        let device = sdk.DeviceId.parse("dev_01912345-6789-7abc-8def-0123456789ab") ?? fail .InvalidMapping
+        sdk.Registration { device, entities }
+    }
+    fn catalog(move catalog: sdk.Catalog, until: sdk.Deadline) -> sdk.Revision fails { sdk.CatalogError } { fail .Closed }
+    fn event(move event: sdk.EntityEvent, until: sdk.Deadline) -> sdk.EventReceipt fails { sdk.EventError } { fail .Closed }
+    fn destinations(move entries: sdk.Destinations, until: sdk.Deadline)
+    -> sdk.DestinationMap fails { sdk.DestinationError } { fail .Closed }
+    fn health(move status: sdk.Health, until: sdk.Deadline) -> sdk.HealthRevision fails { sdk.HealthError } {
+        if std.sys.Clock.now() == 21 {
+            assert status.status is .Unhealthy(r) && r.as_str() == "adapter.hearth-adapter-levoit.invalid_response"
+        } else {
+            assert status.status is .Healthy
+        }
+        sdk.HealthRevision.new(1) ?? fail .Storage
+    }
+    fn availability(revision: sdk.HealthRevision, move update: sdk.Availability, until: sdk.Deadline)
+    -> sdk.AvailabilityReceipt fails { sdk.AvailabilityError } {
+        if std.sys.Clock.now() == 22 {
+            assert update.entries().len() == 7
+            for e in update.entries() {
+                assert e.status is .Unavailable(code) && code.as_str() == "adapter.hearth-adapter-levoit.device_missing"
+            }
+            std.sys.Clock.sleep(std.time.nanos(1))
+        } else if std.sys.Clock.now() == 8 {
+            assert update.entries().len() == 1
+        } else {
+            assert update.entries().len() == 7 && update.entries()[1].status is .Unavailable(_)
+        }
+        update.receipt(std.sys.Clock.wall())
+    }
+    fn report(move reading: sdk.Observation, until: sdk.Deadline) -> sdk.Receipt fails { sdk.ReportError } {
+        if std.sys.Clock.now() == 7 {
+            assert reading.evidence().is_some() && reading.value is .Power(true)
+        } else {
+            assert reading.evidence().is_none() && reading.value is .Power(false)
+        }
+        std.sys.Clock.sleep(std.time.nanos(1))
+        sdk.Receipt.observation(move reading.id, .Applied)
+    }
+}
+
+priv layer Cloud: transport.ProviderHttp needs { std.sys.Clock } {
+    fn start(mut handle: transport.Handle, request: transport.ProviderRequest, url: str, json: [u8], max_bytes: u64, timeout_ms: u64)
+    fails { transport.StartError } {
+        assert max_bytes == 1048576 && timeout_ms == 5000
+        assert url.starts_with("https://smartapi.vesync.com/")
+        let doc = std.json.Cursor.new(json)
+        let at = std.sys.Clock.now()
+        assert request is .VeSyncPost { user_agent } && user_agent == (if at < 2 || at == 11 || at == 12 { "" } else { "okhttp/3.12.1" })
+        if at == 10 || at == 13 {
+            assert text(doc, "method") == .Some("devices")
+            assert text(doc, "token") == .Some(if at == 10 { "expired" } else { "synthetic" })
+        } else if at == 6 {
+            assert text(doc.field("payload") ?? fail transport.StartError {}, "method") == .Some("setSwitch")
+        } else {
+            assert text(doc, "method").is_some()
+        }
+    }
+}
+
+priv layer Replies(body: str): transport.Https needs { transport.Https, std.sys.Clock } {
+    fn start(mut handle: transport.Handle, method: transport.Method, url: str, bearer: str, json: [u8], max_bytes: u64, timeout_ms: u64)
+    fails { transport.StartError } { fail transport.StartError {} }
+    fn poll(mut handle: transport.Handle, max_wait_ms: u64) -> Option<transport.Response> {
+        assert max_wait_ms == 0
+        let at = std.sys.Clock.now()
+        if at == 10 {
+            std.sys.Clock.sleep(std.time.nanos(1))
+            return .Some(transport.Response { status: 401, body: [], read_error: false, over_limit: false, retry_after: "" })
+        }
+        if at == 6 && body == "pending" {
+            std.sys.Clock.sleep(std.time.nanos(1))
+            return .None
+        }
+        let result = match at {
+            0 | 11 => r#"{"accountID":"user","authorizeCode":"auth"}"#,
+            1 | 12 => r#"{"accountID":"user","countryCode":"US","token":"synthetic"}"#,
+            2 | 13 | 30000000008 => r#"{"list":[{"cid":"a","configModule":"mod","deviceType":"Core400S"}]}"#,
+            3 | 30000000009 => r#"{"code":0,"result":{"enabled":false}}"#,
+            6 => body.clone(),
+            20 => r#"{"total":1,"list":[]}"#,
+            21 => r#"{"list":[]}"#,
+            _ => "unexpected",
+        }
+        assert result != "unexpected"
+        std.sys.Clock.sleep(std.time.nanos(1))
+        .Some(transport.Response { status: 200, body: std.bytes.of_str("{\"code\":0,\"result\":$result}"), read_error: false, over_limit: false, retry_after: "" })
+    }
+    fn close(move handle: transport.Handle) { transport.cancel(move handle) }
+}
+
+priv layer Requests(cell: view std.sync.Channel<Option<sdk.CommandAnswer>>): sdk.Inbox needs { std.sys.Clock } {
+    fn receive(until: sdk.Deadline) -> sdk.AdapterWork fails { sdk.ReceiveError } {
+        let now = std.sys.Clock.now()
+        if now == 5 {
+            std.sys.Clock.sleep(std.time.nanos(1))
+            let id = sdk.CommandId.parse("cmd_01912345-6789-7abc-8def-0123456789ab") ?? fail .Closed
+            let corr = sdk.CorrelationId.parse("cor_01912345-6789-7abc-8def-0123456789ab") ?? fail .Closed
+            let entity = fixture_id(0) ?? fail .Closed
+            let request = sdk.Command.new(id, corr, entity, .PowerSet(true), 1, deadline(), std.sys.Clock.wall()) ?? fail .Closed
+            return sdk.command(move request, cell.sink())
+        }
+        if now == 6 { fail .Timeout }
+        if now == 8 {
+            std.sys.Clock.sleep(std.time.nanos(30000000000))
+            fail .Timeout
+        }
+        fail .Closed
+    }
+}
+
+test "acknowledgement links evidence before a stale poll overwrites it" {
+    provide { std.sys.Host, Identity, transport.Live } {
+        provide { std.sys.Clock.Test, std.sys.Random.Fixed } {
+            let cell = std.sync.Channel.new<Option<sdk.CommandAnswer>>(1)
+            defer std.sync.Channel.release(move cell)
+            provide { Registry, Mappings, Control(30000000012), Cloud, Replies(r#"{"code":0}"#), Requests(cell) } {
+                let .Some(settings) = Settings.new("fixture@example.invalid", "fixture", "UTC", 30000000000) else { fail WorkerError.Identity }
+                run(move settings)?
+            }
+            assert std.sys.Clock.now() == 30000000011
+            assert cell.try_recv() is .Ok(.Some(.Accepted))
+        }
+    }
+}
+
+test "missing acknowledgement discards the reply" {
+    provide { std.sys.Host, Identity, transport.Live } {
+        provide { std.sys.Clock.Test, std.sys.Random.Fixed } {
+            let cell = std.sync.Channel.new<Option<sdk.CommandAnswer>>(1)
+            defer std.sync.Channel.release(move cell)
+            provide { Registry, Mappings, Control(8), Cloud, Replies(r#"{}"#), Requests(cell) } {
+                let .Some(settings) = Settings.new("fixture@example.invalid", "fixture", "UTC", 30000000000) else { fail WorkerError.Identity }
+                run(move settings)?
+            }
+            assert std.sys.Clock.now() == 7
+            assert cell.try_recv() is .Ok(.None)
+        }
+    }
+}
+
+test "explicit rejection answers once" {
+    provide { std.sys.Host, Identity, transport.Live } {
+        provide { std.sys.Clock.Test, std.sys.Random.Fixed } {
+            let cell = std.sync.Channel.new<Option<sdk.CommandAnswer>>(1)
+            defer std.sync.Channel.release(move cell)
+            provide { Registry, Mappings, Control(8), Cloud, Replies(r#"{"code":11}"#), Requests(cell) } {
+                let .Some(settings) = Settings.new("fixture@example.invalid", "fixture", "UTC", 30000000000) else { fail WorkerError.Identity }
+                run(move settings)?
+            }
+            assert std.sys.Clock.now() == 7
+            assert cell.try_recv() is .Ok(.Some(.Rejected(.EntityUnavailable)))
+        }
+    }
+}
+
+test "cancellation closes a pending mutation without evidence" {
+    provide { std.sys.Host, Identity, transport.Live } {
+        provide { std.sys.Clock.Test, std.sys.Random.Fixed } {
+            let cell = std.sync.Channel.new<Option<sdk.CommandAnswer>>(1)
+            defer std.sync.Channel.release(move cell)
+            provide { Registry, Mappings, Control(7), Cloud, Replies("pending"), Requests(cell) } {
+                let .Some(settings) = Settings.new("fixture@example.invalid", "fixture", "UTC", 30000000000) else { fail WorkerError.Identity }
+                run(move settings)?
+            }
+            assert std.sys.Clock.now() == 7
+            assert cell.try_recv() is .Ok(.None)
+        }
+    }
+}
+
+test "an expired inventory request logs in once and repeats only the read" {
+    provide { std.sys.Host, Identity, transport.Live } {
+        provide { std.sys.Clock.Test, std.sys.Random.Fixed } {
+            let cell = std.sync.Channel.new<Option<sdk.CommandAnswer>>(1)
+            defer std.sync.Channel.release(move cell)
+            std.sys.Clock.sleep(std.time.nanos(10))
+            provide { Registry, Mappings, Control(15), Cloud, Replies("refresh"), Requests(cell) } {
+                let .Some(settings) = Settings.new("fixture@example.invalid", "fixture", "UTC", 30000000000) else { fail WorkerError.Identity }
+                let terminal = terminal_id(settings.email)?
+                let client = Client { settings, terminal, digest: "fixture", session: .Some(Session { token: "expired", account: "user" }) }
+                let w = Worker { client, plans: fields()?, sites: Map.new(), busy: Set.new() }
+                let jobs = Vec.new_linear<Job>()
+                defer Vec.drain_with(move jobs) { move job => abandon(move job) }
+                assert inventory(mut w, mut jobs)?.len() == 1
+                assert w.client.session is .Some(s) && s.token == "synthetic"
+                assert std.sys.Clock.now() == 14
+            }
+        }
+    }
+}
+
+test "failed discovery keeps retained inventory and successful absence marks it missing" {
+    provide { std.sys.Host, Identity, transport.Live } {
+        provide { std.sys.Clock.Test, std.sys.Random.Fixed } {
+            let cell = std.sync.Channel.new<Option<sdk.CommandAnswer>>(1)
+            defer std.sync.Channel.release(move cell)
+            std.sys.Clock.sleep(std.time.nanos(20))
+            provide { Registry, Mappings, Control(24), Cloud, Replies("membership"), Requests(cell) } {
+                let .Some(settings) = Settings.new("fixture@example.invalid", "fixture", "UTC", 30000000000) else { fail WorkerError.Identity }
+                let client = Client { settings, terminal: "unused", digest: "unused", session: .Some(Session { token: "synthetic", account: "user" }) }
+                let w = Worker { client, plans: fields()?, sites: Map.new(), busy: Set.new() }
+                let d = Device { binding: "old", cid: "old", name: "Old", module: "mod", online: true }
+                register(mut w, d)?
+                let jobs = Vec.new_linear<Job>()
+                defer Vec.drain_with(move jobs) { move job => abandon(move job) }
+                poll(mut w, mut jobs)?
+                assert w.revision.is_none() && w.sites.get("old")?.device.is_some()
+                poll(mut w, mut jobs)?
+                assert w.revision.is_some() && w.sites.get("old")?.device.is_none()
+                assert std.sys.Clock.now() == 23
+            }
+        }
+    }
+}

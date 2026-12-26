@@ -1,0 +1,100 @@
+namespace ecowitt
+
+priv enum Kind { Sensor(sdk.SensorSupport), Numeric(sdk.QuantityKind, str) }
+
+priv struct Quantity {
+    kind: Kind,
+    maximum: u64,
+    factor: u64 = 1,
+    places: u64 = 0,
+}
+
+priv struct Sensor {
+    slot: Slot,
+    field: str,
+    key: str,
+    name: str,
+    quantity: Quantity,
+}
+
+priv fn sensor(field: str, key: str, name: str, quantity: Quantity, slot: Slot = .OutdoorArray) -> Sensor {
+    Sensor { slot, field: field.clone(), key: key.clone(), name: name.clone(), quantity: quantity.clone() }
+}
+
+priv fn catalog() -> Vec<Sensor> {
+    let temperature = Quantity { kind: .Sensor(.Temperature), maximum: 1000000 }
+    let humidity = Quantity { kind: .Sensor(.RelativeHumidity), maximum: 100 }
+    let pressure = Quantity { kind: .Sensor(.Pressure), maximum: 2000, factor: 338638866667, places: 10 }
+    let speed = Quantity { kind: .Sensor(.Speed), maximum: 200, factor: 44704, places: 5 }
+    let direction = Quantity { kind: .Numeric(.WindDirection, "deg"), maximum: 360 }
+    let solar = Quantity { kind: .Numeric(.SolarIrradiance, "W/m²"), maximum: 10000 }
+    let uv = Quantity { kind: .Numeric(.UVIndex, "index"), maximum: 100 }
+    let rate = Quantity { kind: .Numeric(.PrecipitationRate, "mm/h"), maximum: 10000, factor: 254, places: 1 }
+    let rain = Quantity { kind: .Numeric(.PrecipitationDepth, "mm"), maximum: 10000000, factor: 254, places: 1 }
+    [
+        sensor("tempinf", "indoor-temperature", "Indoor Temperature", temperature, .Gateway),
+        sensor("humidityin", "indoor-humidity", "Indoor Humidity", humidity, .Gateway),
+        sensor("baromrelin", "relative-pressure", "Relative Pressure", pressure, .Gateway),
+        sensor("baromabsin", "absolute-pressure", "Absolute Pressure", pressure, .Gateway),
+        sensor("tempf", "outdoor-temperature", "Outdoor Temperature", temperature),
+        sensor("humidity", "outdoor-humidity", "Outdoor Humidity", humidity),
+        sensor("winddir", "wind-direction", "Wind Direction", direction),
+        sensor("windspeedmph", "wind-speed", "Wind Speed", speed),
+        sensor("windgustmph", "wind-gust", "Wind Gust", speed),
+        sensor("maxdailygust", "maximum-daily-gust", "Maximum Daily Gust", speed),
+        sensor("solarradiation", "solar-radiation", "Solar Radiation", solar),
+        sensor("uv", "uv-index", "UV Index", uv),
+        sensor("rrain_piezo", "rain-rate", "Rain Rate", rate),
+        sensor("erain_piezo", "event-rain", "Event Rain", rain),
+        sensor("hrain_piezo", "hourly-rain", "Hourly Rain", rain),
+        sensor("drain_piezo", "daily-rain", "Daily Rain", rain),
+        sensor("wrain_piezo", "weekly-rain", "Weekly Rain", rain),
+        sensor("mrain_piezo", "monthly-rain", "Monthly Rain", rain),
+        sensor("yrain_piezo", "yearly-rain", "Yearly Rain", rain),
+    ]
+}
+
+priv fn numeric(kind: sdk.QuantityKind, unit: str, maximum: u64) -> sdk.NumericSupport fails { sdk.MeasurementError } {
+    sdk.NumericSupport.sensor(.Some(kind), unit, 0.0, maximum.to_f64(), .None)?
+}
+
+pub fn binding(slot: Slot, name: str) -> sdk.Binding fails { sdk.IdentityError, sdk.BindingError, sdk.MeasurementError } {
+    let device = sdk.DeviceSpec.new(name, .Some(slot.external_id()))?
+    let entities: Vec<sdk.EntitySpec> = []
+    for s in catalog() {
+        if s.slot.external_id() != slot.external_id() { continue }
+        let key = sdk.EntityKey.parse(s.key)?
+        let external = slot.entity_external_id(key)
+        let support: sdk.Support = match s.quantity.kind {
+            .Sensor(kind) => .Sensor(kind),
+            .Numeric(kind, unit) => .Numeric(numeric(kind, unit, s.quantity.maximum)?),
+        }
+        entities.push(sdk.EntitySpec.new(move key, external, s.name, move support, .None)?)
+    }
+    sdk.binding(slot.binding_key()?, move device, move entities)?
+}
+
+pub struct Route {
+    pub index: u64,
+    pub entity_id: sdk.EntityId,
+    pub enabled: bool,
+    priv sensor: Sensor,
+}
+
+pub fn routes(gateway: sdk.Registration, outdoor: sdk.Registration) -> Vec<Route> fails { sdk.RegistrationError } {
+    let result: Vec<Route> = []
+    let sensors = catalog()
+    if gateway.entities.len() + outdoor.entities.len() != sensors.len() { fail .InvalidMapping }
+    let seen: Set<sdk.EntityId> = Set.new()
+    for s in sensors {
+        let key = sdk.EntityKey.parse(s.key) ?? { fail .InvalidMapping }
+        let found = match s.slot {
+            .Gateway => gateway.entities.lookup(key),
+            .OutdoorArray => outdoor.entities.lookup(key),
+        }
+        let .Some(entity) = found else { fail .InvalidMapping }
+        if !seen.insert(entity.id.clone()) { fail .InvalidMapping }
+        result.push(Route { index: result.len(), entity_id: entity.id.clone(), enabled: entity.enabled, sensor: s.clone() })
+    }
+    result
+}

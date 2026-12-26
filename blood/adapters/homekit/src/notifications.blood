@@ -1,0 +1,50 @@
+namespace homekit
+
+priv fn publish_target(mut server: hap.Server, mut t: HapTarget, inv: sdk.BridgeInventory,
+    restore: bool) needs { hap.Hap } fails { hap.Error } {
+    let entity = hap_entity(inv, t.assignment) ?? return
+    let value = hap_refresh(mut t, entity) ?? return
+    if value is .Null { return }
+    // Keep the observed value for direct reads; bound only the HAP event.
+    let property = hap_property(0, t.characteristic, t.writable)
+    configure_hap(mut property, t.characteristic, entity.support)
+    let event = hap_initial(property, value)
+    if restore {
+        hap.Hap.restore(mut server, t.aid, t.iid, event)?
+    } else {
+        let _ = hap.Hap.publish(mut server, t.aid, t.iid, event)?
+    }
+}
+
+// Native publish deduplicates accepted values. On Busy the owner can retry
+// the entire refresh, even though the projection cache has advanced.
+priv fn refresh_values(mut server: hap.Server, mut plan: HapPlan, inv: sdk.BridgeInventory,
+    q: WriteQueue) needs { hap.Hap } fails { hap.Error } {
+    for t in mut plan.targets {
+        if write_pending(q, t).is_none() { publish_target(mut server, mut t, inv, false)? }
+    }
+}
+
+// Settle current receipts before accepting another write. Restores and
+// presses are distinct events: pass singletons when retrying on Busy.
+priv fn settle_writes(mut server: hap.Server, mut plan: HapPlan, inv: sdk.BridgeInventory,
+    results: Vec<WriteResult>) needs { hap.Hap } fails { hap.Error } {
+    for result in results {
+        let failed = result.failure.is_some()
+        if !failed && !result.had_pending { continue }
+        let .Some(i) = plan.index.lookup(result.address) else { continue }
+        publish_target(mut server, mut plan.targets[i], inv, failed)?
+    }
+}
+
+priv fn send_presses(mut server: hap.Server, presses: Vec<ReadyPress>) needs { hap.Hap } fails { hap.Error } {
+    for press in presses {
+        let event: hap.Button = match press.value {
+            0 => .Single,
+            1 => .Double,
+            2 => .Long,
+            _ => fail .Invalid,
+        }
+        hap.Hap.button(mut server, press.aid, press.iid, event)?
+    }
+}

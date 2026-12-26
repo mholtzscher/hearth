@@ -1,0 +1,59 @@
+namespace homekit
+
+priv fn named_entities(ids: Vec<str>, inv: sdk.BridgeInventory, mut truncated: bool)
+    -> sdk.Value fails { sdk.ObjectError } {
+    let rows: Vec<sdk.Value> = []
+    let limit = bounded_count(ids.len(), mut truncated)
+    for i in 0..limit {
+        for entity in inv.entities {
+            if entity.id.as_str() != ids[i] { continue }
+            let fields: Map<str, sdk.Value> = Map.new()
+            fields.insert("entity_id", .Text(ids[i].clone()))
+            fields.insert("name", .Text(entity.name.clone()))
+            rows.push(.Object(sdk.Object.from_map(fields)?))
+            break
+        }
+    }
+    .Items(move rows)
+}
+
+priv fn unresolved_values(items: Vec<UnresolvedRole>, inv: sdk.BridgeInventory, mut truncated: bool)
+    -> sdk.Value fails { sdk.ObjectError } {
+    let rows: Vec<sdk.Value> = []
+    let limit = bounded_count(items.len(), mut truncated)
+    for i in 0..limit {
+        let fields: Map<str, sdk.Value> = Map.new()
+        fields.insert("role", .Text(items[i].role.clone()))
+        fields.insert("reason", .Text(items[i].reason.clone()))
+        fields.insert("candidates", named_entities(items[i].candidates, inv, mut truncated)?)
+        rows.push(.Object(sdk.Object.from_map(fields)?))
+    }
+    .Items(move rows)
+}
+
+priv fn describe_candidate(device: sdk.BridgeDevice, inv: sdk.BridgeInventory, mut truncated: bool)
+    -> Option<sdk.Object> fails { sdk.ObjectError } {
+    let kind = default_accessory_kind(device.kind)
+    let allowed: Vec<sdk.Value> = []
+    if !kind.is_empty() { allowed.push(.Text(kind.clone())) }
+    if compatible_kind(device, inv, "switch") {
+        if kind != "switch" { allowed.push(.Text("switch")) }
+        allowed.push(.Text("outlet"))
+    }
+    if allowed.is_empty() { return .None }
+    let fields: Map<str, sdk.Value> = Map.new()
+    fields.insert("device_id", .Text(device.id.as_str().to_owned()))
+    fields.insert("name", .Text(device.name.clone()))
+    fields.insert("device_kind", .Text(device.kind.as_str()))
+    fields.insert("allowed_kinds", .Items(move allowed))
+    let p = if kind.is_empty() {
+        Proposal { kind: "" }
+    } else {
+        fields.insert("default_kind", .Text(kind.clone()))
+        propose(device, inv, kind)
+    }
+    fields.insert("proposed", assignment_values(p.assigned, mut truncated)?)
+    fields.insert("unresolved", unresolved_values(p.unresolved, inv, mut truncated)?)
+    fields.insert("unmapped", named_entities(p.unmapped, inv, mut truncated)?)
+    .Some(sdk.Object.from_map(fields)?)
+}

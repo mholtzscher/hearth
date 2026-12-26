@@ -1,0 +1,50 @@
+namespace pirateweather
+
+@derive(Copy, Eq)
+priv enum WeatherError { InvalidResponse, InvalidMapping, InvalidEvidence }
+
+priv fn provider_document(body: [u8]) -> std.json.Cursor fails { WeatherError } {
+    let root = std.json.Cursor.new(body)
+    let reader = root
+    loop {
+        let .Some(_) = reader.next_field() ?? fail .InvalidResponse else { break }
+    }
+    if !reader.at_end() { fail .InvalidResponse }
+    let flags = root.field("flags") ?? fail .InvalidResponse
+    if text(flags, "units", 2) != .Some("si") { fail .InvalidResponse }
+    root
+}
+
+// Keep seconds for forecast dates beyond the nanosecond timestamp range.
+priv fn source_seconds(doc: std.json.Cursor) -> i64 fails { WeatherError } {
+    let raw = doc.field("time") ?? fail .InvalidResponse
+    let seconds = raw.as_i64() ?? fail .InvalidResponse
+    if seconds < -62135596800 || seconds > 253402300799 { fail .InvalidResponse }
+    seconds
+}
+
+priv fn text(doc: std.json.Cursor, key: str, limit: u64) -> Option<str> {
+    let field = doc.field(key) ?? return .None
+    let value = field.as_str() ?? return .None
+    let count: u64 = 0
+    for _ in value.chars() {
+        count += 1
+        if count > limit { return .None }
+    }
+    .Some(move value)
+}
+
+priv fn number(doc: std.json.Cursor, key: str, minimum: f64, maximum: f64) -> Option<f64> {
+    let field = doc.field(key) ?? return .None
+    let n = field.as_f64() ?? return .None
+    if n >= minimum && n <= maximum { .Some(n) } else { .None }
+}
+
+priv fn temperature(doc: std.json.Cursor, key: str) -> Option<f64> {
+    number(doc, key, -273.15, 1000.0)
+}
+
+priv fn field_read(f: Field, doc: std.json.Cursor) -> Option<f64> {
+    let .Some(n) = number(doc, f.provider, 0.0, f.maximum / f.scale) else { return .None }
+    .Some(n * f.scale)
+}
