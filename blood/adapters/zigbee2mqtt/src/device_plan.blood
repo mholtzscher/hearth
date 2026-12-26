@@ -21,7 +21,7 @@ priv fn number_setting(idx: Index, name: str, title: str, kind: sdk.QuantityKind
     let low = std.num.parse_f64(item.minimum) ?? return .None
     let high = std.num.parse_f64(item.maximum) ?? return .None
     if low >= high { return .None }
-    let support = sdk.SettingSupport.numeric(low, high, .Some(kind), .Some(unit.clone()), []) ?? return .None
+    let support = sdk.SettingSupport.numeric(low, high, .Typed { kind, unit: unit.clone() }, []) ?? return .None
     entity(idx, at, name.replace("_", ""), title, item.property, true, .Setting(move support), .NumberSetting)
 }
 

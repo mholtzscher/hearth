@@ -16,7 +16,7 @@ priv layer Control(t: view Trace): sdk.Turn, sdk.Inbox, sdk.OwnedMappings {
     fn page(after: Option<sdk.MappingCursor>, until: sdk.Deadline) -> sdk.MappingPage fails { sdk.MappingError } {
         assert t.at() == 0 && after.is_none()
         t.advance()
-        sdk.MappingPage { items: [], next: .None }
+        sdk.MappingPage.new([], .None) ?? fail .InvalidPage
     }
     fn receive(until: sdk.Deadline) -> sdk.AdapterWork fails { sdk.ReceiveError } {
         if t.at() == 5 || t.at() == 7 || t.at() == 9 {
@@ -83,7 +83,7 @@ priv layer Core(t: view Trace): sdk.CorePort {
     fn register(move site: sdk.Binding, until: sdk.Deadline) -> sdk.Registration fails { sdk.RegistrationError } {
         assert site.key().as_str() == "front" && site.device().name() == "Entry"
         assert site.entities().len() == 3 && site.device().kind() == .Lock
-        assert site.entities()[0].support() is .Setting(.Lock(false))
+        assert site.entities()[0].support() is .Setting(.Lock(.ReadOnly))
         assert site.entities()[1].support() is .Sensor(.Binary(.None))
         assert site.entities()[2].name() == "Reported battery estimate"
         let entities: Map<sdk.EntityKey, sdk.Registered> = Map.new()

@@ -4,21 +4,21 @@ priv struct PlanError { priv reason: str }
 
 priv fn compatible_kind(device: sdk.BridgeDevice, inventory: sdk.BridgeInventory, kind: str) -> bool {
     if kind != "switch" && kind != "outlet" {
-        return !kind.is_empty() && kind == default_accessory_kind(device.kind)
+        return !kind.is_empty() && kind == default_accessory_kind(device.kind())
     }
-    for entity in inventory.entities {
-        if entity.device_id == device.id && entity.support is .Power { return true }
+    for entity in inventory.entities() {
+        if entity.device_id().as_str() == device.id().as_str() && entity.support() is .Power { return true }
     }
     false
 }
 
 priv fn check_assignment(item: RoleAssignment, inventory: sdk.BridgeInventory, device_id: str,
     rules: Vec<RoleRule>) -> bool fails { PlanError } {
-    for entity in inventory.entities {
-        if entity.id.as_str() != item.entity_id || entity.device_id.as_str() != device_id { continue }
+    for entity in inventory.entities() {
+        if entity.id().as_str() != item.entity_id || entity.device_id().as_str() != device_id { continue }
         for rule in rules {
-            if rule.role == item.role && role_matches(rule, entity.support, false)
-                && (!item.inverted || is_binary_support(entity.support)) {
+            if rule.role == item.role && role_matches(rule, entity.support(), false)
+                && (!item.inverted || is_binary_support(entity.support())) {
                 return rule.repeatable
             }
         }
@@ -35,8 +35,8 @@ priv fn has_primary(items: Vec<RoleAssignment>) -> bool {
 }
 
 priv fn validate_exposure(exposure: Exposure, inventory: sdk.BridgeInventory) fails { PlanError } {
-    for device in inventory.devices {
-        if device.id.as_str() != exposure.device_id { continue }
+    for device in inventory.devices() {
+        if device.id().as_str() != exposure.device_id { continue }
         if !compatible_kind(device, inventory, exposure.kind) {
             fail PlanError { reason: "kind_incompatible" }
         }

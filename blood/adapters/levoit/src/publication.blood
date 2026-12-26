@@ -15,20 +15,20 @@ priv struct Worker {
 }
 
 priv fn deadline(ns: u64 = 10000000000) -> sdk.Deadline needs { std.sys.Clock } {
-    sdk.Deadline { monotonic_ns: std.sys.Clock.now().saturating_add(ns) }
+    sdk.Deadline.after_ns(ns)
 }
 
 priv fn restore(mut w: Worker) needs { sdk.OwnedMappings, sdk.Turn, std.sys.Clock } fails { sdk.MappingError } {
     let after: Option<sdk.MappingCursor> = .None
     while !sdk.Turn.cancelled() {
         let result = sdk.OwnedMappings.page(after, deadline())?
-        for item in result.items {
+        for item in result.items() {
             let key = item.binding.as_str().to_owned()
             let site = w.sites.remove(key) ?? Site { device: .None, ids: Map.new() }
             site.ids.insert(item.key.as_str().to_owned(), sdk.Registered.new(item.entity.clone()))
             w.sites.insert(move key, move site)
         }
-        after = move result.next
+        after = result.next().to_owned()
         if after.is_none() { return }
     }
 }

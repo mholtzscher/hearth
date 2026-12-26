@@ -22,7 +22,7 @@ needs { sdk.Turn, std.sys.Clock, transport.Https } {
         return
     }
     let now = std.sys.Clock.now()
-    let cutoff = std.num.min(request.until().monotonic_ns, now.saturating_add(10_000_000_000))
+    let cutoff = now.saturating_add(std.num.min(request.until().remaining_ns_at(now), 10_000_000_000))
     if now >= cutoff {
         let _ = sdk.finish_send(move reply, .NotSent(.DeadlineExpired))
         return
@@ -77,5 +77,5 @@ priv fn next_turn(active: Vec<Transfer>) -> sdk.Deadline needs { std.sys.Clock }
     let delay: u64 = if active.is_empty_linear() { 1_000_000_000 } else { 2_000_000 }
     let at = now.saturating_add(delay)
     for item in active { at = std.num.min(at, item.cutoff) }
-    sdk.Deadline { monotonic_ns: at }
+    sdk.Deadline { monotonic_ns: sdk.DeadlineNs(at) }
 }

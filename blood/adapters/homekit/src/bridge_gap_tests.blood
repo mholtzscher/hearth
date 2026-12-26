@@ -5,7 +5,7 @@ priv fn gap_settings() -> Settings fails { hap.Status } {
 }
 
 priv fn gap_limit() -> sdk.Deadline needs { std.sys.Clock } {
-    sdk.Deadline { monotonic_ns: std.sys.Clock.now() + 10_000_000_000 }
+    sdk.Deadline { monotonic_ns: sdk.DeadlineNs(std.sys.Clock.now() + 10_000_000_000) }
 }
 
 priv fn gap_health() needs { sdk.CorePort, std.sys.Clock } fails { sdk.HealthError } {
@@ -56,11 +56,11 @@ fails { sdk.BridgeClosed,
     let t1 = std.num.max(t0 + 1_000_000, std.sys.Clock.now())
     let first = watch_advance(mut w, t1, std.sys.Clock.wall())?
     let .Some(initial_inv) = first.inventory else { fail NotFound {} }
-    assert initial_inv.devices.len() == 1 && initial_inv.entities.len() == 2
+    assert initial_inv.devices().len() == 1 && initial_inv.entities().len() == 2
 
     let slots: Map<str, u64> = Map.new()
     slots.insert("button/${button_id.as_str()}", 1)
-    let exposure = Exposure { device_id: initial_inv.devices[0].id.as_str().to_owned(), name: "",
+    let exposure = Exposure { device_id: initial_inv.devices()[0].id().as_str().to_owned(), name: "",
         kind: "sensor", aid: 8, slots: move slots, exposed_at: "2025-01-01T00:00:00Z",
         entities: [RoleAssignment { entity_id: button_id.as_str().to_owned(), role: "button", inverted: false }] }
     let plan = hap_build([exposure], initial_inv.clone(), gap_settings()?)?
@@ -94,7 +94,7 @@ fails { sdk.BridgeClosed,
     assert !w.dirty
     assert !w.interrupted
     let .Some(last_before) = w.last else { fail NotFound {} }
-    assert last_before == initial_inv.read_at
+    assert last_before == initial_inv.read_at()
     assert w.pending.len() == 2
     gap_health()?
     let t_recover = std.num.max(t_discard + 1_000_000, std.sys.Clock.now())
@@ -105,10 +105,10 @@ fails { sdk.BridgeClosed,
     assert presses.len() == 2 && presses[0].aid == 8 && presses[1].aid == 8
     assert presses[0].value == 0 && presses[1].value == 1
     let seen = false
-    for entity in final_inv.entities {
-        if entity.id.as_str() == state_text {
-            let .Some(state) = entity.state else { fail NotFound {} }
-            assert state.value is .Numeric(n) && n == 5.0
+    for entity in final_inv.entities() {
+        if entity.id().as_str() == state_text {
+            let .Some(state) = entity.state() else { fail NotFound {} }
+            assert state.value() is .Numeric(n) && n == 5.0
             seen = true
         }
     }

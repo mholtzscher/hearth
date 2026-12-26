@@ -22,7 +22,7 @@ priv fn result(key: str, output: sdk.ObjectSchema, outcome: sdk.SendOutcome, sub
             fields.insert("destination", .Text(key.clone()))
             fields.insert("receipt", .Text(id.as_str().to_owned()))
             fields.insert("status", .Text("sent"))
-            if (try sdk.Object.from_map(fields)) is .Ok(object) {
+            if (try sdk.Object.from_map(move fields)) is .Ok(object) {
                 if (try output.check(move object)) is .Ok(value) { return .Succeeded(move value) }
             }
             .Unknown(sdk.CallUncertainty.invalid_response())

@@ -11,7 +11,7 @@ priv fn response(status: u64, body: str) -> sdk.SendOutcome {
 test "title separates rendered text and recipient stays opaque" {
     let .Some(recipient) = Recipient.check("user:a&b") else { assert false; return }
     let attempt = sdk.AttemptId.parse("ntf_01912345-1234-7123-8123-123456789abc")?
-    let send = sdk.Send.new(attempt, "room", "Alert", "High", sdk.Deadline { monotonic_ns: 9 }, std.time.Timestamp { ns: 1777687200000000123 })?
+    let send = sdk.Send.new(attempt, "room", "Alert", "High", sdk.Deadline { monotonic_ns: sdk.DeadlineNs(9) }, std.time.Timestamp { ns: 1777687200000000123 })?
     assert payload(recipient, send) == r#"{"messaging_product":"whatsapp","to":"user:a\u0026b","type":"text","text":{"body":"Alert\n\nHigh"}}"#
 }
 

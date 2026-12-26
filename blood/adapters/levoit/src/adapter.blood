@@ -6,14 +6,15 @@ needs { sdk.CorePort, sdk.Inbox, sdk.Turn, transport.ProviderHttp, transport.Htt
     ready(w.client)?
     let h = transport.Handle.new(200)
     defer transport.Https.close(move h)
-    let cutoff = deadline(5000000000).monotonic_ns
+    let cutoff: u64 = deadline(5000000000).monotonic_ns
     start(mut h, req, 5000)?
     while !sdk.Turn.cancelled() && !w.stopped {
         if std.sys.Clock.now() >= cutoff { fail .Unknown }
         if transport.Https.poll(mut h, 0) is .Some(r) {
             return response(mut w.client, r, req.kind, req.token)?
         }
-        service(mut w, mut jobs, std.num.min(cutoff, deadline(2000000).monotonic_ns))
+        let soon: u64 = deadline(2000000).monotonic_ns
+        service(mut w, mut jobs, std.num.min(cutoff, soon))
     }
     fail .Stopped
 }
@@ -36,7 +37,7 @@ needs { sdk.CorePort, sdk.Inbox, sdk.Turn, transport.ProviderHttp, transport.Htt
     let s = authenticate(mut w, mut jobs) catch {
         f => {
             if f == .Unsupported || f == .Rejected { w.client.blocked = .Some(f) }
-            else { w.client.next_login = deadline(60000000000).monotonic_ns }
+            else { let next_login: u64 = deadline(60000000000).monotonic_ns; w.client.next_login = next_login }
             fail f
         }
     }

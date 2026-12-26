@@ -11,7 +11,7 @@ fails { InvalidToken, sdk.IdentityError, sdk.DestinationValueError, sdk.Destinat
     if !valid_token(token) { fail InvalidToken {} }
     let spec = sdk.DestinationSpec.new(sdk.DestinationKey.parse(key)?, name)?
     let entries = sdk.Destinations.new([move spec])?
-    let until = sdk.Deadline { monotonic_ns: std.sys.Clock.now().saturating_add(10_000_000_000) }
+    let until = sdk.Deadline.after_ns(10_000_000_000)
     if sdk.Turn.cancelled() { return }
     let _ = sdk.CorePort.destinations(move entries, until)?
     if sdk.Turn.cancelled() { return }

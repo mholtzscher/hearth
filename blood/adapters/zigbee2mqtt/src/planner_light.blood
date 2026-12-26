@@ -23,8 +23,8 @@ priv fn temperature_feature(idx: Index, root: Expose, at: Scope, mode: str, requ
     if startup {
         let previous = item.previous ?? return .None
         let choices: Vec<str> = if previous { ["previous"] } else { [] }
-        let setting = sdk.SettingSupport.numeric(low.to_f64(), high.to_f64(), .Some(.ColorTemperature),
-            .Some("mired"), move choices) ?? return .None
+        let setting = sdk.SettingSupport.numeric(low.to_f64(), high.to_f64(), .Typed { kind: .ColorTemperature, unit: "mired" },
+            move choices) ?? return .None
         return entity(idx, at, "startupcolortemp", "Startup Color Temperature", item.property,
             true, .Setting(move setting), .StartupTemperature)
     }

@@ -7,7 +7,7 @@ pub enum WorkerError {
 }
 
 priv fn deadline(ns: u64) -> sdk.Deadline needs { std.sys.Clock } {
-    sdk.Deadline { monotonic_ns: std.sys.Clock.now() + ns }
+    sdk.Deadline.after_ns(ns)
 }
 
 priv fn service(until: sdk.Deadline) -> bool needs { sdk.Inbox, sdk.Turn, std.sys.Clock } {

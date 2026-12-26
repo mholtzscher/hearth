@@ -32,7 +32,7 @@ test "only one late reply is tolerated after a poll deadline and its ID never cr
         defer abandon(move writes)
         let request = sdk.Command.new(sdk.CommandId.parse("cmd_01912345-6789-7abc-8def-0123456789a4")?,
             sdk.CorrelationId.parse("cor_01912345-6789-7abc-8def-0123456789aa")?, move id, .PowerSet(true), 7,
-            sdk.Deadline { monotonic_ns: base + 20 }, std.sys.Clock.wall())?
+            sdk.Deadline { monotonic_ns: sdk.DeadlineNs(base + 20) }, std.sys.Clock.wall())
         let work = sdk.command(move request, 1, cell.sink())
         match move work {
             .Command { request: _, reply } => {
@@ -42,7 +42,7 @@ test "only one late reply is tolerated after a poll deadline and its ID never cr
             .Function { request: _, reply } => { let _ = sdk.discard_call(move reply) }
             .Notification { request: _, reply } => { let _ = sdk.discard_send(move reply) }
         }
-        assert cell.try_recv() is .Ok(item) && item.value is .Some(.Accepted)
+        assert cell.try_recv() is .Ok(item) && item.outcome() is .Answered(.Accepted)
         s.serial = 4
         let frame = r#"{"messageId":"4","success":true,"result":{"value":true}}"#
         result_frame(mut s, mut writes, 6, std.json.Cursor.new(frame))?
@@ -76,7 +76,7 @@ test "disabled route snapshot still enqueues because Core owns live command enab
         defer abandon(move writes)
         let request = sdk.Command.new(sdk.CommandId.parse("cmd_01912345-6789-7abc-8def-0123456789a4")?,
             sdk.CorrelationId.parse("cor_01912345-6789-7abc-8def-0123456789aa")?, move id, .PowerSet(true), 7,
-            sdk.Deadline { monotonic_ns: base + 1_000_000_000 }, std.sys.Clock.wall())?
+            sdk.Deadline { monotonic_ns: sdk.DeadlineNs(base + 1_000_000_000) }, std.sys.Clock.wall())
         let work = sdk.command(move request, 1, cell.sink())
         match move work {
             .Command { request, reply } => enqueue(mut s, mut writes, request, move reply),

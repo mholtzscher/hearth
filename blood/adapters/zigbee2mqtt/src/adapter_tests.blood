@@ -78,7 +78,7 @@ priv layer Owned(s: view Script): sdk.OwnedMappings {
             device: sdk.DeviceId.parse("dev_01912345-6789-7abc-8def-0123456789ab") ?? fail .Storage,
             entity: sample_id() ?? fail .Storage,
         }
-        sdk.MappingPage { items: [move item], next: .None }
+        sdk.MappingPage.new([move item], .None)?
     }
 }
 
@@ -169,7 +169,7 @@ priv layer DrainBroker(move s: Script): mqtt.Bridge needs { mqtt.Bridge } {
 
 priv layer DrainMappings: sdk.OwnedMappings {
     fn page(after: Option<sdk.MappingCursor>, until: sdk.Deadline) -> sdk.MappingPage fails { sdk.MappingError } {
-        sdk.MappingPage { items: [], next: .None }
+        sdk.MappingPage.new([], .None)?
     }
 }
 
@@ -218,7 +218,7 @@ priv layer DrainInbox(answers: view std.sync.Channel<sdk.Published<sdk.CommandAn
             let corr = sdk.CorrelationId.parse("cor_01912345-6789-7abc-8def-0123456789ab") ?? fail .Closed
             let entity = drain_entity_id(0) ?? fail .Closed
             let request = sdk.Command.new(id, corr, entity, .PowerSet(true), 1,
-                sdk.Deadline { monotonic_ns: std.sys.Clock.now() + 10_000_000_000 }, std.sys.Clock.wall()) ?? fail .Closed
+                sdk.Deadline.after_ns(10_000_000_000), std.sys.Clock.wall())
             return sdk.command(move request, 1, answers.sink())
         }
         if n == 1 { return sdk.call(call.to_owned(), calls.sink()) }
@@ -247,7 +247,7 @@ test "drain Closed on ordinary state keeps servicing work before abandoning pend
     let spec = catalog.entries()[0].clone()
     let args = spec.input().check(sdk.Object.parse(r#"{"entity_id":"ent_01912345-6789-7abc-8def-0123456789ff"}"#)?)?
     let call = sdk.Call.new(sdk.InvocationId.parse("afi_01912345-6789-7abc-8def-0123456789ab")?,
-        revision.clone(), spec, move args, sdk.Deadline { monotonic_ns: 10_000_000_000 })?
+        revision.clone(), spec, move args, sdk.Deadline { monotonic_ns: sdk.DeadlineNs(10_000_000_000) })?
     let functions = Functions { catalog, revision }
     provide { mqtt.BridgeLive, providerid.Native, std.sys.Clock.Test, std.sys.Random.Fixed,
         DrainMappings, DrainCore(reports), DrainInbox(answers, calls, call, inbox_step), DrainTurn } {
@@ -256,9 +256,9 @@ test "drain Closed on ordinary state keeps servicing work before abandoning pend
             let .Closed = generation(settings, "hearth-z2m-0123456789ab", functions)? else { assert false; return }
             assert reports.try_recv() is .Ok(false)
             let .Ok(item) = calls.try_recv() else { assert false; return }
-            let .Some(.NotExecuted(code)) = item.value else { assert false; return }
+            let .Answered(.NotExecuted(code)) = item.outcome() else { assert false; return }
             assert code.as_str() == "entity_unavailable"
-            assert answers.try_recv() is .Ok(item) && item.value is .Some(.Rejected(.EntityUnavailable))
+            assert answers.try_recv() is .Ok(item) && item.outcome() is .Answered(.Rejected(.EntityUnavailable))
         }
     }
 }

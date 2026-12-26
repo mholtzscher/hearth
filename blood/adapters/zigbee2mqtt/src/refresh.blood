@@ -56,7 +56,7 @@ needs { mqtt.Bridge, std.sys.Clock } {
     let .Some(id) = refresh_id(call) else { refuse_refresh(move reply, "invalid_entity_id"); return }
     let .Some(item) = lookup_route(routes, id) else { refuse_refresh(move reply, "entity_unavailable"); return }
     if !item.plan.refresh { refuse_refresh(move reply, "refresh_unsupported"); return }
-    if std.sys.Clock.now() >= call.until().monotonic_ns { refuse_refresh(move reply, "deadline_expired"); return }
+    if call.until().expired_at(std.sys.Clock.now()) { refuse_refresh(move reply, "deadline_expired"); return }
     d.serial += 1
     if !request_get(mut h, mut d.outstanding, d.serial, "$base/${item.friendly}", item.plan.property) { refuse_refresh(move reply, "adapter_unavailable"); return }
     replies.push_linear(.Refresh { token: d.serial, call, reply })

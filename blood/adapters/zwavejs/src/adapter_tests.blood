@@ -87,7 +87,7 @@ priv layer Control(stop: u64): sdk.Turn needs { std.sys.Clock } {
 
 priv layer Mapping: sdk.OwnedMappings {
     fn page(after: Option<sdk.MappingCursor>, until: sdk.Deadline) -> sdk.MappingPage fails { sdk.MappingError } {
-        sdk.MappingPage { items: [], next: .None }
+        sdk.MappingPage.new([], .None)?
     }
 }
 
@@ -104,7 +104,7 @@ priv layer Requests(base: u64, cell: view std.sync.Channel<sdk.Published<sdk.Com
         let entity = sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789a0") ?? fail .Closed
         let end = if exchange is .LateSet && step == 4 { base + 8 } else { base + 100 }
         let request = sdk.Command.new(move id, move correlation, move entity, .PowerSet(step == 4), 7,
-            sdk.Deadline { monotonic_ns: end }, std.sys.Clock.wall()) ?? fail .Closed
+            sdk.Deadline.at(end) ?? fail .Closed, std.sys.Clock.wall())
         sdk.command(move request, 1, cell.sink())
     }
 }
@@ -168,8 +168,8 @@ test "scene and switch reports use canonical routes and only matching poll relea
             assert trace.try_recv() is .Ok(actual) && actual == expected
         }
         assert trace.try_recv().is_err()
-        assert cell.try_recv() is .Ok(item) && item.value is .Some(.Accepted)
-        assert cell.try_recv() is .Ok(item) && item.value is .Some(.Rejected(.UpstreamRejected))
+        assert cell.try_recv() is .Ok(item) && item.outcome() is .Answered(.Accepted)
+        assert cell.try_recv() is .Ok(item) && item.outcome() is .Answered(.Rejected(.UpstreamRejected))
         assert cell.try_recv().is_err()
     }
 }
@@ -191,7 +191,7 @@ test "late set result seals socket and discards queued follower" {
             assert trace.try_recv() is .Ok(actual) && actual == expected
         }
         assert trace.try_recv().is_err()
-        assert cell.try_recv() is .Ok(item) && item.value is .None
+        assert cell.try_recv() is .Ok(item) && item.outcome() is .Abandoned
         assert cell.try_recv().is_err()
     }
 }
@@ -278,7 +278,7 @@ priv layer Foreign: sdk.OwnedMappings {
             key: sdk.EntityKey.parse("power") ?? fail .Storage,
             entity: sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789ab") ?? fail .Storage,
         }
-        sdk.MappingPage { items: [move item], next: .None }
+        sdk.MappingPage.new([move item], .None)?
     }
 }
 
@@ -440,7 +440,7 @@ test "brightness poll links canonical neighbor but holds reservation until exact
         let request = sdk.Command.new(sdk.CommandId.parse("cmd_01912345-6789-7abc-8def-0123456789a4")?,
             sdk.CorrelationId.parse("cor_01912345-6789-7abc-8def-0123456789aa")?, brightness_id,
             .Light(.Brightness(percent)), 7,
-            sdk.Deadline { monotonic_ns: base + 1_000_000 }, std.sys.Clock.wall())?
+            sdk.Deadline { monotonic_ns: sdk.DeadlineNs(base + 1_000_000) }, std.sys.Clock.wall())
         let work = sdk.command(move request, 1, cell.sink())
         match move work {
             .Command { request: _, reply } => {
@@ -494,7 +494,7 @@ test "mismatching poll stays linked and schedules a fresh verification without r
         defer abandon(move writes)
         let request = sdk.Command.new(sdk.CommandId.parse("cmd_01912345-6789-7abc-8def-0123456789a4")?,
             sdk.CorrelationId.parse("cor_01912345-6789-7abc-8def-0123456789aa")?, move id, .PowerSet(false), 7,
-            sdk.Deadline { monotonic_ns: base + 500_000_000 }, std.sys.Clock.wall())?
+            sdk.Deadline { monotonic_ns: sdk.DeadlineNs(base + 500_000_000) }, std.sys.Clock.wall())
         let work = sdk.command(move request, 1, cell.sink())
         match move work {
             .Command { request: _, reply } => {
@@ -505,7 +505,7 @@ test "mismatching poll stays linked and schedules a fresh verification without r
             .Notification { request: _, reply } => { let _ = sdk.discard_send(move reply) }
         }
         finish_set(mut s, mut writes, 3, true)
-        assert writes.is_empty_linear() && cell.try_recv() is .Ok(item) && item.value is .Some(.Accepted)
+        assert writes.is_empty_linear() && cell.try_recv() is .Ok(item) && item.outcome() is .Answered(.Accepted)
         let .Some(active) = s.polls.remove(12) else { assert false; return }
         let item = active.clone()
         item.message = 4
@@ -574,8 +574,8 @@ test "unknown poll ID seals the generation after optimistic state without linkin
             assert trace.try_recv() is .Ok(actual) && actual == expected
         }
         assert trace.try_recv().is_err()
-        assert cell.try_recv() is .Ok(item) && item.value is .Some(.Accepted)
-        assert cell.try_recv() is .Ok(item) && item.value is .None
+        assert cell.try_recv() is .Ok(item) && item.outcome() is .Answered(.Accepted)
+        assert cell.try_recv() is .Ok(item) && item.outcome() is .Abandoned
         assert cell.try_recv().is_err()
     }
 }

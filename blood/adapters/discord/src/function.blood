@@ -1,7 +1,7 @@
 namespace discord
 
 priv fn functions(routes: Map<str, str>) -> sdk.Catalog
-fails { sdk.IdentityError, sdk.SchemaError, sdk.FunctionSpecError, sdk.CatalogError } {
+fails { sdk.IdentityError, sdk.SchemaError, sdk.FunctionSpecError, sdk.CatalogValueError } {
     let keys: Vec<str> = []
     for key in routes.keys_view() { keys.push(key.clone()) }
     keys.sort()

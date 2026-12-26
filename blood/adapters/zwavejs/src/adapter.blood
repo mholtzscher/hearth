@@ -91,7 +91,7 @@ fails { Fault } {
         for w in writes {
             if w.message != 0 { next = std.num.min(next, w.deadline) }
         }
-        let wake = sdk.Deadline { monotonic_ns: next }
+        let wake = sdk.Deadline { monotonic_ns: sdk.DeadlineNs(next) }
         service_turn(next)?
         let work = sdk.Inbox.receive(wake) catch {
             sdk.ReceiveError.Timeout => { continue }
@@ -143,7 +143,7 @@ needs { transport.WebSocket, sdk.Turn, sdk.Inbox, sdk.OwnedMappings, sdk.CorePor
         delay = std.num.min(delay * 2, 5_000_000_000)
         loop {
             if sdk.Turn.cancelled() || std.sys.Clock.now() >= next { break }
-            let wake = sdk.Deadline { monotonic_ns: std.num.min(next, std.sys.Clock.now() + 5_000_000) }
+            let wake = sdk.Deadline { monotonic_ns: sdk.DeadlineNs(std.num.min(next, std.sys.Clock.now() + 5_000_000)) }
             sdk.Turn.schedule(.Some(wake))
             let work = sdk.Inbox.receive(wake) catch {
                 sdk.ReceiveError.Timeout => { continue }

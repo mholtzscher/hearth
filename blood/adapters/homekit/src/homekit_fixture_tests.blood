@@ -1,37 +1,137 @@
 namespace homekit
 
-priv fn hap_fixture(move support: sdk.Support, move value: sdk.BridgeValue) -> sdk.BridgeEntity fails { sdk.IdentityError } {
+priv fn hap_fixture(move support: sdk.Support, move value: sdk.BridgeValue)
+    -> sdk.BridgeEntity fails { sdk.IdentityError, sdk.BridgeError } {
     let uuid = "01912345-6789-7abc-8def-0123456789ab"
-    sdk.BridgeEntity {
-        id: sdk.EntityId.parse("ent_$uuid")?, device_id: sdk.DeviceId.parse("dev_$uuid")?,
-        enabled: true, availability: .Unknown, support, name: "Desk",
-        state: .Some(sdk.BridgeReading { observation_id: sdk.ObservationId.parse("obs_$uuid")?,
-            observed_at: std.time.Timestamp { ns: 123 }, receive_order: 1, value }),
+    let id = sdk.EntityId.parse("ent_$uuid")?
+    let device_id = sdk.DeviceId.parse("dev_$uuid")?
+    let event_state: Option<sdk.BridgeReading> = if support is .EnumEvent(_) {
+        .None
+    } else {
+        .Some(sdk.BridgeReading.new(sdk.ObservationId.parse("obs_$uuid")?,
+            std.time.Timestamp { ns: 123 }, 1, move value)?)
     }
+    sdk.BridgeEntity.new(move id, move device_id, "Desk", move support, true, .Unknown, event_state)?
 }
 
-priv fn hap_example(kind: str, roles: Vec<str>, entity: sdk.BridgeEntity) -> HapPlan fails { hap.Status } {
+priv fn hap_inventory(move devices: Vec<sdk.BridgeDevice>, move entities: Vec<sdk.BridgeEntity>,
+    read_at: std.time.Timestamp) -> sdk.BridgeInventory fails { sdk.BridgeError } {
+    sdk.BridgeInventory.new(move devices, move entities, read_at)?
+}
+
+priv fn hap_inventory_entities(inv: sdk.BridgeInventory, move entities: Vec<sdk.BridgeEntity>)
+    -> sdk.BridgeInventory fails { sdk.BridgeError } {
+    let devices: Vec<sdk.BridgeDevice> = []
+    for device in inv.devices() { devices.push(device.clone()) }
+    sdk.BridgeInventory.new(move devices, move entities, inv.read_at())?
+}
+
+priv fn hap_inventory_devices(inv: sdk.BridgeInventory, move devices: Vec<sdk.BridgeDevice>)
+    -> sdk.BridgeInventory fails { sdk.BridgeError } {
+    let entities: Vec<sdk.BridgeEntity> = []
+    for entity in inv.entities() { entities.push(entity.clone()) }
+    sdk.BridgeInventory.new(move devices, move entities, inv.read_at())?
+}
+
+priv fn hap_replace_entity(inv: sdk.BridgeInventory, index: u64, entity: sdk.BridgeEntity)
+    -> sdk.BridgeInventory fails { sdk.BridgeError } {
+    let entities: Vec<sdk.BridgeEntity> = []
+    let current = inv.entities()
+    for i in 0..current.len() {
+        if i == index { entities.push(entity.clone()) } else { entities.push(current[i].clone()) }
+    }
+    hap_inventory_entities(inv, move entities)?
+}
+
+priv fn hap_replace_device(inv: sdk.BridgeInventory, index: u64, device: sdk.BridgeDevice)
+    -> sdk.BridgeInventory fails { sdk.BridgeError } {
+    let devices: Vec<sdk.BridgeDevice> = []
+    let current = inv.devices()
+    for i in 0..current.len() {
+        if i == index { devices.push(device.clone()) } else { devices.push(current[i].clone()) }
+    }
+    hap_inventory_devices(inv, move devices)?
+}
+
+priv fn hap_entity_with_id(entity: sdk.BridgeEntity, move id: sdk.EntityId)
+    -> sdk.BridgeEntity fails { sdk.BridgeError } {
+    sdk.BridgeEntity.new(move id, entity.device_id().to_owned(), entity.name().to_owned(),
+        entity.support().to_owned(), entity.enabled(), entity.availability(), entity.state().to_owned())?
+}
+
+priv fn hap_entity_with_device(entity: sdk.BridgeEntity, move device_id: sdk.DeviceId)
+    -> sdk.BridgeEntity fails { sdk.BridgeError } {
+    sdk.BridgeEntity.new(entity.id().to_owned(), move device_id, entity.name().to_owned(),
+        entity.support().to_owned(), entity.enabled(), entity.availability(), entity.state().to_owned())?
+}
+
+priv fn hap_entity_with_support(entity: sdk.BridgeEntity, move support: sdk.Support)
+    -> sdk.BridgeEntity fails { sdk.BridgeError } {
+    sdk.BridgeEntity.new(entity.id().to_owned(), entity.device_id().to_owned(), entity.name().to_owned(),
+        move support, entity.enabled(), entity.availability(), entity.state().to_owned())?
+}
+
+priv fn hap_entity_with_enabled(entity: sdk.BridgeEntity, enabled: bool)
+    -> sdk.BridgeEntity fails { sdk.BridgeError } {
+    sdk.BridgeEntity.new(entity.id().to_owned(), entity.device_id().to_owned(), entity.name().to_owned(),
+        entity.support().to_owned(), enabled, entity.availability(), entity.state().to_owned())?
+}
+
+priv fn hap_entity_with_availability(entity: sdk.BridgeEntity, availability: sdk.BridgeAvailability)
+    -> sdk.BridgeEntity fails { sdk.BridgeError } {
+    sdk.BridgeEntity.new(entity.id().to_owned(), entity.device_id().to_owned(), entity.name().to_owned(),
+        entity.support().to_owned(), entity.enabled(), availability, entity.state().to_owned())?
+}
+
+priv fn hap_entity_with_state(entity: sdk.BridgeEntity, move state: Option<sdk.BridgeReading>)
+    -> sdk.BridgeEntity fails { sdk.BridgeError } {
+    sdk.BridgeEntity.new(entity.id().to_owned(), entity.device_id().to_owned(), entity.name().to_owned(),
+        entity.support().to_owned(), entity.enabled(), entity.availability(), move state)?
+}
+
+priv fn hap_entity_without_state(entity: sdk.BridgeEntity) -> sdk.BridgeEntity fails { sdk.BridgeError } {
+    hap_entity_with_state(entity, .None)?
+}
+
+priv fn hap_device_with_kind(device: sdk.BridgeDevice, kind: sdk.DeviceKind)
+    -> sdk.BridgeDevice fails { sdk.BridgeError } {
+    sdk.BridgeDevice.new(device.id().to_owned(), device.name().to_owned(), kind)?
+}
+
+priv fn hap_device_with_name(device: sdk.BridgeDevice, name: str)
+    -> sdk.BridgeDevice fails { sdk.BridgeError } {
+    sdk.BridgeDevice.new(device.id().to_owned(), name.clone(), device.kind())?
+}
+
+priv fn hap_example(kind: str, roles: Vec<str>, entity: sdk.BridgeEntity)
+    -> HapPlan fails { hap.Status, sdk.BridgeError, sdk.IdentityError } {
     hap_group(kind, roles, [entity.clone()])?
 }
 
-priv fn hap_group(kind: str, roles: Vec<str>, move entities: Vec<sdk.BridgeEntity>) -> HapPlan fails { hap.Status } {
-    let e = Exposure { device_id: entities[0].device_id.as_str().to_owned(), name: "Test", aid: 8,
+priv fn hap_group(kind: str, roles: Vec<str>, move entities: Vec<sdk.BridgeEntity>)
+    -> HapPlan fails { hap.Status, sdk.BridgeError, sdk.IdentityError } {
+    let e = Exposure { device_id: entities[0].device_id().as_str().to_owned(), name: "Test", aid: 8,
         kind: kind.clone(), entities: [], slots: Map.new(), exposed_at: "2025-01-01T00:00:00Z" }
     for i in 0..roles.len() {
         if i > 0 {
-            entities[i].id = sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789a$i") ?? fail .Invalid
+            let id = sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789a$i")?
+            entities[i] = hap_entity_with_id(entities[i].clone(), move id)?
         }
-        let a = RoleAssignment { entity_id: entities[i].id.as_str().to_owned(), role: roles[i].clone(), inverted: true }
+        let a = RoleAssignment { entity_id: entities[i].id().as_str().to_owned(), role: roles[i].clone(), inverted: true }
         e.slots.insert("${a.role}/${a.entity_id}", roles.len() - i)
         e.entities.push(move a)
     }
-    let inv = sdk.BridgeInventory { entities: move entities, devices: [], read_at: std.time.Timestamp { ns: 123 } }
+    let device = sdk.BridgeDevice.new(entities[0].device_id().to_owned(), "Desk", .Relay)?
+    let devices: Vec<sdk.BridgeDevice> = [move device]
+    let inv = sdk.BridgeInventory.new(move devices, move entities, std.time.Timestamp { ns: 123 })?
     let settings = Settings.new("Bridge", "/test", [], 15000000000, .Fahrenheit, 12345) ?? fail .Invalid
     hap_build([e], inv, settings)?
 }
 
-priv fn hap_empty_inventory() -> sdk.BridgeInventory {
-    sdk.BridgeInventory { devices: [], entities: [], read_at: std.time.Timestamp { ns: 123 } }
+priv fn hap_empty_inventory() -> sdk.BridgeInventory fails { sdk.BridgeError } {
+    let devices: Vec<sdk.BridgeDevice> = []
+    let entities: Vec<sdk.BridgeEntity> = []
+    sdk.BridgeInventory.new(move devices, move entities, std.time.Timestamp { ns: 123 })?
 }
 
 priv fn hap_missing_group(kind: str, roles: Vec<str>) -> Exposure {
@@ -53,7 +153,12 @@ priv fn hap_with_inventory(e: Exposure, inv: sdk.BridgeInventory) -> HapPlan fai
 }
 
 priv fn hap_build_missing(e: Exposure) -> HapPlan fails { hap.Status } {
-    hap_with_inventory(e, hap_empty_inventory())?
+    let empty = hap_empty_inventory() catch {
+        sdk.BridgeError.InvalidName | sdk.BridgeError.InvalidValue | sdk.BridgeError.InvalidState |
+        sdk.BridgeError.InvalidOrder | sdk.BridgeError.DuplicateId | sdk.BridgeError.MissingDevice =>
+            fail .Invalid
+    }
+    hap_with_inventory(e, empty)?
 }
 
 priv fn prepare_plan(plan: HapPlan) needs { hap.Hap } fails { hap.Error } {
@@ -71,11 +176,11 @@ test "outlet shares state with in-use but only On accepts writes" {
     assert on.writable && hap_read(on, e)? is .Bool(false)
     let used = hap_target(plan, 8, 113) ?? fail hap.Status.Missing
     assert !used.writable && hap_read(used, e)? is .Bool(false)
-    e.availability = .Unavailable
-    assert (try hap_read(on, e)) is .Err(.Communication)
-    e.availability = .Available
-    e.state = .None
-    assert (try hap_read(on, e)) is .Err(.Communication)
+    let unavailable = hap_entity_with_availability(e, .Unavailable)?
+    assert (try hap_read(on, unavailable)) is .Err(.Communication)
+    let restored = hap_entity_with_availability(e, .Available)?
+    let empty = hap_entity_without_state(restored)?
+    assert (try hap_read(on, empty)) is .Err(.Communication)
     provide { hap.Live } { prepare_plan(plan)? }
 }
 
@@ -108,16 +213,16 @@ test "sensor thresholds use displayed battery and inclusive air quality limits" 
 }
 
 test "moving lock keeps current and jam keeps known target; read-only removes timed writes" {
-    let locked = hap_fixture(.Setting(.Lock(true)), .Setting(.Lock(.Locked)))?
+    let locked = hap_fixture(.Setting(.Lock(.Controllable)), .Setting(.Lock(.Locked)))?
     let plan = hap_example("lock", ["lock"], locked)?
     let p = plan.accessories[1].services[1].properties[1]
     assert p.iid == 115 && p.permissions.write && p.permissions.timed
     let current = hap_target(plan, 8, 114) ?? fail hap.Status.Missing
     let target = hap_target(plan, 8, 115) ?? fail hap.Status.Missing
-    let moving = hap_fixture(.Setting(.Lock(true)), .Setting(.Lock(.Unlocking)))?
+    let moving = hap_fixture(.Setting(.Lock(.Controllable)), .Setting(.Lock(.Unlocking)))?
     assert hap_refresh(mut current, moving)? is .UInt(1)
     assert hap_refresh(mut target, moving)? is .UInt(0)
-    let jam = hap_fixture(.Setting(.Lock(false)), .Setting(.Lock(.Jammed)))?
+    let jam = hap_fixture(.Setting(.Lock(.ReadOnly)), .Setting(.Lock(.Jammed)))?
     assert hap_refresh(mut current, jam)? is .UInt(2)
     assert hap_refresh(mut target, jam)? is .UInt(0)
     let ro = hap_example("lock", ["lock"], jam)?
@@ -144,8 +249,9 @@ test "cover stop and position are independent capabilities" {
 
 test "thermostat separates display, temperature, supported modes and range writes" {
     let bounds = sdk.ClimateRange.new(sdk.MilliCelsius(-10000), sdk.MilliCelsius(32000))?
+    let humidity = sdk.HumidityRange.new(sdk.ClimateHumidity(20.0), sdk.ClimateHumidity(80.0))?
     let support = sdk.ClimateSupport.new([.Off, .Heat, .Cool, .Auto, .HeatCool, .FanOnly, .Dry], [], bounds,
-        sdk.ClimateHumidity(20.0), sdk.ClimateHumidity(80.0), [.Mode, .Range, .Humidity])?
+        .Some(humidity), [.Mode, .Range, .Humidity])?
     let state = sdk.ClimateState { mode: .Dry, activity: .Some(.Preheating),
         current_temperature: .Some(sdk.MilliCelsius(-1234)), current_humidity: .Some(sdk.ClimateHumidity(45.5)) }
     let e = hap_fixture(.Climate(support), .Climate(state))?
@@ -195,7 +301,7 @@ test "multi-button slots determine label order and never cache events" {
     let names = sdk.EventSupport.new([sdk.EventName.parse("held")?, sdk.EventName.parse("single")?,
         sdk.EventName.parse("pressed")?, sdk.EventName.parse("released")?])?
     let e = hap_fixture(.EnumEvent(names), .Power(false))?
-    e.state = .None
+    let e = hap_entity_without_state(e)?
     let plan = hap_group("sensor", ["button", "button"], [e.clone(), e.clone()])?
     let services = plan.accessories[1].services
     assert services.len() == 4 && services[1].primary && !services[2].primary
@@ -206,12 +312,12 @@ test "multi-button slots determine label order and never cache events" {
     assert valid.len() == 2 && valid[0] is .UInt(0) && valid[1] is .UInt(2)
     let single = hap_example("sensor", ["button"], e)?
     assert single.targets[0].cached is .Null && hap_read(single.targets[0], e)? is .Null
-    e.enabled = false
-    assert (try hap_read(single.targets[0], e)) is .Err(.Communication)
+    let disabled = hap_entity_with_enabled(e, false)?
+    assert (try hap_read(single.targets[0], disabled)) is .Err(.Communication)
     provide { hap.Live } { prepare_plan(plan)? }
 }
 
-priv fn hap_numeric_fixture(n: f64) -> sdk.BridgeEntity fails { sdk.IdentityError, sdk.MeasurementError } {
+priv fn hap_numeric_fixture(n: f64) -> sdk.BridgeEntity fails { sdk.IdentityError, sdk.MeasurementError, sdk.BridgeError } {
     let q = sdk.Quantity.new(.None, "%", 0.0, 100.0)?
     hap_fixture(.Numeric(sdk.NumericSupport.new(q, .None)?), .Numeric(n))?
 }
@@ -281,8 +387,8 @@ test "switch primary follows assignment order while addresses follow saved slots
 
 test "published thermostat values clamp to revised bounds while retained reads stay precise" {
     let bounds = sdk.ClimateRange.new(sdk.MilliCelsius(10000), sdk.MilliCelsius(28000))?
-    let support = sdk.ClimateSupport.new([.Off, .Heat], [], bounds,
-        sdk.ClimateHumidity(0.0), sdk.ClimateHumidity(100.0), [.Target])?
+    let humidity = sdk.HumidityRange.new(sdk.ClimateHumidity(0.0), sdk.ClimateHumidity(100.0))?
+    let support = sdk.ClimateSupport.new([.Off, .Heat], [], bounds, .Some(humidity), [.Target])?
     let state = sdk.ClimateState { mode: .Heat, target_temperature: .Some(sdk.MilliCelsius(30125)) }
     let e = hap_fixture(.Climate(support), .Climate(state))?
     let plan = hap_example("thermostat", ["thermostat"], e)?
@@ -304,7 +410,7 @@ test "bridge information, protocol and child identity are stable constants" {
     assert root[1].properties[0].initial is .Text("1.1.0")
     let info = plan.accessories[1].services[0].properties
     assert info[1].initial is .Text("Hearth") && info[2].initial is .Text("switch")
-    assert info[4].initial is .Text(serial) && serial == e.device_id.as_str()
+    assert info[4].initial is .Text(serial) && serial == e.device_id().as_str()
     assert info[5].initial is .Text("-")
 }
 
@@ -455,24 +561,29 @@ test "missing entities do not excuse malformed roles or persisted slots" {
     assert (try hap_build_missing(light_bad)) is .Err(.Missing)
     let unsupported = hap_missing_group("garage", ["on"])
     assert (try hap_build_missing(unsupported)) is .Err(.Invalid)
-    let device = sdk.BridgeDevice { id: sdk.DeviceId.parse("dev_01912345-6789-7abc-8def-0123456789ab")?, name: "Desk", kind: .Relay }
-    let inv = sdk.BridgeInventory { devices: [device], entities: [hap_fixture(.Power, .Power(true))?],
-        read_at: std.time.Timestamp { ns: 1 } }
+    let device = sdk.BridgeDevice.new(sdk.DeviceId.parse("dev_01912345-6789-7abc-8def-0123456789ab")?, "Desk", .Relay)?
+    let devices: Vec<sdk.BridgeDevice> = [move device]
+    let entities: Vec<sdk.BridgeEntity> = [hap_fixture(.Power, .Power(true))?]
+    let inv = hap_inventory(move devices, move entities, std.time.Timestamp { ns: 1 })?
     let args = sdk.Object.parse(r#"{"device_id":"dev_01912345-6789-7abc-8def-0123456789ab","kind":"switch","entities":[{"entity_id":"ent_01912345-6789-7abc-8def-0123456789ac","role":"on"}]}"#)?
     assert (try desired_exposure(args, inv)) is .Err(e) && e.reason == "entity_not_on_device"
 }
 
 test "returning entities restore advertised options with fresh state" {
     let bounds = sdk.ClimateRange.new(sdk.MilliCelsius(-10000), sdk.MilliCelsius(32000))?
+    let humidity = sdk.HumidityRange.new(sdk.ClimateHumidity(20.0), sdk.ClimateHumidity(80.0))?
     let support = sdk.ClimateSupport.new([.Off, .Heat, .Cool, .Auto, .HeatCool], [], bounds,
-        sdk.ClimateHumidity(20.0), sdk.ClimateHumidity(80.0), [.Mode, .Target, .Range, .Humidity])?
+        .Some(humidity), [.Mode, .Target, .Range, .Humidity])?
     let state = sdk.ClimateState { mode: .Heat, target_temperature: .Some(sdk.MilliCelsius(20000)),
         current_humidity: .Some(sdk.ClimateHumidity(45.5)) }
     let entity = hap_fixture(.Climate(support), .Climate(state))?
     let e = hap_missing_group("thermostat", ["thermostat"])
     let absent = hap_build_missing(e)?
     assert !absent.accessories[1].services[1].properties[3].permissions.write
-    let inv = sdk.BridgeInventory { devices: [], entities: [entity], read_at: std.time.Timestamp { ns: 1 } }
+    let device = sdk.BridgeDevice.new(entity.device_id().to_owned(), "Desk", .Relay)?
+    let devices: Vec<sdk.BridgeDevice> = [move device]
+    let entities: Vec<sdk.BridgeEntity> = [entity]
+    let inv = hap_inventory(move devices, move entities, std.time.Timestamp { ns: 1 })?
     let full = hap_with_inventory(e, inv)?
     let tp = full.accessories[1].services[1].properties
     assert tp.len() == 9
@@ -483,7 +594,10 @@ test "returning entities restore advertised options with fresh state" {
     assert absent_cover.accessories[1].services[1].properties.len() == 3
     let cover = hap_fixture(.Cover(sdk.CoverSupport { set: true, stop: true }),
         .Cover(sdk.CoverState { position: sdk.CoverPosition(20), motion: .Idle }))?
-    let cover_inv = sdk.BridgeInventory { devices: [], entities: [cover], read_at: std.time.Timestamp { ns: 1 } }
+    let cover_device = sdk.BridgeDevice.new(cover.device_id().to_owned(), "Desk", .Relay)?
+    let cover_devices: Vec<sdk.BridgeDevice> = [move cover_device]
+    let cover_entities: Vec<sdk.BridgeEntity> = [cover]
+    let cover_inv = hap_inventory(move cover_devices, move cover_entities, std.time.Timestamp { ns: 1 })?
     let full_cover = hap_with_inventory(cover_e, cover_inv)?
     assert full_cover.accessories[1].services[1].properties.len() == 4
     assert hap_target(full_cover, 8, 119).is_some()
@@ -494,8 +608,11 @@ test "returning entities restore advertised options with fresh state" {
     let power = hap_fixture(.Power, .Power(true))?
     let speed = hap_fixture(.Setting(sdk.SettingSupport.enumeration(["low", "high"])?),
         .Setting(.Enumeration(sdk.SettingLabel.new("high")?)))?
-    speed.id = sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789a1")?
-    let purifier_inv = sdk.BridgeInventory { devices: [], entities: [power, speed], read_at: std.time.Timestamp { ns: 1 } }
+    let speed = hap_entity_with_id(speed, sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789a1")?)?
+    let purifier_device = sdk.BridgeDevice.new(power.device_id().to_owned(), "Desk", .Relay)?
+    let purifier_devices: Vec<sdk.BridgeDevice> = [move purifier_device]
+    let purifier_entities: Vec<sdk.BridgeEntity> = [power, speed]
+    let purifier_inv = hap_inventory(move purifier_devices, move purifier_entities, std.time.Timestamp { ns: 1 })?
     let full_purifier = hap_with_inventory(purifier_e, purifier_inv)?
     let pp = full_purifier.accessories[1].services[1].properties
     assert pp.len() == 4 && pp[3].iid == 232 && pp[3].permissions.write

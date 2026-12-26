@@ -17,7 +17,9 @@ priv fn sensor_value(conversion: Conversion, support: sdk.Support, n: f64) -> Op
     }
     match support {
         .Sensor(.Temperature) => .Some(.Sensor(.Temperature(temperature(value) ?? return .None))),
-        .Sensor(s) => .Some(.Sensor(sdk.SensorState.number(s, value) ?? return .None)),
+        .Sensor(.Pressure) => .Some(.Sensor(sdk.SensorState.number(.Pressure, value) ?? return .None)),
+        .Sensor(.RelativeHumidity) => .Some(.Sensor(sdk.SensorState.number(.RelativeHumidity, value) ?? return .None)),
+        .Sensor(.Speed) => .Some(.Sensor(sdk.SensorState.number(.Speed, value) ?? return .None)),
         .Numeric(s) => .Some(.Numeric(s.measure(value) ?? return .None)),
         _ => .None,
     }

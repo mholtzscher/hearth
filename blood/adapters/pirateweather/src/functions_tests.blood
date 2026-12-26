@@ -6,7 +6,7 @@ priv fn forecast_call(catalog: sdk.Catalog, key: str, args: str) -> sdk.Call
     let checked = spec.input().check(sdk.Object.parse(args)?)?
     sdk.Call.new(sdk.InvocationId.parse("afi_01912345-1234-7123-8123-123456789abc")?,
         sdk.Revision.parse("afc_01912345-1234-7123-8123-123456789abc")?, spec.to_owned(), move checked,
-        sdk.Deadline { monotonic_ns: 1000 })?
+        sdk.Deadline { monotonic_ns: sdk.DeadlineNs(1000) })?
 }
 
 test "forecast preflight accepts equivalent integers and rejects changed revision" {

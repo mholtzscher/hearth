@@ -8,15 +8,15 @@ priv fn boot(settings: Settings, fixed: Vec<Endpoint>) -> Account
     loop {
         if sdk.Turn.cancelled() { fail .Stopped }
         let page = sdk.OwnedMappings.page(after, budget()) catch { err => fail .Lookup(err) }
-        for item in page.items {
+        for item in page.items() {
             let key = item.binding.as_str()
             if !key.starts_with("esphome-") || key.len() != 20 { continue }
             let mac = normalize_mac(key[8..20]) ?? continue
             let _ = devices.insert(mac.clone())
             rows.push(Owned { mac, device: item.device.clone(), key: item.key.clone(), entity: item.entity.clone() })
         }
-        if page.next.is_none() { break }
-        after = move page.next
+        after = page.next().to_owned()
+        if after.is_none() { break }
     }
     if sdk.Turn.cancelled() { fail .Stopped }
     let status = sdk.Health { status: .Healthy, source_observed_at: std.sys.Clock.wall() }

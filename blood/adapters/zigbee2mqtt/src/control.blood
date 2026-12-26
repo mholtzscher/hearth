@@ -38,7 +38,11 @@ priv fn wire_value(plan: EntityPlan, op: sdk.Operation) -> Option<str> {
                 .Some("$mired")
             },
             .Xy(c) => .Some("{\"x\":${unit_json(c.x())},\"y\":${unit_json(c.y())}}"),
-            .Hs(c) => .Some("{\"hue\":${c.hue()},\"saturation\":${c.saturation()}}"),
+            .Hs(c) => {
+                let hue: i64 = c.hue()
+                let saturation: i64 = c.saturation()
+                .Some("{\"hue\":$hue,\"saturation\":$saturation}")
+            },
             .Rgb(_) => .None,
         }
         .Setting(action) => match action {

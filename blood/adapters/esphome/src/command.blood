@@ -19,7 +19,7 @@ priv fn admit(mut workers: Vec<Worker>, mut account: Account, move work: sdk.Ada
         .Function { request: _, reply } => { let _ = sdk.discard_call(move reply) },
         .Command { request, reply } => {
             let generation = request.generation()
-            if sdk.Turn.cancelled() || std.sys.Clock.now() >= request.until().monotonic_ns ||
+            if sdk.Turn.cancelled() || request.until().expired_at(std.sys.Clock.now()) ||
                 (account.generation is .Some(active) && generation != active) {
                 reject_command(move reply, .EntityUnavailable)
                 return

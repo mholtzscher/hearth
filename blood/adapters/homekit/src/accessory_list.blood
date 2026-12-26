@@ -16,7 +16,7 @@ priv fn list_object(move list: AccessoryList) -> sdk.Object fails { sdk.ObjectEr
     fields.insert("truncated", .Boolean(list.truncated))
     fields.insert("accessories", .Items(list.accessories))
     fields.insert("candidates", .Items(list.candidates))
-    sdk.Object.from_map(fields)?
+    sdk.Object.from_map(move fields)?
 }
 
 priv fn append_row(mut rows: Vec<sdk.Value>, move row: sdk.Object, mut remaining: u64, mut truncated: bool) {
@@ -46,12 +46,13 @@ priv fn list_accessories(inv: sdk.BridgeInventory, exposures: Map<str, Exposure>
         append_row(mut list.accessories, move row, mut remaining, mut list.truncated)
     }
     let indices: Vec<u64> = []
-    for i in 0..inv.devices.len() {
-        if !exposures.contains(inv.devices[i].id.as_str()) { indices.push(i) }
+    let devices = inv.devices()
+    for i in 0..devices.len() {
+        if !exposures.contains(devices[i].id().as_str()) { indices.push(i) }
     }
-    indices.sort_by { a, b => inv.devices[a].id.as_str().cmp(inv.devices[b].id.as_str()) }
+    indices.sort_by { a, b => devices[a].id().as_str().cmp(devices[b].id().as_str()) }
     for i in indices {
-        let .Ok(candidate) = try describe_candidate(inv.devices[i], inv, mut list.truncated) else {
+        let .Ok(candidate) = try describe_candidate(devices[i], inv, mut list.truncated) else {
             list.truncated = true
             continue
         }

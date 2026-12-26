@@ -1,7 +1,7 @@
 namespace musicassistant
 
 priv fn deadline(delay: u64) -> sdk.Deadline needs { std.sys.Clock } {
-    sdk.Deadline { monotonic_ns: std.sys.Clock.now().saturating_add(delay) }
+    sdk.Deadline.after_ns(delay)
 }
 
 priv linear enum Owner {
@@ -94,11 +94,11 @@ priv fn admit(move work: sdk.AdapterWork, catalog: sdk.Catalog, revision: sdk.Re
                 let query = argument(args, "query").trim()
                 if !bounded(query, 120) { finish(move owner, .NotExecuted("invalid_input")); return }
                 let s = Search { query, index: 0, result: Matches { matches: [] } }
-                let end = sdk.Deadline { monotonic_ns: std.num.min(until.monotonic_ns, deadline(4_000_000_000).monotonic_ns) }
+                let end = sdk.Deadline.earlier(until, deadline(4_000_000_000))
                 jobs.push_linear(job(move owner, .Library(move s), message, end))
             } else {
                 let .Some(t) = target(args) else { finish(move owner, .NotExecuted("invalid_input")); return }
-                let end = sdk.Deadline { monotonic_ns: std.num.min(until.monotonic_ns, deadline(15_000_000_000).monotonic_ns) }
+                let end = sdk.Deadline.earlier(until, deadline(15_000_000_000))
                 jobs.push_linear(job(move owner, .Track { target: t.clone(), step: .Verify }, message, end))
             }
         }

@@ -26,7 +26,7 @@ priv fn pairing_object(count: u64, setup: Pairing) -> sdk.Object fails { sdk.Obj
         fields.insert("setup_code", .Text(move code))
         fields.insert("setup_uri", .Text("X-HM://$uri"))
     }
-    sdk.Object.from_map(fields)?
+    sdk.Object.from_map(move fields)?
 }
 
 priv fn pairing_info(call: sdk.Call, status: PairingStatus) -> sdk.CallOutcome fails { sdk.CallError } {

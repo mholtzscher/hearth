@@ -10,14 +10,14 @@ priv fn account() -> Account needs { sdk.OwnedMappings, sdk.Turn, std.sys.Clock 
     let cursor: Option<sdk.MappingCursor> = .None
     while !sdk.Turn.cancelled() {
         let page = sdk.OwnedMappings.page(cursor, deadline(4_000_000_000))?
-        for m in page.items {
+        for m in page.items() {
             if m.key.as_str() == "playback" {
                 data.known.insert(m.binding.as_str().to_owned(), Device {
                     entity: m.entity.clone(), name: "", capabilities: [],
                 })
             }
         }
-        cursor = page.next.clone()
+        cursor = page.next().to_owned()
         if cursor.is_none() { break }
     }
     move data

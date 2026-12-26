@@ -68,7 +68,7 @@ priv fn serve(settings: Settings, mut desired: Vec<Endpoint>, mut workers: Vec<W
             else { due = std.num.min(due, now.saturating_add(2_000_000)) }
             for item in w.queue { due = std.num.min(due, item.until) }
         }
-        let wake = sdk.Deadline { monotonic_ns: std.num.max(now.saturating_add(1), due) }
+        let wake = sdk.Deadline { monotonic_ns: sdk.DeadlineNs(std.num.max(now.saturating_add(1), due)) }
         sdk.Turn.schedule(.Some(wake))
         let work = sdk.Inbox.receive(wake) catch {
             sdk.ReceiveError.Timeout => continue,

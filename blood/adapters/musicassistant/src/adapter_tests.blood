@@ -95,7 +95,7 @@ priv layer Registry(readings: view std.sync.Channel<bool>): sdk.CorePort {
 
 priv layer Mapping: sdk.OwnedMappings {
     fn page(after: Option<sdk.MappingCursor>, until: sdk.Deadline) -> sdk.MappingPage fails { sdk.MappingError } {
-        sdk.MappingPage { items: [], next: .None }
+        sdk.MappingPage.new([], .None)?
     }
 }
 priv layer Stop: sdk.Turn {
@@ -180,10 +180,10 @@ priv layer OrderedInbox(base: u64, cmd: view sdk.Command, call: view sdk.Call,
         if elapsed == 0 { return sdk.command(cmd.to_owned(), 1, commands.sink()) }
         if elapsed == 1 { return sdk.call(call.to_owned(), calls.sink()) }
         if elapsed == 3 {
-            assert calls.try_recv() is .Ok(item) && item.value is .Some(.Succeeded(_))
+            assert calls.try_recv() is .Ok(item) && item.outcome() is .Answered(.Succeeded(_))
             assert commands.try_recv().is_err()
         }
-        if elapsed == 6 { assert commands.try_recv() is .Ok(item) && item.value is .Some(.Accepted) }
+        if elapsed == 6 { assert commands.try_recv() is .Ok(item) && item.outcome() is .Answered(.Accepted) }
         if elapsed >= 7 { fail .Closed }
         fail .Timeout
     }
@@ -195,7 +195,7 @@ test "discovery passes a pending poll but control waits for registration and lin
         let until = deadline(10_000_000_000)
         let cmd = sdk.Command.new(sdk.CommandId.parse("cmd_01912345-6789-7abc-8def-0123456789ab")?,
             sdk.CorrelationId.parse("cor_01912345-6789-7abc-8def-0123456789ac")?, sdk.EntityId.parse(ENTITY)?,
-            .Media(.SetPlayback(.Idle)), 1, until, std.sys.Clock.wall())?
+            .Media(.SetPlayback(.Idle)), 1, until, std.sys.Clock.wall())
         let catalog = functions()?
         let spec = catalog.entries()[0]
         let call = sdk.Call.new(sdk.InvocationId.parse("afi_01912345-1234-7123-8123-123456789abc")?,
@@ -427,7 +427,7 @@ test "drained inventory Closed preserves active functions and commands until inb
         let until = deadline(10_000_000_000)
         let cmd = sdk.Command.new(sdk.CommandId.parse("cmd_01912345-6789-7abc-8def-0123456789ab")?,
             sdk.CorrelationId.parse("cor_01912345-6789-7abc-8def-0123456789ac")?, sdk.EntityId.parse(ENTITY)?,
-            .Media(.SetPlayback(.Idle)), 1, until, std.sys.Clock.wall())?
+            .Media(.SetPlayback(.Idle)), 1, until, std.sys.Clock.wall())
         let catalog = functions()?
         let spec = catalog.entries()[0]
         let call = sdk.Call.new(sdk.InvocationId.parse("afi_01912345-1234-7123-8123-123456789abc")?,

@@ -23,7 +23,7 @@ priv struct Routes {
 }
 
 priv fn deadline() -> sdk.Deadline needs { std.sys.Clock } {
-    sdk.Deadline { monotonic_ns: std.sys.Clock.now().saturating_add(10_000_000_000) }
+    sdk.Deadline.after_ns(10_000_000_000)
 }
 
 priv fn reason(name: str) -> sdk.HealthReason fails { WorkerError } {
@@ -131,7 +131,7 @@ needs { sdk.OwnedMappings, sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random
             e => fail .Mapping(move e),
         }
         let entries: Vec<sdk.AvailabilityEntry> = []
-        for owned in page.items {
+        for owned in page.items() {
             let binding = owned.binding.as_str().to_owned()
             let key = "$binding/${owned.key.as_str()}/${owned.entity.as_str()}"
             if !seen.insert(key.clone()) { fail .Mapping(.InvalidCursor) }
@@ -144,8 +144,8 @@ needs { sdk.OwnedMappings, sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random
             }
         }
         announce(routes.revision, move entries)?
-        if page.next.is_none() { break }
-        if page.items.is_empty() { fail .Mapping(.InvalidCursor) }
-        after = move page.next
+        if page.next().is_none() { break }
+        if page.items().is_empty() { fail .Mapping(.InvalidCursor) }
+        after = page.next().to_owned()
     }
 }

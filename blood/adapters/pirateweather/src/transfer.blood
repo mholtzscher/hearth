@@ -54,7 +54,7 @@ needs { transport.Https, sdk.Turn, std.sys.Clock, std.sys.Fs } {
 priv fn next_turn(due: Option<sdk.Deadline>, active: Vec<Job>) -> sdk.Deadline needs { std.sys.Clock } {
     if active.is_empty_linear() { return due ?? deadline(0) }
     let wake = deadline(2_000_000)
-    if due is .Some(at) { wake.monotonic_ns = std.num.min(wake.monotonic_ns, at.monotonic_ns) }
-    for job in active { wake.monotonic_ns = std.num.min(wake.monotonic_ns, job.transfer.cutoff) }
+    if due is .Some(at) { wake = sdk.Deadline.earlier(wake, at) }
+    for job in active { wake = sdk.Deadline.earlier(wake, job.transfer.cutoff) }
     wake
 }

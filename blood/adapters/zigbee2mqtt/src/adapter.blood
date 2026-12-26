@@ -12,7 +12,7 @@ priv fn service_inbox(mut h: mqtt.BridgeHandle, mut d: Dispatch, mut replies: Ve
     s: Session, base: str, functions: Functions, idle: bool) -> bool
 needs { mqtt.Bridge, sdk.Inbox, sdk.Turn, std.sys.Clock } {
     let delay: u64 = if idle { 5_000_000 } else { 100_000 }
-    let wake = sdk.Deadline { monotonic_ns: std.sys.Clock.now().saturating_add(delay) }
+    let wake = sdk.Deadline.after_ns(delay)
     sdk.Turn.schedule(.Some(wake))
     defer sdk.Turn.schedule(.None)
     let work = sdk.Inbox.receive(wake) catch {
@@ -55,7 +55,7 @@ fails { WorkerError } {
     let count: u64 = 0
     while !sdk.Turn.cancelled() {
         let now = std.sys.Clock.now()
-        let expired = !ready && now >= establish.monotonic_ns
+        let expired = !ready && establish.expired_at(now)
         for publication in d.outstanding {
             if now >= publication.broker_deadline { expired = true }
         }
@@ -111,10 +111,10 @@ fails { WorkerError } {
 priv fn backoff(delay: u64) -> bool needs { sdk.Inbox, sdk.Turn, std.sys.Clock, std.sys.Random } {
     let sample = std.sys.Random.bytes(1) ?? [255]
     let ms = delay / 2 + sample[0].to_u64() * (delay / 2) / 255
-    let due = sdk.Deadline { monotonic_ns: std.sys.Clock.now() + ms * 1_000_000 }
+    let due = sdk.Deadline.after_ns(ms * 1_000_000)
     sdk.Turn.schedule(.Some(due))
     defer sdk.Turn.schedule(.None)
-    while !sdk.Turn.cancelled() && std.sys.Clock.now() < due.monotonic_ns {
+    while !sdk.Turn.cancelled() && !due.expired_at(std.sys.Clock.now()) {
         let work = sdk.Inbox.receive(due) catch {
             sdk.ReceiveError.Timeout => return true,
             sdk.ReceiveError.Closed => return false,

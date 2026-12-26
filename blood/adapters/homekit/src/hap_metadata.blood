@@ -112,8 +112,8 @@ priv fn configure_hap(mut p: hap.Property, c: Characteristic, support: sdk.Suppo
             p.max = .Float(celsius(s.temperatures().high()))
         }
         if c is .TargetRelativeHumidity {
-            p.min = .Float(s.humidity_minimum())
-            p.max = .Float(s.humidity_maximum())
+            if s.humidity_minimum() is .Some(low) { p.min = .Float(low) }
+            if s.humidity_maximum() is .Some(high) { p.max = .Float(high) }
         }
     }
     p.valid = hap_choices(c, support)
@@ -125,7 +125,7 @@ priv fn hap_writable(c: Characteristic, support: sdk.Support) -> bool {
         .Brightness => support is .Light(.Brightness),
         .Hue | .Saturation => support is .Light(.Rgb) || support is .Light(.Xy) || support is .Light(.Hs),
         .ColorTemperature => support is .Light(.Temperature(_)),
-        .LockTargetState => support is .Setting(.Lock(true)),
+        .LockTargetState => support is .Setting(.Lock(.Controllable)),
         .TargetPosition => support is .Cover(s) && s.set,
         .HoldPosition => support is .Cover(s) && s.stop,
         .RotationSpeed | .TargetAirPurifierState => support is .Setting(.Enumeration(_)),

@@ -6,7 +6,7 @@ priv struct Current {
     values: Map<str, sdk.StateValue>
 }
 
-priv fn field_state(f: Field, doc: std.json.Cursor) -> Option<sdk.StateValue> fails { sdk.MeasurementError } {
+priv fn field_state(f: Field, doc: std.json.Cursor) -> Option<sdk.StateValue> fails { sdk.MeasurementError, sdk.SensorError } {
     if f.kind is .Sensor(.Temperature) {
         let .Some(c) = temperature(doc, f.provider) else { return .None }
         let milli = c * f.scale
@@ -15,8 +15,10 @@ priv fn field_state(f: Field, doc: std.json.Cursor) -> Option<sdk.StateValue> fa
     }
     let .Some(n) = field_read(f, doc) else { return .None }
     match field_support(f)? {
-        .Sensor(s) => .Some(.Sensor(sdk.SensorState.number(s, n)?))
-        .Numeric(s) => .Some(.Numeric(s.measure(n)?))
+        .Sensor(.Pressure) => .Some(.Sensor(sdk.SensorState.number(.Pressure, n)?)),
+        .Sensor(.RelativeHumidity) => .Some(.Sensor(sdk.SensorState.number(.RelativeHumidity, n)?)),
+        .Sensor(.Speed) => .Some(.Sensor(sdk.SensorState.number(.Speed, n)?)),
+        .Numeric(s) => .Some(.Numeric(s.measure(n)?)),
         _ => fail .InvalidUnit
     }
 }

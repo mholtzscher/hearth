@@ -1,10 +1,10 @@
 namespace zigbee2mqtt
 
-priv fn test_command(op: sdk.Operation) -> sdk.Command fails { sdk.IdentityError, sdk.CommandError } {
+priv fn test_command(op: sdk.Operation) -> sdk.Command fails { sdk.IdentityError } {
     sdk.Command.new(
         sdk.CommandId.parse("cmd_01912345-6789-7abc-8def-0123456789ab")?,
         sdk.CorrelationId.parse("cor_01912345-6789-7abc-8def-0123456789ab")?,
-        sample_id()?, op, 7, sdk.Deadline { monotonic_ns: 100 }, std.time.Timestamp { ns: 1 })?
+        sample_id()?, move op.clone(), 7, sdk.Deadline { monotonic_ns: sdk.DeadlineNs(100) }, std.time.Timestamp { ns: 1 })
 }
 
 priv fn test_reading(on: bool) -> sdk.Observation fails { sdk.IdentityError } {
@@ -53,8 +53,8 @@ test "first match and subsequent reversal wait for the exact PUBACK or become or
             assert batch.len() == 2 && batch[0].value() is .Power(true) && batch[1].value() is .Power(false)
             assert batch[0].evidence().is_some() == (outcome == 0)
             assert batch[1].evidence().is_none()
-            if outcome == 0 { assert cell.try_recv() is .Ok(item) && item.value is .Some(.Accepted) }
-            else if outcome == 1 { assert cell.try_recv() is .Ok(item) && item.value is .Some(.Rejected(.EntityUnavailable)) }
+            if outcome == 0 { assert cell.try_recv() is .Ok(item) && item.outcome() is .Answered(.Accepted) }
+            else if outcome == 1 { assert cell.try_recv() is .Ok(item) && item.outcome() is .Answered(.Rejected(.EntityUnavailable)) }
             else { assert cell.try_recv().is_err() }
         }
     }
@@ -101,7 +101,7 @@ test "stateless effect completes at acceptance without evidence or refresh" {
         assert d.attempts[0].payload == r#"{"effect":"blink"}"#
         d.attempts[0].phase = .Publishing(1)
         let result = resolve(mut replies, 1, true)
-        assert result is .Some(.Complete) && cell.try_recv() is .Ok(item) && item.value is .Some(.Accepted)
+        assert result is .Some(.Complete) && cell.try_recv() is .Ok(item) && item.outcome() is .Answered(.Accepted)
         assert accepted_attempt(mut d.attempts[0], result).is_empty()
         assert d.attempts[0].phase is .Done
     }
@@ -114,7 +114,7 @@ test "refresh contract pins canonical entity identity and answers only the admit
         let args = spec.input().check(sdk.Object.parse(r#"{"entity_id":"ent_01912345-6789-7abc-8def-0123456789ab"}"#)?)?
         let revision = sdk.Revision.parse("afc_01912345-6789-7abc-8def-0123456789ab")?
         let call = sdk.Call.new(sdk.InvocationId.parse("afi_01912345-6789-7abc-8def-0123456789ab")?,
-            revision.clone(), spec.clone(), move args, sdk.Deadline { monotonic_ns: 100 })?
+            revision.clone(), spec.clone(), move args, sdk.Deadline { monotonic_ns: sdk.DeadlineNs(100) })?
         assert call.compatible(revision, catalog) && refresh_id(call) == .Some(sample_id()?)
         let cell = std.sync.Channel.new<sdk.Published<sdk.CallOutcome>>(1)
         defer std.sync.Channel.release(move cell)
@@ -130,7 +130,7 @@ test "refresh contract pins canonical entity identity and answers only the admit
         assert cell.try_recv().is_err()
         let _ = resolve(mut replies, 9, true)
         let .Ok(item) = cell.try_recv() else { assert false; return }
-        let .Some(.Succeeded(out)) = item.value else { assert false; return }
+        let .Answered(.Succeeded(out)) = item.outcome() else { assert false; return }
         assert out.object().lookup("request_status") is .Some(.Text(text)) && text == "published"
     }
 }
@@ -160,11 +160,11 @@ test "PUBACK accepts before mandatory get; invalidation rejects and exact deadli
                     // The broker refuses the follow-up read. The /set was already
                     // accepted and only the first observation may be linked.
                     assert !complete_publication(mut h, mut d, mut replies, 1)?
-                    assert cell.try_recv() is .Ok(item) && item.value is .Some(.Accepted)
+                    assert cell.try_recv() is .Ok(item) && item.outcome() is .Answered(.Accepted)
                     assert step(script) == 33
                 } else if outcome == 1 {
                     expire(mut d, mut replies, true)?
-                    assert cell.try_recv() is .Ok(item) && item.value is .Some(.Rejected(.EntityUnavailable))
+                    assert cell.try_recv() is .Ok(item) && item.outcome() is .Answered(.Rejected(.EntityUnavailable))
                     assert d.attempts.is_empty() && step(script) == 34
                     assert complete_publication(mut h, mut d, mut replies, 1)?
                     assert cell.try_recv().is_err()
@@ -300,7 +300,7 @@ test "disabled observations and events are non-fatal but linked evidence still r
         defer std.sync.Channel.release(move cell)
         let request = sdk.Command.new(sdk.CommandId.parse("cmd_01912345-6789-7abc-8def-0123456789ab")?,
             sdk.CorrelationId.parse("cor_01912345-6789-7abc-8def-0123456789ab")?, sample_id()?, .PowerSet(true), 1,
-            sdk.Deadline { monotonic_ns: std.sys.Clock.now() + 10_000_000_000 }, std.time.Timestamp { ns: 1 })?
+            sdk.Deadline.after_ns(10_000_000_000), std.time.Timestamp { ns: 1 })
         let work = sdk.command(move request, 1, cell.sink())
         match move work {
             .Command { request: _, reply } => {
@@ -360,7 +360,7 @@ test "read-only routes reject writes while stale registration disablement does n
         let cell = std.sync.Channel.new<sdk.Published<sdk.CommandAnswer>>(1)
         defer std.sync.Channel.release(move cell)
         admit_test(mut d, mut replies, routes, sdk.command(test_command(.PowerSet(true))?, 1, cell.sink()))
-        assert cell.try_recv() is .Ok(item) && item.value is .Some(.Rejected(.EntityUnavailable))
+        assert cell.try_recv() is .Ok(item) && item.outcome() is .Answered(.Rejected(.EntityUnavailable))
         assert d.attempts.is_empty() && replies.is_empty_linear()
         let enabled = test_route(0)?
         let routes = Routes { items: [move enabled], revision: sdk.HealthRevision.new(1)? }

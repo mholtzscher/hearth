@@ -6,7 +6,7 @@ priv enum Fault { Offline, Invalid, Schema, Network, Stop, Core }
 priv struct Route { plan: Plan, id: sdk.EntityId }
 
 priv fn due() -> sdk.Deadline needs { std.sys.Clock } {
-    sdk.Deadline { monotonic_ns: std.sys.Clock.now() + 10_000_000_000 }
+    sdk.Deadline.after_ns(10_000_000_000)
 }
 
 // Cooperative cancellation only. Protocol loops own turn deadlines.
@@ -17,7 +17,8 @@ priv fn check_turn() needs { sdk.Turn } fails { Fault } {
 // Only an actual protocol loop turn replaces the watchdog deadline.
 priv fn service_turn(at: u64) needs { sdk.Turn } fails { Fault } {
     check_turn()?
-    sdk.Turn.schedule(.Some(sdk.Deadline { monotonic_ns: at }))
+    let wake = sdk.Deadline.at(at) ?? fail .Core
+    sdk.Turn.schedule(.Some(wake))
 }
 
 priv fn reason(code: str) -> sdk.HealthReason fails { Fault } {
@@ -73,12 +74,15 @@ needs { sdk.OwnedMappings, sdk.CorePort, std.sys.Clock, std.sys.Random, sdk.Turn
     loop {
         check_turn()?
         let page = sdk.OwnedMappings.page(after, due()) ?? fail .Core
-        for mapping in page.items {
+        for mapping in page.items() {
             let parts = mapping.binding.as_str().to_owned().split("-node-")
             if parts.len() != 2 || parts[0] != "zwave-$network" || !decimal(parts[1]) { fail .Network }
             owned.insert(mapping.entity.as_str().to_owned(), std.num.parse_u64(parts[1]) ?? fail .Network)
         }
-        after = page.next
+        after = match page.next() {
+            .Some(cursor) => .Some(cursor.clone()),
+            .None => .None,
+        }
         if after.is_none() { break }
     }
     let routes: Vec<Route> = []

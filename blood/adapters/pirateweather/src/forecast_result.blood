@@ -19,7 +19,7 @@ priv fn period_result(p: Period) -> sdk.Value fails { sdk.NumberError, sdk.Objec
             add_temperature(mut fields, "temperature_max", high)?
         }
     }
-    .Object(sdk.Object.from_map(fields)?)
+    .Object(sdk.Object.from_map(move fields)?)
 }
 
 priv fn forecast_result(request: ForecastRequest, body: [u8], name: str, received: std.time.Timestamp)
@@ -33,6 +33,6 @@ priv fn forecast_result(request: ForecastRequest, body: [u8], name: str, receive
     fields.insert("retrieved_at", .Text(std.time.format_rfc3339(received)))
     fields.insert("timezone", .Text(forecast.timezone.clone()))
     fields.insert("periods", .Items(move periods))
-    let result = sdk.Object.from_map(fields) ?? fail .InvalidResponse
+    let result = sdk.Object.from_map(move fields) ?? fail .InvalidResponse
     request.output.check(move result) ?? fail .InvalidResponse
 }

@@ -24,7 +24,7 @@ priv fn complete(mut a: Account, origin: str, move item: Job, response: Response
                 .Done(outcome) => finish(move owner, outcome)
                 .Next(stage) => next.push_linear(job(move owner, .Track { target: move t, step: move stage }, message, until))
                 .Retry(stage) => next.push_linear(job(move owner, .Track { target: move t, step: move stage },
-                    message, until, deadline(250_000_000).monotonic_ns))
+                    message, until, std.sys.Clock.now().saturating_add(250_000_000)))
             }
         }
         .Control { entity, op } => {
@@ -45,7 +45,7 @@ priv fn complete(mut a: Account, origin: str, move item: Job, response: Response
                 .Observe(proof) => {
                     if !confirm(mut a, origin, proof, id, response)? {
                         next.push_linear(job(.Observe(move proof), .Confirm { id: move id }, message, until,
-                            deadline(250_000_000).monotonic_ns))
+                            std.sys.Clock.now().saturating_add(250_000_000)))
                     }
                 }
                 .Poll => {}
@@ -67,7 +67,7 @@ priv fn advance(mut a: Account, settings: Settings, move item: Job, mut next: Ve
     fails { PublicationError } {
     let now = std.sys.Clock.now()
     if sdk.Turn.cancelled() { cancel(move item); return }
-    if now >= item.until.monotonic_ns || (item.expires != 0 && now >= item.expires) {
+    if item.until.expired_at(now) || (item.expires != 0 && now >= item.expires) {
         complete(mut a, settings.origin, move item, .Uncertain, mut next)?
         return
     }
@@ -85,7 +85,7 @@ priv fn advance(mut a: Account, settings: Settings, move item: Job, mut next: Ve
         let url = "${settings.origin}/api"
         item.expires = now.saturating_add(3_000_000_000)
         if sdk.Turn.cancelled() { cancel(move item); return }
-        if std.sys.Clock.now() >= item.until.monotonic_ns ||
+        if item.until.expired_at(std.sys.Clock.now()) ||
             (try transport.ProviderHttp.start(mut item.handle, .MusicPost(settings.token.clone()), url, payload, 262144, 3000)).is_err() {
             complete(mut a, settings.origin, move item, .Uncertain, mut next)?
             return
@@ -93,7 +93,8 @@ priv fn advance(mut a: Account, settings: Settings, move item: Job, mut next: Ve
     }
     if sdk.Turn.cancelled() { cancel(move item); return }
     let response = transport.Https.poll(mut item.handle, 0)
-    if std.sys.Clock.now() >= std.num.min(item.expires, item.until.monotonic_ns) {
+    let now = std.sys.Clock.now()
+    if now >= item.expires || item.until.expired_at(now) {
         complete(mut a, settings.origin, move item, .Uncertain, mut next)?
     } else if response is .Some(value) {
         complete(mut a, settings.origin, move item, classify(value), mut next)?
@@ -125,7 +126,7 @@ priv fn closed(error: PublicationError) -> bool {
 pub fn run(move settings: Settings)
     needs { sdk.CorePort, sdk.OwnedMappings, sdk.Turn, sdk.Inbox, std.sys.Clock, std.sys.Random,
         providerid.Native, transport.Https, transport.ProviderHttp }
-    fails { sdk.MappingError, sdk.CatalogError, sdk.IdentityError, sdk.SchemaError, sdk.FunctionSpecError } {
+    fails { sdk.MappingError, sdk.CatalogError, sdk.CatalogValueError, sdk.IdentityError, sdk.SchemaError, sdk.FunctionSpecError } {
     let catalog = functions()?
     if sdk.Turn.cancelled() { return }
     let revision = sdk.CorePort.catalog(catalog.clone(), deadline(4_000_000_000))?
@@ -146,13 +147,14 @@ pub fn run(move settings: Settings)
         let tick = std.sys.Clock.now()
         if tick >= poll && !polling && !draining {
             poll += ((tick - poll) / 5_000_000_000 + 1) * 5_000_000_000
-            active.push_linear(job(.Poll, .Inventory, "hearth-player-inventory", sdk.Deadline { monotonic_ns: std.u64.MAX }))
+            active.push_linear(job(.Poll, .Inventory, "hearth-player-inventory",
+                sdk.Deadline { monotonic_ns: sdk.DeadlineNs(std.u64.MAX) }))
         }
         let batch = std.mem.replace(mut active, Vec.new_linear<Job>())
         Vec.drain_with(move batch) { move item =>
             if stop || sdk.Turn.cancelled() {
                 cancel(move item)
-            } else if busy && exclusive(item.phase) && !held(item) && std.sys.Clock.now() < item.until.monotonic_ns {
+            } else if busy && exclusive(item.phase) && !held(item) && !item.until.expired_at(std.sys.Clock.now()) {
                 active.push_linear(move item)
             } else {
                 if exclusive(item.phase) { busy = true }
@@ -171,10 +173,10 @@ pub fn run(move settings: Settings)
         let now = std.sys.Clock.now()
         let at = if active.is_empty_linear() && !draining { poll } else { now.saturating_add(2_000_000) }
         for item in active {
-            at = std.num.min(at, item.until.monotonic_ns)
+            at = std.num.min(at, now + item.until.remaining_ns_at(now))
             if item.expires != 0 { at = std.num.min(at, item.expires) }
         }
-        let wake = sdk.Deadline { monotonic_ns: at }
+        let wake = sdk.Deadline { monotonic_ns: sdk.DeadlineNs(std.num.max(at, 1)) }
         sdk.Turn.schedule(.Some(wake))
         let work = sdk.Inbox.receive(wake) catch {
             sdk.ReceiveError.Timeout => { continue }

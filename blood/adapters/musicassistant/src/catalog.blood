@@ -1,6 +1,6 @@
 namespace musicassistant
 
-priv fn functions() -> sdk.Catalog fails { sdk.IdentityError, sdk.SchemaError, sdk.FunctionSpecError, sdk.CatalogError } {
+priv fn functions() -> sdk.Catalog fails { sdk.IdentityError, sdk.SchemaError, sdk.FunctionSpecError, sdk.CatalogValueError } {
     let specs: Vec<sdk.FunctionSpec> = []
     specs.push(sdk.FunctionSpec.new(sdk.FunctionKey.parse("play_media")?,
         "Play a Music Assistant library track on one ungrouped player. Use play to insert and start it, or replace to replace the queue. Omit volume to leave it unchanged.",

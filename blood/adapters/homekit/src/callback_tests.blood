@@ -1,9 +1,9 @@
 namespace homekit
 
 test "controller distinguishes static, missing, invalid and unreachable reads from pending targets" {
-    let e = hap_fixture(.Setting(.Lock(true)), .Setting(.Lock(.Unlocked)))?
+    let e = hap_fixture(.Setting(.Lock(.Controllable)), .Setting(.Lock(.Unlocked)))?
     let plan = hap_example("lock", ["lock"], e)?
-    let inv = write_inv(e)
+    let inv = write_inv(e)?
     let q = new_writes()
     let r = hap.Request { id: 1, aid: 8, iid: 2, write: .None }
     assert controller_answer(plan, inv, mut q, r, 1) is .Failed(.Invalid)
@@ -15,8 +15,8 @@ test "controller distinguishes static, missing, invalid and unreachable reads fr
     assert controller_answer(plan, inv, mut q, r, 1) is .Read(.UInt(0))
     assert controller_answer(plan, inv, mut q, write_request(115, .UInt(1)), 1) is .Written
     assert controller_answer(plan, inv, mut q, r, 1) is .Read(.UInt(1))
-    inv.entities[0].enabled = false
-    assert controller_answer(plan, inv, mut q, r, 1) is .Failed(.Communication)
+    let disabled = hap_replace_entity(inv, 0, hap_entity_with_enabled(inv.entities()[0].clone(), false)?)?
+    assert controller_answer(plan, disabled, mut q, r, 1) is .Failed(.Communication)
 }
 
 priv fn callback_count(step: Shared<Atomic<u64>>) -> u64 {
@@ -85,7 +85,7 @@ test "one turn consumes sixteen IDs, skips expired work and keeps late admission
         provide { OfflineHap(CallbackScript { count: step.share() }) } {
             let server = hap.Server.new()
             defer { assert (try hap.Hap.close(move server)).is_ok() }
-            serve_callbacks(mut server, plan, write_inv(e), mut q, 1)?
+            serve_callbacks(mut server, plan, write_inv(e)?, mut q, 1)?
             assert q.serial == 15
             assert callback_count(step) == 16
         }
@@ -97,7 +97,7 @@ test "failed ordinary writes restore unchanged state and repeated presses retain
     defer Shared.release_atomic(move step)
     let e = hap_fixture(.Power, .Power(false))?
     let plan = hap_example("switch", ["on"], e)?
-    let inv = write_inv(e)
+    let inv = write_inv(e)?
     let q = new_writes()
     provide { hap.Live } {
         provide { OfflineHap(CallbackScript { count: step.share() }) } {
@@ -117,9 +117,9 @@ test "failed ordinary writes restore unchanged state and repeated presses retain
 test "refresh suppresses pending lock until successful completion" {
     let step: Shared<Atomic<u64>> = Shared.new_atomic(0)
     defer Shared.release_atomic(move step)
-    let e = hap_fixture(.Setting(.Lock(true)), .Setting(.Lock(.Unlocked)))?
+    let e = hap_fixture(.Setting(.Lock(.Controllable)), .Setting(.Lock(.Unlocked)))?
     let plan = hap_example("lock", ["lock"], e)?
-    let inv = write_inv(e)
+    let inv = write_inv(e)?
     let q = new_writes()
     provide { hap.Live } {
         provide { OfflineHap(CallbackScript { count: step.share() }) } {
@@ -141,7 +141,7 @@ test "absent assigned controls answer communication while static and unmapped st
     let e = hap_missing_group("switch", ["on", "on"])
     e.name = "Kitchen"
     let plan = hap_build_missing(e)?
-    let inv = hap_empty_inventory()
+    let inv = hap_empty_inventory()?
     let q = new_writes()
     let read = hap.Request { id: 1, aid: 8, iid: 208, write: .None }
     assert controller_answer(plan, inv, mut q, read, 1) is .Failed(.Communication)
@@ -160,15 +160,19 @@ test "absent assigned controls answer communication while static and unmapped st
 }
 
 test "pending state is not readable absent and is abandoned before return" {
-    let lock = hap_fixture(.Setting(.Lock(true)), .Setting(.Lock(.Unlocked)))?
-    let inv = sdk.BridgeInventory { devices: [], entities: [lock], read_at: std.time.Timestamp { ns: 1 } }
+    let lock = hap_fixture(.Setting(.Lock(.Controllable)), .Setting(.Lock(.Unlocked)))?
+    let device = sdk.BridgeDevice.new(lock.device_id().to_owned(), "Desk", .Relay)?
+    let devices: Vec<sdk.BridgeDevice> = [move device]
+    let entities: Vec<sdk.BridgeEntity> = [lock]
+    let inv = hap_inventory(move devices, move entities, std.time.Timestamp { ns: 1 })?
     let e = hap_missing_group("lock", ["lock"])
     let plan = hap_with_inventory(e, inv)?
     let q = new_writes()
     assert submit_write(mut q, plan, inv, write_request(115, .UInt(1)), 1) is .Written
     let read = hap.Request { id: 1, aid: 8, iid: 115, write: .None }
     assert controller_answer(plan, inv, mut q, read, 1) is .Read(.UInt(1))
-    inv.entities.clear()
+    let none: Vec<sdk.BridgeEntity> = []
+    let inv = hap_inventory_entities(inv, move none)?
     assert controller_answer(plan, inv, mut q, read, 1) is .Failed(.Communication)
     assert controller_answer(plan, inv, mut q, write_request(115, .UInt(1)), 1) is .Failed(.Communication)
     assert q.serial == 1 && q.batches.len() == 1
@@ -177,8 +181,11 @@ test "pending state is not readable absent and is abandoned before return" {
     assert q.latest.len() == 0 && q.batches.is_empty()
     let absent = hap_with_inventory(e, inv)?
     assert absent.targets[0].cached is .Null
-    let fresh = hap_fixture(.Setting(.Lock(true)), .Setting(.Lock(.Unlocked)))?
-    let returned_inv = sdk.BridgeInventory { devices: [], entities: [fresh], read_at: std.time.Timestamp { ns: 1 } }
+    let fresh = hap_fixture(.Setting(.Lock(.Controllable)), .Setting(.Lock(.Unlocked)))?
+    let ret_device = sdk.BridgeDevice.new(fresh.device_id().to_owned(), "Desk", .Relay)?
+    let ret_devices: Vec<sdk.BridgeDevice> = [move ret_device]
+    let ret_entities: Vec<sdk.BridgeEntity> = [fresh]
+    let returned_inv = hap_inventory(move ret_devices, move ret_entities, std.time.Timestamp { ns: 1 })?
     let returned = hap_with_inventory(e, returned_inv)?
     assert returned.targets[1].cached is .UInt(0)
     let q2 = new_writes()

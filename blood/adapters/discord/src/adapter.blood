@@ -8,7 +8,7 @@ pub struct InvalidDestination {}
 pub fn run(destinations: Vec<Destination>, until: sdk.Deadline)
 needs { sdk.CorePort, sdk.Inbox, sdk.Turn, std.sys.Clock, transport.Https }
 fails { InvalidDestination, sdk.IdentityError, sdk.DestinationValueError, sdk.DestinationError, sdk.HealthError,
-    sdk.SchemaError, sdk.FunctionSpecError, sdk.CatalogError } {
+    sdk.SchemaError, sdk.FunctionSpecError, sdk.CatalogError, sdk.CatalogValueError } {
     let specs: Vec<sdk.DestinationSpec> = []
     let routes: Map<str, str> = Map.new()
     for dest in destinations {

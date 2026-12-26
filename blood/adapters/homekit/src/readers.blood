@@ -103,23 +103,23 @@ priv fn climate_value(c: Characteristic, s: sdk.ClimateState) -> hap.Value fails
 }
 
 priv fn hap_read(t: HapTarget, entity: sdk.BridgeEntity) -> hap.Value fails { hap.Status } {
-    if !entity.enabled || entity.availability is .Unavailable || entity.id.as_str() != t.assignment.entity_id { fail .Communication }
+    if !entity.enabled() || entity.availability() is .Unavailable || entity.id().as_str() != t.assignment.entity_id { fail .Communication }
     let c = t.characteristic
     if c is .HoldPosition { fail .Invalid }
-    if c is .ProgrammableSwitchEvent && entity.support is .EnumEvent(_) { return .Null }
-    let .Some(s) = entity.state else { fail .Communication }
+    if c is .ProgrammableSwitchEvent && entity.support() is .EnumEvent(_) { return .Null }
+    let .Some(s) = entity.state() else { fail .Communication }
     let role = t.assignment.role
     if c is .TemperatureDisplayUnits { return hap_flag(t.display is .Fahrenheit) }
     if c is .ChargingState { return .UInt(2) }
     if c is .AirQuality && role == "pm10" { return .UInt(0) }
     if c is .TargetAirPurifierState && role == "active" { return .UInt(0) }
-    match s.value {
+    match s.value() {
         .Numeric(v) => numeric_value(c, role, v)?,
         .Sensor(.Number(v)) => numeric_value(c, role, v.value())?,
         .Sensor(.Temperature(v)) if c is .CurrentTemperature => .Float(celsius(v)),
         .Sensor(.Binary(v)) => binary_value(c, v != t.assignment.inverted)?,
         .Power(v) => binary_value(c, v)?,
-        .Setting(v) => setting_value(c, v, entity.support, t.cached)?,
+        .Setting(v) => setting_value(c, v, entity.support(), t.cached)?,
         .Climate(v) => climate_value(c, v)?,
         .Light(v) => light_value(c, v)?,
         .Cover(v) if c is .PositionState => match v.motion {

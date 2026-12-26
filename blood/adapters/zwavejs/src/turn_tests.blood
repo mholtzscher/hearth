@@ -2,13 +2,16 @@ namespace zwavejs
 
 priv const NO_TURN: u64 = std.u64.MAX
 
+priv fn deadline_ns(d: sdk.Deadline) -> u64 {
+    let value: u64 = d.monotonic_ns
+    value
+}
+
 priv layer TurnProbe(stop: u64, log: view std.sync.Channel<u64>): sdk.Turn needs { std.sys.Clock } {
     fn cancelled() -> bool { std.sys.Clock.now() >= stop }
     fn schedule(next: Option<sdk.Deadline>) {
-        let at = match next {
-            .Some(deadline) => deadline.monotonic_ns
-            .None => NO_TURN
-        }
+        let at: u64 = NO_TURN
+        if next is .Some(deadline) { at = deadline_ns(deadline) }
         assert log.try_send(at).is_ok()
     }
 }
@@ -57,13 +60,14 @@ priv layer TurnCore(ticks: u64, ids: view std.sync.Channel<str>): sdk.CorePort n
 
 priv layer TurnMapping: sdk.OwnedMappings {
     fn page(after: Option<sdk.MappingCursor>, until: sdk.Deadline) -> sdk.MappingPage fails { sdk.MappingError } {
-        sdk.MappingPage { items: [], next: .None }
+        sdk.MappingPage.new([], .None)?
     }
 }
 
 priv layer TurnCloseInbox(seen: view std.sync.Channel<u64>): sdk.Inbox {
     fn receive(until: sdk.Deadline) -> sdk.AdapterWork fails { sdk.ReceiveError } {
-        assert seen.try_send(until.monotonic_ns).is_ok()
+        let at: u64 = until.monotonic_ns
+        assert seen.try_send(at).is_ok()
         fail .Closed
     }
 }
@@ -233,7 +237,7 @@ test "blocked sibling publication keeps the existing turn deadline without resch
             s.serial = 4
             let request = sdk.Command.new(sdk.CommandId.parse("cmd_01912345-6789-7abc-8def-0123456789a4")?,
                 sdk.CorrelationId.parse("cor_01912345-6789-7abc-8def-0123456789aa")?, id.clone(), .PowerSet(true), 7,
-                sdk.Deadline { monotonic_ns: base + 500_000_000 }, std.sys.Clock.wall())?
+                sdk.Deadline { monotonic_ns: sdk.DeadlineNs(base + 500_000_000) }, std.sys.Clock.wall())
             let work = sdk.command(move request, 1, cell.sink())
             let proof = match move work {
                 .Command { request: _, reply } => {
@@ -243,7 +247,7 @@ test "blocked sibling publication keeps the existing turn deadline without resch
                 .Function { request: _, reply } => { let _ = sdk.discard_call(move reply); assert false; return }
                 .Notification { request: _, reply } => { let _ = sdk.discard_send(move reply); assert false; return }
             }
-            assert cell.try_recv() is .Ok(item) && item.value is .Some(.Accepted)
+            assert cell.try_recv() is .Ok(item) && item.outcome() is .Answered(.Accepted)
             s.polls.insert(12, Verification { proof: proof.clone(), route: 0, message: 4, next: base + 250_000_000 })
             let frame = r#"{"messageId":"4","success":true,"result":{"value":true}}"#
             result_frame(mut s, mut writes, 4, std.json.Cursor.new(frame))?

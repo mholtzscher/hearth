@@ -54,14 +54,14 @@ priv layer Requests(first: view std.sync.Channel<sdk.Published<sdk.SendOutcome>>
         let elapsed = std.sys.Clock.now() - base
         if elapsed > 2 {
             assert first.try_recv().is_err()
-            assert second.try_recv() is .Ok(item) && item.value is .Some(.Accepted(.Some(_)))
+            assert second.try_recv() is .Ok(item) && item.outcome() is .Answered(.Accepted(.Some(_)))
             std.sys.Clock.sleep(std.time.nanos(100))
             fail .Timeout
         }
         if elapsed == 0 { assert until.monotonic_ns >= base + 100_000_000 }
         std.sys.Clock.sleep(std.time.nanos(1))
         let .Ok(attempt) = try sdk.AttemptId.parse("ntf_01912345-1234-7123-8123-123456789abc") else { fail .Closed }
-        let .Ok(request) = try sdk.Send.new(attempt, "home", "", "hello", sdk.Deadline { monotonic_ns: base + 10000000 }, std.time.Timestamp { ns: 1777687200000000123 }) else { fail .Closed }
+        let .Ok(request) = try sdk.Send.new(attempt, "home", "", "hello", sdk.Deadline { monotonic_ns: sdk.DeadlineNs(base + 10000000) }, std.time.Timestamp { ns: 1777687200000000123 }) else { fail .Closed }
         if elapsed == 0 { return sdk.notification(move request, first.sink()) }
         sdk.notification(move request, second.sink())
     }
@@ -85,8 +85,8 @@ test "second notification completes while the first remains blocked until shutdo
         defer std.sync.Channel.release(move second)
         provide { Registry, Control(base + 100), Requests(first, second, base), Fixture(base + 4, 1) } {
             run([Destination { key: "home", name: "Home", webhook: "https://discord.com/api/webhooks/1/token" }],
-                sdk.Deadline { monotonic_ns: base + 10000000 })?
+                sdk.Deadline { monotonic_ns: sdk.DeadlineNs(base + 10000000) })?
         }
-        assert first.try_recv() is .Ok(item) && item.value is .Some(.Unknown(.TransportError))
+        assert first.try_recv() is .Ok(item) && item.outcome() is .Answered(.Unknown(.TransportError))
     }
 }

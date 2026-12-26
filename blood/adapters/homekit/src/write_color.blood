@@ -31,21 +31,21 @@ priv fn xy_write(red: f64, green: f64, blue: f64) -> sdk.ColorXy fails { hap.Sta
 priv fn complete_color(part: ColorWrite, entity: sdk.BridgeEntity) -> sdk.Operation fails { hap.Status } {
     let hs = HueSaturation { hue: 0.0, saturation: 0.0 }
     if part.hue.is_none() || part.saturation.is_none() {
-        let .Some(s) = entity.state else { fail .Communication }
-        let .Light(light) = s.value else { fail .Communication }
+        let .Some(s) = entity.state() else { fail .Communication }
+        let .Light(light) = s.value() else { fail .Communication }
         hs = current_color(light)?
     }
     if part.hue is .Some(h) { hs.hue = h.to_f64() }
     if part.saturation is .Some(s) { hs.saturation = s.to_f64() }
-    if entity.support is .Light(.Hs) {
+    if entity.support() is .Light(.Hs) {
         let color = sdk.ColorHs.new(hs.hue.to_i64(), hs.saturation.to_i64()) ?? fail .Invalid
         return .Light(.Hs(color))
     }
     let r = color_channel(hs, 5.0)
     let g = color_channel(hs, 3.0)
     let b = color_channel(hs, 1.0)
-    if entity.support is .Light(.Xy) { return .Light(.Xy(xy_write(r, g, b)?)) }
-    if !(entity.support is .Light(.Rgb)) { fail .Invalid }
+    if entity.support() is .Light(.Xy) { return .Light(.Xy(xy_write(r, g, b)?)) }
+    if !(entity.support() is .Light(.Rgb)) { fail .Invalid }
     let rgb = sdk.ColorRgb.new(scaled_channel(r, 255.0), scaled_channel(g, 255.0),
         scaled_channel(b, 255.0)) ?? fail .Invalid
     .Light(.Rgb(rgb))

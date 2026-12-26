@@ -2,24 +2,31 @@ namespace homekit
 
 test "only changes on exposed devices or assigned support reload" {
     let e = hap_fixture(.Power, .Power(false))?
-    let device = sdk.BridgeDevice { id: e.device_id.clone(), name: "Desk", kind: .Relay }
-    let inv = sdk.BridgeInventory { devices: [device], entities: [e.clone()], read_at: std.time.Timestamp { ns: 1 } }
-    let exposure = Exposure { device_id: e.device_id.as_str().to_owned(), name: "Desk", aid: 8, kind: "switch",
-        entities: [RoleAssignment { entity_id: e.id.as_str().to_owned(), role: "on", inverted: false }],
+    let device = sdk.BridgeDevice.new(e.device_id().to_owned(), "Desk", .Relay)?
+    let devices: Vec<sdk.BridgeDevice> = [move device]
+    let entities: Vec<sdk.BridgeEntity> = [e.clone()]
+    let inv = hap_inventory(move devices, move entities, std.time.Timestamp { ns: 1 })?
+    let exposure = Exposure { device_id: e.device_id().as_str().to_owned(), name: "Desk", aid: 8, kind: "switch",
+        entities: [RoleAssignment { entity_id: e.id().as_str().to_owned(), role: "on", inverted: false }],
         slots: Map.new(), exposed_at: "" }
-    let next = inv.clone()
-    next.entities[0].enabled = false
-    next.entities[0].availability = .Unavailable
-    next.entities[0].state = .None
+    let changed = hap_entity_without_state(e.clone())?
+    changed = hap_entity_with_enabled(changed, false)?
+    changed = hap_entity_with_availability(changed, .Unavailable)?
+    let next = hap_replace_entity(inv.clone(), 0, changed)?
     assert !topology_changed([exposure.clone()], inv, next)
-    next.entities[0].support = .Light(.Brightness)
-    assert topology_changed([exposure.clone()], inv, next)
-    next.entities[0].support = .Power
-    next.devices[0].name = "Room"
+    let switched = hap_replace_entity(next, 0,
+        hap_entity_with_support(next.entities()[0].clone(), .Light(.Brightness))?)?
+    assert topology_changed([exposure.clone()], inv, switched)
+    let powered = hap_replace_entity(switched, 0,
+        hap_entity_with_support(switched.entities()[0].clone(), .Power)?)?
+    let next = hap_replace_device(powered, 0,
+        hap_device_with_name(powered.devices()[0].clone(), "Room")?)?
     assert topology_changed([exposure.clone()], inv, next)
     assert !topology_changed([], inv, next)
-    next.devices[0].name = "Desk"
-    next.entities.clear()
+    let renamed = hap_replace_device(next, 0,
+        hap_device_with_name(next.devices()[0].clone(), "Desk")?)?
+    let none: Vec<sdk.BridgeEntity> = []
+    let next = hap_inventory_entities(renamed, move none)?
     assert topology_changed([exposure], inv, next)
 }
 
@@ -63,7 +70,10 @@ priv layer WatchPort(s: view ScriptedWatch, changes: view Vec<sdk.BridgeChange>,
         if answer == -5 { fail .Deadline }
         if answer == -3 { fail .Closed }
         if answer == 0 { return .None }
-        .Some(sdk.BridgeInventory { devices: [], entities: [], read_at: std.time.Timestamp { ns: answer } })
+        let devices: Vec<sdk.BridgeDevice> = []
+        let entities: Vec<sdk.BridgeEntity> = []
+        .Some(sdk.BridgeInventory.new(move devices, move entities,
+            std.time.Timestamp { ns: answer }) ?? fail .Storage)
     }
     fn execute(move entity: sdk.EntityId, move operation: sdk.Operation, until: sdk.Deadline)
         -> sdk.BridgeTicket fails { sdk.BridgeAdmissionError } { fail .Closed }
@@ -100,10 +110,10 @@ test "changes during outstanding snapshot require exactly one followup before pe
     assert turn(mut w, s, 0, 0, [.Gap, .Refresh, .Refresh])?.inventory.is_none()
     assert turn(mut w, s, 1, 0, [.Refresh, .Refresh])?.inventory.is_none()
     assert requests_seen(s) == 1
-    assert turn(mut w, s, 2, 10, [])?.inventory is .Some(a) && a.read_at.ns == 10
+    assert turn(mut w, s, 2, 10, [])?.inventory is .Some(a) && a.read_at().ns == 10
     assert requests_seen(s) == 2
     let b = turn(mut w, s, 3, 20, [])?
-    assert b.inventory is .Some(i) && i.read_at.ns == 20
+    assert b.inventory is .Some(i) && i.read_at().ns == 20
     assert b.wake.monotonic_ns == 15000000003
     assert turn(mut w, s, 15000000002, 0, [])?.inventory.is_none()
     assert requests_seen(s) == 2
@@ -137,7 +147,7 @@ priv fn action(name: str, ns: i64) -> sdk.BridgeChange fails { sdk.IdentityError
         name: sdk.EventName.parse(name)?, emitted_at: std.time.Timestamp { ns }, receive_order: 1 })
 }
 
-priv fn button_watch() -> Watch fails { sdk.IdentityError, sdk.EventSupportError, hap.Status } {
+priv fn button_watch() -> Watch fails { sdk.IdentityError, sdk.EventSupportError, sdk.BridgeError, hap.Status } {
     let names: Vec<sdk.EventName> = []
     for name in press_event_names() { names.push(sdk.EventName.parse(name)?) }
     let e = hap_fixture(.EnumEvent(sdk.EventSupport.new(move names)?), .Power(true))?
@@ -195,20 +205,23 @@ test "bounded drain yields immediately and local overflow forces recovery" {
 
 test "thermostat humidity presence changes topology while its measured value does not" {
     let bounds = sdk.ClimateRange.new(sdk.MilliCelsius(10000), sdk.MilliCelsius(28000))?
-    let support = sdk.ClimateSupport.new([.Off, .Heat], [], bounds,
-        sdk.ClimateHumidity(0.0), sdk.ClimateHumidity(100.0), [.Target])?
+    let humidity = sdk.HumidityRange.new(sdk.ClimateHumidity(0.0), sdk.ClimateHumidity(100.0))?
+    let support = sdk.ClimateSupport.new([.Off, .Heat], [], bounds, .Some(humidity), [.Target])?
     let state = sdk.ClimateState { mode: .Heat, current_humidity: .Some(sdk.ClimateHumidity(12.0)) }
     let entity = hap_fixture(.Climate(support.clone()), .Climate(state.clone()))?
-    let e = Exposure { device_id: entity.device_id.as_str().to_owned(), kind: "thermostat", aid: 4,
-        entities: [RoleAssignment { entity_id: entity.id.as_str().to_owned(), role: "thermostat", inverted: false }],
+    let e = Exposure { device_id: entity.device_id().as_str().to_owned(), kind: "thermostat", aid: 4,
+        entities: [RoleAssignment { entity_id: entity.id().as_str().to_owned(), role: "thermostat", inverted: false }],
         slots: Map.new(), exposed_at: "" }
-    let inv = sdk.BridgeInventory { devices: [], entities: [entity], read_at: std.time.Timestamp { ns: 5 } }
+    let device = sdk.BridgeDevice.new(entity.device_id().to_owned(), "Desk", .Relay)?
+    let devices: Vec<sdk.BridgeDevice> = [move device]
+    let entities: Vec<sdk.BridgeEntity> = [entity]
+    let inv = hap_inventory(move devices, move entities, std.time.Timestamp { ns: 5 })?
     let next = inv.clone()
     state.current_humidity = .Some(sdk.ClimateHumidity(48.0))
-    next.entities[0] = hap_fixture(.Climate(support.clone()), .Climate(state.clone()))?
+    let next = hap_replace_entity(next, 0, hap_fixture(.Climate(support.clone()), .Climate(state.clone()))?)?
     assert !topology_changed([e.clone()], inv, next)
     state.current_humidity = .None
-    next.entities[0] = hap_fixture(.Climate(support), .Climate(state))?
+    let next = hap_replace_entity(next, 0, hap_fixture(.Climate(support), .Climate(state))?)?
     assert topology_changed([e], inv, next)
 }
 
@@ -230,9 +243,9 @@ test "startup queues live actions until the first plan is available" {
 test "numeric and enumerated support compare content including order" {
     let e = hap_numeric_fixture(12.0)?
     let another = hap_numeric_fixture(13.0)?
-    assert same_support(e.support, another.support)
+    assert same_support(e.support(), another.support())
     let q = sdk.Quantity.new(.None, "%", 0.0, 99.0)?
-    assert !same_support(e.support, .Numeric(sdk.NumericSupport.new(q, .None)?))
+    assert !same_support(e.support(), .Numeric(sdk.NumericSupport.new(q, .None)?))
     let a = sdk.SettingSupport.enumeration(["slow", "fast"])?
     let b = sdk.SettingSupport.enumeration(["fast", "slow"])?
     assert same_setting(a, a) && !same_setting(a, b)
@@ -249,22 +262,23 @@ test "snapshot deadline backs off and retries without invalidating the previous 
     assert expired.inventory.is_none() && !expired.stale
     assert expired.wake.monotonic_ns == 1000000003
     assert turn(mut w, s, 1000000003, 0, [])?.inventory.is_none()
-    assert turn(mut w, s, 1000000004, 101, [])?.inventory is .Some(inv) && inv.read_at.ns == 101
+    assert turn(mut w, s, 1000000004, 101, [])?.inventory is .Some(inv) && inv.read_at().ns == 101
 }
 
 test "missing and returning assigned entity or device triggers reload" {
     let exposure = hap_missing_group("switch", ["on"])
     let entity = hap_fixture(.Power, .Power(false))?
-    let empty = hap_empty_inventory()
-    let device = sdk.BridgeDevice {
-        id: sdk.DeviceId.parse("dev_01912345-6789-7abc-8def-0123456789ab")?, name: "Desk", kind: .Relay,
-    }
-    let present = sdk.BridgeInventory {
-        devices: [device], entities: [entity], read_at: std.time.Timestamp { ns: 1 },
-    }
-    let no_device = sdk.BridgeInventory {
-        devices: [], entities: [hap_fixture(.Power, .Power(false))?], read_at: std.time.Timestamp { ns: 1 },
-    }
+    let empty = hap_empty_inventory()?
+    let device = sdk.BridgeDevice.new(
+        sdk.DeviceId.parse("dev_01912345-6789-7abc-8def-0123456789ab")?, "Desk", .Relay)?
+    let devices: Vec<sdk.BridgeDevice> = [move device]
+    let entities: Vec<sdk.BridgeEntity> = [entity]
+    let present = hap_inventory(move devices, move entities, std.time.Timestamp { ns: 1 })?
+    let other = sdk.BridgeDevice.new(
+        sdk.DeviceId.parse("dev_01912345-6789-7abc-8def-0123456789ac")?, "Other", .Relay)?
+    let no_devices: Vec<sdk.BridgeDevice> = [move other]
+    let lost_entities: Vec<sdk.BridgeEntity> = []
+    let no_device = hap_inventory(move no_devices, move lost_entities, std.time.Timestamp { ns: 1 })?
     assert topology_changed([exposure.clone()], present, empty)
     assert topology_changed([exposure.clone()], empty, present)
     assert topology_changed([exposure.clone()], present, no_device)

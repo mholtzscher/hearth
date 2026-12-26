@@ -8,7 +8,7 @@ priv const CORE_FAILED: str = "adapter.hearth-adapter-homekit.core_unreachable"
 priv const FACTS_FAILED: str = "adapter.hearth-adapter-homekit.facts_unavailable"
 
 priv fn deadline() -> sdk.Deadline needs { std.sys.Clock } {
-    sdk.Deadline { monotonic_ns: std.sys.Clock.now().saturating_add(1_000_000_000) }
+    sdk.Deadline.after_ms(1000)
 }
 
 priv fn report(reason: str) needs { sdk.CorePort, std.sys.Clock } fails { RuntimeError } {
@@ -31,8 +31,8 @@ priv fn initial(mut watch: Watch) -> Option<sdk.BridgeInventory>
         let now = std.sys.Clock.now()
         let batch = watch_advance(mut watch, now, std.sys.Clock.wall()) ?? fail .Facts
         if batch.inventory.is_some() && !batch.stale { return batch.inventory }
-        if watch.retry > now || now >= until.monotonic_ns || batch.inventory.is_some() { fail .Core }
-        sdk.Turn.schedule(.Some(sdk.Deadline { monotonic_ns: now.saturating_add(5_000_000) }))
+        if watch.retry > now || until.expired_at(now) || batch.inventory.is_some() { fail .Core }
+        sdk.Turn.schedule(.Some(sdk.Deadline.after_ns(5_000_000)))
         std.sys.Clock.sleep(std.time.nanos(5_000_000))
     }
     .None
@@ -42,7 +42,8 @@ priv fn advance(mut server: hap.Server, mut b: Bridge, mut pending: Vec<Waiting>
     needs { hap.Hap, sdk.BridgePort, sdk.CorePort, std.sys.Clock } fails { RuntimeError } {
     let now = std.sys.Clock.now()
     let batch = watch_advance(mut b.watch, now, std.sys.Clock.wall()) ?? fail .Facts
-    let wake = std.num.min(batch.wake.monotonic_ns, now.saturating_add(10_000_000))
+    let batch_wake: u64 = batch.wake.monotonic_ns
+    let wake = std.num.min(batch_wake, now.saturating_add(10_000_000))
     update_inventory(mut b, move batch, now)
     if b.reload is .Some(at) && now >= at { reload_now(mut server, mut b, mut pending)? }
     if b.active {
@@ -63,7 +64,8 @@ priv fn advance(mut server: hap.Server, mut b: Bridge, mut pending: Vec<Waiting>
     }
     wake = std.num.min(wake, b.reload ?? wake)
     if !b.watch.recovering && b.events.results.is_empty() { wake = std.num.min(wake, next_write_wake(b.writes) ?? wake) }
-    sdk.Deadline { monotonic_ns: wake }
+    let .Some(wake_at) = sdk.Deadline.at(wake) else { fail .Facts }
+    wake_at
 }
 
 priv fn serve(mut server: hap.Server, mut b: Bridge, mut pending: Vec<Waiting>)

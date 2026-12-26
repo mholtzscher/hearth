@@ -34,10 +34,10 @@ test "restart retains purifier slots and restores writable auto mode from typed 
         let power = hap_fixture(.Power, .Power(true))?
         let mode = hap_fixture(.Setting(sdk.SettingSupport.enumeration(["quiet", "auto"])?),
             .Setting(.Enumeration(sdk.SettingLabel.new("auto")?)))?
-        mode.id = sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789a1")?
-        let device = power.device_id.as_str().to_owned()
-        let active = power.id.as_str().to_owned()
-        let mode_id = mode.id.as_str().to_owned()
+        let mode = hap_entity_with_id(mode, sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789a1")?)?
+        let device = power.device_id().as_str().to_owned()
+        let active = power.id().as_str().to_owned()
+        let mode_id = mode.id().as_str().to_owned()
         let s = Store.open(settings)?
         let first = s.expose(device, "air_purifier", "", [
             RoleAssignment { entity_id: active.clone(), role: "active" },
@@ -53,9 +53,10 @@ test "restart retains purifier slots and restores writable auto mode from typed 
         assert retained.entities[1].entity_id == mode_id
         assert active_slot != mode_slot && active_slot == first.slots.get("active/$active")?
         assert mode_slot == first.slots.get("mode/$mode_id")?
-        let inv = sdk.BridgeInventory { devices: [
-            sdk.BridgeDevice { id: power.device_id.clone(), name: "Purifier", kind: .AirPurifier }],
-            entities: [power.clone(), mode.clone()], read_at: std.time.Timestamp { ns: 123 } }
+        let purifier = sdk.BridgeDevice.new(power.device_id().to_owned(), "Purifier", .AirPurifier)?
+        let devices: Vec<sdk.BridgeDevice> = [move purifier]
+        let entities: Vec<sdk.BridgeEntity> = [power.clone(), mode.clone()]
+        let inv = hap_inventory(move devices, move entities, std.time.Timestamp { ns: 123 })?
         let plan = hap_with_inventory(retained, inv)?
         assert plan.accessories[1].aid == first.aid
         assert plan.accessories[1].services[1].iid == active_slot * 100

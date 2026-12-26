@@ -118,6 +118,6 @@ priv fn write_operation(intent: WriteIntent, entity: sdk.BridgeEntity) -> sdk.Op
         .Color(part) => complete_color(part, entity)?,
         .Range(part) => complete_range(part, entity)?,
     }
-    if !entity.support.supports(op) { fail .Invalid }
+    if !entity.support().supports(op) { fail .Invalid }
     op
 }

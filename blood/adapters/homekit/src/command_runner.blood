@@ -65,8 +65,8 @@ priv fn dispatch_write(step: WriteStep, inv: sdk.BridgeInventory, now: u64) -> W
     if !write_reachable(entity) { fail .Communication }
     let op = write_operation(step.intent, entity)?
     let deadline = write_deadline(now, (op.policy().deadline_ms + 5000) * 1000000)
-    let until = sdk.Deadline { monotonic_ns: deadline }
-    match try sdk.BridgePort.execute(entity.id.clone(), move op, until) {
+    let .Some(until) = sdk.Deadline.at(deadline) else { fail .Timeout }
+    match try sdk.BridgePort.execute(entity.id().to_owned(), move op, until) {
         .Ok(ticket) => WriteFlight { ticket, deadline },
         .Err(err) => fail write_admission(err),
     }

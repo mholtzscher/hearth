@@ -112,12 +112,12 @@ priv fn watch_collect(mut w: Watch, tick: u64) -> Option<sdk.BridgeInventory>
         w.reading = false
         if w.interrupted { return .None }
         if w.last is .Some(last) {
-            if inv.read_at.ns < last.ns {
+            if inv.read_at().ns < last.ns {
                 watch_failed(mut w, tick)
                 return .None
             }
         }
-        w.last = .Some(inv.read_at)
+        w.last = .Some(inv.read_at())
         w.recovering = false
         w.due = tick + w.interval
     }
@@ -126,7 +126,11 @@ priv fn watch_collect(mut w: Watch, tick: u64) -> Option<sdk.BridgeInventory>
 
 priv fn watch_request(mut w: Watch, tick: u64) needs { sdk.BridgePort } fails { sdk.BridgeClosed } {
     if w.reading || tick < w.retry || (!w.dirty && tick < w.due) { return }
-    match try sdk.BridgePort.snapshot(sdk.Deadline { monotonic_ns: tick + 1000000000 }) {
+    let .Some(until) = sdk.Deadline.at(tick + 1000000000) else {
+        watch_failed(mut w, tick)
+        return
+    }
+    match try sdk.BridgePort.snapshot(until) {
         .Err(.Closed) | .Err(.StaleGeneration) => fail .Closed,
         .Err(_) => watch_failed(mut w, tick),
         .Ok(_) => {
@@ -147,7 +151,8 @@ priv fn watch_advance(mut w: Watch, tick: u64, now: std.time.Timestamp) -> Watch
     let publish_pending = !w.recovering && !w.published && !w.pending.is_empty() && inventory.is_some()
     let wake = if more || publish_pending { tick } else if w.reading { tick + 1000000000 }
         else if w.dirty { w.retry } else { w.due }
-    let result = WatchBatch { inventory, wake: sdk.Deadline { monotonic_ns: wake } }
+    let wake_ns = std.num.max(wake, 1)
+    let result = WatchBatch { inventory, wake: sdk.Deadline { monotonic_ns: sdk.DeadlineNs(wake_ns) } }
     if w.last is .Some(last) { result.stale = older_than(now, last, (3 * w.interval).to_i64()) }
     if !w.recovering && w.published { result.presses = watch_deliver(mut w, now) }
     result

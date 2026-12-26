@@ -7,21 +7,21 @@ priv enum Outcome {
     Failed { reason: str, started: bool },
 }
 
-priv linear struct Transfer { handle: transport.Handle, cutoff: u64 }
+priv linear struct Transfer { handle: transport.Handle, cutoff: sdk.Deadline }
 priv linear enum Progress { Pending(Transfer), Done(Outcome) }
 
 priv fn start(client: Client, blocks: Blocks, until: sdk.Deadline) -> Progress
 needs { transport.Https, std.sys.Clock } {
     let now = std.sys.Clock.now()
-    let cutoff = std.num.min(until.monotonic_ns, now.saturating_add(10_000_000_000))
-    if now >= cutoff { return .Done(.Failed { reason: "canceled", started: false }) }
+    let cutoff = sdk.Deadline.earlier(until, sdk.Deadline.after_ns(10_000_000_000))
+    if sdk.Deadline.expired_at(cutoff, now) { return .Done(.Failed { reason: "canceled", started: false }) }
     if std.sys.Clock.wall() < client.until {
         return .Done(.Failed { reason: "provider_throttled", started: false })
     }
     let url = endpoint(client, blocks)
     let at = std.sys.Clock.now()
-    if at >= cutoff { return .Done(.Failed { reason: "canceled", started: false }) }
-    let timeout = (cutoff - at + 999999) / 1000000
+    if sdk.Deadline.expired_at(cutoff, at) { return .Done(.Failed { reason: "canceled", started: false }) }
+    let timeout = sdk.Deadline.remaining_ms_ceil_at(cutoff, at)
     let handle = transport.Handle.new(200)
     // Forecast must send this credential as Apikey, never in the path.
     transport.Https.start(mut handle, .Forecast, url, client.key, [], MAX_BODY, timeout) catch {
@@ -39,10 +39,10 @@ priv fn close(move transfer: Transfer) needs { transport.Https } {
 }
 
 priv fn poll(mut client: Client, move transfer: Transfer) -> Progress needs { transport.Https, std.sys.Clock } {
-    if std.sys.Clock.now() < transfer.cutoff {
+    if !sdk.Deadline.expired_at(transfer.cutoff, std.sys.Clock.now()) {
         let response = transport.Https.poll(mut transfer.handle, 0)
         let received = std.sys.Clock.wall()
-        if std.sys.Clock.now() < transfer.cutoff {
+        if !sdk.Deadline.expired_at(transfer.cutoff, std.sys.Clock.now()) {
             let .Some(value) = move response else { return .Pending(move transfer) }
             close(move transfer)
             return .Done(finish(mut client, move value, received))

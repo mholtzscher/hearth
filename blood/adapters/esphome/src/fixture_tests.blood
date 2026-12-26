@@ -15,7 +15,7 @@ priv layer TestControl: sdk.Turn {
 priv layer TestOwned: sdk.OwnedMappings {
     fn page(after: Option<sdk.MappingCursor>, until: sdk.Deadline) -> sdk.MappingPage fails { sdk.MappingError } {
         assert after.is_none()
-        sdk.MappingPage { items: [], next: .None }
+        sdk.MappingPage.new([], .None)?
     }
 }
 
@@ -153,8 +153,8 @@ priv fn work_for(cell: std.sync.Channel<sdk.Published<sdk.CommandAnswer>>, gener
     let command = sdk.CommandId.parse("cmd_01912345-6789-7abc-8def-0123456789ab") ?? fail .Closed
     let correlation = sdk.CorrelationId.parse("cor_01912345-6789-7abc-8def-0123456789ab") ?? fail .Closed
     let entity = sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789ab") ?? fail .Closed
-    let request = sdk.Command.new(move command, move correlation, move entity, .PowerSet(on), generation,
-        sdk.Deadline { monotonic_ns: until }, std.sys.Clock.wall()) ?? fail .Closed
+    let request = sdk.Command.new(move command, move correlation, move entity, .PowerSet(on), sdk.Generation(generation),
+        sdk.Deadline { monotonic_ns: sdk.DeadlineNs(until) }, std.sys.Clock.wall())
     sdk.command(move request, 1, cell.sink())
 }
 
@@ -174,7 +174,7 @@ priv layer JourneyInbox(base: u64, reports: view std.sync.Channel<bool>,
         }
         if stage == 1 {
             if replies.try_recv() is .Ok(answer) {
-                assert answer.value is .Some(.Accepted)
+                assert answer.outcome() is .Answered(.Accepted)
                 assert reports.try_recv().is_err()
                 phase.with { a => a.store(2, .Release) }
             }
@@ -187,14 +187,14 @@ priv layer JourneyInbox(base: u64, reports: view std.sync.Channel<bool>,
             }
         }
         if stage == 3 {
-            assert replies.try_recv() is .Ok(item) && item.value is .Some(.Rejected(.EntityUnavailable))
+            assert replies.try_recv() is .Ok(item) && item.outcome() is .Answered(.Rejected(.EntityUnavailable))
             phase.with { a => a.store(4, .Release) }
             return work_for(replies, 8, now + 10_000_000_000, false)?
         }
         if stage == 4 {
             if reports.try_recv() is .Ok(linked) {
                 assert linked
-                assert replies.try_recv() is .Ok(item) && item.value is .Some(.Accepted)
+                assert replies.try_recv() is .Ok(item) && item.outcome() is .Answered(.Accepted)
                 phase.with { a => a.store(5, .Release) }
                 fail .Closed
             }
@@ -472,11 +472,11 @@ priv fn queue_worker() -> Worker {
 }
 
 priv fn enqueue_fixture(mut w: Worker, replies: std.sync.Channel<sdk.Published<sdk.CommandAnswer>>,
-    until: u64, op: sdk.Operation, stop: bool) needs { std.sys.Clock } fails { sdk.IdentityError, sdk.CommandError } {
+    until: u64, op: sdk.Operation, stop: bool) needs { std.sys.Clock } fails { sdk.IdentityError } {
     let request = sdk.Command.new(sdk.CommandId.parse("cmd_01912345-6789-7abc-8def-0123456789ab")?,
         sdk.CorrelationId.parse("cor_01912345-6789-7abc-8def-0123456789ab")?,
-        sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789ab")?, op, 1,
-        sdk.Deadline { monotonic_ns: until }, std.sys.Clock.wall())?
+        sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789ab")?, op.clone(), 1,
+        sdk.Deadline { monotonic_ns: sdk.DeadlineNs(until) }, std.sys.Clock.wall())
     let work = sdk.command(move request, 1, replies.sink())
     match move work {
         .Command { request: _, reply } => {
@@ -506,13 +506,13 @@ test "dispatched stop clears cover evidence, expired work never writes, and shut
         dispatch(mut w)?
         assert replies.try_recv().is_err() && w.socket.handle == 1
         confirm(mut w, .Pending)?
-        assert replies.try_recv() is .Ok(item) && item.value is .Some(.Accepted) && w.session.evidence.len() == 1
+        assert replies.try_recv() is .Ok(item) && item.outcome() is .Answered(.Accepted) && w.session.evidence.len() == 1
         dispatch(mut w)?
         confirm(mut w, .Pending)?
-        assert replies.try_recv() is .Ok(item) && item.value is .Some(.Accepted) && w.session.evidence.is_empty()
+        assert replies.try_recv() is .Ok(item) && item.outcome() is .Answered(.Accepted) && w.session.evidence.is_empty()
         enqueue_fixture(mut w, replies, now + 100, .CoverStop, true)?
         close_worker(move w)
-        assert replies.try_recv() is .Ok(item) && item.value is .Some(.Rejected(.EntityUnavailable))
+        assert replies.try_recv() is .Ok(item) && item.outcome() is .Answered(.Rejected(.EntityUnavailable))
     }
 }
 
@@ -526,12 +526,12 @@ priv layer Retained: sdk.OwnedMappings {
         }
         if after.is_none() {
             let cursor = sdk.MappingCursor.after("fixture", row)
-            return sdk.MappingPage { items: [row], next: .Some(cursor) }
+            return sdk.MappingPage.new([move row], .Some(cursor))?
         }
         row.binding = sdk.BindingKey.parse("esphome-0200000000ac") ?? fail .Storage
         row.device = sdk.DeviceId.parse("dev_01912345-6789-7abc-8def-0123456789ac") ?? fail .Storage
         row.entity = sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789ac") ?? fail .Storage
-        sdk.MappingPage { items: [row], next: .None }
+        sdk.MappingPage.new([move row], .None)?
     }
 }
 
@@ -564,8 +564,8 @@ test "abandon discards a write in flight and rejects only unsent queued commands
         dispatch(mut w)?
         assert w.socket.handle == 1 && w.queue.len_linear() == 2 && replies.try_recv().is_err()
         close_worker(move w)
-        assert replies.try_recv() is .Ok(item) && item.value is .None
-        assert replies.try_recv() is .Ok(item) && item.value is .Some(.Rejected(.EntityUnavailable))
+        assert replies.try_recv() is .Ok(item) && item.outcome() is .Abandoned
+        assert replies.try_recv() is .Ok(item) && item.outcome() is .Answered(.Rejected(.EntityUnavailable))
         assert replies.try_recv().is_err()
     }
 }

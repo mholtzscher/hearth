@@ -14,7 +14,9 @@ priv fn thermostat_write(c: Characteristic, value: hap.Value, support: sdk.Suppo
         return .Direct(.Climate(.Mode(selected ?? fail .Invalid)))
     }
     if c is .TargetRelativeHumidity {
-        let h = write_number(value, s.humidity_minimum(), s.humidity_maximum(), false)?
+        let .Some(low) = s.humidity_minimum() else { fail .Invalid }
+        let .Some(high) = s.humidity_maximum() else { fail .Invalid }
+        let h = write_number(value, low, high, false)?
         return .Direct(.Climate(.Humidity(sdk.ClimateHumidity.check(h) ?? fail .Invalid)))
     }
     let limits = s.temperatures()
@@ -31,8 +33,8 @@ priv fn thermostat_write(c: Characteristic, value: hap.Value, support: sdk.Suppo
 }
 
 priv fn complete_range(part: RangeWrite, entity: sdk.BridgeEntity) -> sdk.Operation fails { hap.Status } {
-    let .Some(s) = entity.state else { fail .Communication }
-    let .Climate(state) = s.value else { fail .Communication }
+    let .Some(s) = entity.state() else { fail .Communication }
+    let .Climate(state) = s.value() else { fail .Communication }
     let low = part.low ?? (state.target_temperature_low ?? fail .Communication)
     let high = part.high ?? (state.target_temperature_high ?? fail .Communication)
     let range = sdk.ClimateRange.new(low, high) ?? fail .Invalid

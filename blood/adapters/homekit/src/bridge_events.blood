@@ -64,7 +64,16 @@ priv fn update_inventory(mut b: Bridge, move batch: WatchBatch, now: u64) {
     }
     if batch.stale {
         if !b.stale || fresh {
-            for entity in mut b.inventory.entities { entity.availability = .Unavailable }
+            let devices: Vec<sdk.BridgeDevice> = []
+            for device in b.inventory.devices() { devices.push(device.clone()) }
+            let entities: Vec<sdk.BridgeEntity> = []
+            for entity in b.inventory.entities() {
+                entities.push(sdk.BridgeEntity.new(entity.id().to_owned(), entity.device_id().to_owned(),
+                    entity.name().to_owned(), entity.support().to_owned(), entity.enabled(), .Unavailable,
+                    entity.state().to_owned()) ?? entity.clone())
+            }
+            let read_at = b.inventory.read_at()
+            b.inventory = sdk.BridgeInventory.new(move devices, move entities, read_at) ?? b.inventory.clone()
             b.events = Events {}
             let _ = abandon_writes(mut b.writes)
             b.writes = new_writes()

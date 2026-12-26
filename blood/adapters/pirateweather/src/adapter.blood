@@ -7,7 +7,7 @@ pub enum WorkerError {
 }
 
 priv fn deadline(ns: u64) -> sdk.Deadline needs { std.sys.Clock } {
-    sdk.Deadline { monotonic_ns: std.sys.Clock.now().saturating_add(ns) }
+    sdk.Deadline.after_ns(ns)
 }
 
 pub fn run(name: str, latitude: f64, longitude: f64, poll_interval_ns: u64, key: str)
@@ -28,11 +28,13 @@ fails { WorkerError } {
     let active = Vec.new_linear<Job>()
     defer sdk.Turn.schedule(.None)
     defer Vec.drain_with(move active) { move job => cancel_job(move job) }
-    let due: Option<sdk.Deadline> = .Some(deadline(0))
+    let due: Option<sdk.Deadline> = .None
+    let due_now = true
     while !sdk.Turn.cancelled() {
         let result = advance(mut client, location, mut active)
         if sdk.Turn.cancelled() { return }
-        if due is .Some(at) && std.sys.Clock.now() >= at.monotonic_ns {
+        if due_now || (due is .Some(at) && sdk.Deadline.expired_at(at, std.sys.Clock.now())) {
+            due_now = false
             due = .None
             result = begin_periodic(client, mut active)
         }

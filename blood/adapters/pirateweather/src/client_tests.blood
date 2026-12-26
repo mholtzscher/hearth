@@ -54,7 +54,7 @@ priv fn done(move progress: Progress) -> Outcome needs { transport.Https } {
 }
 
 priv fn attempt(mut client: Client, budget: u64) -> Outcome needs { transport.Https, std.sys.Clock } {
-    let deadline = sdk.Deadline { monotonic_ns: std.sys.Clock.now() + budget }
+    let deadline = sdk.Deadline.after_ns(budget)
     let step = start(client, .Hourly, deadline)
     match move step {
         .Pending(t) => done(poll(mut client, move t))
@@ -73,7 +73,7 @@ test "exclusive caller and provider cutoff reject late poll and shared cooldown 
         }
         provide { SyntheticHttp(10000, 1) } {
             assert failed(attempt(mut client, 15000000000)) == "provider_throttled"
-            let deadline = sdk.Deadline { monotonic_ns: std.sys.Clock.now() + 1000 }
+            let deadline = sdk.Deadline.after_ns(1000)
             assert done(start(client, .Periodic, deadline)) is .Failed { reason, started } && !started && reason == "provider_throttled"
         }
     }
@@ -83,11 +83,12 @@ test "pending polls retain the original cutoff and cancellation consumes the tra
     provide { std.sys.Clock.Test, transport.Live } {
         let client = sample_client()
         provide { SyntheticHttp(0, 0) } {
+            std.sys.Clock.sleep(std.time.nanos(1))
             assert attempt(mut client, 0) is .Failed { reason, started } && reason == "canceled" && !started
             assert attempt(mut client, 2000) is .Failed { reason, started } && reason == "provider_unavailable" && !started
         }
         provide { SyntheticHttp(1, 0) } {
-            let deadline = sdk.Deadline { monotonic_ns: std.sys.Clock.now() + 999 }
+            let deadline = sdk.Deadline.after_ns(999)
             let initial = start(client, .Hourly, deadline)
             match move initial {
                 .Done(_) => assert false
@@ -97,7 +98,7 @@ test "pending polls retain the original cutoff and cancellation consumes the tra
                     match move next {
                         .Done(_) => assert false
                         .Pending(queued) => {
-                            assert queued.cutoff == deadline.monotonic_ns
+                            assert queued.cutoff == deadline
                             close(move queued)
                         }
                     }

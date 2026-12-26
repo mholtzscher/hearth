@@ -74,5 +74,6 @@ priv fn climate_support(info: ClimateInfo, reference: str, mut skipped: Vec<Skip
             ops.push(.Humidity)
         } else { skipped.push(Skipped { reference: reference.clone(), reason: .Humidity }) }
     }
-    .Some(sdk.ClimateSupport.new(move modes, move fans, temps, minimum, maximum, move ops) ?? return .None)
+    let humidity = sdk.HumidityRange.new(minimum, maximum) ?? return .None
+    .Some(sdk.ClimateSupport.new(move modes, move fans, temps, .Some(humidity), move ops) ?? return .None)
 }

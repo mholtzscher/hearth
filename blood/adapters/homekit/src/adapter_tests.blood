@@ -50,8 +50,10 @@ priv layer Changes: sdk.BridgePort needs { std.sys.Clock } {
     fn snapshot(until: sdk.Deadline) fails { sdk.BridgeAdmissionError } {}
     fn next_snapshot() -> Option<sdk.BridgeInventory> fails { sdk.BridgeSnapshotError } {
         let entity = hap_fixture(.Power, .Power(true)) ?? fail .Storage
-        let device = sdk.BridgeDevice { id: entity.device_id.clone(), name: "Desk", kind: .Relay }
-        .Some(sdk.BridgeInventory { devices: [device], entities: [entity], read_at: std.sys.Clock.wall() })
+        let device = sdk.BridgeDevice.new(entity.device_id().to_owned(), "Desk", .Relay) ?? fail .Storage
+        let devices: Vec<sdk.BridgeDevice> = [move device]
+        let entities: Vec<sdk.BridgeEntity> = [entity]
+        .Some(sdk.BridgeInventory.new(move devices, move entities, std.sys.Clock.wall()) ?? fail .Storage)
     }
     fn execute(move entity: sdk.EntityId, move operation: sdk.Operation, until: sdk.Deadline)
         -> sdk.BridgeTicket fails { sdk.BridgeAdmissionError } { fail .Closed }
@@ -110,8 +112,8 @@ test "removal stays pending through poll turns and failed reload never reports s
             let settings = fixture(dir.join("bridge")?)?
             let store = Store.open(settings)?
             let e = hap_fixture(.Power, .Power(true))?
-            let assignment = RoleAssignment { entity_id: e.id.as_str().to_owned(), role: "on" }
-            let _ = store.expose(e.device_id.as_str().to_owned(), "switch", "", [assignment])?
+            let assignment = RoleAssignment { entity_id: e.id().as_str().to_owned(), role: "on" }
+            let _ = store.expose(e.device_id().as_str().to_owned(), "switch", "", [assignment])?
             let step: Shared<Atomic<u64>> = Shared.new_atomic(0)
             defer Shared.release_atomic(move step)
             let replies = std.sync.Channel.new<sdk.Published<sdk.CallOutcome>>(1)
@@ -121,15 +123,15 @@ test "removal stays pending through poll turns and failed reload never reports s
                 Listener(CallbackScript { count: step.share() }, failed) } {
                 let base = std.sys.Clock.now()
                 let call = sdk.Call.new(raw.id().to_owned(), raw.revision().to_owned(), raw.spec().to_owned(),
-                    raw.arguments().to_owned(), sdk.Deadline { monotonic_ns: base + 5_000_000_000 })?
+                    raw.arguments().to_owned(), sdk.Deadline { monotonic_ns: sdk.DeadlineNs(base + 5_000_000_000) })?
                 provide { Removal(call, replies, base) } { run(move settings)? }
             }
             if failed {
                 assert callback_count(step) == 5
-                assert replies.try_recv() is .Ok(reply) && reply.value is .Some(.Failed(code)) && code.as_str() == "reload_failed"
+                assert replies.try_recv() is .Ok(reply) && reply.outcome() is .Answered(.Failed(code)) && code.as_str() == "reload_failed"
             } else {
                 assert callback_count(step) == 4
-                assert replies.try_recv() is .Ok(reply) && reply.value is .Some(.Succeeded(_))
+                assert replies.try_recv() is .Ok(reply) && reply.outcome() is .Answered(.Succeeded(_))
             }
             assert replies.try_recv().is_err()
         }

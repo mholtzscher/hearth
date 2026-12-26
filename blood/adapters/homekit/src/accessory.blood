@@ -25,8 +25,8 @@ priv fn hap_info(name: str, model: str, serial: str) -> hap.Service {
 
 priv fn accessory_name(e: Exposure, inv: sdk.BridgeInventory) -> str {
     if !e.name.is_empty() { return e.name.clone() }
-    for device in inv.devices {
-        if device.id.as_str() == e.device_id && !device.name.is_empty() { return device.name.clone() }
+    for device in inv.devices() {
+        if device.id().as_str() == e.device_id && !device.name().is_empty() { return device.name().to_owned() }
     }
     e.device_id.clone()
 }

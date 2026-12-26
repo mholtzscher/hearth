@@ -9,8 +9,8 @@ test "daily State follows New York spring transition while malformed hourly fail
         if daily is .Some(f) {
             assert f.periods()[0].date().as_str() == "2024-03-09"
             assert f.periods()[1].date().as_str() == "2024-03-11"
-            assert f.periods()[0].temperature_min() == .Some(-3.125)
-            assert f.periods()[1].temperature_max() == .Some(0.0)
+            assert f.periods()[0].temperature_min() is .Some(low) && low == -3.125
+            assert f.periods()[1].temperature_max() is .Some(high) && high == 0.0
         }
     }
 }
@@ -26,7 +26,7 @@ test "hourly State keeps boundary UTC years, valid siblings and zero without pro
             let p = f.periods()
             assert p[0].weather().starts_at().as_str() == "0001-01-01T00:00:00Z"
             assert p[1].weather().starts_at().as_str() == "9999-12-31T23:59:59Z"
-            assert p[0].temperature() == .Some(-273.15) && p[0].apparent_temperature().is_none()
+            assert p[0].temperature() is .Some(t) && t == -273.15 && p[0].apparent_temperature().is_none()
             assert p[0].weather().condition().is_none() && p[0].weather().summary().is_none()
             assert p[1].temperature().is_none() && p[1].weather().measurements().lookup(.Humidity) == .Some(0.0)
         }

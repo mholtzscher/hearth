@@ -21,11 +21,19 @@ pub struct Projection {
     pub invalid: u64,
 }
 
-priv fn reading(q: Quantity, raw: str) -> sdk.StateValue fails { sdk.MeasurementError } {
+priv fn reading(q: Quantity, raw: str) -> sdk.StateValue fails { sdk.MeasurementError, sdk.SensorError } {
     match q.kind {
-        .Sensor(.Temperature) => .Sensor(sdk.SensorState.temperature(temperature(q, raw) ?? { fail .OutOfRange })?),
-        .Sensor(kind) => .Sensor(sdk.SensorState.number(kind, converted_number(q, raw) ?? { fail .OutOfRange })?),
-        .Numeric(kind, unit) => .Numeric(numeric(kind, unit, q.maximum)?.measure(converted_number(q, raw) ?? { fail .OutOfRange })?),
+        .Sensor(.Temperature) => .Sensor(sdk.SensorState.temperature(temperature(q, raw) ?? { fail sdk.MeasurementError.OutOfRange })?),
+        .Sensor(kind) => {
+            let numeric_kind: sdk.NumericSensorKind = match kind {
+                .Pressure => .Pressure,
+                .RelativeHumidity => .RelativeHumidity,
+                .Speed => .Speed,
+                .Temperature | .Text | .Binary(_) => { fail sdk.MeasurementError.InvalidKind }
+            }
+            .Sensor(sdk.SensorState.number(numeric_kind, converted_number(q, raw) ?? { fail sdk.MeasurementError.OutOfRange })?)
+        },
+        .Numeric(kind, unit) => .Numeric(numeric(kind, unit, q.maximum)?.measure(converted_number(q, raw) ?? { fail sdk.MeasurementError.OutOfRange })?),
     }
 }
 

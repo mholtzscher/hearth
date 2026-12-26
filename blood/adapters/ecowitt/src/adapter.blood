@@ -32,7 +32,7 @@ needs { Identity, mqtt.Subscriber, sdk.Turn, sdk.CorePort, std.sys.Clock, std.sy
         }
         let due = if ready || draining { next_due(s) } else { establish_by }
         let wait = std.num.min(due.saturating_sub(now), 50_000_000)
-        sdk.Turn.schedule(.Some(sdk.Deadline { monotonic_ns: now + wait }))
+        sdk.Turn.schedule(.Some(sdk.Deadline { monotonic_ns: sdk.DeadlineNs(now + wait) }))
         let event = mqtt.Subscriber.poll(mut h, (wait + 999_999) / 1_000_000)
         sdk.Turn.schedule(.None)
         if sdk.Turn.cancelled() { break }
@@ -57,7 +57,7 @@ priv fn pause(ms: u64) needs { sdk.Turn, std.sys.Clock, std.sys.Random } {
     let sample = std.sys.Random.bytes(1) ?? [255]
     let wait = ms / 2 + sample[0].to_u64() * (ms / 2) / 255
     let due = std.sys.Clock.now() + wait * 1_000_000
-    sdk.Turn.schedule(.Some(sdk.Deadline { monotonic_ns: due }))
+    sdk.Turn.schedule(.Some(sdk.Deadline { monotonic_ns: sdk.DeadlineNs(due) }))
     defer sdk.Turn.schedule(.None)
     while !sdk.Turn.cancelled() {
         let left = due.saturating_sub(std.sys.Clock.now())

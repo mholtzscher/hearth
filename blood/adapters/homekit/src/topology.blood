@@ -61,36 +61,53 @@ priv fn same_support(a: sdk.Support, b: sdk.Support) -> bool {
         .Numeric(x) => b is .Numeric(y) && same_numeric(x, y),
         .DailyOutlook(x) => b is .DailyOutlook(y) && same_outlook(x, y),
         .EnumEvent(x) => b is .EnumEvent(y) && same_items(x.names(), y.names()),
-        .Media(x) => b is .Media(y) && same_items(x.actions(), y.actions()) && same_items(x.targets(), y.targets()),
+        .Media(x) => b is .Media(y) && same_items(x.actions(), y.actions()) && same_media_targets(x, y),
         .Climate(x) => b is .Climate(y) && x.temperatures() == y.temperatures()
-            && x.humidity_minimum() == y.humidity_minimum() && x.humidity_maximum() == y.humidity_maximum()
+            && x.humidity_range() == y.humidity_range()
             && same_items(x.modes(), y.modes()) && same_items(x.fan_modes(), y.fan_modes())
             && same_items(x.operations(), y.operations()),
     }
 }
 
+priv fn same_media_targets(a: sdk.MediaSupport, b: sdk.MediaSupport) -> bool {
+    if a.targets() is .Some(x) {
+        if b.targets() is .Some(y) { return same_items(x, y) }
+        return false
+    }
+    b.targets().is_none()
+}
+
 priv fn has_humidity(e: sdk.BridgeEntity) -> bool {
-    e.state is .Some(s) && s.value is .Climate(v) && v.current_humidity.is_some()
+    let .Some(s) = e.state() else { return false }
+    let .Climate(v) = s.value() else { return false }
+    v.current_humidity.is_some()
 }
 
 priv struct InventoryIndex { devices: Map<str, u64>, entities: Map<str, u64> }
 
 priv fn inventory_index(inv: sdk.BridgeInventory) -> InventoryIndex {
     let index = InventoryIndex { devices: Map.new(), entities: Map.new() }
-    for i in 0..inv.devices.len() { index.devices.insert(inv.devices[i].id.as_str().to_owned(), i) }
-    for i in 0..inv.entities.len() { index.entities.insert(inv.entities[i].id.as_str().to_owned(), i) }
+    let devices = inv.devices()
+    let entities = inv.entities()
+    for i in 0..devices.len() { index.devices.insert(devices[i].id().as_str().to_owned(), i) }
+    for i in 0..entities.len() { index.entities.insert(entities[i].id().as_str().to_owned(), i) }
     index
 }
 
 priv fn topology_changed(exposures: Vec<Exposure>, published: sdk.BridgeInventory, current: sdk.BridgeInventory) -> bool {
     let old = inventory_index(published)
     let next = inventory_index(current)
+    let published_devices = published.devices()
+    let current_devices = current.devices()
+    let published_entities = published.entities()
+    let current_entities = current.entities()
     for e in exposures {
         let first = old.devices.lookup(e.device_id)
         let second = next.devices.lookup(e.device_id)
         if first.is_some() != second.is_some() { return true }
         if first is .Some(i) && second is .Some(j) {
-            if published.devices[i].kind != current.devices[j].kind || published.devices[i].name != current.devices[j].name {
+            if published_devices[i].kind() != current_devices[j].kind() ||
+                published_devices[i].name() != current_devices[j].name() {
                 return true
             }
         }
@@ -99,9 +116,11 @@ priv fn topology_changed(exposures: Vec<Exposure>, published: sdk.BridgeInventor
             let b = next.entities.lookup(assignment.entity_id)
             if a.is_some() != b.is_some() { return true }
             if a is .Some(i) && b is .Some(j) {
-                let x = published.entities[i]
-                let y = current.entities[j]
-                if x.device_id != y.device_id || !same_support(x.support, y.support) { return true }
+                let x = published_entities[i]
+                let y = current_entities[j]
+                if x.device_id().as_str() != y.device_id().as_str() || !same_support(x.support(), y.support()) {
+                    return true
+                }
                 if e.kind == "thermostat" && has_humidity(x) != has_humidity(y) { return true }
             }
         }

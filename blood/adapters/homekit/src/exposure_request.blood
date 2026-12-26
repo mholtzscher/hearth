@@ -8,9 +8,9 @@ priv fn text_argument(args: sdk.Object, key: str) -> str {
 priv fn desired_exposure(args: sdk.Object, inv: sdk.BridgeInventory) -> Exposure fails { PlanError } {
     let id = text_argument(args, "device_id")
     let kind = text_argument(args, "kind")
-    for device in inv.devices {
-        if device.id.as_str() != id { continue }
-        if kind.is_empty() { kind = default_accessory_kind(device.kind) }
+    for device in inv.devices() {
+        if device.id().as_str() != id { continue }
+        if kind.is_empty() { kind = default_accessory_kind(device.kind()) }
         if !compatible_kind(device, inv, kind) { fail PlanError { reason: "kind_incompatible" } }
         let entities: Vec<RoleAssignment> = []
         if args.lookup("entities") is .Some(.Items(items)) {

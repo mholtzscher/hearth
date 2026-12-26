@@ -7,7 +7,7 @@ priv layer Control(stop: u64): sdk.Turn needs { std.sys.Clock } {
 
 priv layer Mappings: sdk.OwnedMappings {
     fn page(after: Option<sdk.MappingCursor>, until: sdk.Deadline) -> sdk.MappingPage fails { sdk.MappingError } {
-        sdk.MappingPage { items: [], next: .None }
+        sdk.MappingPage.new([], .None) ?? fail .InvalidPage
     }
 }
 
@@ -122,7 +122,7 @@ priv layer Requests(cell: view std.sync.Channel<sdk.Published<sdk.CommandAnswer>
             let id = sdk.CommandId.parse("cmd_01912345-6789-7abc-8def-0123456789ab") ?? fail .Closed
             let corr = sdk.CorrelationId.parse("cor_01912345-6789-7abc-8def-0123456789ab") ?? fail .Closed
             let entity = fixture_id(0) ?? fail .Closed
-            let request = sdk.Command.new(id, corr, entity, .PowerSet(true), 1, deadline(), std.sys.Clock.wall()) ?? fail .Closed
+            let request = sdk.Command.new(id, corr, entity, .PowerSet(true), 1, deadline(), std.sys.Clock.wall())
             return sdk.command(move request, 1, cell.sink())
         }
         if now == 6 { fail .Timeout }
@@ -144,7 +144,7 @@ test "acknowledgement links evidence before a stale poll overwrites it" {
                 run(move settings)?
             }
             assert std.sys.Clock.now() == 30000000011
-            assert cell.try_recv() is .Ok(item) && item.value is .Some(.Accepted)
+            assert cell.try_recv() is .Ok(item) && item.outcome() is .Answered(.Accepted)
         }
     }
 }
@@ -159,7 +159,7 @@ test "missing acknowledgement discards the reply" {
                 run(move settings)?
             }
             assert std.sys.Clock.now() == 7
-            assert cell.try_recv() is .Ok(item) && item.value is .None
+            assert cell.try_recv() is .Ok(item) && item.outcome() is .Abandoned
         }
     }
 }
@@ -174,7 +174,7 @@ test "explicit rejection answers once" {
                 run(move settings)?
             }
             assert std.sys.Clock.now() == 7
-            assert cell.try_recv() is .Ok(item) && item.value is .Some(.Rejected(.EntityUnavailable))
+            assert cell.try_recv() is .Ok(item) && item.outcome() is .Answered(.Rejected(.EntityUnavailable))
         }
     }
 }
@@ -189,7 +189,7 @@ test "cancellation closes a pending mutation without evidence" {
                 run(move settings)?
             }
             assert std.sys.Clock.now() == 7
-            assert cell.try_recv() is .Ok(item) && item.value is .None
+            assert cell.try_recv() is .Ok(item) && item.outcome() is .Abandoned
         }
     }
 }
@@ -288,7 +288,7 @@ priv layer DrainRequests(cell: view std.sync.Channel<sdk.Published<sdk.CommandAn
             let id = sdk.CommandId.parse("cmd_01912345-6789-7abc-8def-0123456789ab") ?? fail .Closed
             let corr = sdk.CorrelationId.parse("cor_01912345-6789-7abc-8def-0123456789ab") ?? fail .Closed
             let entity = fixture_id(0) ?? fail .Closed
-            let request = sdk.Command.new(id, corr, entity, .PowerSet(true), 1, deadline(), std.sys.Clock.wall()) ?? fail .Closed
+            let request = sdk.Command.new(id, corr, entity, .PowerSet(true), 1, deadline(), std.sys.Clock.wall())
             return sdk.command(move request, 1, cell.sink())
         }
         if n == 1 { fail .Timeout }
@@ -312,7 +312,7 @@ test "drain Closed on ordinary poll availability preserves a pending disabled-ro
                 let .Some(settings) = Settings.new("fixture@example.invalid", "fixture", "UTC", 30000000000) else { fail WorkerError.Identity }
                 run(move settings)?
             }
-            assert cell.try_recv() is .Ok(item) && item.value is .Some(.Accepted)
+            assert cell.try_recv() is .Ok(item) && item.outcome() is .Answered(.Accepted)
         }
     }
 }

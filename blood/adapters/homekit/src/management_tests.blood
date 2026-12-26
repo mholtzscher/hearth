@@ -6,7 +6,7 @@ priv fn management_call(catalog: sdk.Catalog, key: str, args: str) -> sdk.Call
     let checked = spec.input().check(sdk.Object.parse(args)?)?
     sdk.Call.new(sdk.InvocationId.parse("afi_01912345-1234-7123-8123-123456789abc")?,
         sdk.Revision.parse("afc_01912345-1234-7123-8123-123456789abc")?, spec.to_owned(), move checked,
-        sdk.Deadline { monotonic_ns: 1000 })?
+        sdk.Deadline { monotonic_ns: sdk.DeadlineNs(1000) })?
 }
 
 priv fn pairing_fixture(count: u64) -> PairingStatus {
@@ -23,7 +23,9 @@ test "empty list distinguishes no snapshot from empty Core" {
     let call = management_call(catalog, "list_accessories", "{}")?
     let missing = prepare(call, catalog, call.revision(), .None, Map.new(), .Busy)?
     assert missing is .Reply(.NotExecuted(code)) && code.as_str() == "core_unreachable"
-    let inv = sdk.BridgeInventory { devices: [], entities: [], read_at: std.time.Timestamp { ns: 0 } }
+    let devices: Vec<sdk.BridgeDevice> = []
+    let entities: Vec<sdk.BridgeEntity> = []
+    let inv = hap_inventory(move devices, move entities, std.time.Timestamp { ns: 0 })?
     let .Reply(result) = prepare(call, catalog, call.revision(), .Some(inv), Map.new(), pairing_fixture(0))? else {
         fail sdk.ObjectError.InvalidValue
     }
@@ -79,7 +81,7 @@ test "pairing reads omit credentials while paired and distinguish busy from malf
 test "inferred exposure reserves no AID and reports the saved accessory with fallback name" {
     let catalog = functions()?
     let inv = plan_inventory(.Relay, [.Power])?
-    let id = inv.devices[0].id.as_str()
+    let id = inv.devices()[0].id().as_str().to_owned()
     let call = management_call(catalog, "expose_device", "{\"device_id\":\"$id\"}")?
     let .Expose(e) = prepare(call, catalog, call.revision(), .Some(inv.clone()), Map.new(), .Busy)? else {
         fail sdk.ObjectError.InvalidValue
@@ -99,7 +101,7 @@ test "inferred exposure reserves no AID and reports the saved accessory with fal
 test "manual inversion resolves binary classification and an explicit empty array never infers" {
     let catalog = functions()?
     let inv = plan_inventory(.Sensor, [.Sensor(.Binary(.None))])?
-    let id = inv.devices[0].id.as_str()
+    let id = inv.devices()[0].id().as_str().to_owned()
     let args = "{\"device_id\":\"$id\",\"name\":\"Door\",\"entities\":[{\"entity_id\":\"${plan_id(1)}\",\"role\":\"contact\",\"inverted\":true}]}"
     let call = management_call(catalog, "expose_device", args)?
     let .Expose(e) = prepare(call, catalog, call.revision(), .Some(inv.clone()), Map.new(), .Busy)? else {

@@ -49,7 +49,7 @@ priv fn load(s: Settings) -> Monitor needs { sdk.OwnedMappings, sdk.Turn, std.sy
     let cursor: Option<sdk.MappingCursor> = .None
     while !sdk.Turn.cancelled() {
         let page = sdk.OwnedMappings.page(cursor, until()) ?? fail .Mapping
-        for row in page.items {
+        for row in page.items() {
             let f = Field { key: row.key.as_str().to_owned(), entity: row.entity.clone() }
             let found = false
             for i in 0..s.locks.len() {
@@ -60,8 +60,8 @@ priv fn load(s: Settings) -> Monitor needs { sdk.OwnedMappings, sdk.Turn, std.sy
             }
             if !found { m.omitted.push(move f) }
         }
-        if page.next.is_none() { break }
-        cursor = page.next.clone()
+        if page.next().is_none() { break }
+        cursor = page.next().to_owned()
     }
     m
 }

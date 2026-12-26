@@ -135,7 +135,7 @@ priv fn wait(m: Monitor) -> bool needs { sdk.Inbox, sdk.Turn, std.sys.Clock } {
     let now = std.sys.Clock.now()
     let next = if idle(m) && !m.cycling { std.num.min(m.poll_at, m.retry_at ?? std.u64.MAX) } else { now + 25000000 }
     if m.subscribed { next = std.num.min(next, now + 25000000) }
-    let deadline = sdk.Deadline { monotonic_ns: next }
+    let deadline = sdk.Deadline.at(next) ?? sdk.Deadline.after_ns(0)
     sdk.Turn.schedule(.Some(deadline))
     if sdk.Turn.cancelled() { return false }
     let work = sdk.Inbox.receive(deadline) catch {

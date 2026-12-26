@@ -1,11 +1,11 @@
 namespace homekit
 
 priv fn sample_bridge(settings: Settings) -> Bridge
-    needs { PrivateFiles, std.sys.Random } fails { StoreError, sdk.IdentityError, hap.Status } {
+    needs { PrivateFiles, std.sys.Random } fails { StoreError, sdk.IdentityError, sdk.BridgeError, hap.Status } {
     let e = hap_fixture(.Power, .Power(false))?
     let watch = new_watch(settings)
     watch.recovering = false
-    Bridge { settings: settings.clone(), store: Store.open(settings)?, watch, inventory: write_inv(e),
+    Bridge { settings: settings.clone(), store: Store.open(settings)?, watch, inventory: write_inv(e)?,
         plan: hap_example("switch", ["on"], e)?, writes: new_writes(), pending: Set.new(), active: true }
 }
 
@@ -60,8 +60,8 @@ test "stale snapshot disables targets and clears button backlog; HAP failure tak
         b.lost = .Some(0)
         assert health_reason(b, b.watch.interval) == "adapter.hearth-adapter-homekit.facts_unavailable"
         queue_presses(mut b.events, [ReadyPress { aid: 8, iid: 120, value: 2 }], 1)
-        update_inventory(mut b, WatchBatch { wake: sdk.Deadline { monotonic_ns: 2 }, stale: true }, 2)
-        assert !write_reachable(b.inventory.entities[0]) && b.events.presses.is_empty()
+        update_inventory(mut b, WatchBatch { wake: sdk.Deadline { monotonic_ns: sdk.DeadlineNs(2) }, stale: true }, 2)
+        assert !write_reachable(b.inventory.entities()[0]) && b.events.presses.is_empty()
         assert health_reason(b, 2) == "adapter.hearth-adapter-homekit.core_unreachable"
         b.active = false
         assert health_reason(b, 2) == "adapter.hearth-adapter-homekit.hap_server_failed"

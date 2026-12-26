@@ -1,7 +1,7 @@
 namespace homekit
 
 priv fn functions() -> sdk.Catalog
-    fails { sdk.IdentityError, sdk.SchemaError, sdk.FunctionSpecError, sdk.CatalogError } {
+    fails { sdk.IdentityError, sdk.SchemaError, sdk.FunctionSpecError, sdk.CatalogValueError } {
     sdk.Catalog.new([
         sdk.FunctionSpec.new(sdk.FunctionKey.parse("list_accessories")?,
             "List exposed accessories and candidate Devices. Truncated indicates omitted entries.",

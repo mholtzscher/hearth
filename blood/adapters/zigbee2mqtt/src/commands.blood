@@ -112,7 +112,7 @@ needs { mqtt.Bridge, std.sys.Clock, sdk.Turn } {
     for attempt in mut d.attempts {
         if !ready.contains(attempt.token) || d.outstanding.len() >= 64 { continue }
         let now = std.sys.Clock.now()
-        if now >= attempt.request.until().monotonic_ns || sdk.Turn.cancelled() { continue }
+        if attempt.request.until().expired_at(now) || sdk.Turn.cancelled() { continue }
         if !publish(mut h, mut d.outstanding, attempt.token, "${attempt.topic}/set", attempt.payload) { return false }
         attempt.phase = .Publishing(now)
     }
@@ -138,8 +138,8 @@ priv fn correlate(mut attempts: Vec<Attempt>, message: mqtt.Message, reading: sd
             item.held.push(reading.clone())
             return .None
         }
-        if message.retained || std.sys.Clock.now() >= item.request.until().monotonic_ns ||
-            message.received_ns >= item.request.until().monotonic_ns ||
+        if message.retained || item.request.until().expired_at(std.sys.Clock.now()) ||
+            item.request.until().expired_at(message.received_ns) ||
             reading.adapter_received_at().ns < item.request.dispatched_at().ns ||
             !matches(item.request.operation(), reading.value()) { continue }
         match item.phase {
@@ -231,14 +231,14 @@ needs { std.sys.Clock, sdk.CorePort } fails { WorkerError } {
     let now = std.sys.Clock.now()
     if !invalidate {
         let dirty = for item in d.attempts {
-            if item.phase is .Done || now >= item.request.until().monotonic_ns { break true }
+            if item.phase is .Done || item.request.until().expired_at(now) { break true }
         } else { false }
         if !dirty { return }
     }
     let kept: Vec<Attempt> = []
     for item in d.attempts {
         if item.phase is .Done { continue }
-        if invalidate || now >= item.request.until().monotonic_ns {
+        if invalidate || item.request.until().expired_at(now) {
             let _ = resolve(mut replies, item.token, false)
             for reading in item.held { submit_reading(reading.clone())? }
         } else { kept.push(item.clone()) }

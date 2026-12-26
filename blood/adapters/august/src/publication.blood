@@ -4,7 +4,7 @@ namespace august
 pub enum WorkerError { Mapping, Evidence, Closed, Busy, Registration, Health, Availability, Observation }
 
 priv fn until() -> sdk.Deadline needs { std.sys.Clock } {
-    sdk.Deadline { monotonic_ns: std.sys.Clock.now() + 10000000000 }
+    sdk.Deadline.after_ns(10000000000)
 }
 
 priv fn reason(name: str) -> sdk.HealthReason fails { WorkerError } {
@@ -24,7 +24,7 @@ priv fn binding(lock: Lock, name: str) -> sdk.Binding fails { WorkerError } {
     for i in 0..3 {
         let key = sdk.EntityKey.parse(keys[i]) ?? fail .Mapping
         let support: sdk.Support = match i {
-            0 => .Setting(.Lock(false)),
+            0 => .Setting(.Lock(.ReadOnly)),
             1 => .Sensor(.Binary(.None)),
             _ => .Numeric(battery_support()?),
         }
