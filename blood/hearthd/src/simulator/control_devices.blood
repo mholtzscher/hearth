@@ -1,0 +1,37 @@
+namespace hearthd.simulator
+
+priv fn device_failure(move reason: DeviceError) -> Output {
+    match move reason {
+        .UnknownEntity | .Rejected(.UnknownEntity) | .EventRejected(.UnknownEntity) => .NotFound,
+        .InvalidValue | .Rejected(.UnsupportedValue) | .EventRejected(.UnsupportedEvent) => .Invalid,
+        .Report(.Indeterminate(id)) => .Indeterminate(.Observation(move id)),
+        .Event(.Indeterminate(id)) => .Indeterminate(.Event(move id)),
+        _ => .Unavailable,
+    }
+}
+
+priv fn publish_control(mut devices: Devices, id: sdk.EntityId, requested: Option<ScriptedValue>)
+-> Output needs { sdk.CorePort, std.sys.Clock, std.sys.Random } fails { DeviceError } {
+    let row = devices.entity(id)?
+    let value: ScriptedValue = match requested {
+        .Some(v) => v,
+        .None => {
+            let .Some(.State(state)) = row.current else { fail .InvalidValue }
+            .State(state.clone())
+        }
+    }
+    let report = if value is .State(state) {
+        if state is .Null || state is .EnumEvent { fail .InvalidValue }
+        let normalized = hearthd.core.devices.normalize_state(row.support, state) ?? fail .InvalidValue
+        devices.publish_value(id, .State(move normalized), .None)?
+    } else {
+        devices.publish_value(id, value, .None)?
+    }
+    .Published { entity: devices.entity(id)?.info(), report: move report }
+}
+
+priv fn pause_control(mut devices: Devices, id: sdk.EntityId, paused: bool)
+-> Output needs { std.sys.Clock } fails { DeviceError } {
+    devices.set_paused(id, paused)?
+    .Entity(devices.entity(id)?.info())
+}

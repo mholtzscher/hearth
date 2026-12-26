@@ -1,0 +1,126 @@
+namespace hearthd.simulator
+
+priv layer MixedProfile: sdk.CorePort {
+    fn register(move site: sdk.Binding, until: sdk.Deadline) -> sdk.Registration fails { sdk.RegistrationError } {
+        fixture_registration(site)?
+    }
+    fn health(move status: sdk.Health, until: sdk.Deadline) -> sdk.HealthRevision fails { sdk.HealthError } {
+        assert status.status is .Unhealthy(_)
+        sdk.HealthRevision.new(1) ?? fail .Storage
+    }
+    fn availability(revision: sdk.HealthRevision, move update: sdk.Availability, until: sdk.Deadline)
+    -> sdk.AvailabilityReceipt fails { sdk.AvailabilityError } { fail .StaleRevision }
+    fn report(move reading: sdk.Observation, until: sdk.Deadline) -> sdk.Receipt fails { sdk.ReportError } {
+        assert reading.evidence().is_none()
+        sdk.Receipt.observation(reading.id.clone(), .Applied)
+    }
+    fn event(move event: sdk.EntityEvent, until: sdk.Deadline) -> sdk.EventReceipt fails { sdk.EventError } {
+        fail .Closed
+    }
+    fn catalog(move catalog: sdk.Catalog, until: sdk.Deadline) -> sdk.Revision fails { sdk.CatalogError } {
+        sdk.Revision.parse(REV) ?? fail .Closed
+    }
+    fn destinations(move entries: sdk.Destinations, until: sdk.Deadline) -> sdk.DestinationMap fails { sdk.DestinationError } {
+        let id = sdk.DestinationId.parse("ndst_01912345-6789-7abc-8def-0123456789ab") ?? fail .InvalidMapping
+        entries.mapping([sdk.DestinationMapping {
+            key: entries.entries()[0].key().to_owned(), id: move id,
+        }]) ?? fail .InvalidMapping
+    }
+}
+
+priv layer MixedInbox(step: view Shared<Atomic<u64>>, answers: view std.sync.Channel<Option<sdk.CommandAnswer>>,
+    sends: view std.sync.Channel<Option<sdk.SendOutcome>>, calls: view std.sync.Channel<Option<sdk.CallOutcome>>): sdk.Inbox
+needs { std.sys.Clock } {
+    fn receive(until: sdk.Deadline) -> sdk.AdapterWork fails { sdk.ReceiveError } {
+        assert until.monotonic_ns > std.sys.Clock.now() && until.monotonic_ns <= std.sys.Clock.now() + 8_000_000
+        let n = step.with { a => a.fetch_add(1, .Release) }
+        match n {
+            0 => sdk.command(command(LIGHT, .PowerSet(false), 6) ?? fail .Closed, answers.sink()),
+            1 => sdk.command(command(LIGHT, .PowerSet(false), 7) ?? fail .Closed, answers.sink()),
+            2 => sdk.call(sample("hold", "{}", FIRST, REV) ?? fail .Closed, calls.sink()),
+            3 => {
+                let id = sdk.AttemptId.parse("ntf_01912345-6789-7abc-8def-0123456789ab") ?? fail .Closed
+                let send = sdk.Send.new(id, "held", "Title", "message", sdk.Deadline { monotonic_ns: 500 },
+                    std.time.Timestamp { ns: 1777687200000000123 }) ?? fail .Closed
+                sdk.notification(move send, sends.sink())
+            }
+            _ => {
+                assert until.monotonic_ns == 500 && calls.len() == 0 && sends.len() == 0
+                fail .Closed
+            }
+        }
+    }
+}
+
+priv layer MixedTurn(step: view Shared<Atomic<u64>>): sdk.Turn {
+    fn cancelled() -> bool { false }
+    fn schedule(next: Option<sdk.Deadline>) {
+        match (step.with { a => a.load(.Acquire) }) {
+            3 => { assert next is .Some(at) && at.monotonic_ns == 5_000_000_000 }
+            4 => { assert next is .Some(at) && at.monotonic_ns == 500 }
+            _ => { assert next.is_none() }
+        }
+    }
+}
+
+test "mixed unhealthy profile fences first stale command, rejects healthy sibling and cuts both held replies" {
+    let step = Shared.new_atomic<u64>(0)
+    defer Shared.release_atomic(move step)
+    let answers = std.sync.Channel.new<Option<sdk.CommandAnswer>>(2)
+    defer std.sync.Channel.release(move answers)
+    let keep = answers.sink()
+    defer std.sync.Sink.release(move keep)
+    let sends = std.sync.Channel.new<Option<sdk.SendOutcome>>(1)
+    defer std.sync.Channel.release(move sends)
+    let calls = std.sync.Channel.new<Option<sdk.CallOutcome>>(1)
+    defer std.sync.Channel.release(move calls)
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, MixedProfile, MixedTurn(step),
+        MixedInbox(step, answers, sends, calls), NoControls } {
+        let plans = default_devices()?
+        plans[1].health = parse_health("unhealthy:adapter.offline")?
+        run("sim", 7, Profile {
+            devices: move plans,
+            notifications: parse_notifications(r#"[{"key":"held","name":"Held","hold":true}]"#)?,
+            functions: .Some(default_functions()?),
+        })
+        assert step.with { a => a.load(.Acquire) } == 5
+        assert answers.try_recv() is .Ok(.None)
+        assert answers.try_recv() is .Ok(.Some(.Rejected(.EntityUnavailable)))
+        assert sends.try_recv() is .Ok(.Some(.NotSent(.DestinationUnavailable)))
+        assert calls.try_recv() is .Ok(.Some(.Unknown(r))) && r.as_str() == "adapter_stopping"
+    }
+}
+
+test "worker expires held sends and calls in deadline order with no late success" {
+    let sends = std.sync.Channel.new<Option<sdk.SendOutcome>>(1)
+    defer std.sync.Channel.release(move sends)
+    let calls = std.sync.Channel.new<Option<sdk.CallOutcome>>(1)
+    defer std.sync.Channel.release(move calls)
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, MixedProfile, Control } {
+        let devices = Devices { rows: [], revision: sdk.HealthRevision.new(1)?, cursor: 0 }
+        let id = sdk.AttemptId.parse("ntf_01912345-6789-7abc-8def-0123456789ab")?
+        let send = sdk.Send.new(id, "held", "Title", "message", sdk.Deadline { monotonic_ns: 500 },
+            std.time.Timestamp { ns: 1777687200000000123 })?
+        let call = sample("hold", "{}", FIRST, REV)?
+        let worker = ScriptedWorker {
+            generation: 7, healthy: true, devices: move devices, notices: .None, calls: .None,
+        }
+        defer worker_stop(move worker)
+        let .Some(plan) = parse_notifications(r#"[{"key":"held","name":"Held","hold":true}]"#)? else {
+            assert false
+            return
+        }
+        let notices = plan.register("sim", limit())?
+        cut_notices(std.mem.replace(mut worker.notices, .Some(move notices)))
+        let functions = register_functions(limit(), FunctionLimit(1))?
+        stop_calls(std.mem.replace(mut worker.calls, .Some(move functions)))
+        assert worker_handle(mut worker, sdk.notification(move send, sends.sink()))
+        assert worker_handle(mut worker, sdk.call(move call, calls.sink()))
+        assert worker_advance(mut worker) is .Some(first) && first.monotonic_ns == 500
+        std.sys.Clock.Test.advance(std.time.nanos(500))
+        assert worker_advance(mut worker) is .Some(last) && last.monotonic_ns == 5_000_000_000
+        std.sys.Clock.Test.advance(std.time.seconds(5))
+        assert worker_advance(mut worker).is_none()
+        assert sends.len() == 0 && calls.len() == 0
+    }
+}

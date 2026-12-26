@@ -1,0 +1,59 @@
+namespace hearthd.api
+
+test "artwork weak comparison requires quoted exact tags or a standalone wildcard" {
+    assert matches_artwork(" * ", "ab")
+    assert matches_artwork("\"ac\", W/\"ab\" ", "ab")
+    assert matches_artwork("\"ab\"", "ab")
+    for header in ["ab", "*, \"other\"", "w/\"ab\"", "\"AB\"", "W/ \"ab\""] {
+        assert !matches_artwork(header, "ab")
+    }
+}
+
+pub fn artwork_fixture(mut db: hearthd.storage.Database) needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    entity_fixture(mut db)?
+    db.batch("""
+        UPDATE entities SET type_id='hearth.mediaplayer/v1',support_json='{"state":{},"operations":{}}' WHERE id='$FIRST_ENTITY';
+        UPDATE entity_states SET value_json='{"playback":"idle","grouping":"unknown","artwork_url":"http://fixture.invalid/art"}' WHERE entity_id='$FIRST_ENTITY';
+        """)?
+}
+
+namespace hearthd
+
+test "routed artwork describes gateway problems and preserves raw image bytes" {
+    provide { std.sys.Host, std.sys.Threads.Live, api.Http } {
+        let s = api.Server.open("127.0.0.1", 0)?
+        defer s.close()
+        let statuses: Vec<u64> = [502, 504, 200]
+        for status in statuses {
+            let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(s.bound_port()), .None)?
+            defer std.sys.Net.close_quiet(move fd)
+            std.sys.Net.send(fd, "GET /v1/entities/speaker/artwork HTTP/1.1\r\nHost: localhost\r\n\r\n")?
+            let r = request(mut s)?
+            let target = api.Target.parse(r.target)?
+            assert s.check_route(mut r, target)?
+            if status == 504 { api.artwork_failure(mut s, r.token, true)? }
+            else {
+                let data = if status == 200 { "RIFF1234WEBPVP" } else { "invalid" }
+                api.artwork_reply(mut s, r.token, "ab", data)?
+            }
+            let text = response(mut s, fd)?
+            assert text.starts_with("HTTP/1.1 $status ")
+            if status == 200 {
+                assert text.contains("Content-Type: image/webp") && !text.contains("Link:")
+                assert text.contains("Cache-Control: private, max-age=3600") && text.contains("ETag: \"ab\"")
+                assert text.ends_with("\r\n\r\nRIFF1234WEBPVP")
+                continue
+            }
+            assert !text.contains("Cache-Control:") && !text.contains("ETag:")
+            assert text.contains("Content-Type: application/problem+json")
+            assert text.contains("Link: </schemas/ErrorModel.json>; rel=\"describedBy\"")
+            let body = text.split("\r\n\r\n")[1]
+            assert body.ends_with("\n")
+            let json = std.json.Cursor.new(body)
+            assert json.field(r"$schema")?.as_str()? == "http://localhost/schemas/ErrorModel.json"
+            assert json.field("status")?.as_u64()? == status
+            assert json.field("title")?.as_str()? == (if status == 502 { "Bad Gateway" } else { "Gateway Timeout" })
+            assert json.field("detail")?.as_str()? == (if status == 502 { "artwork unavailable" } else { "artwork fetch timed out" })
+        }
+    }
+}

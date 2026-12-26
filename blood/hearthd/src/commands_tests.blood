@@ -1,0 +1,189 @@
+namespace hearthd
+
+test "timely answers survive late collection and observed acceptance still needs evidence" {
+    provide { telemetry.Completion.Discard, std.sys.Host, std.sys.Threads.Live, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let path = dir.join("commands.db")?
+        let db = hearthd.storage.Database.boot(path, .Create)?
+        defer db.close()?
+        let lock = hearthd.storage.Database.open(path, .ReadWrite)?
+        defer lock.close()?
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let owner = Commands.new()
+        defer finish_commands(move owner)
+        let at = std.sys.Clock.wall()
+        let g = s.start(mut db, settings("one"), "controls", "1", at) { move ctx =>
+            provide { std.sys.Clock.Live } { command_worker(move ctx) }
+        }?
+        let entity = command_entity(mut db)?
+        let stop = owner.start(mut db, mut s, entity, .CoverStop)?
+        let rejected = owner.start(mut db, mut s, entity, .CoverStop)?
+        let observed = owner.start(mut db, mut s, entity, .CoverSet(sdk.CoverPosition(50)))?
+        let held = owner.start(mut db, mut s, entity, .CoverStop)?
+        {
+            let gate = barrier(s, g)
+            defer hearthd.runtime.CoreReply.discard(move gate)
+            assert hearthd.core.devices.get_command(mut db, stop.id)?.state is .Requested
+            let now = std.sys.Clock.now()
+            provide { std.sys.Clock.Test } {
+                std.sys.Clock.Test.advance(std.time.nanos(now + 11000000000 - std.sys.Clock.now()))
+                lock.batch("BEGIN IMMEDIATE")?
+                assert owner.advance(mut db, s).is_empty()
+                lock.rollback()?
+                // SQLite and COMMIT use real monotonic time even with Clock.Test. Leave one second.
+                std.sys.Clock.Test.advance(std.time.nanos(4000000000))
+                let answers = owner.advance(mut db, s)
+                assert answers.len() == 3
+                assert hearthd.core.devices.get_command(mut db, stop.id)?.state is .Dispatched
+                assert hearthd.core.devices.get_command(mut db, rejected.id)?.state is .Failed(.Rejected)
+                assert hearthd.core.devices.get_command(mut db, held.id)?.state is .Failed(.AdapterUnhealthy)
+                assert hearthd.core.devices.get_command(mut db, observed.id)?.state is .Accepted
+                assert owner.advance(mut db, s).is_empty()
+                std.sys.Clock.Test.advance(std.time.nanos(60000000000))
+                let timeout = owner.advance(mut db, s)
+                assert timeout.len() == 1
+                assert timeout[0] is .Committed(item) && item.identity.id == observed.id && item.state is .Failed(.OutcomeTimeout)
+            }
+            db.query("SELECT count(*) FROM entity_states", []) { row =>
+                assert row[0] == .Integer(0)
+                .Ok(())
+            }?
+        }
+        s.stop(mut db, at)?
+        let limit = until_limit()
+        while !s.reap() { assert std.sys.Clock.now() < limit.monotonic_ns }
+    }
+}
+
+test "full FIFO refuses before insert and shutdown fences admitted commands" {
+    provide { telemetry.Completion.Discard, std.sys.Host, std.sys.Threads.Live, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("busy.db")?, .Create)?
+        defer db.close()?
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let owner = Commands.new()
+        defer finish_commands(move owner)
+        let at = std.sys.Clock.wall()
+        let _ = s.start(mut db, settings("one"), "controls", "1", at) { move ctx =>
+            provide { std.sys.Clock.Live } { parked_delivery_worker(move ctx) }
+        }?
+        let entity = command_entity(mut db)?
+        for _ in 0..16 { let _ = owner.start(mut db, mut s, entity, .CoverStop)? }
+        let key = hearthd.core.devices.reserve_command_identity()?
+        let busy = try {
+            let _ = owner.start_reserved(mut db, mut s, key, entity, .CoverStop)?
+            false
+        } catch { CommandAdmissionError.Unavailable => true, _ => ?, }
+        assert busy
+        db.query("SELECT count(*) FROM commands", []) { row =>
+            assert row[0] == .Integer(16)
+            .Ok(())
+        }?
+        db.batch("UPDATE entities SET enabled=0")?
+        let _ = owner.start(mut db, mut s, entity, .CoverStop)?
+        let disabled = owner.advance(mut db, s)
+        assert disabled.len() == 1 && disabled[0] is .Committed(item) && item.state is .EntityDisabled
+        db.batch("UPDATE entities SET enabled=1")?
+        s.stop(mut db, at)?
+        let rest = owner.advance(mut db, s)
+        assert rest.len() == 16
+        for result in rest {
+            assert result is .Committed(item) && item.state is .Failed(.AdapterUnhealthy)
+        }
+        let limit = until_limit()
+        while !s.reap() { assert std.sys.Clock.now() < limit.monotonic_ns }
+        let _ = owner.start_reserved(mut db, mut s, key, entity, .CoverStop)?
+        let closed = owner.advance(mut db, s)
+        assert closed.len() == 1 && closed[0] is .Committed(item) && item.state is .Failed(.AdapterUnhealthy)
+    }
+}
+
+test "a failed terminal write preserves the requested row and respects transaction ownership" {
+    provide { telemetry.Completion.Discard, std.sys.Host, std.sys.Threads.Live, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let path = dir.join("failure.db")?
+        let db = hearthd.storage.Database.boot(path, .Create)?
+        defer db.close()?
+        let lock = hearthd.storage.Database.open(path, .ReadWrite)?
+        defer lock.close()?
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let owner = Commands.new()
+        defer finish_commands(move owner)
+        let at = std.sys.Clock.wall()
+        let _ = s.start(mut db, settings("one"), "controls", "1", at) { move ctx =>
+            provide { std.sys.Clock.Live } { parked_delivery_worker(move ctx) }
+        }?
+        let entity = command_entity(mut db)?
+        let key = owner.start(mut db, mut s, entity, .CoverStop)?
+        let now = std.sys.Clock.now()
+        provide { std.sys.Clock.Test } {
+            std.sys.Clock.Test.advance(std.time.nanos(now + 11000000000 - std.sys.Clock.now()))
+            lock.batch("BEGIN IMMEDIATE")?
+            assert owner.advance(mut db, s).is_empty()
+            lock.rollback()?
+            std.sys.Clock.Test.advance(std.time.nanos(5000000000))
+            let failed = owner.advance(mut db, s)
+            assert failed.len() == 1
+            assert failed[0] is .PersistenceFailed { id, cause: .WriteTimeout } && id == key.id
+        }
+        assert hearthd.core.devices.get_command(mut db, key.id)?.state is .Requested
+        let second = owner.start(mut db, mut s, entity, .CoverStop)?
+        s.stop(mut db, at)?
+        db.begin()?
+        let failed = owner.advance(mut db, s)
+        assert failed.len() == 1
+        assert failed[0] is .PersistenceFailed { id, cause: .TransactionOpen } && id == second.id
+        assert db.transaction_open()
+        db.rollback()?
+        assert hearthd.core.devices.get_command(mut db, second.id)?.state is .Requested
+        let limit = until_limit()
+        while !s.reap() { assert std.sys.Clock.now() < limit.monotonic_ns }
+    }
+}
+
+test "dequeued observed commands cannot complete after discard or a fence before answer collection" {
+    provide { telemetry.Completion.Discard, std.sys.Host, std.sys.Threads.Live, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        for i in 0..2 {
+            let db = hearthd.storage.Database.boot(dir.join("observed-$i.db")?, .Create)?
+            defer db.close()?
+            let s = Supervisor.new()
+            defer dispose(move s)
+            let owner = Commands.new()
+            defer finish_commands(move owner)
+            let g = s.start(mut db, settings("one"), "controls", "1", std.sys.Clock.wall()) { move ctx =>
+                provide { std.sys.Clock.Live } { observed_worker(move ctx) }
+            }?
+            let run = s.active_run("one", g) ?? ""
+            let entity = command_entity(mut db)?
+            let target = if i == 0 { sdk.CoverPosition(25) } else { sdk.CoverPosition(50) }
+            let key = owner.start(mut db, mut s, entity, .CoverSet(target))?
+            {
+                let gate = barrier(s, g)
+                defer hearthd.runtime.CoreReply.discard(move gate)
+                assert hearthd.core.devices.get_command(mut db, key.id)?.state is .Requested
+                if i == 1 { s.stop(mut db, std.sys.Clock.wall())? }
+                else { assert s.active_run("one", g).is_some() }
+                let results = owner.advance(mut db, s)
+                assert results.len() == 1 && results[0] is .Committed(item) && item.state is .Failed(.AdapterUnhealthy)
+                let record = hearthd.core.devices.get_command(mut db, key.id)?
+                assert record.accepted_at.is_none() && record.state is .Failed(.AdapterUnhealthy)
+                let id = sdk.ObservationId.parse("obs_01950000-0000-7000-8000-000000000001")?
+                db.begin()?
+                assert !hearthd.core.devices.satisfy_command(mut db, key, entity, "one", run, id, record.requested_at)?
+                db.rollback()?
+                assert owner.advance(mut db, s).is_empty()
+            }
+            if i == 0 { s.stop(mut db, std.sys.Clock.wall())? }
+            let limit = until_limit()
+            while !s.reap() { assert std.sys.Clock.now() < limit.monotonic_ns }
+        }
+    }
+}

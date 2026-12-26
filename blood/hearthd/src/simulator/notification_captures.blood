@@ -1,0 +1,71 @@
+namespace hearthd.simulator
+
+priv const CAPTURE_LIMIT: u64 = 1000
+
+pub struct NotificationCapture {
+    pub adapter_id: str,
+    pub sequence: u64,
+    pub destination_id: sdk.DestinationId,
+    pub request: sdk.Send,
+    pub behavior: NotificationBehavior,
+    pub received_at: std.time.Timestamp,
+    pub finished_at: Option<std.time.Timestamp>,
+}
+
+pub struct NotificationMetadata {
+    pub adapter_id: str,
+    pub oldest_sequence: u64,
+    pub latest_sequence: u64,
+    pub highest_evicted_sequence: u64,
+    pub highest_dropped_sequence: u64,
+    pub dropped_count: u64,
+    pub truncated: bool,
+}
+
+pub struct NotificationPage {
+    pub items: Vec<NotificationCapture>,
+    pub metadata: NotificationMetadata,
+    pub has_more: bool,
+}
+
+pub fn Notifications.page(owner: Notifications, after_sequence: u64, limit: u64)
+    -> NotificationPage fails { NotificationError } {
+    if limit > CAPTURE_LIMIT { fail .InvalidLimit }
+    let size = if limit == 0 { 100 } else { limit }
+    let page = NotificationPage { items: [], metadata: owner.metadata.clone(), has_more: false }
+    for key in owner.history.keys_view() {
+        let .Some(item) = owner.history.get_view(key) else { continue }
+        if page.metadata.oldest_sequence == 0 { page.metadata.oldest_sequence = item.sequence }
+        if item.sequence <= after_sequence { continue }
+        if page.items.len() == size {
+            page.has_more = true
+            break
+        }
+        page.items.push(item.to_owned())
+    }
+    move page
+}
+
+priv fn lost(mut metadata: NotificationMetadata, sequence: u64) {
+    metadata.highest_dropped_sequence = std.num.max(metadata.highest_dropped_sequence, sequence)
+    metadata.dropped_count += 1
+    metadata.truncated = true
+}
+
+priv fn oldest_finished(owner: Notifications) -> Option<sdk.AttemptId> {
+    for id in owner.history.keys_view() {
+        if owner.history.get_view(id) is .Some(item) {
+            if item.finished_at.is_some() { return .Some(id.clone()) }
+        }
+    }
+    .None
+}
+
+priv fn reserve_capture(mut owner: Notifications) -> bool {
+    if owner.history.len() < CAPTURE_LIMIT { return true }
+    let .Some(id) = oldest_finished(owner) else { return false }
+    let .Some(item) = owner.history.shift_remove(id) else { return false }
+    owner.metadata.highest_evicted_sequence = std.num.max(owner.metadata.highest_evicted_sequence, item.sequence)
+    lost(mut owner.metadata, item.sequence)
+    true
+}

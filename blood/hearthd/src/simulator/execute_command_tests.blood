@@ -1,0 +1,182 @@
+namespace hearthd.simulator
+
+priv fn execute_work(mut d: Devices, move work: sdk.AdapterWork) -> bool
+needs { sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random } {
+    match move work {
+        .Command { request, reply } => execute_command(mut d, request, move reply),
+        .Function { request: _, reply } => { let _ = sdk.discard_call(move reply); false }
+        .Notification { request: _, reply } => { let _ = sdk.discard_send(move reply); false }
+    }
+}
+
+test "default power and cover change with evidence while stop and invalid operations stay silent" {
+    let out = std.sync.Channel.new<sdk.Observation>(8)
+    defer std.sync.Channel.release(move out)
+    let replies = std.sync.Channel.new<Option<sdk.CommandAnswer>>(4)
+    defer std.sync.Channel.release(move replies)
+    let keep = replies.sink()
+    defer std.sync.Sink.release(move keep)
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, Control, Reports(out) } {
+        let d = Devices.start(default_devices()?)?
+        assert out.try_recv().is_ok() && out.try_recv().is_ok()
+        assert execute_work(mut d, sdk.command(command(LIGHT, .PowerSet(false), 7)?, replies.sink()))
+        assert execute_work(mut d, sdk.command(command(DOOR, .CoverSet(sdk.CoverPosition(64)), 7)?, replies.sink()))
+        assert execute_work(mut d, sdk.command(command(DOOR, .CoverStop, 7)?, replies.sink()))
+        assert execute_work(mut d, sdk.command(command(DOOR, .PowerSet(true), 7)?, replies.sink()))
+        for i in 0..3 { assert replies.try_recv() is .Ok(.Some(.Accepted)) }
+        assert replies.try_recv() is .Ok(.Some(.Rejected(.EntityUnavailable)))
+        assert out.try_recv() is .Ok(a) && a.value is .Power(false) && a.evidence().is_some()
+        assert out.try_recv() is .Ok(b) && b.value is .Cover(c) && c.position == 64 && b.evidence().is_some()
+        assert out.try_recv().is_err()
+    }
+}
+
+test "scripted rejection, silent acceptance and ignored parameters preserve current power" {
+    let out = std.sync.Channel.new<sdk.Observation>(8)
+    defer std.sync.Channel.release(move out)
+    let replies = std.sync.Channel.new<Option<sdk.CommandAnswer>>(4)
+    defer std.sync.Channel.release(move replies)
+    let keep = replies.sink()
+    defer std.sync.Sink.release(move keep)
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, Control, ScriptPort(out, false, false) } {
+        for rule in [r#"{"behavior":"reject"}"#, r#"{"behavior":"accept-no-publish"}"#, r#"{"apply_parameters":false}"#] {
+            let raw = CYCLE_ROW.replace(r#""initial":false"#, r#""initial":false,"commands":{"set":RULE}"#.replace("RULE", rule))
+            let d = Devices.start(parse_devices(raw)?)?
+            assert out.try_recv().is_ok()
+            assert execute_work(mut d, sdk.command(command(LIGHT, .PowerSet(false), 7)?, replies.sink()))
+            assert d.entities()[0].current is .Some(.State(.Power(true)))
+            if rule.contains("reject") {
+                assert replies.try_recv() is .Ok(.Some(.Rejected(.UpstreamRejected)))
+            } else { assert replies.try_recv() is .Ok(.Some(.Accepted)) }
+            if rule.contains("apply_parameters") {
+                assert out.try_recv() is .Ok(a) && a.value is .Power(true) && a.evidence().is_some()
+            }
+            assert out.try_recv().is_err()
+        }
+    }
+}
+
+test "repair arms the output schedule and publishes the accepted state" {
+    let out = std.sync.Channel.new<sdk.Observation>(8)
+    defer std.sync.Channel.release(move out)
+    let replies = std.sync.Channel.new<Option<sdk.CommandAnswer>>(1)
+    defer std.sync.Channel.release(move replies)
+    let keep = replies.sink()
+    defer std.sync.Sink.release(move keep)
+    let raw = CYCLE_ROW.replace(r#""initial":false"#, r#""initial":false,"available":false,"availability_reason":"adapter.offline","commands":{"set":{"mark_available":true}}"#)
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, Control, ScriptPort(out, false, false) } {
+        let d = Devices.start(parse_devices(raw)?)?
+        assert d.next_deadline().is_none()
+        assert execute_work(mut d, sdk.command(command(LIGHT, .PowerSet(true), 7)?, replies.sink()))
+        assert replies.try_recv() is .Ok(.Some(.Accepted))
+        assert d.next_deadline().is_some()
+        assert out.try_recv() is .Ok(a) && a.value is .Power(true) && a.evidence().is_some()
+    }
+}
+
+test "scripted covers retain position even when their binding matches the built-in door" {
+    let out = std.sync.Channel.new<sdk.Observation>(8)
+    defer std.sync.Channel.release(move out)
+    let replies = std.sync.Channel.new<Option<sdk.CommandAnswer>>(1)
+    defer std.sync.Channel.release(move replies)
+    let keep = replies.sink()
+    defer std.sync.Sink.release(move keep)
+    let raw = r#"[{"binding_key":"simulated-garage-door","name":"Door","kind":"cover","entities":[{"key":"door","name":"Door","type":"hearth.cover/v1","support":{"state":{},"operations":{"set":{},"stop":{}}},"initial":{"position":20,"motion":"idle"}}]}]"#
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, Control, ScriptPort(out, false, false) } {
+        let d = Devices.start(parse_devices(raw)?)?
+        assert out.try_recv().is_ok()
+        assert execute_work(mut d, sdk.command(command(LIGHT, .CoverSet(sdk.CoverPosition(64)), 7)?, replies.sink()))
+        assert replies.try_recv() is .Ok(.Some(.Accepted))
+        assert out.try_recv() is .Ok(a) && a.value is .Cover(c) && c.position == 20 && a.evidence().is_some()
+        assert execute_work(mut d, sdk.command(command(LIGHT, .CoverStop, 7)?, replies.sink()))
+        assert replies.try_recv() is .Ok(.Some(.Accepted))
+        assert out.try_recv() is .Ok(b) && b.evidence().is_none()
+    }
+}
+
+priv layer CancelCommand: sdk.Turn {
+    fn cancelled() -> bool { true }
+    fn schedule(next: Option<sdk.Deadline>) { assert false }
+}
+
+test "disabled, cancelled, expired and stopped replies cannot change power" {
+    let out = std.sync.Channel.new<sdk.Observation>(8)
+    defer std.sync.Channel.release(move out)
+    let replies = std.sync.Channel.new<Option<sdk.CommandAnswer>>(1)
+    defer std.sync.Channel.release(move replies)
+    let keep = replies.sink()
+    defer std.sync.Sink.release(move keep)
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, Control, ScriptPort(out, false, false) } {
+        let d = Devices.start(parse_devices(CYCLE_ROW)?)?
+        assert out.try_recv().is_ok()
+        d.rows[0].enabled = false
+        assert execute_work(mut d, sdk.command(command(LIGHT, .PowerSet(false), 7)?, replies.sink()))
+        assert replies.try_recv() is .Ok(.Some(.Rejected(.EntityUnavailable)))
+        d.rows[0].enabled = true
+        provide { CancelCommand } {
+            assert execute_work(mut d, sdk.command(command(LIGHT, .PowerSet(false), 7)?, replies.sink()))
+        }
+        assert replies.try_recv() is .Ok(.None)
+        let expired = command(LIGHT, .PowerSet(false), 7)?
+        std.sys.Clock.Test.advance(std.time.seconds(5))
+        assert execute_work(mut d, sdk.command(move expired, replies.sink()))
+        assert replies.try_recv().is_err()
+        assert replies.try_send(.None).is_ok()
+        assert !execute_work(mut d, sdk.command(command(LIGHT, .PowerSet(false), 7)?, replies.sink()))
+        assert out.try_recv().is_err() && d.entities()[0].current is .Some(.State(.Power(true)))
+    }
+}
+
+test "unhealthy devices reject commands before availability repair" {
+    let out = std.sync.Channel.new<sdk.Observation>(8)
+    defer std.sync.Channel.release(move out)
+    let replies = std.sync.Channel.new<Option<sdk.CommandAnswer>>(1)
+    defer std.sync.Channel.release(move replies)
+    let raw = RELAY_ROW.replace(r#""initial":false"#, r#""initial":false,"commands":{"set":{"mark_available":true}}"#)
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, Control, ScriptPort(out, false, true) } {
+        let d = Devices.start(parse_devices("[$raw]")?)?
+        assert execute_work(mut d, sdk.command(command(LIGHT, .PowerSet(true), 7)?, replies.sink()))
+        assert replies.try_recv() is .Ok(.Some(.Rejected(.EntityUnavailable)))
+        assert out.try_recv().is_err() && d.next_deadline().is_none()
+    }
+}
+
+test "action startup, periodic, trigger and manual reports spend IDs on invalid_value" {
+    let out = std.sync.Channel.new<sdk.Observation>(8)
+    defer std.sync.Channel.release(move out)
+    let replies = std.sync.Channel.new<Option<sdk.CommandAnswer>>(1)
+    defer std.sync.Channel.release(move replies)
+    let raw = r#"[{"binding_key":"simulated-light","name":"Light","kind":"light","entities":[{"key":"effect","name":"Effect","type":"hearth.enumaction/v1","support":{"state":{},"operations":{"trigger":{"values":["blink"]}}},"initial":{},"outputs":{"interval":"5s","values":[{},{}]}}]}]"#
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, Control, ScriptPort(out, true, false) } {
+        let d = Devices.start(parse_devices(raw)?)?
+        let id = sdk.EntityId.parse(LIGHT)?
+        assert d.entity(id)?.info().current is .Some(.State(.Setting(.Stateless)))
+        assert out.try_recv() is .Ok(initial) && initial.value is .Setting(.Stateless)
+        assert d.next_deadline().is_some()
+        std.sys.Clock.Test.advance(std.time.seconds(6))
+        assert d.update()?
+        assert out.try_recv() is .Ok(tick) && tick.value is .Setting(.Stateless)
+        let trigger: sdk.Operation = .Setting(.Trigger(sdk.SettingLabel.new("blink")?))
+        assert execute_work(mut d, sdk.command(command(LIGHT, trigger, 7)?, replies.sink()))
+        assert replies.try_recv() is .Ok(.Some(.Accepted))
+        assert out.try_recv() is .Ok(sent) && sent.value is .Setting(.Stateless)
+        let answer = publish_control(mut d, id, .None)?
+        let .Ok(reading) = out.try_recv() else { assert false; return }
+        assert reading.value is .Setting(.Stateless)
+        assert answer is .Published { entity: _, report: .Observation(key) } && key == reading.id
+        let wrong = sdk.Receipt.observation(reading.id.clone(), .Rejected(.WrongAdapter))
+        assert (try observation_result(reading.id, wrong, true)) is .Err(.Rejected(.WrongAdapter))
+        let duplicate = sdk.Receipt.observation(reading.id.clone(), .Duplicate)
+        assert (try observation_result(reading.id, duplicate, true)) is .Err(.Receipt)
+        let other = sdk.ObservationId.parse("obs_01912345-6789-7abc-8def-0123456789ab")?
+        let mismatched = sdk.Receipt.observation(move other, .Rejected(.UnsupportedValue))
+        assert (try observation_result(reading.id, mismatched, true)) is .Err(.Receipt)
+        let sent = std.sync.Channel.new<ReportId>(1)
+        defer std.sync.Channel.release(move sent)
+        provide { LostAcknowledgement(sent) } {
+            let result = try publish_control(mut d, id, .Some(.State(.Setting(.Stateless))))
+            assert result is .Err(.Report(.Indeterminate(key))) && sent.try_recv() is .Ok(.Observation(actual)) && key == actual
+        }
+        assert out.try_recv().is_err()
+    }
+}

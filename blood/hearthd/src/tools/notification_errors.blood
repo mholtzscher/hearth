@@ -1,0 +1,16 @@
+namespace hearthd.tools
+
+priv fn invalid_notification() -> ToolResult {
+    failure("invalid_input", "invalid notification input", "{}")
+}
+
+priv fn missing_notification() -> ToolResult {
+    failure("not_found", "notification resource not found", "{}")
+}
+
+priv fn notification_page_error(error: ParameterError) -> ToolResult {
+    match error {
+        .TypeMismatch("limit") | .ConstraintViolation("limit") => invalid_notification(),
+        _ => invalid_parameters(error),
+    }
+}

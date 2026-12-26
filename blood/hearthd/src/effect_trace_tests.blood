@@ -1,0 +1,36 @@
+namespace hearthd.telemetry
+
+/// Test fixtures for HTTP admission trace correlation checks.
+pub fn enable_trace(counts: Shared<Mutex<Counts>>) {
+    let sampler = Sampler { mode: .Always, parent_based: false, ratio: 1.0 }
+    enable(counts, sampler)
+}
+
+pub fn trace_parent_count(counts: Shared<Mutex<Counts>>) -> u64 {
+    parent_count(counts)
+}
+
+pub fn trace_parent(counts: Shared<Mutex<Counts>>, id: str) -> Option<Context> {
+    counts.with { lock => lock.with { state => state.parents.get_cloned(id) } }
+}
+
+test "trace fixture exposes the exact retained parent" {
+    let counts = counters()
+    defer { Shared.release_mutex(move counts) }
+    let .Some(parent) = parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01") else {
+        assert false
+        return
+    }
+    enable_trace(counts)
+    let id = "cmd_01950000-0000-7000-8000-000000000001"
+    provide { Completion.Recording(counts) } {
+        Completion.correlate(id, .Some(parent))
+    }
+    assert trace_parent_count(counts) == 1
+    assert trace_parent(counts, id) is .Some(seen) && seen == parent
+    provide { Completion.Recording(counts) } {
+        Completion.correlate(id, .None)
+    }
+    assert trace_parent_count(counts) == 0
+    assert trace_parent(counts, id).is_none()
+}

@@ -1,0 +1,54 @@
+namespace hearthd
+
+priv fn completions(mut app: Application, mut server: api.Server, mut db: storage.Database,
+    mut supervisor: Supervisor, mut deliveries: Deliveries, mut commands: Commands, mut invocations: Invocations)
+needs { telemetry.Completion, storage.SQLite, storage.AdmissionCommit, core.Digest, api.Http, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    let answers = commands.advance(mut db, supervisor)
+    for result in answers {
+        if result is .PersistenceFailed { .. } { std.sys.Stdio.eprintln("hearthd: command outcome persistence failed") }
+        if complete_bridge_command(mut supervisor, result) { continue }
+        if !app.runs.command(result) && !db.transaction_open() {
+            if app.sessions.command(mut db, result) is .Some(outcome) {
+                tool_output(mut app, mut server, move outcome)
+                continue
+            }
+            respond_command(mut server, mut db, mut app.clients, result) catch { error => client_failure(error) }
+        }
+    }
+    if db.transaction_open() { return }
+    let completed = deliveries.advance(mut db, supervisor)
+    for result in completed {
+        if result is .PersistenceFailed { .. } { std.sys.Stdio.eprintln("hearthd: notification outcome persistence failed") }
+        if !app.runs.delivery(result) {
+            if app.sessions.delivery(result) is .Some(outcome) {
+                tool_output(mut app, mut server, move outcome)
+                continue
+            }
+            respond_delivery(mut server, mut app.sends, result) catch { error => client_failure(error) }
+        }
+    }
+    if db.transaction_open() { return }
+    let calls = invocations.advance(mut db, supervisor)
+    for result in calls {
+        if result is .PersistenceFailed { .. } { std.sys.Stdio.eprintln("hearthd: invocation outcome persistence failed") }
+        if !app.runs.invocation(result) {
+            if app.sessions.invocation(result) is .Some(outcome) {
+                tool_output(mut app, mut server, move outcome)
+                continue
+            }
+            respond_invocation(mut server, mut app.invocation_clients, result) catch { error => client_failure(error) }
+        }
+    }
+    if db.transaction_open() { return }
+    let outcomes = app.runs.advance(mut db, mut supervisor, mut commands, mut deliveries, mut invocations, app.accepting)
+    for result in outcomes {
+        match result.outcome {
+            .Succeeded => {}
+            .Failed => std.sys.Stdio.eprintln("hearthd: automation run failed")
+            .Interrupted(_) => std.sys.Stdio.eprintln("hearthd: automation run interrupted")
+            .Unresolved { cleanup: .Some(_), .. } => std.sys.Stdio.eprintln("hearthd: automation run cleanup failed")
+            .Unresolved { cleanup: .None, .. } => std.sys.Stdio.eprintln("hearthd: automation run outcome uncertain")
+        }
+    }
+}
+

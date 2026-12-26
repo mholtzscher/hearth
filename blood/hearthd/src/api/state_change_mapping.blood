@@ -1,0 +1,120 @@
+namespace hearthd.api
+
+priv fn change_problem(status: i32, code: str, detail: str, field: str) -> Response {
+    let title = match status {
+        400 => "Bad Request",
+        404 => "Not Found",
+        415 => "Unsupported Media Type",
+        422 => "Unprocessable Entity",
+        503 => "Service Unavailable",
+        _ => "Internal Server Error",
+    }
+    if field.is_empty() { return function_problem(status, title, code, detail) }
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("title", title)
+    w.field("status", status)
+    w.field_str("detail", detail)
+    w.field_str("code", code)
+    w.key("errors")
+    w.begin_array()
+    w.begin_object()
+    w.field_str("message", "Invalid query field.")
+    w.field_str("location", "body.$field")
+    w.end_object()
+    w.end_array()
+    w.end_object()
+    Response { status, content_type: "application/problem+json", body: w.finish() }
+}
+
+priv fn change_failure(reason: hearthd.core.devices.ChangeError) -> Response {
+    let detail = "State change query failed."
+    match reason {
+        .Missing => change_problem(404, "entity_not_found", "Entity not found.", ""),
+        .Storage => change_problem(500, "internal_error", "Internal error.", ""),
+        .Canceled => change_problem(503, "query_canceled", "Query canceled.", ""),
+        .Unsupported => change_problem(422, "unsupported_source", detail, ""),
+        .Field => change_problem(422, "invalid_query", detail, "select_field"),
+        .Range => change_problem(422, "invalid_query", detail, "range"),
+        .Bucket => change_problem(422, "invalid_query", detail, "result.bucket"),
+        .BucketLimit => change_problem(422, "query_limit", detail, "result.bucket"),
+        .RowLimit => change_problem(422, "query_limit", detail, "range"),
+        .ValueType => change_problem(422, "value_type", detail, "select_field"),
+    }
+}
+
+priv fn change_times(mut w: std.json.Writer, start: std.time.Timestamp, end: std.time.Timestamp) {
+    w.field_str("from", std.time.format_rfc3339(start))
+    w.field_str("to", std.time.format_rfc3339(end))
+}
+
+priv fn change_range(mut w: std.json.Writer, start: std.time.Timestamp, end: std.time.Timestamp) {
+    w.key("range")
+    w.begin_object()
+    change_times(mut w, start, end)
+    w.end_object()
+}
+
+priv fn change_summary(mut w: std.json.Writer, width: i64, items: Vec<hearthd.core.devices.ChangeBucket>) {
+    let minutes = width / 60000000000
+    let hours = if minutes >= 60 { "${minutes / 60}h" } else { "" }
+    w.key("bucket")
+    w.begin_object()
+    w.field_str("duration", "${hours}${minutes % 60}m0s")
+    w.field_str("alignment", "range_start")
+    w.end_object()
+    w.key("buckets")
+    w.begin_array()
+    for item in items {
+        w.begin_object()
+        change_range(mut w, item.start, item.end)
+        w.field("seconds_true", item.true_ns.to_f64() / 1e9)
+        w.field("transitions_into_true", item.transitions)
+        w.field("known_seconds", item.known_ns.to_f64() / 1e9)
+        w.end_object()
+    }
+    w.end_array()
+}
+
+priv fn change_response(q: hearthd.core.devices.ChangeQuery, answer: hearthd.core.devices.ChangeResult) -> Response {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("kind", if q.bucket_ns.is_some() { "summary" } else { "timeline" })
+    w.field_str("entity_id", q.entity.as_str())
+    w.field_str("select_field", q.field)
+    change_range(mut w, q.start, q.end)
+    w.field_str("time_axis", "observed_at")
+    w.key("coverage")
+    w.begin_object()
+    w.field_str("basis", "retained_changes")
+    w.field_str("completeness", "unverified")
+    w.field("seeded", answer.seeded)
+    w.end_object()
+    match answer.data {
+        .Timeline(items) => {
+            w.key("intervals")
+            w.begin_array()
+            for item in items {
+                w.begin_object()
+                w.field_str("kind", if item.value is .Unknown { "unknown" } else { "value" })
+                change_times(mut w, item.start, item.end)
+                match item.value {
+                    .Unknown => (),
+                    .Null => {
+                        let absent: Option<bool> = .None
+                        w.field("value", absent)
+                    },
+                    .Text(text) => w.field_str("value", text),
+                    .Boolean(b) => w.field("value", b),
+                }
+                w.end_object()
+            }
+            w.end_array()
+        },
+        .Summary(items) => change_summary(mut w, q.bucket_ns ?? 0, items),
+    }
+    w.end_object()
+    let body = w.finish()
+    if body.len() > 4194304 { return change_problem(422, "query_limit", "History query result exceeds the limit.", "") }
+    json(200, move body)
+}

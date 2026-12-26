@@ -1,0 +1,28 @@
+namespace hearthd.api
+
+pub fn update_device(mut db: hearthd.storage.Database, target: Target, content_type: Option<str>, body: [u8])
+    -> Response needs { hearthd.storage.SQLite, std.sys.Clock } {
+    if target.segments.len() != 3 { return problem(404, "not found") }
+    let edits = match try metadata_patch(content_type, body, false) {
+        .Ok(value) => move value,
+        .Err(error) => return metadata_problem(error),
+    }
+    let .Ok(id) = try sdk.DeviceId.parse(target.segments[2]) else {
+        return problem(400, "device_id must be a canonical Hearth Device ID")
+    }
+    let item = if edits is .Some(patch) {
+        match try hearthd.core.devices.patch_device(mut db, id, patch.metadata, std.sys.Clock.wall()) {
+            .Ok(value) => move value,
+            .Err(error) => return metadata_patch_error(error),
+        }
+    } else {
+        let result = hearthd.core.devices.get_device(mut db, id, .None, 1) ?? return problem(500, "internal error")
+        let .Some(value) = result else { return metadata_error(.DeviceNotFound) }
+        value.device
+    }
+    let w = std.json.Writer.new()
+    w.begin_object()
+    device_fields(mut w, item)
+    w.end_object()
+    json(200, w.finish())
+}

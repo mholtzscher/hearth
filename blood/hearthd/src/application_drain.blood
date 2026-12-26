@@ -1,0 +1,51 @@
+namespace hearthd
+
+priv fn release_empty(move supervisor: Supervisor, move deliveries: Deliveries) {
+    loop (owner: Deliveries = move deliveries) {
+        assert owner.is_empty()
+        match move Deliveries.finish(move owner) {
+            .None => break
+            .Some(left) => continue(move left)
+        }
+    }
+    loop (s: Supervisor = move supervisor) {
+        assert s.slots.is_empty_linear()
+        match move Supervisor.finish(move s) {
+            .None => break
+            .Some(left) => continue(move left)
+        }
+    }
+}
+
+// An unresolved transaction rules out even shutdown writes. Fence in memory;
+// startup recovery owns the durable rows. Release pending replies after join.
+priv fn abandon_writer(mut s: Supervisor) needs { std.sys.Clock } {
+    s.stopping = true
+    s.ingress.close()
+    defer discard_bridge_replies(std.mem.replace(mut s.bridge_replies, Vec.new_linear<BridgeWaiter>()))
+    for i in 0..s.slots.len_linear() {
+        let _ = s.slots[i].worker.shutdown(std.sys.Clock.now())
+    }
+    loop {
+        let next = s.try_recv()
+        match move next {
+            .None => break
+            .Some(work) => runtime.CoreWork.discard(move work)
+        }
+    }
+}
+
+priv fn discard_deliveries(s: Supervisor, mut deliveries: Deliveries) needs { std.sys.Clock } {
+    while !deliveries.is_empty() {
+        let old = std.mem.replace(mut deliveries.work, Vec.new_linear<DeliveryWork>())
+        Vec.drain_with(move old) { move item =>
+            let result = poll_delivery(s, move item)
+            match move result {
+                .Writing { .. } => {}
+                .Waiting { id, adapter, generation, pending } => deliveries.work.push_linear(.Waiting {
+                    id: move id, adapter: move adapter, generation, pending: move pending,
+                })
+            }
+        }
+    }
+}

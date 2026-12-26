@@ -1,0 +1,38 @@
+namespace hearthd
+
+priv fn simulator_busy() -> api.Response {
+    api.json(503, "{\"error\":\"control channel stopping\"}\n")
+}
+
+/// Caller restricts this route to checked loopback simulator configurations.
+/// Reserve at most half the HTTP slots and reject oversized fanout before
+/// submitting any mutation. All destinations share one monotonic deadline.
+pub fn SimulatorRequests.route(mut owner: SimulatorRequests, mut server: api.Server,
+    mut db: storage.Database, mut supervisor: Supervisor, request: api.Request, ready: bool)
+    needs { api.Http, storage.SQLite, std.sys.Clock } fails { api.HttpError } {
+    let token = request.token
+    if !ready || owner.batches.len_linear() >= 16 { return server.respond(token, simulator_busy())? }
+    let parsed = api.parse_simulator(mut db, request)
+    let plan = match move parsed {
+        .Err(response) => return server.respond(token, move response)?,
+        .Ok(value) => move value,
+    }
+    let ids = supervisor.active_simulators()
+    if plan.adapter_id.is_none() && ids.len() > 32 { return server.respond(token, simulator_busy())? }
+    let until = sdk.Deadline { monotonic_ns: std.sys.Clock.now() + 5_000_000_000 }
+    let batch = SimulatorBatch { token, plan: move plan, waiting: Vec.new_linear<ControlSlot>(), replies: [] }
+    for id in ids {
+        if batch.plan.adapter_id is .Some(target) && target != id { continue }
+        let result = try supervisor.submit_control(id, batch.plan.input.clone(), until)
+        match move result {
+            .Ok(pending) => batch.waiting.push_linear(ControlSlot { id: id.clone(), pending: move pending })
+            .Err(_) => batch.replies.push(api.SimulatorReply { adapter_id: id.clone(), output: .Unavailable })
+        }
+    }
+    if batch.waiting.is_empty_linear() {
+        let response = api.simulator_response(batch.plan, batch.replies)
+        abandon_batch(move batch)
+        return server.respond(token, move response)?
+    }
+    owner.batches.push_linear(move batch)
+}

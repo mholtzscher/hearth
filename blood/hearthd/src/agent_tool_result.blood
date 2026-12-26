@@ -1,0 +1,26 @@
+namespace hearthd
+
+pub enum AgentDecision { Immediate(AgentObservation), Bridged(tools.Call) }
+
+pub struct AgentObservation {
+    pub message: core.agent.Message
+    pub next: Option<core.agent.Context> = .None
+    pub halt: bool = false
+    pub transient: bool = false
+}
+
+priv fn observe(call: core.agent.ToolCall, move content: str, failed: bool) -> AgentObservation {
+    AgentObservation { message: .Tool {
+        call_id: call.id.clone(), name: call.name.clone(), content: move content, modeled_failure: failed,
+    } }
+}
+
+pub fn agent_tool_result(call: core.agent.ToolCall, result: tools.ToolResult) -> AgentObservation {
+    observe(call, result.text().to_owned(), result.is_error())
+}
+
+pub fn agent_tool_failure(call: core.agent.ToolCall) -> AgentObservation {
+    let observation = observe(call, core.agent.FAILED_TOOL_OUTCOME.clone(), false)
+    observation.transient = true
+    move observation
+}

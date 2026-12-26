@@ -1,0 +1,222 @@
+namespace hearthd
+
+priv layer CyclePeer(move output: str): transport.ModelIO needs { transport.ModelIO } {
+    fn start(url: str, bearer: str, session: transport.ModelSession, payload: [u8], timeout_ms: u64)
+        -> transport.ModelStream fails { transport.StartError } {
+        assert timeout_ms > 0 && timeout_ms <= 30000
+        if output.contains("output_text") {
+            let body = std.text.from_utf8_slice(payload) ?? ""
+            assert body.contains("function_call_output") && body.contains("devices_ok")
+        }
+        transport.ModelStream.inert()
+    }
+    fn poll(mut stream: transport.ModelStream) -> transport.ModelPoll {
+        let data = "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":$output}}\n\n"
+        .Chunk { status: 200, bytes: std.bytes.of_str(data) }
+    }
+    fn close(move stream: transport.ModelStream) { transport.ModelIO.close(move stream) }
+}
+
+priv fn cycle_settings() -> config.Agent fails { config.Error } {
+    provide { std.sys.MemFs(), std.sys.Env.Test } {
+        std.sys.Env.Test.set("HEARTH_OPENAI_API_KEY", "synthetic")
+        std.sys.Env.Test.set("HEARTHD_HOUSEHOLD_TIMEZONE", "UTC")
+        std.sys.Env.Test.set("HEARTHD_SQLITE_PATH", "env.db")
+        let cfg = config.load([])?
+        cfg.agent
+    }
+}
+
+priv const DEVICE_CALL: str = r#"{"type":"function_call","call_id":"a","name":"list_devices","arguments":"{}"}"#
+
+test "bridge waits once after assistant commit and resumes from committed result" {
+    provide { std.sys.Host, storage.SQLite, core.Digest, transport.Live, CyclePeer("[$DEVICE_CALL]") } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("cycle.db")?, .Create)?
+        defer db.close()?
+        let settings = cycle_settings()?
+        let c = core.agent.create_conversation(mut db, std.sys.Clock.wall())?
+        let id = core.agent.ConversationId.parse(c.id)?
+        let now = std.sys.Clock.now()
+        let cap = sdk.Deadline { monotonic_ns: now + 30000000000 }
+        let input = core.agent.parse_turn_input(r#"{"text":"Read"}"#)?
+        let admitted = core.agent.admit_turn(mut db, settings, id, move input, cap, now)?
+        let turn = AgentTurn.new(move admitted, settings, tool_assets(), agent_catalog(), "us")?
+        defer turn.close()
+        let events: Vec<core.agent.TurnEvent> = []
+        for i in 0..3 { assert turn.step(mut db, mut events) is .Progress }
+        let rows = core.agent.list_messages(mut db, c.id)?
+        assert rows.len() == 2 && rows[1].message is .Assistant(r) && r.continuation.is_some()
+        assert turn.step(mut db, mut events) is .Bridge { call_id, .. } && call_id == "a"
+        assert turn.step(mut db, mut events) is .Pending
+        assert turn.complete(mut db, "b", .None, mut events).is_none()
+        let result = tools.success_json(r#"{"devices_ok":true}"#)
+        assert turn.complete(mut db, "a", .Some(move result), mut events) is .Some(.Progress)
+        assert turn.complete(mut db, "a", .None, mut events).is_none()
+        assert core.agent.list_messages(mut db, c.id)?.len() == 3
+        let final_output = r#"[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Done"}]}]"#
+        provide { CyclePeer(final_output) } {
+            assert turn.step(mut db, mut events) is .Progress
+            assert turn.step(mut db, mut events) is .Finished { reply, .. } && reply == "Done"
+        }
+        assert core.agent.list_messages(mut db, c.id)?.len() == 4
+        assert events[0] is .Started && events[events.len() - 2] is .ToolFinished { .. }
+        assert events[events.len() - 1] is .Finished { .. }
+        assert turn.stop(mut events) is .Closed
+    }
+}
+
+test "last iteration question commits and ends before a later call" {
+    let question = r#"{"question":"Which?","options":[{"id":"a","label":"A"},{"id":"b","label":"B"}]}"#
+    let ask = "{\"type\":\"function_call\",\"call_id\":\"q\",\"name\":\"ask_user\",\"arguments\":${std.json.encode(question)}}"
+    provide { std.sys.Host, storage.SQLite, core.Digest, transport.Live, CyclePeer("[$ask,$DEVICE_CALL]") } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("question.db")?, .Create)?
+        defer db.close()?
+        let settings = cycle_settings()?
+        settings.max_iterations = 1
+        let c = core.agent.create_conversation(mut db, std.sys.Clock.wall())?
+        let id = core.agent.ConversationId.parse(c.id)?
+        let now = std.sys.Clock.now()
+        let cap = sdk.Deadline { monotonic_ns: now + 30000000000 }
+        let input = core.agent.parse_turn_input(r#"{"text":"Ask"}"#)?
+        let admitted = core.agent.admit_turn(mut db, settings, id, move input, cap, now)?
+        let turn = AgentTurn.new(move admitted, settings, tool_assets(), agent_catalog(), "us")?
+        defer turn.close()
+        let events: Vec<core.agent.TurnEvent> = []
+        for i in 0..3 { assert turn.step(mut db, mut events) is .Progress }
+        assert turn.step(mut db, mut events) is .Finished { reply, tool_calls, .. }
+            && reply.is_empty() && tool_calls.len() == 1 && tool_calls[0] == "ask_user"
+        assert turn.step(mut db, mut events) is .Closed
+        let rows = core.agent.list_messages(mut db, c.id)?
+        assert rows.len() == 3 && rows[2].message is .Tool { call_id, .. } && call_id == "q"
+        assert events[events.len() - 3] is .ToolStarted(_)
+        assert events[events.len() - 2] is .ToolFinished { .. }
+        assert events[events.len() - 1] is .Finished { .. }
+    }
+}
+
+test "commit faults, cancellation, deadline and iteration cutoff fence every late handoff" {
+    provide { std.sys.Host, storage.SQLite, core.Digest, transport.Live, CyclePeer("[$DEVICE_CALL]") } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("limits.db")?, .Create)?
+        defer db.close()?
+        let settings = cycle_settings()?
+        settings.max_iterations = 1
+        for mode in ["assistant", "tool", "cancel", "deadline", "limit", "failure"] {
+            let c = core.agent.create_conversation(mut db, std.sys.Clock.wall())?
+            let id = core.agent.ConversationId.parse(c.id)?
+            provide { std.sys.Clock.Test } {
+                let now = std.sys.Clock.now()
+                let cap = sdk.Deadline { monotonic_ns: now + 30000000000 }
+                let input = core.agent.parse_turn_input(r#"{"text":"Read"}"#)?
+                let admitted = core.agent.admit_turn(mut db, settings, id, move input, cap, now)?
+                let turn = AgentTurn.new(move admitted, settings, tool_assets(), agent_catalog(), "us")?
+                defer turn.close()
+                let events: Vec<core.agent.TurnEvent> = []
+                assert turn.step(mut db, mut events) is .Progress
+                assert turn.step(mut db, mut events) is .Progress
+                if mode == "cancel" {
+                    assert turn.stop(mut events) is .Failed(.Cancelled)
+                } else if mode == "assistant" {
+                    db.batch("PRAGMA query_only=ON")?
+                    assert turn.step(mut db, mut events) is .Failed(.Failed)
+                    db.batch("PRAGMA query_only=OFF")?
+                    assert core.agent.list_messages(mut db, c.id)?.len() == 1
+                    for event in events { assert !(event is .ToolStarted(_)) }
+                } else {
+                    assert turn.step(mut db, mut events) is .Progress
+                    assert turn.step(mut db, mut events) is .Bridge { .. }
+                    let result = tools.success_json("{}")
+                    if mode == "deadline" {
+                        std.sys.Clock.Test.advance(std.time.nanos(30000000000))
+                        assert turn.step(mut db, mut events) is .Failed(.Deadline)
+                    } else if mode == "tool" {
+                        db.batch("PRAGMA query_only=ON")?
+                        assert turn.complete(mut db, "a", .Some(result), mut events) is .Some(.Failed(.Failed))
+                        db.batch("PRAGMA query_only=OFF")?
+                        assert core.agent.list_messages(mut db, c.id)?.len() == 2
+                        for event in events { assert !(event is .ToolFinished { .. }) }
+                    } else if mode == "limit" {
+                        assert turn.complete(mut db, "a", .Some(result), mut events) is .Some(.Progress)
+                        assert turn.step(mut db, mut events) is .Failed(.Failed)
+                    } else {
+                        assert turn.complete(mut db, "a", .None, mut events) is .Some(.Failed(.Failed))
+                        let rows = core.agent.list_messages(mut db, c.id)?
+                        assert rows[2].message is .Tool { content, .. } && content == core.agent.FAILED_TOOL_OUTCOME
+                        assert events[events.len() - 2] is .ToolFinished { .. }
+                    }
+                }
+                let count = events.len()
+                assert events[count - 1] is .Failed(_)
+                assert turn.complete(mut db, "a", .None, mut events).is_none()
+                assert turn.step(mut db, mut events) is .Closed && events.len() == count
+            }
+        }
+    }
+}
+
+test "ordered search then compose adopts committed discovery and returns one presentation" {
+    let query = r#"{"query":"select:compose_view","max_results":1}"#
+    let draft = r#"{"mode":"create","title":"Draft","layout":{"type":"Note","text":"Hello"}}"#
+    let find = "{\"type\":\"function_call\",\"call_id\":\"s\",\"name\":\"tool_search\",\"arguments\":${std.json.encode(query)}}"
+    let compose = "{\"type\":\"function_call\",\"call_id\":\"v\",\"name\":\"compose_view\",\"arguments\":${std.json.encode(draft)}}"
+    provide { std.sys.Host, storage.SQLite, core.Digest, transport.Live, CyclePeer("[$find,$compose]") } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("compose.db")?, .Create)?
+        defer db.close()?
+        let settings = cycle_settings()?
+        let c = core.agent.create_conversation(mut db, std.sys.Clock.wall())?
+        let id = core.agent.ConversationId.parse(c.id)?
+        let now = std.sys.Clock.now()
+        let cap = sdk.Deadline { monotonic_ns: now + 30000000000 }
+        let input = core.agent.parse_turn_input(r#"{"text":"Show"}"#)?
+        let admitted = core.agent.admit_turn(mut db, settings, id, move input, cap, now)?
+        let turn = AgentTurn.new(move admitted, settings, tool_assets(), agent_catalog(), "us")?
+        defer turn.close()
+        let events: Vec<core.agent.TurnEvent> = []
+        for i in 0..5 { assert turn.step(mut db, mut events) is .Progress }
+        let rows = core.agent.list_messages(mut db, c.id)?
+        assert rows.len() == 4 && rows[2].message is .Tool { call_id, .. } && call_id == "s"
+        assert rows[3].message is .Tool { call_id, .. } && call_id == "v"
+        assert events[events.len() - 2] is .ToolFinished { .. }
+        assert events[events.len() - 1] is .Presented { .. }
+        provide { CyclePeer("[]") } {
+            assert turn.step(mut db, mut events) is .Progress
+            assert turn.step(mut db, mut events) is .Finished { artifacts, .. } && artifacts.len() == 1
+        }
+        assert events[events.len() - 1] is .Finished { .. }
+    }
+}
+
+test "only the current admitted automation selection enables draft proposals" {
+    provide { std.sys.Host, storage.SQLite, transport.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("selection.db")?, .Create)?
+        defer db.close()?
+        let settings = cycle_settings()?
+        let c = core.agent.create_conversation(mut db, std.sys.Clock.wall())?
+        let id = core.agent.ConversationId.parse(c.id)?
+        let now = std.sys.Clock.now()
+        let cap = sdk.Deadline { monotonic_ns: now + 30000000000 }
+        let definition = r#"{"enabled":false,"name":"Manual","steps":[{"duration_ms":1000,"id":"wait","kind":"delay"}],"triggers":[]}"#
+        let edit = r#"{"text":"Edit","automation_context":{"mode":"create","definition_json":DATA}}"#.replace("DATA", std.json.encode(definition))
+        for body in [edit.clone(), r#"{"text":"Read"}"#] {
+            let input = core.agent.parse_turn_input(body)?
+            let admitted = core.agent.admit_turn(mut db, settings, id, move input, cap, now)?
+            assert admitted.messages[0] is .User { context: .None, text, .. } && text.contains("Selected automation draft")
+            let turn = AgentTurn.new(move admitted, settings, tool_assets(), agent_catalog(), "us")?
+            defer turn.close()
+            let enabled = false
+            for tool in turn.agent.visible() {
+                if tool.name == "propose_automation_changes" { enabled = true }
+            }
+            assert enabled == (body == edit)
+        }
+    }
+}

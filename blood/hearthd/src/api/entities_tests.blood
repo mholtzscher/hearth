@@ -1,0 +1,141 @@
+namespace hearthd.api
+
+priv const FIRST_ENTITY: str = "ent_01950000-0000-7000-8000-000000000001"
+priv const SECOND_ENTITY: str = "ent_01950000-0000-7000-8000-000000000002"
+
+priv fn entity_fixture(mut db: hearthd.storage.Database) needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    db.batch("""
+        INSERT INTO devices(id,kind,name,created_at,updated_at)
+        VALUES('dev_01950000-0000-7000-8000-000000000001','monitor','Monitor','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z');
+        INSERT INTO adapter_bindings SELECT 'custom','station',id,'station',created_at,updated_at FROM devices;
+        INSERT INTO entities(id,device_id,name,name_override,type_id,support_json,enabled,created_at,updated_at)
+        SELECT 'ent_01950000-0000-7000-8000-000000000001',id,'Tree Pollen Level','Trees','hearth.numericsensor/v1',
+          '{"state":{"unit":"1","minimum":1,"maximum":5,"quantity_kind":"category_level"},"operations":{}}',0,created_at,updated_at FROM devices;
+        INSERT INTO entities(id,device_id,name,type_id,support_json,created_at,updated_at)
+        SELECT 'ent_01950000-0000-7000-8000-000000000002',id,'Indoor','hearth.dailyoutlook/v1',
+          '{"state":{"series":[{"key":"indoor","name":"Indoor","unit":"Cel","minimum":-50,"maximum":60,"quantity_kind":"temperature","scale":{"kind":"continuous","bands":[{"from":-50,"words":"Cool","concern":"neutral"},{"from":20,"words":"Warm","concern":"normal"}]}}]},"operations":{}}',
+          created_at,updated_at FROM devices;
+        INSERT INTO adapter_entity_mappings SELECT 'custom','station',id,id,id,created_at,updated_at FROM entities;
+        INSERT INTO health_transitions(resource_kind,entity_id,adapter_id,status,reason_code,source,observed_at)
+        SELECT 'entity',id,'custom','unknown','hearth.awaiting_entity_report','core',created_at FROM entities;
+        INSERT INTO labels SELECT 'lbl_01950000-0000-7000-8000-000000000001','Lab','lab','area',created_at,updated_at FROM devices;
+        INSERT INTO labels SELECT 'lbl_01950000-0000-7000-8000-000000000002','Local','local','tag',created_at,updated_at FROM devices;
+        UPDATE devices SET area_id=(SELECT id FROM labels WHERE kind='area');
+        INSERT INTO device_tags SELECT devices.id,labels.id FROM devices,labels WHERE labels.kind='tag';
+        INSERT INTO entity_tags SELECT entities.id,labels.id FROM entities,labels WHERE labels.kind='tag';
+        INSERT INTO observations(observation_id,adapter_id,entity_id,disposition,state_value_json,adapter_received_at,source_updated_at,observed_at)
+        SELECT replace(id,'ent_','obs_'),'custom',id,'applied',
+          CASE WHEN name='Indoor' THEN '{"periods":[{"date":"2026-01-02","values":{"indoor":20}}]}' ELSE '4' END,
+          created_at,NULL,'2026-01-01T00:00:01.120000000Z' FROM entities;
+        INSERT INTO entity_states SELECT entity_id,observation_id,state_value_json,adapter_received_at,source_updated_at,observed_at,receive_order FROM observations;
+        """)?
+}
+
+test "canonical Entity pages and paired detail retain the State anchor and inherited labels" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let run = hearthd.core.adapters.activate(mut db, "custom", "monitor", "1", at)?
+        let _ = hearthd.core.adapters.record_health(mut db, "custom", run, .Healthy, at, at)?
+        entity_fixture(mut db)?
+        let first = list_entities(mut db, Target.parse("/v1/entities?units=canonical&limit=1")?, "us")
+        assert first.status == 200
+        let doc = std.json.Cursor.new(first.body)
+        let token = doc.field("next_cursor")?.as_str()?
+        assert decode_cursor(token)? == "{\"v\":1,\"resource\":\"entities\",\"id\":\"$FIRST_ENTITY\"}"
+        let rows = doc.field("items")?
+        let row = rows.next_elem()?.unwrap_or(std.json.Cursor.new("null"))
+        assert row.field("name")?.as_str()? == "Trees"
+        assert row.field("adapter_name")?.as_str()? == "Tree Pollen Level"
+        assert row.field("adapter_id")?.as_str()? == "custom"
+        assert row.field("support")?.field("state")?.field("quantity_kind")?.as_str()? == "category_level"
+        assert row.field("state")?.field("value")?.as_u64()? == 4
+        assert row.field("state")?.field("observed_at")?.as_str()? == "2026-01-01T00:00:01.12Z"
+        assert row.field("state")?.field("observation_id")?.as_str()? == "obs_01950000-0000-7000-8000-000000000001"
+        assert row.field("area")?.field("source")?.as_str()? == "device"
+        assert row.field("availability")?.field("reason")?.field("code")?.as_str()? == "hearth.awaiting_entity_report"
+        assert !first.body.contains("source_updated_at") && first.body.contains("\"enabled\":false")
+        let second = list_entities(mut db, Target.parse("/v1/entities?units=canonical&cursor=$token")?, "us")
+        assert second.status == 200 && !second.body.contains("next_cursor")
+        assert second.body.contains(SECOND_ENTITY) && second.body.contains("/periods/0/values/indoor")
+        let detail = get_entity(mut db, Target.parse("/v1/entities/$SECOND_ENTITY")?, "us")
+        assert detail.status == 200 && !detail.body.contains("quantities")
+        assert detail.body.contains("\"value\":20,\"unit\":\"Cel\"")
+        assert detail.body.contains("\"value\":68,\"unit\":\"[degF]\"")
+        let tree = get_entity(mut db, Target.parse("/v1/entities/$FIRST_ENTITY")?, "metric")
+        assert tree.body.contains("\"canonical\":{\"value\":4,\"unit\":\"1\"}")
+        assert tree.body.contains("\"fraction_digits\":0")
+        let filtered = list_entities(mut db, Target.parse("/v1/entities?type=hearth.dailyoutlook/v1&label_id=lbl_01950000-0000-7000-8000-000000000002")?, "metric")
+        assert filtered.status == 200 && filtered.body.contains(SECOND_ENTITY) && !filtered.body.contains(FIRST_ENTITY)
+        assert list_entities(mut db, Target.parse("/v1/entities?type=hearth.dailyoutlook/v1&cursor=$token")?, "us").status == 400
+        let tags = row.field("tags")?
+        let tag = tags.next_elem()?.unwrap_or(std.json.Cursor.new("null"))
+        assert tag.field("name")?.as_str()? == "Local" && tags.next_elem()?.is_none()
+        assert rows.next_elem()?.is_none()
+        let observed = std.time.parse_rfc3339("2026-01-01T00:00:02Z")?
+        let received = std.time.parse_rfc3339("2026-01-01T00:00:03Z")?
+        let report = sdk.Availability.new(sdk.AvailabilityId.parse("avl_01950000-0000-7000-8000-000000000001")?, [
+            sdk.AvailabilityEntry { entity: sdk.EntityId.parse(FIRST_ENTITY)?, status: .Available, source_observed_at: observed },
+        ])?
+        let _ = hearthd.core.devices.report_availability(mut db, "custom", run, sdk.HealthRevision.new(2)?, report, received)?
+        let live = get_entity(mut db, Target.parse("/v1/entities/$FIRST_ENTITY")?, "metric")
+        let availability = std.json.Cursor.new(live.body).field("availability")?
+        assert availability.field("source")?.as_str()? == "entity_report"
+        assert availability.field("status")?.as_str()? == "available"
+        assert availability.field("source_observed_at")?.as_str()? == "2026-01-01T00:00:02Z"
+        assert availability.field("since")?.as_str()? == "2026-01-01T00:00:03Z"
+        assert !live.body.contains("\"reason\"")
+        let loss = std.time.parse_rfc3339("2026-01-01T00:00:04Z")?
+        let _ = hearthd.core.adapters.record_health(mut db, "custom", run, .Unhealthy("adapter.down"), received, loss)?
+        let lost = get_entity(mut db, Target.parse("/v1/entities/$FIRST_ENTITY")?, "metric")
+        let details = std.json.Cursor.new(lost.body)
+        let offline = details.field("availability")?
+        assert offline.field("source")?.as_str()? == "adapter_health"
+        assert offline.field("reason")?.field("code")?.as_str()? == "adapter.down"
+        assert offline.field("source_observed_at")?.as_str()? == "2026-01-01T00:00:03Z"
+        assert offline.field("evidence_at")?.as_str()? == "2026-01-01T00:00:04Z"
+        assert details.field("state")?.field("observation_id")?.as_str()? == "obs_01950000-0000-7000-8000-000000000001"
+        db.batch("DELETE FROM entity_states")?
+        let empty = get_entity(mut db, Target.parse("/v1/entities/$FIRST_ENTITY")?, "metric")
+        assert empty.status == 200 && empty.body.contains("\"state\":null")
+        db.batch("UPDATE entities SET support_json='{}'")?
+        let broken = list_entities(mut db, Target.parse("/v1/entities")?, "metric")
+        assert broken.status == 500 && broken.body == problem(500, "internal error").body
+    }
+}
+
+test "Entity target errors distinguish invalid IDs, unknown Entities, bad filters and empty pages" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+        defer db.close()?
+        assert get_entity(mut db, Target.parse("/v1/entities/$FIRST_ENTITY")?, "metric").status == 404
+        assert list_entities(mut db, Target.parse("/v1/entities?units=canonical")?, "metric").body == "{\"items\":[]}"
+        assert get_entity(mut db, Target.parse("/v1/entities/bad")?, "metric").status == 400
+        assert get_entity(mut db, Target.parse("/v1/entities/ent_01950000-0000-4000-8000-000000000001")?, "metric").status == 400
+        for suffix in ["?units=bad", "?cursor=e30",
+            "?device_id=bad", "?label_id=lbl_01950000-0000-7000-8000-000000000001", "?type=bad", "?units=a&units=b"] {
+            assert list_entities(mut db, Target.parse("/v1/entities$suffix")?, "metric").status == 400
+        }
+        let limit = list_entities(mut db, Target.parse("/v1/entities?limit=201")?, "metric")
+        assert limit.status == 422
+        assert limit.body == r#"{"title":"Unprocessable Entity","status":422,"detail":"validation failed","errors":[{"message":"expected number <= 200","location":"query.limit","value":201}]}"#
+        let precedence = list_entities(mut db, Target.parse("/v1/entities?units=bad&limit=201")?, "metric")
+        assert precedence.status == 422 && precedence.body == limit.body
+        let invalid_first = list_entities(mut db, Target.parse("/v1/entities?limit=abc&limit=1")?, "metric")
+        assert invalid_first.status == 422
+        assert invalid_first.body == r#"{"title":"Unprocessable Entity","status":422,"detail":"validation failed","errors":[{"message":"invalid integer","location":"query.limit","value":"abc"}]}"#
+        let valid_first = list_entities(mut db, Target.parse("/v1/entities?limit=1&limit=abc")?, "metric")
+        assert valid_first.status == 200 && valid_first.body == "{\"items\":[]}"
+        let empty = list_entities(mut db, Target.parse("/v1/entities?limit=")?, "metric")
+        assert empty.status == 200 && empty.body == "{\"items\":[]}"
+        let repeated = list_entities(mut db, Target.parse("/v1/entities?limit=1&limit=0")?, "metric")
+        assert repeated.status == 200 && repeated.body == "{\"items\":[]}"
+        let plus = list_entities(mut db, Target.parse("/v1/entities?limit=%2B1")?, "metric")
+        assert plus.status == 200 && plus.body == "{\"items\":[]}"
+    }
+}

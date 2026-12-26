@@ -1,0 +1,43 @@
+namespace hearthd
+
+priv layer TimerClock(at: std.time.Timestamp): std.sys.Clock {
+    fn now() -> u64 { 0 }
+    fn wall() -> std.time.Timestamp { at }
+    fn zone_offset(t: std.time.Timestamp) -> i64 { 0 }
+    fn sleep(d: std.time.Duration) { assert false }
+}
+
+test "calendar samples current Chicago minute once, skips missed alarm and respects cut" {
+    provide { telemetry.Completion.Discard, std.sys.Host, storage.SQLite, core.Digest, storage.AdmissionCommit.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("calendar.db")?, .Create)?
+        defer db.close()?
+        let start = std.time.parse_rfc3339("2026-11-01T06:28:00Z")?
+        let _ = core.devices.garden(mut db, start)?
+        let raw = """
+            {"name":"Alarm","enabled":true,"triggers":[{"id":"alarm","kind":"cron","expression":"29,30 1 * * SUN"}],
+            "steps":[{"id":"send","kind":"notification","destination_id":"ndst_01950000-0000-7000-8000-000000000002","title":"","message":"ok"}]}
+            """
+        let _ = core.automations.create(mut db, core.automations.parse_create(raw)?, start)?
+        let timers = provide { TimerClock(start) } { boot_timers(mut db, "America/Chicago")? }
+        assert timers.startup.ns == start.ns
+        let first = std.time.parse_rfc3339("2026-11-01T06:30:03Z")?
+        provide { TimerClock(first) } {
+            assert schedule_turn(mut timers, mut db, true) is .Admitted(batch) && batch.launches.len() == 1
+            assert schedule_turn(mut timers, mut db, true) is .Idle
+        }
+        let repeated = std.time.parse_rfc3339("2026-11-01T07:30:04Z")?
+        provide { TimerClock(repeated) } {
+            assert schedule_turn(mut timers, mut db, true) is .Admitted(batch) && batch.launches.is_empty()
+        }
+        db.query("SELECT count(*) FROM automation_history", []) { row =>
+            assert row == [.Integer(2)]
+            .Ok(())
+        }?
+        provide { TimerClock(std.time.parse_rfc3339("2026-11-01T08:31:00Z")?) } {
+            assert schedule_turn(mut timers, mut db, false) is .Idle
+            assert sequence_turn(mut timers, mut db, true) is .Idle
+        }
+    }
+}

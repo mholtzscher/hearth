@@ -1,0 +1,20 @@
+namespace hearthd.api
+
+priv fn invalid_adapter_id() -> Response {
+    problem(400, "adapter_id must be a subject-safe slug")
+}
+
+@derive(std.Json)
+priv struct RetirementConflict {
+    title: str,
+    status: i32,
+    detail: str,
+    code: str,
+}
+
+priv fn retirement_conflict(code: str, detail: str) -> Response {
+    let body = std.json.encode(RetirementConflict {
+        title: "Conflict", status: 409, detail: detail.clone(), code: code.clone(),
+    })
+    Response { status: 409, content_type: "application/problem+json", body }
+}

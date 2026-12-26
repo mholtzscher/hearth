@@ -1,0 +1,53 @@
+namespace hearthd
+
+priv fn await_control_stop(move ctx: hearthd.runtime.WorkerContext<hearthd.config.Adapter>) needs { std.sys.Clock } {
+    let limit = until_limit()
+    while !ctx.control.cancelled() { assert std.sys.Clock.now() < limit.monotonic_ns }
+    hearthd.runtime.WorkerContext.release(move ctx)
+}
+
+priv fn refused_control(mut s: Supervisor, id: str) -> hearthd.simulator.AdmissionError needs { std.sys.Clock } {
+    let result = try s.submit_control(id, .Entities, until_limit())
+    match move result {
+        .Ok(p) => { hearthd.simulator.ControlPending.cancel(move p); assert false; .Closed }
+        .Err(reason) => reason
+    }
+}
+
+test "only explicit simulators admit controls and shutdown closes queued reservations before join" {
+    provide { std.sys.Host, std.sys.Threads.Live, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let _ = s.start(mut db, settings("ordinary"), "simulator", "1", at) { move ctx => provide { std.sys.Clock.Live } { await_control_stop(move ctx) } }?
+        assert refused_control(mut s, "ordinary") is .Closed
+        for id in ["west", "east"] {
+            let adapter = simulator_fixture(id)?
+            let _ = s.start(mut db, move adapter, "simulator", "1", at) { move ctx => provide { std.sys.Clock.Live } { await_control_stop(move ctx) } }?
+        }
+        let ids = s.active_simulators()
+        assert ids.len() == 2 && ids[0] == "west" && ids[1] == "east"
+        for _ in 0..15 {
+            let p = s.submit_control("west", .Entities, until_limit())?
+            hearthd.simulator.ControlPending.cancel(move p)
+        }
+        let last = s.submit_control("west", .Invocations, until_limit())?
+        assert refused_control(mut s, "west") is .Busy
+        let stopped: Option<()> = try s.stop(mut db, at)
+        let result = hearthd.simulator.ControlPending.poll(move last)
+        match move result {
+            .Waiting(p) => { hearthd.simulator.ControlPending.cancel(move p); assert false }
+            .Closed => {}
+            .Answer(_) | .Expired => { assert false }
+        }
+        assert stopped.is_some()
+        assert s.active_simulators().is_empty()
+        assert refused_control(mut s, "east") is .Closed
+        let limit = until_limit()
+        while !s.reap() { assert std.sys.Clock.now() < limit.monotonic_ns }
+    }
+}

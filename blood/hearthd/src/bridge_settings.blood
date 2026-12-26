@@ -1,0 +1,15 @@
+namespace hearthd.config
+
+priv fn homekit_settings(doc: yaml.Doc, node: yaml.NodeId) -> homekit.Settings fails { Error } {
+    let fields = mapping(doc, node, ["data_dir", "bridge_name", "listen_port", "interfaces",
+        "resync_interval", "temperature_display_unit"])?
+    let display: homekit.Display = match setting(doc, fields, "temperature_display_unit", "celsius")? {
+        "celsius" => .Celsius
+        "fahrenheit" => .Fahrenheit
+        _ => fail .InvalidAdapter
+    }
+    let interval = duration_ns(setting(doc, fields, "resync_interval", "60s")?)?
+    let port = setting_port(doc, fields, "listen_port")? ?? 21063
+    homekit.Settings.new(setting(doc, fields, "bridge_name", "Hearth")?, setting(doc, fields, "data_dir", "")?,
+        setting_list(doc, fields, "interfaces")?, interval, display, port) ?? fail .InvalidAdapter
+}

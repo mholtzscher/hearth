@@ -1,0 +1,108 @@
+namespace hearthd
+
+priv fn answering_controls(move ctx: runtime.WorkerContext<config.Adapter>) needs { std.sys.Clock } {
+    let limit = until_limit()
+    while !ctx.control.cancelled() {
+        assert std.sys.Clock.now() < limit.monotonic_ns
+        let next = ctx.control.try_control()
+        match move next {
+            .None => continue
+            .Some(item) => {
+                let _ = simulator.Request.answer(move item, .Invalid)
+            }
+        }
+    }
+    runtime.WorkerContext.release(move ctx)
+}
+
+priv fn sim_client(mut owner: SimulatorRequests, mut server: api.Server, mut db: storage.Database,
+    mut s: Supervisor, path: str, ready: bool) -> std.os.Fd
+    needs { api.Http, storage.SQLite, std.sys.Net, std.sys.Clock } fails { api.HttpError, std.sys.IoError } {
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(server.bound_port()), .None)?
+    errdefer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.send(fd, wire("GET", path, "", ""))?
+    let incoming = request(mut server)?
+    owner.route(mut server, mut db, mut s, incoming, ready)?
+    move fd
+}
+
+test "empty and closed simulator routes finish without a worker" {
+    provide { std.sys.Host, api.Http, storage.SQLite } {
+        let guard = std.sys.ignore_sigpipe_scoped()?
+        defer guard.restore()
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("empty.db")?, .Create)?
+        defer db.close()?
+        let server = api.Server.open("127.0.0.1", 0)?
+        defer server.close()
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let owner = SimulatorRequests.new()
+        defer owner.close()
+        for ready in [true, false] {
+            let fd = sim_client(mut owner, mut server, mut db, mut s, "/v1/sim/entities", ready)?
+            defer std.sys.Net.close_quiet(move fd)
+            let reply = response(mut server, fd)?
+            if ready { assert reply.starts_with("HTTP/1.1 200") && reply.ends_with("[]\n") }
+            else { assert reply.starts_with("HTTP/1.1 503") }
+        }
+        assert owner.batches.is_empty_linear()
+    }
+}
+
+test "a parked simulator cannot delay another worker and outstanding HTTP controls are bounded" {
+    provide { std.sys.Host, std.sys.Threads.Live, api.Http, storage.SQLite } {
+        let guard = std.sys.ignore_sigpipe_scoped()?
+        defer guard.restore()
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("controls.db")?, .Create)?
+        defer db.close()?
+        let server = api.Server.open("127.0.0.1", 0)?
+        defer server.close()
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let owner = SimulatorRequests.new()
+        defer owner.close()
+        let at = std.sys.Clock.wall()
+        let _ = s.start(mut db, simulator_fixture("west")?, "simulator", "1", at) { move ctx =>
+            provide { std.sys.Clock.Live } { await_control_stop(move ctx) }
+        }?
+        let _ = s.start(mut db, simulator_fixture("east")?, "simulator", "1", at) { move ctx =>
+            provide { std.sys.Clock.Live } { answering_controls(move ctx) }
+        }?
+        let path = "/v1/sim/notifications/requests?adapter_id="
+        let lost = sim_client(mut owner, mut server, mut db, mut s, "${path}west", true)?
+        std.sys.Net.close_quiet(move lost)
+        let cutoff = std.sys.Clock.now() + 2_000_000_000
+        while !owner.batches.is_empty_linear() {
+            assert std.sys.Clock.now() < cutoff
+            server.step()?
+            owner.advance(mut server)?
+        }
+        let held = Vec.new_linear<std.os.Fd>()
+        defer Vec.drain_with(move held) { move fd => std.sys.Net.close_quiet(move fd) }
+        held.push_linear(sim_client(mut owner, mut server, mut db, mut s, "${path}west", true)?)
+        let fast = sim_client(mut owner, mut server, mut db, mut s, "${path}east", true)?
+        defer std.sys.Net.close_quiet(move fast)
+        let limit = until_limit()
+        while owner.batches.len_linear() > 1 {
+            assert std.sys.Clock.now() < limit.monotonic_ns
+            owner.advance(mut server)?
+        }
+        assert response(mut server, fast)?.contains("invalid simulator request")
+        for _ in 1..15 {
+            held.push_linear(sim_client(mut owner, mut server, mut db, mut s, "${path}west", true)?)
+        }
+        held.push_linear(sim_client(mut owner, mut server, mut db, mut s, "${path}east", true)?)
+        let full = sim_client(mut owner, mut server, mut db, mut s, "${path}east", true)?
+        defer std.sys.Net.close_quiet(move full)
+        assert response(mut server, full)?.starts_with("HTTP/1.1 503")
+        assert owner.batches.len_linear() == 16
+        finish_writer(mut s, mut db)?
+        owner.advance(mut server)?
+        assert owner.batches.is_empty_linear()
+        assert response(mut server, held[0])?.starts_with("HTTP/1.1 503")
+    }
+}

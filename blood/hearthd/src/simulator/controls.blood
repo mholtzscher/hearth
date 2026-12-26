@@ -1,0 +1,13 @@
+namespace hearthd.simulator
+
+priv fn limit() -> sdk.Deadline needs { std.sys.Clock } {
+    sdk.Deadline { monotonic_ns: std.sys.Clock.now() + 5_000_000_000 }
+}
+
+pub service Controls {
+    fn poll() -> Option<Request>;
+}
+
+pub layer Controls.Bound(control: view hearthd.runtime.WorkerControl): Controls needs { std.sys.Clock } {
+    fn poll() -> Option<Request> { control.try_control() }
+}

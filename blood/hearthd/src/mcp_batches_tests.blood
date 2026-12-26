@@ -1,0 +1,81 @@
+namespace hearthd
+
+test "MCP loopback rejects a bad suffix before admitting a batch mutation" {
+    provide { telemetry.Completion.Discard, telemetry.Traffic.Discard, std.sys.Host, std.sys.Threads.Live, api.Http, api.Assets,
+        transport.Live, storage.SQLite, storage.AdmissionCommit.Live, core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("batch.db")?, .Create)?
+        defer db.close()?
+        let body = r#"[{"jsonrpc":"2.0","method":"tools/call","id":3,"params":{"name":"create_label","arguments":{"name":"Kitchen","kind":"area"}}},{"jsonrpc":"2.0","method":"ping"}]"#
+        let wire = app_exchange(mut db, "${mcp_post(body.len())}$body", true)?
+        assert wire.contains(" 400 ") && wire.ends_with("invalid request: missing id for \"ping\"\n")
+        assert !app_exchange(mut db, rpc_message("list_labels", "{}"), true)?.contains("Kitchen")
+    }
+}
+
+test "MCP finite batch streams unique typed IDs and a tool result on loopback" {
+    provide { telemetry.Completion.Discard, telemetry.Traffic.Discard, std.sys.Host, std.sys.Threads.Live, api.Http, api.Assets,
+        transport.Live, storage.SQLite, storage.AdmissionCommit.Live, core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("stream.db")?, .Create)?
+        defer db.close()?
+        let server = api.Server.open("127.0.0.1", 0)?
+        defer server.close()
+        let app = new_application(boot_timers(mut db, "UTC")?)
+        app.catalog = r#"[{"name":"list_labels"}]"#
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let deliveries = Deliveries.new()
+        defer finish_deliveries(move deliveries)
+        let commands = Commands.new()
+        defer finish_commands(move commands)
+        let calls = Invocations.new()
+        defer finish_invocations(move calls)
+        let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(server.bound_port()), .None)?
+        defer std.sys.Net.close_quiet(move fd)
+        let ping = r#"{"jsonrpc":"2.0","method":"ping","id":1}"#
+        let read = r#"{"jsonrpc":"2.0","method":"tools/call","params":{"name":"list_labels"},"id":"1"}"#
+        let unknown = r#"{"jsonrpc":"2.0","method":"tools/call","params":{"name":"missing"},"id":2}"#
+        let list = r#"{"jsonrpc":"2.0","method":"tools/list","id":3}"#
+        let body = " [$ping,$ping,$read,$unknown,$list]"
+        std.sys.Net.send(fd, "${mcp_post(body.len())}$body")?
+        let req = request(mut server)?
+        route_mcp(mut app, mut server, mut db, mut s, mut commands, mut deliveries, mut calls, req, "metric", true)?
+        std.sys.Net.set_nonblocking(fd, true)?
+        let buf = std.bytes.Bytes.new()
+        let until = until_limit()
+        loop {
+            server.step()?
+            assert std.sys.Clock.now() < until.monotonic_ns
+            let _ = advance_batches(mut app, mut server, mut db, mut s, mut commands, mut deliveries, mut calls, "metric")
+            let n = std.sys.Net.recv_upto(fd, mut buf, 8192) catch {
+                std.sys.IoError { kind: .WouldBlock, .. } => continue
+                _ => ?
+            }
+            assert n > 0
+            let wire = buf.to_str()?
+            if !wire.ends_with("\r\n0\r\n\r\n") { continue }
+            assert app.batches.is_empty()
+            assert wire.contains(" 200 ") && wire.contains("Content-Type: text/event-stream")
+            assert wire.split("event: message\ndata: ").len() == 5
+            assert wire.contains("\"id\":1,\"result\":{}")
+            assert wire.contains("\"id\":\"1\",\"result\":") && wire.contains("\"structuredContent\"")
+            assert wire.contains("\"id\":2,\"error\":") && wire.contains("-32602")
+            assert wire.contains("\"id\":3,\"result\":") && wire.contains(app.catalog)
+            break
+        }
+
+        // Reuse the connection, expiring the next batch before its first admission.
+        let create = r#"[{"jsonrpc":"2.0","method":"tools/call","id":4,"params":{"name":"create_label","arguments":{"name":"Kitchen","kind":"area"}}}]"#
+        app.catalog = r#"[{"name":"create_label"}]"#
+        std.sys.Net.send(fd, "${mcp_post(create.len())}$create")?
+        let expired = request(mut server)?
+        route_mcp(mut app, mut server, mut db, mut s, mut commands, mut deliveries, mut calls, expired, "metric", true)?
+        app.batches[0].deadline = 0
+        let _ = advance_batches(mut app, mut server, mut db, mut s, mut commands, mut deliveries, mut calls, "metric")
+        assert app.batches.is_empty()
+        assert !app_exchange(mut db, rpc_message("list_labels", "{}"), true)?.contains("Kitchen")
+    }
+}

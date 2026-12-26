@@ -1,0 +1,220 @@
+namespace hearthd.api
+
+priv const WATCH_ENTITY: str = "ent_01950000-0000-7000-8000-000000000001"
+priv const CONNECTED: str = "event: gap\ndata: {\"reason\":\"connected\"}\n\n"
+priv const OVERFLOW: str = "event: gap\ndata: {\"reason\":\"overflow\"}\n\n"
+
+priv fn subscribe(mut w: Watchers, mut s: Server) -> std.os.Fd needs { Http, std.sys.Net, std.sys.Clock } fails { HttpError, std.sys.IoError } {
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(s.bound_port()), .None)?
+    errdefer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.send(fd, "GET /v1/debug/device-facts/stream HTTP/1.1\r\nHost: localhost\r\nLast-Event-ID: 1\r\n\r\n")?
+    let until = std.sys.Clock.now() + 2000000000
+    loop {
+        assert std.sys.Clock.now() < until
+        s.idle()?
+        if s.next()? is .Some(r) {
+            w.connect(mut s, r.token)?
+            return move fd
+        }
+    }
+}
+
+priv fn flush_watchers(mut w: Watchers, mut s: Server) needs { Http, std.sys.Clock } fails { HttpError } {
+    let until = std.sys.Clock.now() + 2000000000
+    loop {
+        assert std.sys.Clock.now() < until
+        s.step()?
+        w.advance(mut s)
+        let done = true
+        for client in w.clients {
+            if client.connected || client.overflow || client.delivered != w.sequence || !s.drained(client.token)? { done = false }
+        }
+        if done { return }
+    }
+}
+
+priv fn frames(mut s: Server, fd: std.os.Fd) -> Vec<str> needs { Http, std.sys.Net, std.sys.Clock } fails { HttpError, std.sys.IoError, std.Malformed } {
+    std.sys.Net.set_nonblocking(fd, true)?
+    let buffer = std.bytes.Bytes.new()
+    let until = std.sys.Clock.now() + 2000000000
+    loop {
+        assert std.sys.Clock.now() < until
+        s.step()?
+        let n = std.sys.Net.recv_upto(fd, mut buffer, 8192) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => continue
+            std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path }
+        }
+        if n == 0 { break }
+    }
+    let text = buffer.to_str()?
+    assert text.contains("Content-Type: text/event-stream")
+    let result: Vec<str> = []
+    for line in text.split("\r\n") {
+        if line.starts_with("event:") { result.push(line.clone()) }
+    }
+    result
+}
+
+test "Fact SSE distinguishes absent previous State from null and keeps Core reception time" {
+    provide { std.sys.Host, std.sys.Threads.Live, Http } {
+        let guard = std.sys.ignore_sigpipe_scoped()?
+        defer guard.restore()
+        let s = Server.open("127.0.0.1", 0)?
+        defer s.close()
+        let w = Watchers.new()
+        let fd = subscribe(mut w, mut s)?
+        defer std.sys.Net.close_quiet(move fd)
+        let first = hearthd.core.devices.matching_reading(WATCH_ENTITY, .Null, .Absent, .Applied)?
+        let number = sdk.Category.new(1, 5)?.numeric(.None)?.measure(4.0)?
+        let second = hearthd.core.devices.matching_reading(WATCH_ENTITY, .Numeric(move number), .Present(.Null), .Applied)?
+        w.publish(.Reading(move first))
+        w.publish(.Reading(move second))
+        let event = hearthd.core.devices.matching_event(WATCH_ENTITY)?
+        w.publish(event.body())
+        let _ = hearthd.core.devices.DeviceFact.consume(move event)
+        flush_watchers(mut w, mut s)?
+        w.close(mut s)
+        let one = r#"{"sequence":1,"received_at":"1970-01-01T00:00:00.0000003Z","report_id":"obs_01912345-6789-7abc-8def-0123456789ab","entity_id":"ent_01950000-0000-7000-8000-000000000001","body":{"kind":"reading","disposition":"applied","value":null}}"#
+        let two = r#"{"sequence":2,"received_at":"1970-01-01T00:00:00.0000003Z","report_id":"obs_01912345-6789-7abc-8def-0123456789ab","entity_id":"ent_01950000-0000-7000-8000-000000000001","body":{"kind":"reading","disposition":"applied","value":4,"previous_value":null}}"#
+        let three = r#"{"sequence":3,"received_at":"1970-01-01T00:00:00.0000003Z","report_id":"evt_01912345-6789-7abc-8def-0123456789ab","entity_id":"ent_01950000-0000-7000-8000-000000000001","body":{"kind":"event","name":"press"}}"#
+        assert frames(mut s, fd)? == [CONNECTED, "event: fact\ndata: $one\n\n", "event: fact\ndata: $two\n\n", "event: fact\ndata: $three\n\n"]
+    }
+}
+
+priv fn hold_worker(move ctx: hearthd.runtime.WorkerContext<str>) needs { std.sys.Clock } {
+    provide { hearthd.runtime.CoreSender.Bound(ctx.sender) } {
+        let until = sdk.Deadline { monotonic_ns: std.sys.Clock.now() + 5000000000 }
+        let health = sdk.Health { status: .Healthy, source_observed_at: std.time.Timestamp { ns: 1 } }
+        assert (try sdk.CorePort.health(move health, until)) is .Err(.Indeterminate)
+    }
+    hearthd.runtime.WorkerContext.release(move ctx)
+}
+
+priv fn join_watcher_worker(move worker: hearthd.runtime.Worker) needs { std.sys.Clock } {
+    let until = std.sys.Clock.now() + 5000000000
+    loop (current = move worker) {
+        assert std.sys.Clock.now() < until
+        let _ = current.check(std.sys.Clock.now())
+        let result = hearthd.runtime.Worker.reap(move current)
+        match move result {
+            .Joined(_) => return,
+            .Waiting(left) => continue(move left),
+        }
+    }
+}
+
+priv fn hold_reply(q: hearthd.runtime.Ingress) -> hearthd.runtime.CoreWork needs { std.sys.Clock } {
+    let until = std.sys.Clock.now() + 2000000000
+    loop {
+        assert std.sys.Clock.now() < until
+        let next = q.try_recv()
+        match move next {
+            .Some(work) => return move work,
+            .None => continue,
+        }
+    }
+}
+
+test "overflow resets only the lagging client and both resume live" {
+    provide { std.sys.Host, std.sys.Threads.Live, Http } {
+        let guard = std.sys.ignore_sigpipe_scoped()?
+        defer guard.restore()
+        let s = Server.open("127.0.0.1", 0)?
+        defer s.close()
+        let w = Watchers.new()
+        let q = hearthd.runtime.Ingress.new()
+        defer hearthd.runtime.Ingress.drain(move q)
+        let worker = hearthd.runtime.Worker.spawn(q, "weather", 1, "blocked", .Adapter) { move ctx =>
+            provide { std.sys.Clock.Live } { hold_worker(move ctx) }
+        }?
+        defer join_watcher_worker(move worker)
+        let reply = hold_reply(q)
+        defer hearthd.runtime.CoreWork.discard(move reply)
+        let slow = subscribe(mut w, mut s)?
+        defer std.sys.Net.close_quiet(move slow)
+        let r: hearthd.core.devices.FactBody = .Reading(hearthd.core.devices.matching_reading(WATCH_ENTITY, .Null, .Absent, .Applied)?)
+        for i in 0..2 { w.publish(r) }
+        let healthy = subscribe(mut w, mut s)?
+        defer std.sys.Net.close_quiet(move healthy)
+        for i in 0..63 { w.publish(r) }
+        let event = hearthd.core.devices.matching_event(WATCH_ENTITY)?
+        w.publish(event.body())
+        let _ = hearthd.core.devices.DeviceFact.consume(move event)
+        flush_watchers(mut w, mut s)?
+        w.close(mut s)
+        let a = frames(mut s, slow)?
+        let b = frames(mut s, healthy)?
+        assert a.len() == 3 && a[0] == CONNECTED && a[1] == OVERFLOW
+        assert b.len() == 65 && b[0] == CONNECTED && b[1].contains("\"sequence\":3,")
+        assert a[2].contains(r#""kind":"event""#)
+        assert a[2] == b[64] && b[64].contains("\"sequence\":66,")
+    }
+}
+
+test "Gone drops the disconnected watcher and compacts neighbors in order" {
+    provide { std.sys.Host, std.sys.Threads.Live, Http } {
+        let guard = std.sys.ignore_sigpipe_scoped()?
+        defer guard.restore()
+        let s = Server.open("127.0.0.1", 0)?
+        defer s.close()
+        let w = Watchers.new()
+        let dead = subscribe(mut w, mut s)?
+        std.sys.Net.close_quiet(move dead)
+        let first = subscribe(mut w, mut s)?
+        defer std.sys.Net.close_quiet(move first)
+        let first_token = w.clients[1].token
+        let second = subscribe(mut w, mut s)?
+        defer std.sys.Net.close_quiet(move second)
+        let second_token = w.clients[2].token
+        let r: hearthd.core.devices.FactBody = .Reading(hearthd.core.devices.matching_reading(WATCH_ENTITY, .Null, .Absent, .Applied)?)
+        let until = std.sys.Clock.now() + 2000000000
+        while w.clients.len() > 2 {
+            assert std.sys.Clock.now() < until
+            w.publish(r)
+            s.step()?
+            w.advance(mut s)
+        }
+        assert w.clients.len() == 2
+        assert w.clients[0].token == first_token && w.clients[1].token == second_token
+        w.publish(r)
+        flush_watchers(mut w, mut s)?
+        w.close(mut s)
+        assert frames(mut s, first)?.len() >= 2 && frames(mut s, second)?.len() >= 2
+    }
+}
+
+priv fn assert_ended(fd: std.os.Fd) needs { std.sys.Net } fails { std.sys.IoError, std.Malformed } {
+    let bytes = std.bytes.Bytes.new()
+    while std.sys.Net.recv_upto(fd, mut bytes, 8192)? != 0 {}
+    assert bytes.to_str()?.ends_with("$CONNECTED\r\n0\r\n\r\n")
+}
+
+test "shutdown flushes both stream terminators before releasing the event base" {
+    provide { std.sys.Host, std.sys.Threads.Live, Http } {
+        let guard = std.sys.ignore_sigpipe_scoped()?
+        defer guard.restore()
+        let s = Server.open("127.0.0.1", 0)?
+        errdefer s.close()
+        let w = Watchers.new()
+        let first = subscribe(mut w, mut s)?
+        defer std.sys.Net.close_quiet(move first)
+        let second = subscribe(mut w, mut s)?
+        defer std.sys.Net.close_quiet(move second)
+        flush_watchers(mut w, mut s)?
+        s.stop()
+        w.close(mut s)
+        s.step()?
+        s.close()
+        let a: Option<()> = try assert_ended(first)
+        let b: Option<()> = try assert_ended(second)
+        assert a.is_some() && b.is_some()
+    }
+}
+
+test "Fact SSE includes retired outlook points and distinguishes empty and omitted details" {
+    provide { std.sys.Host } {
+        let reading = hearthd.core.devices.replaced_outlook(WATCH_ENTITY)?
+        let frame = fact_frame(1, .Reading(move reading))
+        assert frame.contains(r#""previous_value":{"periods":[{"date":"2026-05-01","details":{"retired":120},"values":{"retired":4}},{"date":"2026-05-02","details":{},"values":{}},{"date":"2026-05-03","values":{}}]}"#)
+    }
+}

@@ -1,0 +1,62 @@
+namespace hearthd
+
+priv fn effect_counts(mut db: storage.Database, attempts: i64, invocations: i64)
+needs { storage.SQLite } fails { storage.StorageError } {
+    assert !db.transaction_open()
+    db.query("""
+        SELECT (SELECT count(*) FROM notification_attempts),
+               (SELECT count(*) FROM adapter_function_invocations),
+               (SELECT count(*) FROM notification_attempts WHERE outcome=''),
+               (SELECT count(*) FROM adapter_function_invocations WHERE status='running'),
+               (SELECT count(*) FROM commands), (SELECT count(*) FROM automation_history),
+               (SELECT count(*) FROM entity_events), (SELECT count(*) FROM notification_destinations)
+        """, []) { row =>
+        assert row == [.Integer(attempts), .Integer(invocations), .Integer(1), .Integer(1),
+            .Integer(0), .Integer(0), .Integer(0), .Integer(1)]
+        .Ok(())
+    }?
+}
+
+test "effect retention shares a fixed completion cutoff, yields to drain and repeats hourly" {
+    provide { std.sys.Host, storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("effects.db")?, .Create)?
+        defer db.close()?
+        db.batch("""
+            INSERT INTO notification_destinations VALUES ('home','bridge','home','run','Home');
+            WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<35)
+            INSERT INTO notification_attempts(id,destination_id,destination_name,adapter_id,local_key,
+                runtime_id,title,message,started_at,deadline,completed_at,outcome)
+            SELECT i,'home','Home','bridge','home','run','title','message',
+                '2025-12-31T23:59:58.000000000Z','2026-01-01T00:00:08.000000000Z',
+                CASE WHEN i=35 THEN NULL WHEN i=34 THEN '2026-01-01T00:00:00.000000000Z'
+                     ELSE '2025-12-31T23:59:59.999999999Z' END,
+                CASE WHEN i=35 THEN '' ELSE 'accepted' END FROM seq;
+            INSERT INTO adapter_function_invocations(id,adapter_id,runtime_id,catalog_revision,function_key,
+                descriptor_json,arguments_json,started_at,deadline,status,result_json,completed_at)
+            SELECT id,adapter_id,runtime_id,'rev','inspect','{}','{}',started_at,deadline,
+                CASE WHEN outcome='' THEN 'running' ELSE 'succeeded' END,
+                CASE WHEN outcome='' THEN NULL ELSE '{}' END,completed_at FROM notification_attempts;
+            """)?
+        let at = std.time.parse_rfc3339("2026-01-31T00:00:00Z")?
+        let later = std.time.Timestamp { ns: at.ns + 1 }
+        let sweep: Sweep = .Startup
+        assert turn(mut sweep, mut db, 0, at, true) == .Worked
+        effect_counts(mut db, 3, 35)?
+        assert turn(mut sweep, mut db, 1, later, false) == .Idle
+        effect_counts(mut db, 3, 35)?
+        assert turn(mut sweep, mut db, 2, later, true) == .Worked
+        effect_counts(mut db, 3, 3)?
+        assert turn(mut sweep, mut db, 3, later, true) == .Worked
+        assert turn(mut sweep, mut db, 4, later, true) == .Worked
+        effect_counts(mut db, 2, 2)?
+        assert turn(mut sweep, mut db, 5, later, true) == .Idle
+        for i in 1..=2 {
+            let tick = i * 3_600_000_000_000 + 4
+            assert turn(mut sweep, mut db, tick, later, true) == .Worked
+            assert turn(mut sweep, mut db, tick, later, true) == .Worked
+            effect_counts(mut db, 1, 1)?
+        }
+    }
+}

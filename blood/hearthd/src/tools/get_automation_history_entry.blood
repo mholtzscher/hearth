@@ -1,0 +1,45 @@
+namespace hearthd.tools
+
+pub fn get_automation_history_entry(mut db: hearthd.storage.Database, p: Parameters) -> ToolResult needs { hearthd.storage.SQLite } {
+    if (try p.only(["automation_id", "entry_id"])) is .Err(e) { return invalid_parameters(e) }
+    let id = match try automation_key(p) { .Ok(key) => move key, .Err(e) => return automation_argument(e) }
+    let key = match try p.text("entry_id") { .Ok(value) => move value, .Err(e) => return automation_argument(e) }
+    if !hearthd.core.automations.history_id_valid(key) {
+        return failure("invalid_entry_id", "entry_id is not a canonical history ID", "{}")
+    }
+    let entry = hearthd.core.automations.get_history(mut db, id, key) catch {
+        hearthd.core.automations.HistoryError.NotFound => return failure("automation_history_entry_not_found", "automation resource not found", "{}"),
+        hearthd.core.automations.HistoryError.InvalidPosition |
+        hearthd.storage.StorageError.Create(_) | hearthd.storage.StorageError.InvalidInput |
+        hearthd.storage.StorageError.SQLiteCode(_) | hearthd.storage.StorageError.Parameters |
+        hearthd.storage.StorageError.InvalidColumn | hearthd.storage.StorageError.Configuration => return internal_error(),
+    }
+    let row = entry.summary
+    let fields = "${automation_identity(row, true)},\"cause\":${automation_cause(row.source)},\"condition_decision\":"
+    let decision = entry.decision.json()
+    match entry.detail {
+        .Run(run) => {
+            let .Run(status) = row.kind else { return internal_error() }
+            let .Some(start) = row.started_at else { return internal_error() }
+            let body = "{$fields"
+            if run.snapshot.conditions() is .Some(conditions) {
+                body.push("{\"snapshot\":${conditions.encode()},${decision[1..decision.len()]}")
+            } else { body.push(decision) }
+            body.push(",\"status\":\"${automation_status(status)}\",\"started_at\":\"${std.time.format_rfc3339(start)}\"")
+            if row.completed_at is .Some(at) { body.push(",\"completed_at\":\"${std.time.format_rfc3339(at)}\"") }
+            if row.failure_code is .Some(code) { body.push(",\"failure_code\":${std.json.encode(code)}") }
+            body.push(",\"snapshot\":${hearthd.core.automations.encode_definition(run.snapshot)},\"matched_trigger_ids\":${std.json.encode(run.matched_trigger_ids)}")
+            body.push(automation_trace(run))
+            body.push("}")
+            success_json(move body)
+        },
+        .Skip(triggers) => {
+            let .Skip(reason) = row.kind else { return internal_error() }
+            let matches: Vec<str> = []
+            for trigger in triggers { matches.push(hearthd.core.automations.encode_trigger(trigger)) }
+            let time = std.time.format_rfc3339(row.recorded_at)
+            success_json("{$fields$decision,\"reason\":\"${automation_reason(reason)}\",\"skipped_at\":\"$time\",\"matched_triggers\":[${std.text.join(matches, ",")}]}")
+        },
+    }
+}
+

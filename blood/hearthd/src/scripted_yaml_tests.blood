@@ -1,0 +1,35 @@
+namespace hearthd.config
+
+priv fn fixture_json(source: str) -> str fails { Error } {
+    let doc = yaml.Doc.parse_all_with(source, yaml.Options { allow_duplicate_keys: true }) ?? fail .InvalidYaml
+    scripted_devices_json(doc, doc.doc_root(0) ?? fail .InvalidYaml)?
+}
+
+test "scripted rows preserve modes, intervals and signed readings" {
+    let rows = "- initial: {mode: off, fan: on, enabled: true}\n  outputs: {interval: 5s, values: [-100, -0.5, 0, 21.501, 1e2]}\n- initial: null\n"
+    assert fixture_json(rows)? == r#"[{"initial":{"mode":"off","fan":"on","enabled":true},"outputs":{"interval":"5s","values":[-100,-0.5,0,21.501,1e2]}},{"initial":null}]"#
+}
+
+test "scripted source and receipt offsets preserve both signs" {
+    let rows = "- source_time_offset: -24h\n  received_time_offset: +2m"
+    assert fixture_json(rows)? == r#"[{"source_time_offset":"-24h","received_time_offset":"+2m"}]"#
+}
+
+test "scripted quoted values remain strings" {
+    assert fixture_json("- {values: ['false', 'null', '-1', 'a\"b', false, ~]}")? == r#"[{"values":["false","null","-1","a\"b",false,null]}]"#
+}
+
+test "scripted fixtures reject duplicate keys, references and ambiguous numbers" {
+    for source in ["{}", "- {x: 1, 'x': 2}", "- &x {a: 1}\n- *x", "- !!str true", "- 01", "- +0", "- .nan", "- -.inf", "- 0x10", "- 1_000", "- 1.", "- .2", "- 1e999"] {
+        assert (try fixture_json(source)).is_err()
+    }
+}
+
+test "scripted fixture nesting and JSON bytes are bounded" {
+    let nested = "0"
+    for _ in 0..34 { nested = "[$nested]" }
+    assert (try fixture_json(nested)).is_err()
+    let large = "x"
+    for _ in 0..20 { large.push(large.clone()) }
+    assert (try fixture_json("[$large]")).is_err()
+}

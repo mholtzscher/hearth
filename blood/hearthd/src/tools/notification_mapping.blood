@@ -1,0 +1,75 @@
+namespace hearthd.tools
+
+@derive(std.Json)
+priv struct DestinationBody { destination_id: str, name: str, available: bool }
+
+@derive(std.Json)
+priv struct AttemptBody {
+    notification_id: str,
+    destination_id: str,
+    destination_name: str,
+    title: str,
+    status: str,
+    started_at: str,
+    completed_at: Option<str>,
+    @std.Json(omit_empty: true) reason_code: str = "",
+    @std.Json(omit_empty: true) message: Option<str>,
+    @std.Json(omit_empty: true) deadline: Option<str>,
+    @std.Json(omit_empty: true) receipt: str = "",
+}
+
+@derive(std.Json)
+priv struct DestinationPage { items: Vec<DestinationBody>, @std.Json(omit_empty: true) next_cursor: Option<str> }
+@derive(std.Json)
+priv struct AttemptPage { items: Vec<AttemptBody>, @std.Json(omit_empty: true) next_cursor: Option<str> }
+
+priv fn destination_body(d: hearthd.core.notifications.Destination) -> DestinationBody {
+    DestinationBody { destination_id: d.id.as_str().to_owned(), name: d.name.clone(), available: d.available }
+}
+
+priv fn attempt_body(a: hearthd.core.notifications.Attempt, detail: bool) -> AttemptBody {
+    let body = AttemptBody {
+        notification_id: a.id.clone(), destination_id: a.destination_id.clone(), destination_name: a.destination_name.clone(),
+        title: a.title.clone(), message: if detail { .Some(a.message.clone()) } else { .None }, status: "running",
+        started_at: std.time.format_rfc3339(a.started_at), deadline: if detail { .Some(std.time.format_rfc3339(a.deadline)) } else { .None },
+        completed_at: .None,
+    }
+    if a.state is .Terminal { completed_at, evidence } {
+        body.completed_at = .Some(std.time.format_rfc3339(completed_at))
+        match evidence {
+            .Accepted(receipt) => {
+                body.status = "accepted"
+                if detail && receipt is .Some(value) { body.receipt = value.clone() }
+            },
+            .Rejected(reason) => {
+                body.status = "rejected"
+                body.reason_code = match reason {
+                    .DestinationUnknown => "destination_unknown",
+                    .InvalidMessage => "invalid_message",
+                    .ProviderForbidden => "provider_forbidden",
+                    .ProviderRateLimited => "provider_rate_limited",
+                    .ProviderRejected => "provider_rejected",
+                }
+            },
+            .NotSent(reason) => {
+                body.status = "not_sent"
+                body.reason_code = match reason {
+                    .DestinationUnavailable => "destination_unavailable",
+                    .AdapterBusy => "adapter_busy",
+                    .DeadlineExpired => "deadline_expired",
+                }
+            },
+            .Unknown(reason) => {
+                body.status = "unknown"
+                body.reason_code = match reason {
+                    .OutcomeTimeout => "outcome_timeout",
+                    .InvalidResponse => "invalid_response",
+                    .TransportError => "transport_error",
+                    .CoreRestarted => "core_restarted",
+                    .ProviderError => "provider_error",
+                }
+            },
+        }
+    }
+    move body
+}

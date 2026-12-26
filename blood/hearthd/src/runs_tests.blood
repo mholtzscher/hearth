@@ -1,0 +1,275 @@
+namespace hearthd
+
+
+priv fn admit_fixture(mut db: hearthd.storage.Database, suffix: str, destination: sdk.DestinationId, first: str)
+    -> core.automations.Launch needs { hearthd.storage.SQLite, std.sys.Clock }
+    fails { hearthd.storage.StorageError, hearthd.core.automations.ExecutionError, hearthd.core.automations.DefinitionError } {
+    let id = "aut_01950000-0000-7000-8000-0000000000$suffix"
+    let run = hearthd.core.automations.RunId.parse("arn_01950000-0000-7000-8000-0000000000$suffix")?
+    let json = """
+        {"name":"Alerts","enabled":true,"triggers":[{"id":"changed","kind":"observation",
+        "entity_id":"ent_01950000-0000-7000-8000-000000000001","dispositions":["applied"],"comparisons":[]}],
+        "steps":[{"id":"first","kind":"notification","destination_id":"${destination.as_str()}","title":"Title","message":"$first"},
+        {"id":"last","kind":"notification","destination_id":"${destination.as_str()}","title":"Title","message":"last"}]}
+        """
+    let pinned = hearthd.core.automations.parse_create(json)?
+    db.execute("INSERT INTO automation_definition_revisions VALUES (?,1,?)", [.Text(id.clone()), .Text(json)])?
+    let at = hearthd.core.storage_time(std.sys.Clock.wall())
+    db.execute("INSERT INTO automations VALUES (?1,1,?2,?2)", [.Text(id.clone()), .Text(at.clone())])?
+    db.execute("""
+        INSERT INTO automation_history(id,automation_id,automation_name,kind,revision,recorded_at,
+            definition_revision,run_source,run_status,run_started_at,run_matched_trigger_ids_json,condition_decision_json,data_evidence)
+        VALUES (?1,?2,'Alerts','run',1,?3,1,'manual','running',?3,'[]','{"mode":"not_configured","bypass_requested":false}','recorded')
+        """, [.Text(run.as_str().to_owned()), .Text(id), .Text(at)])?
+    core.automations.Launch { run: move run, pinned: move pinned }
+}
+
+priv fn check_rows(mut db: hearthd.storage.Database, sql: str, count: i64)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let seen = false
+    db.query(sql, []) { row =>
+        seen = row[0] == .Integer(count)
+        .Ok(())
+    }?
+    assert seen
+}
+
+priv fn gated_run_worker(move ctx: hearthd.runtime.WorkerContext<hearthd.config.Adapter>) needs { std.sys.Clock } {
+    let until = until_limit()
+    for expected in ["held", "last", "reject", "cut"] {
+        let delivery = try hearthd.runtime.receive(ctx.inbox, until)
+        match move delivery {
+            .Err(_) => { assert false }
+            .Ok(work) => match move work {
+                .Command { request: _, reply } => {
+                    let _ = sdk.discard_command(move reply)
+                    assert false
+                }
+                .Function { request: _, reply } => { let _ = sdk.discard_call(move reply); assert false }
+                .Notification { request, reply } => {
+                    assert request.message() == expected
+                    ctx.control.serviced()
+                    if expected == "held" {
+                        provide { hearthd.runtime.CoreSender.Bound(ctx.sender) } {
+                            let reading: Option<sdk.Observation> = try observation()
+                            if reading is .Some(item) {
+                                let signal = try sdk.CorePort.report(item.clone(), until)
+                                assert signal is .Err(.Indeterminate(_))
+                            } else { assert false }
+                        }
+                    }
+                    let outcome: sdk.SendOutcome = if expected == "reject" { .Rejected(.ProviderForbidden) } else { .Accepted(.None) }
+                    assert sdk.finish_send(move reply, move outcome) is .Submitted
+                }
+            }
+        }
+    }
+    while !ctx.control.cancelled() { assert std.sys.Clock.now() < until.monotonic_ns }
+    hearthd.runtime.WorkerContext.release(move ctx)
+}
+
+test "gated Worker sees committed links; independent and manual results route by Attempt; only acceptance continues" {
+    provide { telemetry.Completion.Discard, std.sys.Host, std.sys.Threads.Live, hearthd.storage.SQLite, core.Digest, storage.AdmissionCommit.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let path = dir.join("runs.db")?
+        let db = hearthd.storage.Database.boot(path, .Create)?
+        defer db.close()?
+        let observer = hearthd.storage.Database.open(path, .ReadOnly)?
+        defer observer.close()?
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let deliveries = Deliveries.new()
+        defer finish_deliveries(move deliveries)
+        let commands = Commands.new()
+        defer finish_commands(move commands)
+        let calls = Invocations.new()
+        defer finish_invocations(move calls)
+        let runs = hearthd.Runs.new()
+        let gen = s.start(mut db, settings("one"), "discord", "1", std.sys.Clock.wall()) { move ctx =>
+            provide { std.sys.Clock.Live } { gated_run_worker(move ctx) }
+        }?
+        let target = delivery_destination(mut db, "one", s.active_run("one", gen) ?? "")?
+        let other = hearthd.core.adapters.activate(mut db, "other", "discord", "1", std.sys.Clock.wall())?
+        let offline = delivery_destination(mut db, "other", other)?
+        let first = admit_fixture(mut db, "10", target, "held")?
+        assert runs.start(first.clone())
+        assert !runs.start(first.clone())
+        assert runs.advance(mut db, mut s, mut commands, mut deliveries, mut calls, true).is_empty()
+        check_rows(mut observer, "SELECT count(*) FROM automation_step_executions", 0)?
+        assert runs.advance(mut db, mut s, mut commands, mut deliveries, mut calls, true).is_empty()
+        assert !runs.start(first.clone())
+        {
+            let gate = barrier(s, gen)
+            defer hearthd.runtime.CoreReply.discard(move gate)
+            check_rows(mut observer, """
+                SELECT count(*) FROM automation_step_executions e JOIN notification_attempts a
+                ON a.id=json_extract(e.evidence_json,'$.attempt_id') JOIN automation_history h ON h.id=e.run_id
+                WHERE h.run_status='running' AND e.phase='running' AND e.sequence=0 AND a.outcome='' AND a.message='held'
+                """, 1)?
+            assert runs.advance(mut db, mut s, mut commands, mut deliveries, mut calls, true).is_empty()
+            check_rows(mut observer, "SELECT count(*) FROM notification_attempts", 1)?
+            let manual = deliveries.send(mut db, mut s, offline, "", "manual")?
+            let second = admit_fixture(mut db, "11", offline, "independent")?
+            assert runs.start(second.clone())
+            assert runs.advance(mut db, mut s, mut commands, mut deliveries, mut calls, true).is_empty()
+            assert runs.advance(mut db, mut s, mut commands, mut deliveries, mut calls, true).is_empty()
+            let batch = deliveries.advance(mut db, s)
+            assert batch.len() == 2
+            for result in batch {
+                if result is .Committed(item) {
+                    assert runs.delivery(result) == (item.id != manual)
+                    assert !runs.delivery(result)
+                } else { assert false }
+            }
+            let done = runs.advance(mut db, mut s, mut commands, mut deliveries, mut calls, true)
+            assert done.len() == 1 && done[0].run == second.run && done[0].outcome is .Failed
+            assert !runs.is_empty()
+        }
+        let until = until_limit()
+        for message in ["held", "reject", "cut"] {
+            if message != "held" {
+                let suffix = if message == "cut" { "13" } else { "12" }
+                let rejected = admit_fixture(mut db, suffix, target, message)?
+                assert runs.start(rejected.clone())
+                assert runs.advance(mut db, mut s, mut commands, mut deliveries, mut calls, true).is_empty()
+                assert runs.advance(mut db, mut s, mut commands, mut deliveries, mut calls, true).is_empty()
+            }
+            let terminal = false
+            while !runs.is_empty() {
+                assert std.sys.Clock.now() < until.monotonic_ns
+                let batch = deliveries.advance(mut db, s)
+                for result in batch {
+                    assert runs.delivery(result)
+                    assert !runs.delivery(result)
+                }
+                let done = runs.advance(mut db, mut s, mut commands, mut deliveries, mut calls, message != "cut")
+                for result in done {
+                    assert !terminal
+                    terminal = true
+                    if message == "held" { assert result.outcome is .Succeeded }
+                    else if message == "cut" { assert result.outcome is .Interrupted(.Stopping) }
+                    else { assert result.outcome is .Failed }
+                }
+            }
+            assert terminal
+        }
+        assert deliveries.is_empty()
+        check_rows(mut observer, "SELECT count(*) FROM notification_attempts", 6)?
+        check_rows(mut observer, """
+            SELECT count(*) FROM automation_history h JOIN automation_step_executions e ON h.id=e.run_id
+            JOIN notification_attempts a ON a.id=json_extract(e.evidence_json,'$.attempt_id')
+            WHERE a.message='cut' AND e.phase='succeeded' AND h.run_failure_code='core_stopping'
+            """, 1)?
+        check_rows(mut observer, "SELECT count(*) FROM automation_step_executions WHERE sequence=1 AND phase='succeeded'", 1)?
+        check_rows(mut observer, "SELECT count(*) FROM automation_history WHERE run_failure_code='provider_forbidden'", 1)?
+        s.stop(mut db, std.sys.Clock.wall())?
+        while !s.reap() { assert std.sys.Clock.now() < until.monotonic_ns }
+    }
+}
+
+test "failed Attempt persistence faults only its Run and interruption failure stays visible" {
+    provide { telemetry.Completion.Discard, std.sys.Host, hearthd.storage.SQLite, core.Digest, storage.AdmissionCommit.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("fault.db")?, .Create)?
+        defer db.close()?
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let deliveries = Deliveries.new()
+        defer finish_deliveries(move deliveries)
+        let commands = Commands.new()
+        defer finish_commands(move commands)
+        let calls = Invocations.new()
+        defer finish_invocations(move calls)
+        let runs = hearthd.Runs.new()
+        let runtime = hearthd.core.adapters.activate(mut db, "one", "discord", "1", std.sys.Clock.wall())?
+        let target = delivery_destination(mut db, "one", runtime)?
+        db.batch("CREATE TEMP TRIGGER refuse BEFORE UPDATE ON notification_attempts BEGIN SELECT RAISE(ABORT,'fault'); END;")?
+        for suffix in ["10", "11"] {
+            let pair = admit_fixture(mut db, suffix, target, "failed")?
+            assert runs.start(pair.clone())
+            assert runs.advance(mut db, mut s, mut commands, mut deliveries, mut calls, true).is_empty()
+            assert runs.advance(mut db, mut s, mut commands, mut deliveries, mut calls, true).is_empty()
+            let batch = deliveries.advance(mut db, s)
+            assert batch.len() == 1 && batch[0] is .PersistenceFailed { id: _, cause: .Storage(.SQLiteCode(19)) }
+            assert runs.delivery(batch[0])
+            if suffix == "11" {
+                db.batch("CREATE TEMP TRIGGER block BEFORE UPDATE ON automation_history BEGIN SELECT RAISE(ABORT,'fault'); END;")?
+            }
+            let done = runs.advance(mut db, mut s, mut commands, mut deliveries, mut calls, true)
+            assert done.len() == 1 && runs.is_empty() && deliveries.is_empty()
+            if suffix == "10" { assert done[0].outcome is .Interrupted(.Delivery(.Storage(.SQLiteCode(19)))) }
+            else { assert done[0].outcome is .Unresolved { cause: _, cleanup: .Some(.Storage(.SQLiteCode(19))) } }
+        }
+        check_rows(mut db, "SELECT count(*) FROM notification_attempts WHERE outcome=''", 2)?
+        check_rows(mut db, "SELECT count(*) FROM automation_history WHERE run_failure_code='executor_fault'", 1)?
+        check_rows(mut db, "SELECT count(*) FROM automation_step_executions WHERE phase='running'", 1)?
+    }
+}
+
+test "busy terminal writes retain their own five second budget without repeating the send" {
+    provide { telemetry.Completion.Discard, std.sys.Host, hearthd.storage.SQLite, core.Digest, storage.AdmissionCommit.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let path = dir.join("busy.db")?
+        let db = hearthd.storage.Database.boot(path, .Create)?
+        defer db.close()?
+        let lock = hearthd.storage.Database.open(path, .ReadWrite)?
+        defer lock.close()?
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let deliveries = Deliveries.new()
+        defer finish_deliveries(move deliveries)
+        let commands = Commands.new()
+        defer finish_commands(move commands)
+        let calls = Invocations.new()
+        defer finish_invocations(move calls)
+        let runs = hearthd.Runs.new()
+        let runtime = hearthd.core.adapters.activate(mut db, "one", "discord", "1", std.sys.Clock.wall())?
+        let target = delivery_destination(mut db, "one", runtime)?
+        for suffix in ["10", "11"] {
+            let pair = admit_fixture(mut db, suffix, target, "busy")?
+            assert runs.start(pair.clone())
+            assert runs.advance(mut db, mut s, mut commands, mut deliveries, mut calls, true).is_empty()
+            assert runs.advance(mut db, mut s, mut commands, mut deliveries, mut calls, true).is_empty()
+            let batch = deliveries.advance(mut db, s)
+            assert batch.len() == 1
+            provide { std.sys.Clock.Test } {
+                let proposed = core.storage_time(std.sys.Clock.wall())
+                assert runs.delivery(batch[0])
+                lock.batch("BEGIN IMMEDIATE")?
+                assert runs.advance(mut db, mut s, mut commands, mut deliveries, mut calls, true).is_empty()
+                assert !runs.is_empty() && deliveries.is_empty()
+                std.sys.Clock.Test.advance(std.time.nanos(2000000000))
+                assert runs.advance(mut db, mut s, mut commands, mut deliveries, mut calls, true).is_empty()
+                assert !db.transaction_open() && deliveries.is_empty()
+                lock.rollback()?
+                std.sys.Clock.Test.advance(std.time.nanos(2000000000))
+                if suffix == "10" {
+                    let done = runs.advance(mut db, mut s, mut commands, mut deliveries, mut calls, true)
+                    assert done.len() == 1 && done[0].outcome is .Failed
+                    check_rows(mut db, "SELECT count(*) FROM automation_step_executions WHERE completed_at='$proposed' AND phase='failed'", 1)?
+                } else {
+                    std.sys.Clock.Test.advance(std.time.nanos(1000000000))
+                    assert runs.advance(mut db, mut s, mut commands, mut deliveries, mut calls, true).is_empty()
+                    let done = runs.advance(mut db, mut s, mut commands, mut deliveries, mut calls, true)
+                    assert done.len() == 1 && done[0].outcome is .Interrupted(.WriteTimeout)
+                }
+                assert runs.is_empty()
+            }
+        }
+        check_rows(mut db, "SELECT count(*) FROM notification_attempts", 2)?
+        check_rows(mut db, "SELECT count(*) FROM automation_history WHERE run_failure_code='destination_unavailable'", 1)?
+        check_rows(mut db, "SELECT count(*) FROM automation_history WHERE run_failure_code='executor_fault'", 1)?
+        db.batch("DELETE FROM notification_destinations")?
+        let gone = admit_fixture(mut db, "12", target, "missing")?
+        assert runs.start(gone.clone())
+        assert runs.advance(mut db, mut s, mut commands, mut deliveries, mut calls, true).is_empty()
+        assert runs.advance(mut db, mut s, mut commands, mut deliveries, mut calls, true).is_empty()
+        let done = runs.advance(mut db, mut s, mut commands, mut deliveries, mut calls, true)
+        assert done.len() == 1 && done[0].outcome is .Failed
+        check_rows(mut db, "SELECT count(*) FROM automation_history WHERE run_failure_code='destination_not_found'", 1)?
+        check_rows(mut db, "SELECT count(*) FROM notification_attempts", 2)?
+    }
+}

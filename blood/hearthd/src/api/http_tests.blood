@@ -1,0 +1,284 @@
+namespace hearthd.api
+
+pub fn Server.bound_port(s: Server) -> u16 { s.port }
+
+namespace hearthd
+
+priv fn request(mut s: hearthd.api.Server) -> hearthd.api.Request needs { hearthd.api.Http, std.sys.Clock } fails { hearthd.api.HttpError } {
+    let until = std.sys.Clock.now() + 2000000000
+    loop {
+        s.step()?
+        if s.next()? is .Some(r) { return r }
+        assert std.sys.Clock.now() < until
+    }
+}
+
+priv fn response(mut s: hearthd.api.Server, fd: std.os.Fd) -> str needs { hearthd.api.Http, std.sys.Clock, std.sys.Net } fails { hearthd.api.HttpError, std.sys.IoError, std.Malformed } {
+    std.sys.Net.set_nonblocking(fd, true)?
+    let buf = std.bytes.Bytes.new()
+    let until = std.sys.Clock.now() + 2000000000
+    loop {
+        s.step()?
+        assert std.sys.Clock.now() < until
+        let n = std.sys.Net.recv_upto(fd, mut buf, 8192) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => continue
+            std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path }
+        }
+        if n == 0 { return buf.to_str()? }
+    }
+}
+
+test "loopback POST retains raw body and token across turns" {
+    provide { std.sys.Host, std.sys.Threads.Live, hearthd.api.Http } {
+        let s = hearthd.api.Server.open("127.0.0.1", 0)?
+        defer s.close()
+        let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(s.bound_port()), .None)?
+        defer std.sys.Net.close_quiet(move fd)
+        std.sys.Net.send(fd, "POST /x?a=1 HTTP/1.1\r\nHost: localhost\r\nContent-Length: 3\r\n\r\na\0b")?
+        let r = request(mut s)?
+        assert r.method == .Post && r.target == "/x?a=1"
+        assert r.body == std.bytes.of_str("a\0b")
+        assert s.managed(r.token)?
+        assert !s.managed(r.token)?
+        s.step()?
+        assert s.next()?.is_none()
+        s.header(r.token, "X-Test", "one")?
+        s.reply(r.token, 201, "application/octet-stream", "a\0b")?
+        assert (try s.reply(r.token, 200, "text/plain", "")) is .Err(.Gone)
+        let text = response(mut s, fd)?
+        assert text.contains("201 Created") && text.contains("X-Test: one") && text.ends_with("a\0b")
+    }
+}
+
+priv fn drain(mut s: hearthd.api.Server, token: hearthd.api.Token) needs { hearthd.api.Http, std.sys.Clock } fails { hearthd.api.HttpError } {
+    let until = std.sys.Clock.now() + 2000000000
+    while !s.drained(token)? {
+        assert std.sys.Clock.now() < until
+        s.step()?
+    }
+}
+
+test "GET stream limits outstanding chunks until flush and terminates" {
+    provide { std.sys.Host, std.sys.Threads.Live, hearthd.api.Http } {
+        let s = hearthd.api.Server.open("127.0.0.1", 0)?
+        defer s.close()
+        let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(s.bound_port()), .None)?
+        defer std.sys.Net.close_quiet(move fd)
+        std.sys.Net.send(fd, "GET /stream HTTP/1.1\r\nHost: localhost\r\n\r\n")?
+        let r = request(mut s)?
+        assert r.method == .Get && r.target == "/stream" && r.body.is_empty()
+        s.begin(r.token, 200, "text/event-stream")?
+        drain(mut s, r.token)?
+        s.chunk(r.token, "data: a\n\n")?
+        assert (try s.chunk(r.token, "data: b\n\n")) is .Err(.Backpressure)
+        drain(mut s, r.token)?
+        s.chunk(r.token, "data: b\n\n")?
+        s.end(r.token)?
+        let text = response(mut s, fd)?
+        assert text.contains("text/event-stream")
+        assert text.ends_with("9\r\ndata: a\n\n\r\n9\r\ndata: b\n\n\r\n0\r\n\r\n")
+    }
+}
+
+priv fn disconnected(mut s: hearthd.api.Server) -> hearthd.api.Request needs { hearthd.api.Http, std.sys.Net, std.sys.Clock } fails { std.sys.IoError, hearthd.api.HttpError } {
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(s.bound_port()), .None)?
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.send(fd, "GET /first HTTP/1.1\r\nHost: localhost\r\n\r\n")?
+    request(mut s)?
+}
+
+test "disconnect after handoff permits a later request" {
+    provide { std.sys.Host, std.sys.Threads.Live, hearthd.api.Http } {
+        let guard = std.sys.ignore_sigpipe_scoped()?
+        defer guard.restore()
+        let s = hearthd.api.Server.open("127.0.0.1", 0)?
+        defer s.close()
+        let addr = std.sys.SocketAddr.localhost(s.bound_port())
+        let first = disconnected(mut s)?
+        s.step()?
+        let reply = try s.reply(first.token, 200, "text/plain", "late")
+        assert reply.is_ok() || reply is .Err(.Gone)
+        let other = std.sys.Net.connect(addr, .None)?
+        defer std.sys.Net.close(move other)?
+        std.sys.Net.send(other, "GET /second HTTP/1.1\r\nHost: localhost\r\n\r\n")?
+        let second = request(mut s)?
+        assert second.target == "/second" && second.token != first.token
+        s.reply(second.token, 200, "text/plain", "ok")?
+        assert response(mut s, other)?.ends_with("ok")
+    }
+}
+
+test "stop closes the listener and shutdown drops held and incomplete clients" {
+    provide { std.sys.Host, std.sys.Threads.Live, hearthd.api.Http } {
+        let s = hearthd.api.Server.open("127.0.0.1", 0)?
+        errdefer s.close()
+        let addr = std.sys.SocketAddr.localhost(s.bound_port())
+        let fd = std.sys.Net.connect(addr, .None)?
+        defer std.sys.Net.close_quiet(move fd)
+        std.sys.Net.send(fd, "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")?
+        assert request(mut s)?.target == "/"
+        let partial = std.sys.Net.connect(addr, .None)?
+        defer std.sys.Net.close_quiet(move partial)
+        std.sys.Net.send(partial, "GET /partial HTTP/1.1\r\n")?
+        s.step()?
+        s.step()?
+        let start = std.sys.Clock.now()
+        s.stop()
+        s.close()
+        assert std.sys.Clock.now() - start < 1000000000
+    }
+}
+
+test "oversize declared body is refused before handoff" {
+    provide { std.sys.Host, std.sys.Threads.Live, hearthd.api.Http } {
+        let s = hearthd.api.Server.open("127.0.0.1", 0)?
+        defer s.close()
+        let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(s.bound_port()), .None)?
+        defer std.sys.Net.close_quiet(move fd)
+        std.sys.Net.send(fd, "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1048577\r\n\r\nx")?
+        assert response(mut s, fd)?.contains(" 413 ")
+        assert s.next()?.is_none()
+    }
+}
+
+priv fn drop_stream(mut s: hearthd.api.Server) -> hearthd.api.Token needs { hearthd.api.Http, std.sys.Net, std.sys.Clock } fails { std.sys.IoError, hearthd.api.HttpError } {
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(s.bound_port()), .None)?
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.send(fd, "GET /stream HTTP/1.1\r\nHost: localhost\r\n\r\n")?
+    let r = request(mut s)?
+    s.begin(r.token, 200, "text/event-stream")?
+    drain(mut s, r.token)?
+    s.chunk(r.token, "data: first\n\n")?
+    drain(mut s, r.token)?
+    s.chunk(r.token, "data: pending\n\n")?
+    r.token
+}
+
+priv fn stop_stream() -> u16 needs { hearthd.api.Http, std.sys.Net, std.sys.Clock } fails { std.sys.IoError, hearthd.api.HttpError } {
+    let s = hearthd.api.Server.open("127.0.0.1", 0)?
+    defer s.close()
+    let token = drop_stream(mut s)?
+    s.stop()
+    assert !s.drained(token)?
+    s.bound_port()
+}
+
+test "stop with disconnected midstream client releases the listener and queued chunk" {
+    provide { std.sys.Host, std.sys.Threads.Live, hearthd.api.Http } {
+        let guard = std.sys.ignore_sigpipe_scoped()?
+        defer guard.restore()
+        let port = stop_stream()?
+        let before = std.sys.Fs.list("/dev/fd")?.len()
+        for i in 0..8 {
+            assert stop_stream()? != 0
+        }
+        assert std.sys.Fs.list("/dev/fd")?.len() == before
+        let s = hearthd.api.Server.open("127.0.0.1", port)?
+        defer s.close()
+        assert s.bound_port() == port
+        let token = drop_stream(mut s)?
+        let until = std.sys.Clock.now() + 2000000000
+        loop {
+            assert std.sys.Clock.now() < until
+            s.step()?
+            if (try s.drained(token)) is .Err(.Gone) { break }
+            if s.drained(token)? { s.chunk(token, "data: next\n\n")? }
+        }
+        assert (try s.end(token)) is .Err(.Gone)
+        s.stop()
+    }
+}
+
+priv fn complete(mut s: hearthd.api.Server, previous: Option<hearthd.api.Token>) -> hearthd.api.Token needs { hearthd.api.Http, std.sys.Net, std.sys.Clock } fails { std.sys.IoError, hearthd.api.HttpError, std.Malformed } {
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(s.bound_port()), .None)?
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.send(fd, "GET /normal HTTP/1.1\r\nHost: localhost\r\n\r\n")?
+    let r = request(mut s)?
+    assert r.method == .Get && r.target == "/normal" && r.body.is_empty()
+    if previous is .Some(old) {
+        assert old != r.token
+        assert (try s.reply(old, 200, "text/plain", "stale")) is .Err(.Gone)
+    }
+    s.reply(r.token, 200, "text/plain", "current")?
+    assert response(mut s, fd)?.ends_with("current")
+    r.token
+}
+
+test "completed tokens stay invalid across disconnect and request slot reuse" {
+    provide { std.sys.Host, std.sys.Threads.Live, hearthd.api.Http } {
+        let s = hearthd.api.Server.open("127.0.0.1", 0)?
+        defer s.close()
+        let previous: Option<hearthd.api.Token> = .None
+        for i in 0..40 {
+            previous = .Some(complete(mut s, previous)?)
+        }
+    }
+}
+
+test "idle dispatches a loopback request and preserves its content type until reply" {
+    provide { std.sys.Host, std.sys.Threads.Live, hearthd.api.Http } {
+        let s = hearthd.api.Server.open("127.0.0.1", 0)?
+        defer s.close()
+        s.idle()?
+        assert s.next()?.is_none()
+        let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(s.bound_port()), .None)?
+        defer std.sys.Net.close_quiet(move fd)
+        std.sys.Net.send(fd, "POST / HTTP/1.1\r\nHost: localhost\r\ncontent-TYPE: application/json; charset=utf-8\r\nContent-Length: 2\r\n\r\n{}")?
+        let until = std.sys.Clock.now() + 2000000000
+        loop {
+            assert std.sys.Clock.now() < until
+            s.idle()?
+            if s.next()? is .Some(r) {
+                assert s.content_type(r.token)? == .Some("application/json; charset=utf-8")
+                assert s.drained(r.token)?
+                s.reply(r.token, 200, "text/plain", "ok")?
+                assert (try s.content_type(r.token)) is .Err(.Gone)
+                break
+            }
+        }
+        assert response(mut s, fd)?.ends_with("ok")
+    }
+}
+
+test "held request without content type reports peer loss before reply" {
+    provide { std.sys.Host, std.sys.Threads.Live, hearthd.api.Http } {
+        let s = hearthd.api.Server.open("127.0.0.1", 0)?
+        defer s.close()
+        let r = disconnected(mut s)?
+        assert s.content_type(r.token)?.is_none()
+        assert s.drained(r.token)?
+        let until = std.sys.Clock.now() + 2000000000
+        loop {
+            assert std.sys.Clock.now() < until
+            s.idle()?
+            if (try s.drained(r.token)) is .Err(.Gone) { break }
+        }
+    }
+}
+
+test "listen accepts localhost and serves a configured IPv4 port" {
+    provide { std.sys.Host, std.sys.Threads.Live, hearthd.api.Http } {
+        let probe = hearthd.api.Server.open("127.0.0.1", 0)?
+        let port = probe.bound_port()
+        probe.close()
+        let local = hearthd.api.Server.listen("localhost:$port")?
+        assert local.bound_port() == port
+        local.close()
+        let s = hearthd.api.Server.listen("127.0.0.1:$port")?
+        defer s.close()
+        assert s.bound_port() == port
+        let token = complete(mut s, .None)?
+        assert (try s.drained(token)) is .Err(.Gone)
+    }
+}
+
+test "listen strips brackets from an IPv6 loopback address" {
+    provide { hearthd.api.Http } {
+        let probe = hearthd.api.Server.open("::1", 0)?
+        let port = probe.bound_port()
+        probe.close()
+        let s = hearthd.api.Server.listen("[::1]:$port")?
+        defer s.close()
+        assert s.bound_port() == port
+    }
+}

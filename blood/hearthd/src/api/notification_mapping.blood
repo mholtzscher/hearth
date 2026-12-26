@@ -1,0 +1,67 @@
+namespace hearthd.api
+
+@derive(std.Json)
+priv struct AttemptBody {
+    id: str,
+    destination_id: str,
+    destination_name: str,
+    title: str,
+    message: str,
+    status: str,
+    started_at: str,
+    deadline: str,
+    completed_at: Option<str>,
+    @std.Json(omit_empty: true) reason_code: str = "",
+    @std.Json(omit_empty: true) receipt: str = "",
+}
+
+priv fn attempt_body(a: hearthd.core.notifications.Attempt) -> AttemptBody {
+    let body = AttemptBody {
+        id: a.id.clone(), destination_id: a.destination_id.clone(), destination_name: a.destination_name.clone(),
+        title: a.title.clone(), message: a.message.clone(), status: "running",
+        started_at: std.time.format_rfc3339(a.started_at), deadline: std.time.format_rfc3339(a.deadline),
+        completed_at: .None,
+    }
+    if a.state is .Terminal { completed_at, evidence } {
+        body.completed_at = .Some(std.time.format_rfc3339(completed_at))
+        match evidence {
+            .Accepted(receipt) => {
+                body.status = "accepted"
+                if receipt is .Some(value) { body.receipt = value.clone() }
+            },
+            .Rejected(reason) => {
+                body.status = "rejected"
+                body.reason_code = match reason {
+                    .DestinationUnknown => "destination_unknown",
+                    .InvalidMessage => "invalid_message",
+                    .ProviderForbidden => "provider_forbidden",
+                    .ProviderRateLimited => "provider_rate_limited",
+                    .ProviderRejected => "provider_rejected",
+                }
+            },
+            .NotSent(reason) => {
+                body.status = "not_sent"
+                body.reason_code = match reason {
+                    .DestinationUnavailable => "destination_unavailable",
+                    .AdapterBusy => "adapter_busy",
+                    .DeadlineExpired => "deadline_expired",
+                }
+            },
+            .Unknown(reason) => {
+                body.status = "unknown"
+                body.reason_code = match reason {
+                    .OutcomeTimeout => "outcome_timeout",
+                    .InvalidResponse => "invalid_response",
+                    .TransportError => "transport_error",
+                    .CoreRestarted => "core_restarted",
+                    .ProviderError => "provider_error",
+                }
+            },
+        }
+    }
+    move body
+}
+
+pub fn encode_notification(a: hearthd.core.notifications.Attempt) -> str {
+    std.json.encode(attempt_body(a))
+}

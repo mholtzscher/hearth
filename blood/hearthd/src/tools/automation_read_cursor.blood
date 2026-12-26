@@ -1,0 +1,40 @@
+namespace hearthd.tools
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct AutomationCursor { v: u64, resource: str, id: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct AutomationHistoryCursor { v: u64, resource: str, automation_id: str, recorded_at: str, id: str }
+
+priv fn automation_after(page: Page) -> Option<str> fails { ParameterError } {
+    let .Some(token) = page.cursor else { return .None }
+    let c = std.json.decode<AutomationCursor>(decode_cursor(token)?) ?? fail .ConstraintViolation("cursor")
+    if c.v != 1 || c.resource != "automations" || !hearthd.core.automations.automation_id_valid(c.id) {
+        fail .ConstraintViolation("cursor")
+    }
+    .Some(c.id)
+}
+
+priv fn automation_before(page: Page, id: str) -> Option<hearthd.core.automations.HistoryPosition> fails { ParameterError } {
+    let .Some(token) = page.cursor else { return .None }
+    let c = std.json.decode<AutomationHistoryCursor>(decode_cursor(token)?) ?? fail .ConstraintViolation("cursor")
+    let at = std.time.parse_rfc3339(c.recorded_at) ?? fail .ConstraintViolation("cursor")
+    if c.v != 1 || c.resource != "automation_history" || c.automation_id != id || c.id.is_empty() ||
+        c.recorded_at == "0001-01-01T00:00:00Z" || std.time.format_rfc3339(at) != c.recorded_at {
+        fail .ConstraintViolation("cursor")
+    }
+    .Some(hearthd.core.automations.HistoryPosition { id: c.id, recorded_at: at })
+}
+
+priv fn automation_page(items: Vec<str>, cursor: Option<str>) -> ToolResult {
+    let body = "{\"items\":[${std.text.join(items, ",")}]"
+    if cursor is .Some(doc) {
+        let token = encode_cursor(doc) ?? return internal_error()
+        body.push(",\"next_cursor\":\"$token\"")
+    }
+    body.push("}")
+    success_json(move body)
+}
+

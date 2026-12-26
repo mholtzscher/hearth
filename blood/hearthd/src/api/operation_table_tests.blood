@@ -1,0 +1,22 @@
+namespace hearthd.api
+
+test "ordinary Agent and state history operations share paths by method" {
+    let messages = Target.parse("/v1/agent/conversations/id/messages")?
+    assert resolve(messages.segments, .Get) == .Matched(.ListAgentMessages)
+    assert resolve(messages.segments, .Post) == .Matched(.SendAgentMessage)
+    let history = Target.parse("/v1/entities/id/state/history")?
+    assert resolve(history.segments, .Get) == .Matched(.ListEntityStateHistory)
+    assert resolve(history.segments, .Post) == .Matched(.QueryEntityStateHistory)
+}
+
+test "only reflected responses provide status-specific schema links" {
+    assert Operation.ListDevices.schema(200) == .Some("DeviceCollectionBody")
+    assert Operation.GetDevice.schema(400) == .Some("ErrorModel")
+    assert Operation.GetNotification.schema(422) == .Some("ErrorModel")
+    assert Operation.CreateLabel.schema(201) == .Some("LabelBody")
+    assert Operation.CreateLabel.schema(200).is_none()
+    assert Operation.ListAutomations.schema(200).is_none()
+    assert Operation.GetAdapterFunction.schema(404).is_none()
+    assert Operation.QueryEntityStateHistory.schema(200).is_none()
+    assert Operation.GetEntityArtwork.schema(304).is_none()
+}

@@ -1,0 +1,166 @@
+namespace hearthd
+
+/// The Core writer owns these reservations until terminal storage succeeds
+/// or fails. Only the Waiting variant can ever consult a worker.
+priv enum DeliveryWork {
+    Waiting { id: str, adapter: str, generation: u64, pending: hearthd.runtime.Pending<sdk.SendOutcome> },
+    Writing { id: str, outcome: sdk.SendOutcome, at: std.time.Timestamp, until: u64 },
+}
+
+pub linear struct Deliveries { priv work: Vec<DeliveryWork> }
+
+@derive(Copy)
+pub enum DeliveryFailure {
+    Storage(hearthd.storage.StorageError),
+    Notification(hearthd.core.notifications.Error),
+    WriteTimeout,
+}
+
+pub enum DeliveryResult {
+    Committed(hearthd.core.notifications.Attempt),
+    PersistenceFailed { id: str, cause: DeliveryFailure },
+}
+
+pub fn Deliveries.new() -> Deliveries {
+    Deliveries { work: Vec.new_linear<DeliveryWork>() }
+}
+
+pub fn Deliveries.is_empty(owner: Deliveries) -> bool { owner.work.is_empty_linear() }
+
+/// A caller with a reserved Step identity uses send_reserved instead.
+pub fn Deliveries.send(mut owner: Deliveries, mut db: hearthd.storage.Database, mut supervisor: Supervisor,
+    destination: sdk.DestinationId, title: str, message: str) -> str
+    needs { hearthd.storage.SQLite, std.sys.Clock, std.sys.Random }
+    fails { hearthd.storage.StorageError, hearthd.core.notifications.Error, std.os.Errno } {
+    let id = hearthd.core.notifications.reserve_attempt_id()?
+    owner.send_reserved(mut db, mut supervisor, id, destination, title, message)?
+    move id
+}
+
+pub fn Deliveries.send_reserved(mut owner: Deliveries, mut db: hearthd.storage.Database, mut supervisor: Supervisor,
+    id: str, destination: sdk.DestinationId, title: str, message: str)
+    needs { hearthd.storage.SQLite, std.sys.Clock }
+    fails { hearthd.storage.StorageError, hearthd.core.notifications.Error } {
+    let until = sdk.Deadline { monotonic_ns: std.sys.Clock.now() + 10000000000 }
+    let admission = hearthd.core.notifications.start(mut db, id, destination, title, message, std.sys.Clock.wall())?
+    let work = dispatch_notification(mut db, mut supervisor, admission, until)
+    owner.work.push_linear(move work)
+}
+
+priv fn proposal(id: str, move outcome: sdk.SendOutcome) -> DeliveryWork needs { std.sys.Clock } {
+    .Writing { id: id.clone(), outcome: move outcome, at: std.sys.Clock.wall(), until: std.sys.Clock.now() + 5000000000 }
+}
+
+priv fn dispatch_notification(mut db: hearthd.storage.Database, mut supervisor: Supervisor,
+    admission: hearthd.core.notifications.Admission, until: sdk.Deadline) -> DeliveryWork
+    needs { hearthd.storage.SQLite, std.sys.Clock } {
+    let item = admission.attempt
+    if !admission.available { return proposal(item.id, .NotSent(.DestinationUnavailable)) }
+    if std.sys.Clock.now() >= until.monotonic_ns { return proposal(item.id, .NotSent(.DeadlineExpired)) }
+    let .Some(generation) = supervisor.active_generation(item.adapter_id, item.runtime_id) else {
+        return proposal(item.id, .NotSent(.DestinationUnavailable))
+    }
+    let .Ok(id) = try sdk.AttemptId.parse(item.id) else {
+        return proposal(item.id, .Rejected(.InvalidMessage))
+    }
+    let .Ok(request) = try sdk.Send.new(id, item.local_key, item.title, item.message, until, item.deadline) else {
+        return proposal(item.id, .Rejected(.InvalidMessage))
+    }
+    // enqueue can fail only while fencing a worker before handoff. The
+    // supervisor retains that fence for its next check.
+    let result: Option<hearthd.runtime.Dispatch<sdk.SendOutcome>> = try supervisor.enqueue(mut db, item.adapter_id, generation, move request, std.sys.Clock.wall())
+    match move result {
+        .None => proposal(item.id, .NotSent(.DestinationUnavailable))
+        .Some(sent) => match move sent {
+            .Accepted(pending) => .Waiting {
+                id: item.id.clone(), adapter: item.adapter_id.clone(), generation, pending: move pending,
+            }
+            .Refused(.Busy) => proposal(item.id, .NotSent(.AdapterBusy))
+            .Refused(.Expired) => proposal(item.id, .NotSent(.DeadlineExpired))
+            .Refused(.Closed) | .Ended(_) => proposal(item.id, .NotSent(.DestinationUnavailable))
+        }
+    }
+}
+
+priv fn poll_delivery(supervisor: Supervisor, move work: DeliveryWork) -> DeliveryWork needs { std.sys.Clock } {
+    match move work {
+        .Writing { id, outcome, at, until } => .Writing { id: move id, outcome: move outcome, at, until }
+        .Waiting { id, adapter, generation, pending } => {
+            let result = supervisor.collect(adapter, generation, move pending)
+            match move result {
+                .Waiting(left) => .Waiting { id: move id, adapter: move adapter, generation, pending: move left }
+                .Answer(value) => proposal(id, move value)
+                .UnstartedExpired => proposal(id, .NotSent(.DeadlineExpired))
+                .Unavailable => proposal(id, .NotSent(.DestinationUnavailable))
+                .Expired => proposal(id, .Unknown(.OutcomeTimeout))
+                .Discarded | .Stopped | .Fenced => proposal(id, .Unknown(.TransportError))
+            }
+        }
+    }
+}
+
+priv enum DeliveryWrite { Saved(hearthd.core.notifications.AttemptChange), Retry, Failed(DeliveryFailure) }
+
+priv fn write_delivery(mut db: hearthd.storage.Database, id: str, outcome: sdk.SendOutcome, at: std.time.Timestamp, until: u64)
+    -> DeliveryWrite needs { hearthd.telemetry.Completion, std.sys.Clock, hearthd.storage.SQLite, hearthd.storage.AdmissionCommit } {
+    try {
+        db.arm_write_budget(until)?
+        defer db.clear_write_budget()
+        .Saved(hearthd.core.notifications.finish_attempt(mut db, id, outcome, at)?)
+    } catch {
+        hearthd.core.notifications.Error.InvalidInput => .Failed(.Notification(.InvalidInput)),
+        hearthd.core.notifications.Error.DestinationNotFound => .Failed(.Notification(.DestinationNotFound)),
+        hearthd.core.notifications.Error.AttemptNotFound => .Failed(.Notification(.AttemptNotFound)),
+        hearthd.core.notifications.Error.AttemptIdConflict => .Failed(.Notification(.AttemptIdConflict)),
+        hearthd.core.notifications.Error.CompletionConflict => .Failed(.Notification(.CompletionConflict)),
+        hearthd.core.notifications.UncertainCompletion { cause } => .Failed(.Storage(cause)),
+        hearthd.storage.StorageError.SQLiteCode(5) => .Retry,
+        hearthd.storage.StorageError.SQLiteCode(9) => .Failed(.WriteTimeout),
+        error => .Failed(.Storage(error)),
+    }
+}
+
+/// One poll and at most one write per Attempt per turn. Retry only SQLITE_BUSY
+/// with the original proposal and timestamp; no retry can enter dispatch.
+pub fn Deliveries.advance(mut owner: Deliveries, mut db: hearthd.storage.Database, supervisor: Supervisor)
+    -> Vec<DeliveryResult> needs { hearthd.telemetry.Completion, hearthd.storage.SQLite, std.sys.Clock } {
+    provide { hearthd.storage.AdmissionCommit.Live } {
+        advance_deliveries(mut owner, mut db, supervisor)
+    }
+}
+
+priv fn advance_deliveries(mut owner: Deliveries, mut db: hearthd.storage.Database, supervisor: Supervisor)
+    -> Vec<DeliveryResult> needs { hearthd.telemetry.Completion, hearthd.storage.SQLite, std.sys.Clock, hearthd.storage.AdmissionCommit } {
+    let results: Vec<DeliveryResult> = []
+    let old = std.mem.replace(mut owner.work, Vec.new_linear<DeliveryWork>())
+    Vec.drain_with(move old) { move work =>
+        let next = poll_delivery(supervisor, move work)
+        match move next {
+            .Waiting { id, adapter, generation, pending } => owner.work.push_linear(.Waiting {
+                id: move id, adapter: move adapter, generation, pending: move pending,
+            })
+            .Writing { id, outcome, at, until } => {
+                let saved = write_delivery(mut db, id, outcome, at, until)
+                match move saved {
+                    // Only change.changed permits a terminal report.
+                    .Saved(change) => results.push(.Committed(move change.attempt))
+                    .Retry => owner.work.push_linear(.Writing {
+                        id: move id, outcome: move outcome, at, until,
+                    })
+                    .Failed(cause) => results.push(.PersistenceFailed { id: move id, cause })
+                }
+            }
+        }
+    }
+    move results
+}
+
+/// Continue advancing before stopping the supervisor or closing SQLite.
+pub fn Deliveries.finish(move owner: Deliveries) -> Option<Deliveries> {
+    let Deliveries { work } = move owner
+    let result = Vec.into_empty(move work)
+    match move result {
+        .Ok(_) => .None
+        .Err(left) => .Some(Deliveries { work: move left })
+    }
+}

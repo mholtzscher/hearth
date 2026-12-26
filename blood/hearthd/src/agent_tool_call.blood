@@ -1,0 +1,59 @@
+namespace hearthd
+
+priv fn author(agent: AgentTools, mut db: storage.Database, call: core.agent.ToolCall, units: str)
+    -> AgentObservation needs { storage.SQLite, core.Digest, std.sys.Clock, std.sys.Random }
+    fails { storage.StorageError, std.os.Errno } {
+    // Automation presentation owns its own transaction.
+    if call.name == "compose_view" {
+        db.begin()?
+        defer db.rollback()?
+        let view_draft: Option<std.json.Value> = match agent.selected {
+            .Some(.View(v)) => .Some(v.clone()),
+            _ => .None,
+        }
+        let result = tools.compose_view(mut db, call.arguments, units, view_draft, agent.compose_schema)?
+        return agent_tool_result(call, result)
+    }
+    let .Some(context) = agent.selected else { return unavailable_tool(call) }
+    let params = tools.Parameters.parse(call.arguments) ?? return observe(call,
+        "Expected a summary of 1–240 characters and a changes array.", true)
+    let proposal = tools.propose_automation_changes(mut db, context, params) catch {
+        error => return agent_tool_result(call, error)
+    }
+    let observation = agent_tool_result(call, proposal.result)
+    observation.next = .Some(move proposal.next)
+    move observation
+}
+
+priv fn unavailable_tool(call: core.agent.ToolCall) -> AgentObservation {
+    observe(call, "error: tool unavailable. Use tool_search to discover available tools.", true)
+}
+
+priv fn bridge(call: core.agent.ToolCall) -> AgentDecision {
+    let .Some(tool) = tools.Tool.parse(call.name) else { return .Immediate(unavailable_tool(call)) }
+    if !tools.bridged().contains(tool) { return .Immediate(unavailable_tool(call)) }
+    let parsed = tools.Call.parse(tool, call.arguments) catch {
+        tools.ParameterError.TypeMismatch(_) => return .Immediate(observe(call,
+            "agent tool ${tool.name()}: invalid arguments: expected a JSON object", true)),
+        error => return .Immediate(agent_tool_result(call, tools.invalid_parameters(error))),
+    }
+    .Bridged(move parsed)
+}
+
+pub fn AgentTools.decide(agent: AgentTools, mut db: storage.Database, call: core.agent.ToolCall, units: str)
+    -> AgentDecision needs { storage.SQLite, core.Digest, std.sys.Clock, std.sys.Random } {
+    for tool in agent.visible() {
+        if tool.name != call.name { continue }
+        return match call.name {
+            "ask_user" => {
+                let outcome = core.agent.ask_user(call.arguments)
+                .Immediate(AgentObservation { message: outcome.tool_message(call.id), halt: outcome is .Shown(_) })
+            },
+            "compose_view" | "propose_automation_changes" =>
+                .Immediate(author(agent, mut db, call, units) ?? agent_tool_failure(call)),
+            "skill" | "tool_search" => .Immediate(discovery(agent, call)),
+            _ => bridge(call),
+        }
+    }
+    .Immediate(unavailable_tool(call))
+}

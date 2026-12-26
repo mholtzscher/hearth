@@ -1,0 +1,49 @@
+namespace hearthd.mcp
+
+priv fn plain(status: i32, message: str) -> Reply {
+    Reply {
+        status, content_type: "text/plain; charset=utf-8", body: "$message\n",
+        allow: if status == 405 { "POST" } else { "" }, nosniff: true,
+    }
+}
+
+priv fn wire(status: i32, document: str) -> Reply {
+    if status != 200 { return Reply { status, content_type: "application/json", body: document.clone() } }
+    // A catalog or operation result can include insignificant whitespace between tokens.
+    let line = document.replace("\r", " ").replace("\n", " ")
+    Reply {
+        status, content_type: "text/event-stream", body: "event: message\ndata: $line\n\n",
+        cache_control: "no-cache, no-transform", connection: "keep-alive", accel_buffering: "no",
+    }
+}
+
+priv fn rpc_error(id: jsonrpc.Id, status: i32, code: i32, message: str) -> Reply {
+    let error = jsonrpc.RpcError.new(code, message.clone())
+    let out = std.bytes.Bytes.new()
+    jsonrpc.encode_rpc_error_object_into(error, mut out)
+    let raw = out.to_str() ?? { return plain(500, "Internal Server Error") }
+    wire(status, "{\"jsonrpc\":\"2.0\",\"id\":${std.json.encode(id)},\"error\":$raw}")
+}
+
+priv fn result(id: jsonrpc.Id, raw: str) -> Reply {
+    wire(200, "{\"jsonrpc\":\"2.0\",\"id\":${std.json.encode(id)},\"result\":$raw}")
+}
+
+priv fn completion(modern: bool) -> str {
+    if modern { "\"resultType\":\"complete\"," } else { "" }
+}
+
+/// Pass the same encoded public operation output for structured and textual content.
+pub fn tool_reply(request: Request, output: str, is_error: bool) -> Reply {
+    if (try jsonrpc.validate_json_value_bytes(output)) is .Err(_) {
+        return rpc_error(request.id, 200, -32603, "Internal error")
+    }
+    let flag = if is_error { ",\"isError\":true" } else { "" }
+    let text = std.json.encode(output)
+    let kind = completion(request.cancel_on_disconnect)
+    result(request.id, "{$kind\"content\":[{\"type\":\"text\",\"text\":$text}],\"structuredContent\":$output$flag}")
+}
+
+pub fn invalid_params(request: Request, message: str) -> Reply {
+    rpc_error(request.id, if request.cancel_on_disconnect { 400 } else { 200 }, -32602, message)
+}

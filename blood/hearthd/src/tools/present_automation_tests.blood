@@ -1,0 +1,60 @@
+namespace hearthd.tools
+
+test "read-only presentations preserve stale revisions and literal definitions until save" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("test.db")?, .Create)?
+        defer db.close()?
+        let id = save_draft(mut db)?
+        let target = "\"automation_id\":\"$id\""
+        let advance = Parameters.parse("{$target,\"expected_revision\":1,\"definition\":${draft_body()}}")?
+        assert replace_automation(mut db, advance).text() == "{$target,\"revision\":2}"
+        db.batch("PRAGMA query_only=ON")?
+        let body = draft_body().replace(r#""id":"wait""#, r#""id" : "w\u0061it"  "#)
+        let definition = "\"definition\":$body"
+        let replacement = "$target,\"expected_revision\":1,$definition"
+        for fields in ["\"mode\":\"reference\",$target", "\"mode\":\"create\",$definition",
+            "\"mode\":\"replace\",$replacement"] {
+            let result = present_automation(mut db, Parameters.parse("{$fields}")?)
+            assert !result.is_error() && result.text().contains("aart_") && result.text().contains("hearth.automation")
+            let artifact = std.json.Cursor.new(result.text())
+            if fields.contains("definition") {
+                assert artifact.field("definition_json")?.as_str()? == body
+            } else {
+                assert (try artifact.field("definition_json")).is_err()
+            }
+            if fields.contains("expected_revision") {
+                assert artifact.field("expected_revision")?.as_u64()? == 1
+                assert artifact.field("automation_id")?.as_str()? == id
+            }
+        }
+        let missing = "\"automation_id\":\"aut_01950000-0000-7000-8000-000000000001\""
+        for fields in ["\"mode\":\"reference\",$missing", "\"mode\":\"replace\",$missing,\"expected_revision\":1,$definition"] {
+            let result = present_automation(mut db, Parameters.parse("{$fields}")?)
+            assert result.is_error() && result.text().contains("automation_not_found")
+        }
+        let spaces = std.text.from_utf8(Vec.filled<u8>(131072 - draft_body().len(), ' '))?
+        let exact = draft_body().replace("\"name\"", "$spaces\"name\"")
+        let at_limit = Parameters.parse("{\"mode\":\"create\",\"definition\":$exact}")?
+        assert (try write_definition(at_limit)).is_ok()
+        let over = exact.replace("\"name\"", " \"name\"")
+        let oversized = Parameters.parse("{\"mode\":\"create\",\"definition\":$over}")?
+        assert (try write_definition(oversized)).is_err()
+        assert present_automation(mut db, oversized).is_error()
+        let encoded = Parameters.parse(r#"{"mode":"create","definition":"{}"}"#)?
+        assert present_automation(mut db, encoded).text() == r#"{"failure_code":"invalid_arguments","message":"definition must be a JSON object, not a JSON-encoded string"}"#
+        db.batch("PRAGMA query_only=OFF")?
+        let stale = replace_automation(mut db, Parameters.parse("{$replacement}")?)
+        assert stale.is_error() && stale.text().contains("revision_conflict")
+    }
+}
+
+test "create and replace forward literal definition bytes to Core" {
+    let body = r#"{ "literal": {"n":1e-10000, "key":"\u0061"} }"#
+    let create = Parameters.parse("{\"mode\":\"create\",\"definition\": $body }")?
+    assert (try presentation_input(create)) is .Ok(.Create(text)) && text == body
+    let id = "aut_01950000-0000-7000-8000-000000000001"
+    let replace = Parameters.parse("{\"mode\":\"replace\",\"automation_id\":\"$id\",\"expected_revision\":1,\"definition\":$body}")?
+    assert (try presentation_input(replace)) is .Ok(.Replace { definition_json, .. }) && definition_json == body
+}

@@ -1,0 +1,31 @@
+namespace hearthd
+
+priv fn fault_run(mut owner: Runs, run: core.automations.RunId, cause: RunFault, open: bool)
+    -> Option<RunOutcome> needs { std.sys.Clock } {
+    if open { return .Some(.Unresolved { cause, cleanup: .Some(.TransactionOpen) }) }
+    owner.ready.push(.Cleanup(run.clone(), cause, write_budget()))
+    .None
+}
+
+priv fn cleanup_run(mut owner: Runs, mut db: storage.Database, run: core.automations.RunId, cause: RunFault,
+    budget: WriteBudget) -> Option<RunOutcome> needs { telemetry.Completion, storage.SQLite, std.sys.Clock } {
+    let error: RunFault = try {
+        db.arm_write_budget(budget.started + 5000000000)?
+        defer db.clear_write_budget()
+        core.automations.executor_fault(mut db, run, budget.at)?
+        return .Some(.Interrupted(cause))
+    } catch {
+        hearthd.core.automations.ExecutionError.InvalidRun => .Execution(.InvalidRun),
+        hearthd.core.automations.ExecutionError.Conflict => .Execution(.Conflict),
+        hearthd.core.automations.ExecutionError.Pending => .Execution(.Pending),
+        hearthd.core.automations.ExecutionError.Unresolved => .Execution(.Unresolved),
+        hearthd.core.automations.ExecutionError.Indeterminate(e) => .Execution(.Indeterminate(e)),
+        storage.StorageError.SQLiteCode(9) => .WriteTimeout,
+        error => .Storage(error),
+    }
+    if error is .Storage(.SQLiteCode(5)) && !db.transaction_open() {
+        owner.ready.push(.Cleanup(run.clone(), cause, budget))
+        return .None
+    }
+    .Some(.Unresolved { cause, cleanup: .Some(error) })
+}

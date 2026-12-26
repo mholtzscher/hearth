@@ -1,0 +1,57 @@
+namespace hearthd.api
+
+priv fn matches_artwork(header: str, tag: str) -> bool {
+    if header.trim() == "*" { return true }
+    for item in header.split(",") {
+        let candidate = item.trim()
+        if candidate == "\"$tag\"" || candidate == "W/\"$tag\"" { return true }
+    }
+    false
+}
+
+pub fn get_entity_artwork(mut db: hearthd.storage.Database, mut server: Server, token: Token, entity_id: str)
+    -> Option<hearthd.core.devices.ArtworkSource>
+    needs { hearthd.storage.SQLite, hearthd.core.Digest, Http } fails { HttpError } {
+    let .Ok(id) = try sdk.EntityId.parse(entity_id) else {
+        server.respond(token, problem(400, "entity_id must be a canonical Hearth Entity ID"))?
+        return .None
+    }
+    let lookup: Option<Option<hearthd.core.devices.ArtworkSource>> = try hearthd.core.devices.current_artwork(mut db, id)
+    let .Some(result) = lookup else {
+        server.respond(token, problem(500, "internal error"))?
+        return .None
+    }
+    let .Some(source) = result else {
+        server.respond(token, problem(404, "artwork not found"))?
+        return .None
+    }
+    if server.request_header(token, .IfNoneMatch)? is .Some(header) && matches_artwork(header, source.tag()) {
+        artwork_headers(mut server, token, source.tag())?
+        check(Http.reply(server.raw, token.id, 304, 0, ""))?
+        return .None
+    }
+    .Some(move source)
+}
+
+priv fn artwork_headers(mut server: Server, token: Token, tag: str) needs { Http } fails { HttpError } {
+    server.header(token, "Cache-Control", "private, max-age=3600")?
+    server.header(token, "ETag", "\"$tag\"")?
+}
+
+pub fn artwork_reply(mut server: Server, token: Token, tag: str, data: [u8]) needs { Http } fails { HttpError } {
+    let .Some(kind) = hearthd.core.devices.artwork_type(data) else {
+        return artwork_failure(mut server, token, false)?
+    }
+    artwork_headers(mut server, token, tag)?
+    server.header(token, "X-Content-Type-Options", "nosniff")?
+    server.header(token, "Content-Security-Policy", "default-src 'none'")?
+    server.reply(token, 200, kind, data)?
+}
+
+pub fn artwork_failure(mut server: Server, token: Token, timeout: bool) needs { Http } fails { HttpError } {
+    let error = if timeout { Problem { title: "Gateway Timeout", status: 504, detail: "artwork fetch timed out" } }
+        else { Problem { title: "Bad Gateway", status: 502, detail: "artwork unavailable" } }
+    server.respond(token, Response {
+        status: error.status, content_type: "application/problem+json", body: std.json.encode(error)
+    })?
+}

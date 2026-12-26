@@ -1,0 +1,29 @@
+namespace hearthd.tools
+
+pub fn list_automation_history(mut db: hearthd.storage.Database, p: Parameters) -> ToolResult needs { hearthd.storage.SQLite } {
+    if (try p.only(["automation_id", "limit", "cursor"])) is .Err(e) { return invalid_parameters(e) }
+    let id = match try automation_key(p) { .Ok(key) => move key, .Err(e) => return automation_argument(e) }
+    let page = match try p.page() { .Ok(value) => move value, .Err(e) => return automation_argument(e) }
+    let before = automation_before(page, id) ?? return failure("invalid_cursor", "history cursor is invalid", "{}")
+    let rows = hearthd.core.automations.list_history(mut db, id, .None, before, page.limit) ?? return internal_error()
+    let items: Vec<str> = []
+    for row in rows.items {
+        let source = match row.source {
+            .Manual => "manual", .Schedule => "schedule", .DeviceFact(_) => "device_fact",
+            .Invocation(_) => "invocation", .Sequence(_) => "sequence",
+        }
+        let outcome = match row.kind {
+            .Run(status) => "\"status\":\"${automation_status(status)}\"",
+            .Skip(reason) => "\"reason\":\"${automation_reason(reason)}\"",
+        }
+        items.push("{${automation_identity(row, false)},\"source\":\"$source\",$outcome}")
+    }
+    let cursor: Option<str> = .None
+    if rows.more && !rows.items.is_empty() {
+        let last = rows.items[rows.items.len() - 1]
+        cursor = .Some(std.json.encode(AutomationHistoryCursor { v: 1, resource: "automation_history", automation_id: id.clone(),
+            recorded_at: std.time.format_rfc3339(last.recorded_at), id: last.id.clone() }))
+    }
+    automation_page(items, cursor)
+}
+

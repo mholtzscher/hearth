@@ -1,0 +1,108 @@
+namespace hearthd
+
+test "command admission, terminal response and history share a durable ID" {
+    provide { telemetry.Completion.Discard, std.sys.Host, std.sys.Threads.Live, api.Http, storage.SQLite, storage.AdmissionCommit.Live, core.Digest } {
+        let guard = std.sys.ignore_sigpipe_scoped()?
+        defer guard.restore()
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("route.db")?, .Create)?
+        defer db.close()?
+        let server = api.Server.open("127.0.0.1", 0)?
+        defer server.close()
+        let _ = core.adapters.activate(mut db, "one", "controls", "1", std.sys.Clock.wall())?
+        let entity = command_entity(mut db)?
+        let path = "/v1/entities/${entity.as_str()}/commands"
+        let post = wire("POST", path, r#"{"operation":"stop","parameters":{}}"#, "application/json")
+        assert exchange(mut server, mut db, post, false)?.starts_with("HTTP/1.1 503")
+        assert exchange(mut server, mut db, wire("POST", path, "{}", ""), true)?.starts_with("HTTP/1.1 422")
+        assert exchange(mut server, mut db, wire("PUT", path, "", ""), true)?.contains("Allow: GET, POST")
+        check_rows(mut db, "SELECT count(*) FROM commands", 0)?
+        db.batch("UPDATE entities SET enabled=0")?
+        let reply = exchange(mut server, mut db, post, true)?
+        assert reply.starts_with("HTTP/1.1 409")
+        let body = std.text.split_once(reply, "\r\n\r\n")?.after
+        let id = std.json.Cursor.new(body).field("command_id")?.as_str()?
+        for history in [path, "/v1/commands", "/v1/commands/$id"] {
+            let page = exchange(mut server, mut db, wire("GET", history, "", ""), false)?
+            assert page.starts_with("HTTP/1.1 200") && page.contains(id) && page.contains("entity_disabled")
+        }
+    }
+}
+
+test "command REST admission links synchronously terminal completion to request trace" {
+    let counts = telemetry.counters()
+    defer { Shared.release_mutex(move counts) }
+    telemetry.enable_trace(counts)
+    let .Some(parent) = telemetry.parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01") else {
+        assert false
+        return
+    }
+    provide { std.sys.Host, std.sys.Threads.Live, api.Http, storage.SQLite, storage.AdmissionCommit.Live, core.Digest } {
+        let guard = std.sys.ignore_sigpipe_scoped()?
+        defer guard.restore()
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("command_trace.db")?, .Create)?
+        defer db.close()?
+        let server = api.Server.open("127.0.0.1", 0)?
+        defer server.close()
+        let _ = core.adapters.activate(mut db, "one", "controls", "1", std.sys.Clock.wall())?
+        let entity = command_entity(mut db)?
+        let path = "/v1/entities/${entity.as_str()}/commands"
+        db.batch("UPDATE entities SET enabled=0")?
+        let post = wire("POST", path, r#"{"operation":"stop","parameters":{}}"#, "application/json")
+        provide { std.sys.Stdio.Capture } {
+            provide { telemetry.Completion.Live(counts) } {
+                let reply = exchange_traced(mut server, mut db, post, true, .Some(parent))?
+                assert reply.starts_with("HTTP/1.1 409")
+                let body = std.text.split_once(reply, "\r\n\r\n")?.after
+                let id = std.json.Cursor.new(body).field("command_id")?.as_str()?
+                assert telemetry.trace_parent_count(counts) == 0
+                assert telemetry.total(counts, "hearth.commands hearth.status=entity_disabled hearth.failure_code=entity_disabled") == 1
+                let output = std.text.from_utf8_slice(std.sys.Stdio.Capture.stderr_bytes())?
+                assert output.contains("event=command.completed command_id=$id")
+                assert output.contains("trace_id=${parent.trace_id()} span_id=")
+            }
+        }
+    }
+}
+
+test "command admission failure clears request trace link and keeps internal mapping" {
+    let counts = telemetry.counters()
+    defer { Shared.release_mutex(move counts) }
+    telemetry.enable_trace(counts)
+    let .Some(parent) = telemetry.parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01") else {
+        assert false
+        return
+    }
+    provide { std.sys.Host, std.sys.Threads.Live, api.Http, storage.SQLite, storage.AdmissionCommit.Live, core.Digest } {
+        let guard = std.sys.ignore_sigpipe_scoped()?
+        defer guard.restore()
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("command_trace_failure.db")?, .Create)?
+        defer db.close()?
+        let server = api.Server.open("127.0.0.1", 0)?
+        defer server.close()
+        let _ = core.adapters.activate(mut db, "one", "controls", "1", std.sys.Clock.wall())?
+        let entity = command_entity(mut db)?
+        let path = "/v1/entities/${entity.as_str()}/commands"
+        let post = wire("POST", path, r#"{"operation":"stop","parameters":{}}"#, "application/json")
+        provide { std.sys.Stdio.Capture } {
+            provide { telemetry.Completion.Live(counts) } {
+                let rejected = exchange_traced(mut server, mut db, wire("POST", path, "{}", "application/json"), true, .Some(parent))?
+                assert rejected.starts_with("HTTP/1.1 422")
+                assert telemetry.trace_parent_count(counts) == 0
+                db.begin()?
+                let failed = exchange_traced(mut server, mut db, post, true, .Some(parent))?
+                assert failed.starts_with("HTTP/1.1 500")
+                assert telemetry.trace_parent_count(counts) == 0
+                assert telemetry.cardinality(counts) == 0
+                assert telemetry.skipped_count(counts) == 0
+                assert std.text.from_utf8_slice(std.sys.Stdio.Capture.stderr_bytes())?.is_empty()
+                db.rollback()?
+            }
+        }
+    }
+}

@@ -1,0 +1,20 @@
+namespace hearthd.api
+
+pub fn delete_automation(mut db: hearthd.storage.Database, target: Target) -> Response needs { hearthd.storage.SQLite } {
+    let revision = match query_int_minimum(target, "expected_revision", 1) {
+        .Ok(value) => value,
+        .Err(response) => return response,
+    }
+    if !automation_path(target) { return problem(404, "Not Found") }
+    let id = target.segments[2]
+    if !hearthd.core.automations.automation_id_valid(id) { return invalid_automation_id() }
+    hearthd.core.automations.delete(mut db, id, revision) catch {
+        hearthd.core.automations.ManagementError.NotFound => return management_problem(.NotFound),
+        hearthd.core.automations.ManagementError.RevisionConflict => return management_problem(.RevisionConflict),
+        hearthd.core.automations.ManagementError.InvalidPosition => return management_problem(.InvalidPosition),
+        hearthd.storage.StorageError.Create(_) | hearthd.storage.StorageError.InvalidInput |
+            hearthd.storage.StorageError.SQLiteCode(_) | hearthd.storage.StorageError.Parameters |
+            hearthd.storage.StorageError.InvalidColumn | hearthd.storage.StorageError.Configuration => return automation_failure(),
+    }
+    Response { status: 204, content_type: "", body: "" }
+}

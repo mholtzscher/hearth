@@ -1,0 +1,46 @@
+namespace hearthd.tools
+
+// Both consumers read the same exact object. No protocol envelope or private cause.
+pub struct ToolResult {
+    priv failed: bool
+    priv content: str
+}
+
+pub fn ToolResult.is_error(result: ToolResult) -> bool { result.failed }
+pub fn ToolResult.text(result: ToolResult) -> view str { result.content }
+
+pub fn success<T: std.Json>(output: T) -> ToolResult {
+    success_json(std.json.encode(output))
+}
+
+pub fn success_json(move content: str) -> ToolResult {
+    let .Ok(.Object { .. }) = try std.json.Value.parse(content) else { return internal_error() }
+    ToolResult { failed: false, content: move content }
+}
+
+// Domain handlers supply only public fields. Go's map encoder sorts the merged keys.
+pub fn failure(code: str, message: str, details: str) -> ToolResult {
+    if code == "internal_error" || code.is_empty() { return internal_error() }
+    let fields = Parameters.parse(details) ?? return internal_error()
+    let names: Vec<str> = ["failure_code", "message"]
+    for index in 0..fields.keys.len() {
+        let key = fields.keys[index]
+        if !names.contains(key) { names.push(key.clone()) }
+    }
+    names.sort()
+    let content = "{"
+    for i in 0..names.len() {
+        let key = names[i]
+        if i > 0 { content.push(",") }
+        content.push(std.json.encode(key))
+        content.push(":")
+        if key == "failure_code" { content.push(std.json.encode(code)) }
+        else if key == "message" { content.push(std.json.encode(message)) }
+        else {
+            let .Some(value) = fields.lookup(key) else { return internal_error() }
+            content.push(std.json.encode(value))
+        }
+    }
+    content.push("}")
+    ToolResult { failed: true, content: move content }
+}

@@ -1,0 +1,63 @@
+namespace hearthd.tools
+
+priv enum Edit { Put(DraftNode), Delete, Add { index: u64, value: DraftNode } }
+
+priv fn child_role(role: str, key: str) -> str {
+    if (role == "automation" || role == "branch") && key == "steps" { return "step" }
+    if role == "step" {
+        if key == "branches" { return "branch" }
+        if key == "then" || key == "else" || key == "default" { return "step" }
+    }
+    ""
+}
+
+priv fn edit_node(move node: DraftNode, path: Vec<str>, depth: u64, edit: Edit, role: str) -> DraftNode fails { PatchError } {
+    let bad = patch_error("invalid_pointer")
+    if depth == path.len() {
+        if edit is .Put(value) { return value.clone() }
+        let .Add { index, value } = edit else { fail bad }
+        let .Items(items) = move node else { fail patch_error("invalid_position") }
+        let next: Vec<DraftNode> = []
+        for i in 0..=items.len() {
+            if i == index { next.push(value.clone()) }
+            if i < items.len() { next.push(items[i].clone()) }
+        }
+        return .Items(move next)
+    }
+    let key = path[depth]
+    let last = depth + 1 == path.len()
+    let optional = role == "step" && ((key == "else" && draft_text(node, "kind") == "if") ||
+        (key == "default" && draft_text(node, "kind") == "choose"))
+    match move node {
+        .Fields(fields) => {
+            let old = fields.remove(key)
+            if last && edit is .Delete {
+                if old.is_none() { fail bad }
+            } else {
+                if old.is_none() && (!last || (edit is .Add { .. } && !optional)) { fail bad }
+                let next = edit_node(old ?? .Items([]), path, depth + 1, edit, child_role(role, key))?
+                if !(optional && edit is .Delete && next is .Items(xs) && xs.is_empty()) {
+                    fields.insert(key.clone(), move next)
+                }
+            }
+            .Fields(move fields)
+        },
+        .Items(items) => {
+            if last && key == "-" && edit is .Put(value) {
+                items.push(value.clone())
+                return .Items(move items)
+            }
+            let index = std.num.parse_u64(key) ?? fail bad
+            if "$index" != key || index >= items.len() { fail bad }
+            let result: Vec<DraftNode> = []
+            for i in 0..items.len() {
+                if i != index { result.push(items[i].clone()) }
+                else if !last || !(edit is .Delete) {
+                    result.push(edit_node(items[i].clone(), path, depth + 1, edit, role)?)
+                }
+            }
+            .Items(move result)
+        },
+        .Scalar(_) => fail bad,
+    }
+}

@@ -1,0 +1,177 @@
+namespace hearthd.simulator
+
+priv layer NoticeCore: sdk.CorePort {
+    fn register(move site: sdk.Binding, until: sdk.Deadline) -> sdk.Registration fails { sdk.RegistrationError } { fail .Closed }
+    fn event(move event: sdk.EntityEvent, until: sdk.Deadline) -> sdk.EventReceipt fails { sdk.EventError } { fail .Closed }
+    fn catalog(move catalog: sdk.Catalog, until: sdk.Deadline) -> sdk.Revision fails { sdk.CatalogError } { fail .Closed }
+    fn health(move status: sdk.Health, until: sdk.Deadline) -> sdk.HealthRevision fails { sdk.HealthError } { fail .Closed }
+    fn availability(revision: sdk.HealthRevision, move update: sdk.Availability, until: sdk.Deadline)
+        -> sdk.AvailabilityReceipt fails { sdk.AvailabilityError } { fail .Closed }
+    fn report(move reading: sdk.Observation, until: sdk.Deadline) -> sdk.Receipt fails { sdk.ReportError } { fail .Closed }
+    fn destinations(move entries: sdk.Destinations, until: sdk.Deadline) -> sdk.DestinationMap fails { sdk.DestinationError } {
+        assert entries.entries().len() == 5
+        let rows: Vec<sdk.DestinationMapping> = []
+        for spec in entries.entries() {
+            let key = spec.key().as_str()
+            assert spec.name() == "Simulated $key notification"
+            let id = sdk.DestinationId.parse("ndst_01912345-6789-7abc-8def-0123456789a${rows.len()}") ?? fail .InvalidMapping
+            rows.push(sdk.DestinationMapping { key: spec.key().to_owned(), id: move id })
+        }
+        if until.monotonic_ns == 7 {
+            let key = sdk.DestinationKey.parse("unrelated") ?? fail .InvalidMapping
+            let spec = sdk.DestinationSpec.new(key.clone(), "Other") ?? fail .InvalidMapping
+            let other = sdk.Destinations.new([move spec]) ?? fail .InvalidMapping
+            return other.mapping([sdk.DestinationMapping { key: move key, id: rows[0].id.clone() }]) ?? fail .InvalidMapping
+        }
+        entries.mapping(move rows) ?? fail .InvalidMapping
+    }
+}
+
+priv fn deliver_notice(mut owner: Notifications, id: sdk.AttemptId, key: str, ns: u64,
+    cell: std.sync.Channel<Option<sdk.SendOutcome>>) needs { std.sys.Clock } fails { sdk.SendError } {
+    let send = sdk.Send.new(id, key, "Title", " body ", sdk.Deadline { monotonic_ns: ns },
+        std.time.Timestamp { ns: 1777687200000000123 })?
+    let work = sdk.notification(move send, cell.sink())
+    match move work {
+        .Notification { request, reply } => owner.send(move request, move reply)
+        .Command { request: _, reply } => { let _ = sdk.discard_command(move reply); assert false }
+        .Function { request: _, reply } => { let _ = sdk.discard_call(move reply); assert false }
+    }
+}
+
+test "release uses original behavior and durable identity in reverse order" {
+    provide { std.sys.Clock.Test, NoticeCore } {
+        let owner = Notifications.register("simulator", limit())?
+        defer Notifications.cut(move owner)
+        let cell = std.sync.Channel.new<Option<sdk.SendOutcome>>(2)
+        defer std.sync.Channel.release(move cell)
+        let first = sdk.AttemptId.parse("ntf_01912345-6789-7abc-8def-0123456789ab")?
+        let second = sdk.AttemptId.parse("ntf_01912345-6789-7abc-8def-0123456789ac")?
+        deliver_notice(mut owner, first, "held", 200, cell)?
+        let sites = owner.destinations()
+        let id = sites[1].destination_id.clone()
+        assert sites[1].key.as_str() == "held"
+        owner.set_behavior(id, NotificationBehavior { outcome: .Rejected(.ProviderRejected), hold: true })?
+        deliver_notice(mut owner, second, "held", 100, cell)?
+        assert cell.try_recv().is_err()
+        assert owner.next_deadline() is .Some(next) && next.monotonic_ns == 100
+        owner.release(second)?
+        assert cell.try_recv() is .Ok(.Some(.Rejected(.ProviderRejected)))
+        let page = owner.page(0, 1)?
+        assert page.has_more && page.items[0].request.id() == first
+        assert page.items[0].finished_at.is_none() && page.items[0].behavior.outcome is .Accepted
+        assert owner.page(1, 1)?.items[0].finished_at.is_some()
+        owner.release(first)?
+        owner.release(first)?
+        assert cell.try_recv() is .Ok(.Some(.Accepted(.None)))
+        owner.advance()
+        assert owner.next_deadline().is_none()
+    }
+}
+
+test "scripted outcomes preserve provider reason and unrecognized keys consume no sequence" {
+    provide { std.sys.Clock.Test, NoticeCore } {
+        let owner = Notifications.register("simulator", limit())?
+        defer Notifications.cut(move owner)
+        let keys = ["missing", "accepted", "not-sent", "rejected", "unknown"]
+        for i in 0..keys.len() {
+            let cell = std.sync.Channel.new<Option<sdk.SendOutcome>>(1)
+            defer std.sync.Channel.release(move cell)
+            let id = sdk.AttemptId.parse("ntf_01912345-6789-7abc-8def-0123456789a$i")?
+            deliver_notice(mut owner, id, keys[i], 500, cell)?
+            let reply = cell.try_recv()
+            match i {
+                0 => { assert reply is .Ok(.Some(.Rejected(.DestinationUnknown))) }
+                1 => { assert reply is .Ok(.Some(.Accepted(.None))) }
+                2 => { assert reply is .Ok(.Some(.NotSent(.AdapterBusy))) }
+                3 => { assert reply is .Ok(.Some(.Rejected(.ProviderRejected))) }
+                _ => { assert reply is .Ok(.Some(.Unknown(.ProviderError))) }
+            }
+        }
+        let page = owner.page(0, 0)?
+        assert page.items.len() == 4 && !page.has_more
+        assert page.metadata.latest_sequence == 4 && !page.metadata.truncated
+        let item = page.items[3]
+        assert item.adapter_id == "simulator" && item.request.title() == "Title" && item.request.message() == " body "
+        assert item.destination_id.as_str() == "ndst_01912345-6789-7abc-8def-0123456789a4"
+        let missing = sdk.DestinationId.parse("ndst_01912345-6789-7abc-8def-0123456789af")?
+        let found = false
+        for site in owner.destinations() {
+            assert site.destination_id != missing
+            if site.destination_id != item.destination_id { continue }
+            assert !found && site.key.as_str() == "unknown"
+            assert (try owner.set_behavior(missing, site.behavior)) is .Err(.UnknownDestination)
+            found = true
+        }
+        assert found
+        assert (try owner.page(0, 1001)) is .Err(.InvalidLimit)
+    }
+}
+
+test "deadline wins release and cut returns unavailable only for live holds" {
+    provide { std.sys.Clock.Test, NoticeCore } {
+        let cell = std.sync.Channel.new<Option<sdk.SendOutcome>>(3)
+        defer std.sync.Channel.release(move cell)
+        {
+            let owner = Notifications.register("simulator", limit())?
+            defer Notifications.cut(move owner)
+            let first = sdk.AttemptId.parse("ntf_01912345-6789-7abc-8def-0123456789ab")?
+            let second = sdk.AttemptId.parse("ntf_01912345-6789-7abc-8def-0123456789ac")?
+            let third = sdk.AttemptId.parse("ntf_01912345-6789-7abc-8def-0123456789ad")?
+            deliver_notice(mut owner, first, "held", 100, cell)?
+            deliver_notice(mut owner, second, "held", 200, cell)?
+            deliver_notice(mut owner, third, "held", 300, cell)?
+            std.sys.Clock.Test.advance(std.time.nanos(100))
+            owner.release(first)?
+            assert owner.page(0, 1)?.items[0].finished_at.is_some()
+            std.sys.Clock.Test.advance(std.time.nanos(100))
+            owner.advance()
+            assert owner.page(1, 1)?.items[0].finished_at.is_some()
+            assert owner.next_deadline() is .Some(next) && next.monotonic_ns == 300
+            assert cell.try_recv().is_err()
+        }
+        assert cell.try_recv() is .Ok(.Some(.NotSent(.DestinationUnavailable)))
+        assert cell.try_recv().is_err()
+    }
+}
+
+test "full pending window drops overflow and evicts oldest finished behind a hold" {
+    provide { std.sys.Clock.Test, NoticeCore } {
+        let cell = std.sync.Channel.new<Option<sdk.SendOutcome>>(2)
+        defer std.sync.Channel.release(move cell)
+        let owner = Notifications.register("simulator", limit())?
+        defer Notifications.cut(move owner)
+        for i in 1000..2000 {
+            let id = sdk.AttemptId.parse("ntf_01912345-6789-7abc-8def-01234567$i")?
+            deliver_notice(mut owner, id, "held", 500, cell)?
+        }
+        let first = sdk.AttemptId.parse("ntf_01912345-6789-7abc-8def-012345671000")?
+        let second = sdk.AttemptId.parse("ntf_01912345-6789-7abc-8def-012345671001")?
+        let extra = sdk.AttemptId.parse("ntf_01912345-6789-7abc-8def-012345672000")?
+        deliver_notice(mut owner, extra, "accepted", 500, cell)?
+        assert cell.try_recv() is .Ok(.Some(.NotSent(.AdapterBusy)))
+        owner.release(second)?
+        assert cell.try_recv() is .Ok(.Some(.Accepted(.None)))
+        deliver_notice(mut owner, first, "accepted", 500, cell)?
+        assert cell.try_recv() is .Ok(.Some(.NotSent(.AdapterBusy)))
+        deliver_notice(mut owner, extra, "accepted", 500, cell)?
+        assert cell.try_recv() is .Ok(.Some(.Accepted(.None)))
+        let page = owner.page(0, 1000)?
+        assert page.items.len() == 1000 && !page.has_more
+        assert page.items[0].request.id() == first && page.items[1].sequence == 3
+        assert page.items[999].request.id() == extra && page.metadata.latest_sequence == 1003
+        assert page.metadata.oldest_sequence == 1 && page.metadata.highest_evicted_sequence == 2
+        assert page.metadata.highest_dropped_sequence == 1002 && page.metadata.dropped_count == 3
+        assert page.metadata.truncated && (try owner.release(second)) is .Err(.UnknownAttempt)
+    }
+}
+
+test "registration rejects a valid mapping for another batch" {
+    provide { std.sys.Clock.Test, NoticeCore } {
+        let result = try Notifications.register("simulator", sdk.Deadline { monotonic_ns: 7 })
+        match move result {
+            .Ok(owner) => { Notifications.cut(move owner); assert false }
+            .Err(reason) => { assert reason is .InvalidMapping }
+        }
+    }
+}

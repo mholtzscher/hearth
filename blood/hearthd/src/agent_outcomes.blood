@@ -1,0 +1,105 @@
+namespace hearthd
+
+// One live turn reports one terminal outcome from fixed labels only. Provider,
+// tool, persistence, and request text never enter telemetry metadata.
+@derive(Copy)
+priv enum AgentFailure {
+    ConversationNotFound,
+    AdmissionUnavailable,
+    Deadline,
+    TracePersist,
+    Persist,
+    ToolCall,
+    ModelResponseInvalid,
+    ModelCall,
+    History,
+    Queue,
+    Runner,
+}
+
+priv fn agent_failure_stage(failure: AgentFailure) -> str {
+    match failure {
+        .ConversationNotFound | .History => "history",
+        .AdmissionUnavailable | .Queue => "queue",
+        .Deadline => "deadline",
+        .TracePersist | .Persist => "persist",
+        .ToolCall => "tool",
+        .ModelResponseInvalid | .ModelCall => "model",
+        .Runner => "runner",
+    }
+}
+
+priv fn agent_failure_code(failure: AgentFailure) -> str {
+    match failure {
+        .ConversationNotFound => "conversation_not_found",
+        .AdmissionUnavailable => "admission_unavailable",
+        .Deadline => "turn_deadline_exceeded",
+        .TracePersist => "trace_persist_failed",
+        .Persist => "turn_failed",
+        .ToolCall => "tool_call_failed",
+        .ModelResponseInvalid => "model_response_invalid",
+        .ModelCall => "model_call_failed",
+        .History | .Queue | .Runner => "turn_failed",
+    }
+}
+
+priv fn agent_reason_failure(reason: core.agent.TurnFailure) -> AgentFailure {
+    match reason {
+        .Missing => .ConversationNotFound,
+        .AdmissionClosed => .AdmissionUnavailable,
+        .Deadline => .Deadline,
+        .ProviderChanged | .BudgetExceeded | .QuestionClosed | .InvalidAnswer => .History,
+        .Cancelled | .Continues | .Failed => .Runner,
+    }
+}
+
+priv fn generation_failure(reason: core.agent.GenerationError) -> AgentFailure {
+    match reason {
+        .Timeout | .Transport | .TooLarge | .Status(_) => .ModelCall,
+        .Model(.EmptyResponse) => .ModelResponseInvalid,
+        .Model(.InvalidHistory) | .Model(.InvalidTool) => .Runner,
+        .Model(_) => .ModelCall,
+    }
+}
+
+priv fn add_agent_tokens(total: u64, count: u64) -> u64 {
+    if count > std.u64.MAX - total { return std.u64.MAX }
+    total + count
+}
+
+priv fn publish_agent_turn(conversation_id: str, status: str, failure: Option<AgentFailure>,
+    started: Option<std.time.Timestamp>, input_tokens: u64, output_tokens: u64)
+    needs { telemetry.Completion, std.sys.Clock } {
+    let end = std.sys.Clock.wall()
+    let stage: Option<str> = .None
+    let code: Option<str> = .None
+    if failure is .Some(reason) {
+        stage = .Some(agent_failure_stage(reason))
+        code = .Some(agent_failure_code(reason))
+    }
+    let outcome: Option<telemetry.Published> = try {
+        .Some(telemetry.agent(conversation_id, status, stage, code, input_tokens, output_tokens, started, end)?)
+    } catch {
+        telemetry.MappingError.InvalidMetadata => .None,
+    }
+    match outcome {
+        .Some(record) => telemetry.Completion.publish(record),
+        .None => telemetry.Completion.skipped(),
+    }
+}
+
+priv fn publish_agent_completed(conversation_id: str, started: Option<std.time.Timestamp>,
+    input_tokens: u64, output_tokens: u64) needs { telemetry.Completion, std.sys.Clock } {
+    publish_agent_turn(conversation_id, "completed", .None, started, input_tokens, output_tokens)
+}
+
+priv fn publish_agent_cancelled(conversation_id: str, started: Option<std.time.Timestamp>,
+    input_tokens: u64, output_tokens: u64) needs { telemetry.Completion, std.sys.Clock } {
+    publish_agent_turn(conversation_id, "cancelled", .None, started, input_tokens, output_tokens)
+}
+
+priv fn publish_agent_failed(conversation_id: str, failure: AgentFailure,
+    started: Option<std.time.Timestamp>, input_tokens: u64, output_tokens: u64)
+    needs { telemetry.Completion, std.sys.Clock } {
+    publish_agent_turn(conversation_id, "failed", .Some(failure), started, input_tokens, output_tokens)
+}

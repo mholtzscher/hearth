@@ -1,0 +1,92 @@
+namespace hearthd.tools
+
+pub fn list_entities(mut db: hearthd.storage.Database, p: Parameters, household: str) -> ToolResult needs { hearthd.storage.SQLite } {
+    match try read_entities(mut db, p, household) {
+        .Ok(result) => move result,
+        .Err(reason) => device_parameter_error(reason),
+    }
+}
+
+priv fn selector_values(p: Parameters, key: str) -> Vec<str> fails { ParameterError } {
+    let items = p.strings(key)? ?? []
+    items.sort()
+    let values: Vec<str> = []
+    for item in items {
+        if values.is_empty() || values[values.len()-1] != item { values.push(item.clone()) }
+    }
+    values
+}
+
+priv fn valid_selector(filter: hearthd.core.devices.EntityFilter) -> bool {
+    if filter.labels.len() > 8 || filter.types.len() > 16 { return false }
+    let known: Vec<str> = [
+        "hearth.binarysensor/v1", "hearth.brightness/v1", "hearth.colorhs/v1", "hearth.colormode/v1",
+        "hearth.colorrgb/v1", "hearth.colortemp/v1", "hearth.colorxy/v1", "hearth.cover/v1",
+        "hearth.dailyforecast/v1", "hearth.dailyoutlook/v1", "hearth.enumaction/v1", "hearth.enumevent/v1",
+        "hearth.enumsetting/v1", "hearth.hourlyforecast/v1", "hearth.lock/v1", "hearth.mediaplayer/v1",
+        "hearth.numericsensor/v1", "hearth.numericsetting/v1", "hearth.power/v1", "hearth.pressure/v1",
+        "hearth.relativehumidity/v1", "hearth.speed/v1", "hearth.temperature/v1", "hearth.textsensor/v1",
+        "hearth.thermostat/v1",
+    ]
+    for kind in filter.types {
+        if !known.contains(kind) { return false }
+    }
+    true
+}
+
+priv fn read_entities(mut db: hearthd.storage.Database, p: Parameters, household: str) -> ToolResult
+    needs { hearthd.storage.SQLite } fails { ParameterError } {
+    p.only(["device_id", "label_ids", "types", "units", "limit", "cursor"])?
+    if p.lookup("device_id") is .Some(.Null) { return failure("invalid_device_id", "device_id must not be null", "{}") }
+    if p.lookup("label_ids") is .Some(.Null) { return failure("invalid_label_id", "label_ids must not be null", "{}") }
+    if p.lookup("types") is .Some(.Null) { return failure("invalid_request", "types must not be null", "{}") }
+    let page = p.page()?
+    let filter = hearthd.core.devices.EntityFilter {}
+    if p.optional_text("device_id")? is .Some(raw) {
+        let .Ok(device) = try sdk.DeviceId.parse(raw) else { return bad_device_id() }
+        filter.device = .Some(move device)
+    }
+    filter.labels = match try selector_values(p, "label_ids") {
+        .Ok(labels) => move labels,
+        .Err(reason) => {
+            if p.lookup("label_ids") is .Some(.List(_)) {
+                return failure("invalid_label_id", "label IDs must be canonical Hearth Label IDs", "{}")
+            }
+            return invalid_parameters(reason)
+        },
+    }
+    filter.types = selector_values(p, "types")?
+    for label in filter.labels {
+        if !hearthd.core.devices.valid_label_id(label) {
+            return failure("invalid_label_id", "label IDs must be canonical Hearth Label IDs", "{}")
+        }
+    }
+    let system = read_system(p, household)?
+    let after: Option<sdk.EntityId> = .None
+    if page.cursor is .Some(token) {
+        let .Ok(id) = try entity_position(token, filter) else { return failure("invalid_request", "invalid cursor", "{}") }
+        after = .Some(move id)
+    }
+    if !valid_selector(filter) {
+        return failure("invalid_selector", "selector must list at most 8 distinct label_ids and 16 known entity types", "{}")
+    }
+    let result = match try hearthd.core.devices.list_entities(mut db, filter, after, page.limit) {
+        .Ok(items) => move items,
+        .Err(.InvalidInput) => return failure("label_not_found", "label not found", "{}"),
+        .Err(_) => return internal_error(),
+    }
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.key("items")
+    w.begin_array()
+    for item in result.items {
+        if (try write_entity(mut w, item, system, false)).is_err() { return internal_error() }
+    }
+    w.end_array()
+    if result.has_more {
+        let .Ok(next) = try entity_cursor(result.items[result.items.len()-1].id, filter) else { return internal_error() }
+        w.field_str("next_cursor", next)
+    }
+    w.end_object()
+    success_json(w.finish())
+}

@@ -1,0 +1,80 @@
+namespace hearthd.simulator
+
+priv fn waiting(f: Functions, id: sdk.InvocationId) -> bool {
+    for seq in f.entries.keys_view() {
+        if f.entries.get_view(seq) is .Some(item) && item.state is .Held && item.id == id { return true }
+    }
+    false
+}
+
+pub fn Functions.pending(f: Functions) -> Vec<sdk.InvocationId> {
+    let ids: Vec<sdk.InvocationId> = []
+    for seq in f.entries.keys_view() {
+        if f.entries.get_view(seq) is .Some(item) && item.state is .Held { ids.push(item.id.clone()) }
+    }
+    ids.sort_by { a, b => a.as_str().cmp(b.as_str()) }
+    move ids
+}
+
+pub fn Functions.next_deadline(f: Functions) -> Option<sdk.Deadline> {
+    let next: Option<sdk.Deadline> = .None
+    for seq in f.entries.keys_view() {
+        if f.entries.get_view(seq) is .Some(item) && item.state is .Held {
+            if next is .Some(d) && d.monotonic_ns <= item.until.monotonic_ns { continue }
+            next = .Some(item.until)
+        }
+    }
+    next
+}
+
+priv fn stopping(move reply: sdk.CallReply) -> FunctionState needs { std.sys.Clock } {
+    let .Ok(reason) = try sdk.CallUncertainty.parse("adapter_stopping") else {
+        let _ = sdk.discard_call(move reply)
+        return .Discarded
+    }
+    respond(move reply, .Unknown(move reason))
+}
+
+priv fn sweep(mut f: Functions, target: Option<sdk.InvocationId>, cancelled: bool) -> bool needs { std.sys.Clock } {
+    let released = false
+    let old = std.mem.replace(mut f.held, Vec.new_linear<HeldCall>())
+    Vec.drain_with(move old) { move held =>
+        let HeldCall { sequence, reply, outcome } = move held
+        if !cancelled && f.entries.get_view(sequence) is .Some(current) &&
+            std.sys.Clock.now() < current.until.monotonic_ns && !(target is .Some(id) && id == current.id) {
+            f.held.push_linear(HeldCall { sequence, reply: move reply, outcome: move outcome })
+            return
+        }
+        let .Some(item) = f.entries.lookup(sequence) else {
+            let _ = sdk.discard_call(move reply)
+            return
+        }
+        if std.sys.Clock.now() >= item.until.monotonic_ns {
+            let _ = sdk.discard_call(move reply)
+            item.state = .Discarded
+        } else if cancelled {
+            item.state = stopping(move reply)
+        } else {
+            item.state = respond(move reply, move outcome)
+            released = item.state is .Answered(_)
+        }
+        f.entries.insert(sequence, move item)
+    }
+    released
+}
+
+pub fn Functions.expire(mut f: Functions) needs { sdk.Turn, std.sys.Clock } {
+    let _ = sweep(mut f, .None, sdk.Turn.cancelled())
+}
+
+pub fn Functions.release(mut f: Functions, id: sdk.InvocationId) -> bool needs { sdk.Turn, std.sys.Clock } {
+    sweep(mut f, .Some(id.clone()), sdk.Turn.cancelled())
+}
+
+pub fn Functions.stop(move f: Functions) needs { std.sys.Clock } {
+    let Functions { plan: _, revision: _, capacity: _, count: _, evicted: _, entries: _, held } = move f
+    Vec.drain_with(move held) { move item =>
+        let HeldCall { sequence: _, reply, outcome: _ } = move item
+        let _ = stopping(move reply)
+    }
+}

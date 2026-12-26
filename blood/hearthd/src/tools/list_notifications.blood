@@ -1,0 +1,40 @@
+namespace hearthd.tools
+
+priv fn attempt_page(mut db: hearthd.storage.Database, destination: Option<sdk.DestinationId>,
+    before: Option<hearthd.core.notifications.Position>, limit: u64)
+    -> AttemptPage needs { hearthd.storage.SQLite }
+    fails { hearthd.storage.StorageError, hearthd.core.notifications.Error, ParameterError } {
+    db.begin()?
+    defer db.rollback()?
+    let rows = hearthd.core.notifications.list_attempts(mut db, destination, before, limit.to_i64())?
+    let next: Option<str> = .None
+    if rows.len() == limit {
+        let last = rows[limit - 1]
+        let position = hearthd.core.notifications.Position { started_at: last.started_at, id: last.id.clone() }
+        if !hearthd.core.notifications.list_attempts(mut db, destination, .Some(move position), 1)?.is_empty() {
+            let filter = match destination { .Some(d) => d.as_str().to_owned(), .None => "" }
+            let c = NotificationCursor { version: 1, kind: "attempt", id: last.id.clone(),
+                time: hearthd.core.storage_time(last.started_at), filter }
+            next = .Some(encode_cursor(std.json.encode(c))?)
+        }
+    }
+    let items: Vec<AttemptBody> = []
+    for a in rows { items.push(attempt_body(a, false)) }
+    AttemptPage { items, next_cursor: next }
+}
+
+pub fn list_notifications(mut db: hearthd.storage.Database, p: Parameters) -> ToolResult needs { hearthd.storage.SQLite } {
+    p.only(["limit", "cursor", "destination_id"]) catch { e => return invalid_parameters(e) }
+    let page = p.page() catch { e => return notification_page_error(e) }
+    let value = p.optional_text("destination_id") catch { e => return invalid_parameters(e) }
+    let filter = value ?? ""
+    let destination: Option<sdk.DestinationId> = .None
+    if !filter.is_empty() {
+        let .Ok(id) = try sdk.DestinationId.parse(filter) else { return invalid_notification() }
+        destination = .Some(move id)
+    }
+    let .Ok(before) = try attempt_before(page, filter) else { return invalid_notification() }
+    let loaded: Option<AttemptPage> = try attempt_page(mut db, destination, before, page.limit)
+    let .Some(result) = loaded else { return internal_error() }
+    success(result)
+}

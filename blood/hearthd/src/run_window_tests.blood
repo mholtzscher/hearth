@@ -1,0 +1,49 @@
+namespace hearthd
+
+test "SQLite VM work exhausts the remaining Run proposal without replaying the effect or leaking the deadline" {
+    provide { telemetry.Completion.Discard, std.sys.Host, storage.SQLite, core.Digest, storage.AdmissionCommit.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("window.db")?, .Create)?
+        defer db.close()?
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let commands = Commands.new()
+        defer finish_commands(move commands)
+        let deliveries = Deliveries.new()
+        defer finish_deliveries(move deliveries)
+        let calls = Invocations.new()
+        defer finish_invocations(move calls)
+        let runs = Runs.new()
+        let runtime = core.adapters.activate(mut db, "one", "discord", "1", std.sys.Clock.wall())?
+        let target = delivery_destination(mut db, "one", runtime)?
+        let launch = admit_fixture(mut db, "20", target, "slow")?
+        assert runs.start(move launch)
+        for _ in 0..2 {
+            assert runs.advance(mut db, mut s, mut commands, mut deliveries, mut calls, true).is_empty()
+        }
+        let batch = deliveries.advance(mut db, s)
+        assert batch.len() == 1 && batch[0] is .Committed(_)
+        db.batch("""
+            CREATE TEMP TRIGGER slow_step BEFORE UPDATE ON automation_step_executions
+            WHEN NEW.phase='failed' BEGIN
+                SELECT sum(n) FROM (WITH RECURSIVE seq(n) AS
+                    (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<1000000)
+                    SELECT n FROM seq);
+            END
+            """)?
+        provide { std.sys.Clock.Test } {
+            assert runs.delivery(batch[0])
+            std.sys.Clock.Test.advance(std.time.nanos(4990000000))
+            assert runs.advance(mut db, mut s, mut commands, mut deliveries, mut calls, true).is_empty()
+            assert !db.transaction_open() && deliveries.is_empty()
+            check_rows(mut db, "SELECT count(*) FROM automation_step_executions WHERE phase='running'", 1)?
+            let done = runs.advance(mut db, mut s, mut commands, mut deliveries, mut calls, true)
+            assert done.len() == 1 && done[0].outcome is .Interrupted(.WriteTimeout)
+        }
+        assert runs.is_empty() && deliveries.is_empty() && !db.transaction_open()
+        check_rows(mut db, "SELECT count(*) FROM notification_attempts", 1)?
+        check_rows(mut db, "SELECT count(*) FROM automation_history WHERE run_failure_code='executor_fault'", 1)?
+        db.batch("CREATE TABLE unrelated(id INTEGER); INSERT INTO unrelated VALUES(1)")?
+    }
+}

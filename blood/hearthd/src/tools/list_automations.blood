@@ -1,0 +1,24 @@
+namespace hearthd.tools
+
+@derive(std.Json)
+priv struct AutomationSummary { automation_id: str, name: str, enabled: bool, revision: i64 }
+
+pub fn list_automations(mut db: hearthd.storage.Database, p: Parameters) -> ToolResult needs { hearthd.storage.SQLite } {
+    if (try p.only(["limit", "cursor"])) is .Err(e) { return invalid_parameters(e) }
+    let page = match try p.page() { .Ok(value) => move value, .Err(e) => return automation_argument(e) }
+    let after = automation_after(page) ?? return failure("invalid_cursor", "automation cursor is invalid", "{}")
+    let rows = hearthd.core.automations.list(mut db, after, page.limit) ?? return internal_error()
+    let items: Vec<str> = []
+    for record in rows.items {
+        let head = record.automation
+        items.push(std.json.encode(AutomationSummary { automation_id: head.id.clone(), name: head.definition.name().to_owned(),
+            enabled: head.definition.enabled(), revision: head.revision }))
+    }
+    let cursor: Option<str> = .None
+    if rows.more && !rows.items.is_empty() {
+        let last = rows.items[rows.items.len() - 1].automation
+        cursor = .Some(std.json.encode(AutomationCursor { v: 1, resource: "automations", id: last.id.clone() }))
+    }
+    automation_page(items, cursor)
+}
+

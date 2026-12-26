@@ -1,0 +1,12 @@
+namespace hearthd.api
+
+/// GET /v1/entities/{entity_id}/commands.
+pub fn list_entity_commands(mut db: hearthd.storage.Database, target: Target) -> Response needs { hearthd.storage.SQLite } {
+    let parts = target.segments
+    if parts.len() != 4 || parts[0] != "v1" || parts[1] != "entities" || parts[3] != "commands" {
+        return command_problem(.Route)
+    }
+    let limit = page_limit_or_problem(target) catch { error => return error }
+    let entity: Option<sdk.EntityId> = .Some(sdk.EntityId.parse(parts[2]) ?? return command_problem(.EntityId))
+    command_page(mut db, target, entity, "", limit, true)
+}

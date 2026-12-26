@@ -1,0 +1,31 @@
+namespace hearthd.core.devices
+
+test "MCP event pages omit rejected input and bind the entity" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("history.db")?, .Create)?
+        defer db.close()?
+        let at = std.sys.Clock.wall()
+        let run = hearthd.core.adapters.activate(mut db, "one", "weather", "1", at)?
+        let entity = seed_entity(mut db, at)?
+        db.execute("UPDATE entities SET enabled=1,type_id='hearth.enumevent/v1',support_json=?", [.Text(EVENT_SUPPORT_JSON)])?
+        let first = record_event(mut db, "one", run, button_event(entity, "1", "press")?, at)?
+        let EventProjection { receipt, fact } = move first
+        assert receipt.decision() is .Recorded
+        match move fact {
+            .Some(item) => { let _ = DeviceFact.consume(move item) },
+            .None => assert false,
+        }
+        assert no_event_fact(record_event(mut db, "one", run, button_event(entity, "2", "release")?, at)?) is .Rejected(.UnsupportedEvent)
+        let id = entity.as_str().to_owned()
+        let head = hearthd.tools.list_entity_events(mut db, hearthd.tools.Parameters.parse("{\"entity_id\":\"$id\",\"limit\":1}")?)
+        assert head.text().contains("unsupported_event") && !head.text().contains("release")
+        let token = std.json.Cursor.new(head.text()).field("next_cursor")?.as_str()?
+        let request = "{\"entity_id\":\"$id\",\"cursor\":\"$token\"}"
+        let tail = hearthd.tools.list_entity_events(mut db, hearthd.tools.Parameters.parse(request)?)
+        assert tail.text().contains(r#""name":"press""#) && !tail.text().contains("rejection_code")
+        let foreign = request.replace(id, "ent_01950000-0000-7000-8000-000000000099")
+        assert hearthd.tools.list_entity_events(mut db, hearthd.tools.Parameters.parse(foreign)?).text().contains("invalid cursor")
+    }
+}

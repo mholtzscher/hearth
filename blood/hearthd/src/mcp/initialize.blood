@@ -1,0 +1,63 @@
+namespace hearthd.mcp
+
+priv const MODERN: str = "2026-07-28"
+priv const CAPABILITIES: str = r#"{"logging":{},"tools":{"listChanged":true}}"#
+
+priv fn versions() -> Vec<str> {
+    [MODERN, "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
+}
+
+priv fn initialize(id: jsonrpc.Id, params: str) -> Reply {
+    let wanted = string_field(params, "protocolVersion")
+    let version = if wanted < MODERN && versions().contains(wanted) { wanted } else { "2025-11-25" }
+    let info = r#"{"name":"hearth","version":"1.0.0"}"#
+    result(id, "{\"capabilities\":$CAPABILITIES,\"protocolVersion\":\"$version\",\"serverInfo\":$info}")
+}
+
+priv fn discover(id: jsonrpc.Id) -> Reply {
+    let supported = std.json.encode(versions())
+    result(id, "{\"resultType\":\"complete\",\"ttlMs\":0,\"cacheScope\":\"public\",\"supportedVersions\":$supported,\"capabilities\":$CAPABILITIES}")
+}
+
+priv fn metadata(h: Headers, id: jsonrpc.Id, method: str, params: str) -> Option<Reply> {
+    let meta = raw_field(params, "_meta") ?? "{}"
+    let key = "io.modelcontextprotocol/protocolVersion"
+    let version = string_field(meta, key)
+    if version.is_empty() && h.version < MODERN { return .None }
+    if h.version.is_empty() {
+        return .Some(rpc_error(id, 400, -32020, "Mcp-Protocol-Version header is required for requests carrying \"$key\""))
+    }
+    if version.is_empty() {
+        return .Some(rpc_error(id, 400, -32602, "missing or invalid _meta field \"$key\""))
+    }
+    if version != h.version {
+        return .Some(rpc_error(id, 400, -32020, "Mcp-Protocol-Version header \"${h.version}\" does not match request $key \"$version\""))
+    }
+    if h.version < MODERN { return .None }
+    if h.mcp_method.is_empty() { return .Some(rpc_error(id, 400, -32020, "missing required Mcp-Method header")) }
+    if h.mcp_method != method {
+        return .Some(rpc_error(id, 400, -32020, "header mismatch: Mcp-Method header value '${h.mcp_method}' does not match body value '$method'"))
+    }
+    if method == "tools/call" {
+        let .Some(header) = h.mcp_name else {
+            return .Some(rpc_error(id, 400, -32020, "missing required Mcp-Name header for method \"tools/call\""))
+        }
+        let .Some(name) = tool_header(header) else {
+            return .Some(rpc_error(id, 400, -32020, "header mismatch: Mcp-Name header contains invalid Base64 encoding"))
+        }
+        let expected = string_field(params, "name")
+        if name != expected {
+            return .Some(rpc_error(id, 400, -32020, "header mismatch: Mcp-Name header value '$name' does not match body value '$expected'"))
+        }
+    }
+    if version != MODERN {
+        let supported = std.json.encode(versions())
+        let data = "{\"supported\":$supported,\"requested\":${std.json.encode(version)}}"
+        return .Some(wire(400, "{\"jsonrpc\":\"2.0\",\"id\":${std.json.encode(id)},\"error\":{\"code\":-32022,\"message\":\"unsupported protocol version\",\"data\":$data}}"))
+    }
+    let caps = "io.modelcontextprotocol/clientCapabilities"
+    if !(raw_field(meta, caps) ?? "").starts_with("{") {
+        return .Some(rpc_error(id, 400, -32602, "missing or invalid _meta field \"$caps\""))
+    }
+    .None
+}

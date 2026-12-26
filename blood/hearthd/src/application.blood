@@ -1,0 +1,242 @@
+namespace hearthd
+
+priv fn reject(message: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("hearthd: $message")
+    1
+}
+
+priv struct Application {
+    sessions: ToolSessions,
+    batches: Vec<McpStream> = [],
+    pending_agent: Vec<ToolOutcome>,
+    catalog: str,
+    timers: AutomationTimers,
+    invocation_clients: InvocationClients,
+    runs: Runs,
+    sends: Sends,
+    clients: CommandClients,
+    suppressed: u64,
+    watchers: api.Watchers,
+    accepting: bool,
+    status: u8,
+    dispatch: bool,
+}
+
+priv fn new_application(move timers: AutomationTimers) -> Application {
+    Application {
+        sessions: ToolSessions.new(), pending_agent: [], catalog: "[]",
+        timers: move timers, invocation_clients: InvocationClients.new(),
+        runs: Runs.new(), sends: Sends.new(), watchers: api.Watchers.new(),
+        clients: CommandClients.new(), suppressed: 0, status: 0, accepting: true, dispatch: true,
+    }
+}
+
+priv fn Application.cut(mut app: Application, message: str) needs { std.sys.Stdio } {
+    app.accepting = false
+    if app.status == 0 { app.status = reject(message) }
+}
+
+priv fn check_signal(mut app: Application, watcher: std.sys.SignalWatcher)
+needs { std.sys.Signals, std.sys.Stdio } {
+    if !app.accepting { return }
+    let pending = std.sys.Signals.wait(watcher, .Some(0)) ?? {
+        app.cut("signal check failed")
+        return
+    }
+    if pending.is_some() { app.accepting = false }
+}
+
+priv fn client_failure(error: api.HttpError) needs { std.sys.Stdio } {
+    if error != .Gone { std.sys.Stdio.eprintln("hearthd: HTTP response failed") }
+}
+
+priv fn should_idle(app: Application, client: bool, provider: bool, pruning: Pruning) -> bool {
+    !client && !provider && pruning == .Idle && !(app.accepting && app.timers.backlog)
+}
+
+priv fn pump(mut app: Application, mut server: api.Server, watcher: std.sys.SignalWatcher, idle: bool)
+needs { api.Http, std.sys.Signals, std.sys.Stdio } {
+    if app.dispatch {
+        let result = if idle { try server.idle() } else { try server.step() }
+        if result is .Err(_) {
+            app.dispatch = false
+            app.cut("HTTP dispatch failed")
+        }
+    } else if idle {
+        // A broken event base cannot pace the remaining shutdown turns.
+        let _ = std.sys.Signals.wait(watcher, .Some(2_000_000)) ?? return
+    }
+}
+
+priv fn simulator_configured(adapters: Vec<config.Adapter>) -> bool {
+    for adapter in adapters {
+        if adapter.settings is .Simulator { return true }
+    }
+    false
+}
+
+priv fn run(mut db: storage.Database, mut server: api.Server, watcher: std.sys.SignalWatcher,
+    move cfg: config.Config) -> u8
+needs { telemetry.Completion, telemetry.Traffic, telemetry.Vitals, storage.SQLite, storage.AdmissionCommit, core.Digest, api.Http, api.Assets, transport.Https, transport.ModelIO, ecowitt.Identity, mqtt.Subscriber, mqtt.Bridge,
+    transport.ProviderHttp, transport.WebSocket, providerid.Native, levoit.ClientIdentity, hap.Hap, hap.Dns, homekit.PrivateFiles, esphome.NativeApi, std.sys.Threads,
+    std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Signals, std.sys.Stdio } {
+    let emergency = false
+    let gauge = new_gauge_clock()
+    let observations_ns = cfg.observation_retention_ns
+    let history_ns = cfg.automation_history_retention_ns
+    refresh_gauge_clock(mut gauge, mut db, false)
+    if !valid_retention(observations_ns) || !valid_retention(history_ns) {
+        return reject("invalid history retention")
+    }
+    let assets = api.agent_assets() ?? { return reject("missing Agent assets") }
+    let controls_enabled = simulator_configured(cfg.adapters)
+    let sweep: Sweep = .Startup
+    let supervisor = Supervisor.new()
+    let deliveries = Deliveries.new()
+    let started: Option<()> = .None
+    let (recovered, healthy) = server.during_startup() {
+        let timers = recover_application(mut db, cfg.household_timezone)
+        if timers.is_some() {
+            started = try start_providers(mut supervisor, mut db, std.mem.replace(mut cfg.adapters, []))
+        }
+        move timers
+    } ?? {
+        release_empty(move supervisor, move deliveries)
+        return reject("cannot start HTTP probes")
+    }
+    let .Some(timers) = recovered else {
+        release_empty(move supervisor, move deliveries)
+        finish_gauge_clock(mut gauge, mut db)
+        return 1
+    }
+    let invocations = Invocations.new()
+    defer release_invocations(move invocations)
+    let commands = Commands.new()
+    defer release_commands(move commands)
+    let artwork = ArtworkRequests.new()
+    defer artwork.close()
+    let controls = SimulatorRequests.new()
+    defer controls.close()
+    let agents = open_agent(cfg.agent)
+    defer Vec.drain_with(move agents) { move owner =>
+        close_agent(move owner, mut server)
+        drain_responses(mut server)
+    }
+    let app = new_application(move timers)
+    app.catalog = api.mcp_catalog()
+    if !healthy {
+        app.dispatch = false
+        app.cut("startup HTTP dispatch failed")
+    } else if started.is_none() {
+        app.cut("adapter startup failed")
+    } else {
+        std.sys.Stdio.eprintln("hearthd: ready")
+    }
+
+    while !db.transaction_open() {
+        check_signal(mut app, watcher)
+        let checked: Option<()> = try supervisor.check(mut db, std.sys.Clock.wall())
+        if checked.is_none() { app.cut("adapter fence failed") }
+        if db.transaction_open() { break }
+        refresh_gauge_clock(mut gauge, mut db, app.accepting && !supervisor.stopping)
+        // Collect only after fencing, before admitting another control.
+        controls.advance(mut server) catch { error => client_failure(error) }
+        drain_responses(mut server)
+        let _ = supervisor.reap()
+        pump(mut app, mut server, watcher, false)
+        check_signal(mut app, watcher)
+        if app.accepting && !supervisor.stopping {
+            let active = try agents.pop_linear()
+            match move active {
+                .Ok(owner) => {
+                    advance_agent(mut app, mut owner.turns, mut owner.starters, mut server, mut db, mut supervisor,
+                        mut commands, mut deliveries, mut invocations, cfg.agent, assets, cfg.household_unit_system)
+                    agents.push_linear(move owner)
+                },
+                .Err(_) => {},
+            }
+            drain_responses(mut server)
+            if db.transaction_open() { break }
+            check_signal(mut app, watcher)
+        }
+        if !app.accepting || supervisor.stopping {
+            stop_agent(mut agents, mut server)
+            drain_responses(mut server)
+        }
+        let client = app.dispatch && dispatch_client(mut app, mut server, mut db, mut supervisor, mut deliveries, mut commands, mut invocations,
+            mut artwork, mut controls, mut agents, cfg.agent, controls_enabled, cfg.household_timezone, cfg.household_unit_system)
+        if db.transaction_open() { break }
+        check_signal(mut app, watcher)
+        let batch = app.dispatch && advance_batches(mut app, mut server, mut db, mut supervisor,
+            mut commands, mut deliveries, mut invocations, cfg.household_unit_system)
+        drain_responses(mut server)
+        if db.transaction_open() { break }
+        check_signal(mut app, watcher)
+        if !timer_turns(mut app, mut db, watcher) {
+            app.cut("automation timer admission failed")
+            emergency = true
+            break
+        }
+        if !app.accepting {
+            stop_agent(mut agents, mut server)
+            drain_responses(mut server)
+        }
+        let closed = close_if_drained(app, commands, deliveries, invocations, mut supervisor)
+        let provider = serve_provider(mut app, mut db, mut supervisor, mut commands)
+        if db.transaction_open() { break }
+        check_signal(mut app, watcher)
+        if !app.accepting {
+            stop_agent(mut agents, mut server)
+            drain_responses(mut server)
+        }
+        completions(mut app, mut server, mut db, mut supervisor, mut deliveries, mut commands, mut invocations)
+        drain_responses(mut server)
+        if !app.accepting { app.pending_agent.clear() }
+        if db.transaction_open() { break }
+        artwork.advance(mut server) catch { error => client_failure(error) }
+        app.watchers.advance(mut server)
+        drain_responses(mut server)
+        if closed && !provider { break }
+        check_signal(mut app, watcher)
+        let pruning = writer_prune_turn(mut sweep, mut db, app.accepting && !supervisor.stopping,
+            observations_ns, history_ns, cfg.agent.history_retention_ns) { protected_conversations(agents) }
+        if pruning == .StopWriter { break }
+        if should_idle(app, client || batch, provider, pruning) { pump(mut app, mut server, watcher, true) }
+    }
+
+    refresh_gauge_clock(mut gauge, mut db, false)
+    stop_agent(mut agents, mut server)
+    drain_responses(mut server)
+    app.pending_agent.clear()
+    server.stop()
+    app.watchers.close(mut server)
+    drain_responses(mut server)
+    if emergency || db.transaction_open() {
+        app.cut("writer left an open transaction")
+        abandon_writer(mut supervisor)
+        while !supervisor.reap() { pump(mut app, mut server, watcher, true) }
+        drain_responses(mut server)
+        discard_invocations(supervisor, mut invocations)
+        discard_commands(supervisor, mut commands)
+        discard_deliveries(supervisor, mut deliveries)
+        release_empty(move supervisor, move deliveries)
+        finish_gauge_clock(mut gauge, mut db)
+        return app.status
+    }
+    let stopped: Option<()> = try supervisor.stop(mut db, std.sys.Clock.wall())
+    if stopped.is_none() { app.cut("adapter shutdown failed") }
+    while !supervisor.reap() {
+        if app.dispatch && !db.transaction_open() {
+            let _ = dispatch_client(mut app, mut server, mut db, mut supervisor, mut deliveries, mut commands, mut invocations,
+            mut artwork, mut controls, mut agents, cfg.agent, controls_enabled, cfg.household_timezone, cfg.household_unit_system)
+        }
+        pump(mut app, mut server, watcher, true)
+        drain_responses(mut server)
+    }
+    pump(mut app, mut server, watcher, false)
+    drain_responses(mut server)
+    release_empty(move supervisor, move deliveries)
+    finish_gauge_clock(mut gauge, mut db)
+    app.status
+}
+

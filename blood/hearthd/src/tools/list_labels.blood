@@ -1,0 +1,13 @@
+namespace hearthd.tools
+
+pub fn list_labels(mut db: hearthd.storage.Database, p: Parameters) -> ToolResult
+    needs { hearthd.storage.SQLite } {
+    if (try p.only([])) is .Err(reason) { return invalid_parameters(reason) }
+    let labels = hearthd.core.devices.list_labels(mut db) ?? return internal_error()
+    let items: Vec<LabelDetail> = []
+    for label in move labels { items.push(label_detail(move label)) }
+    success(LabelList { items: move items })
+}
+
+@derive(std.Json)
+priv struct LabelList { priv items: Vec<LabelDetail> }

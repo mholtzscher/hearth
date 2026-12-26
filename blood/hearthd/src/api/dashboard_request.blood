@@ -1,0 +1,30 @@
+namespace hearthd.api
+
+priv struct DashboardInput { definition: str, revision: i64 }
+
+priv fn dashboard_json_failure(body: [u8]) -> Response {
+    let text = std.text.from_utf8_slice(body) ?? return validation_failure("invalid JSON")
+    match json_syntax_failure(text) {
+        .Some(response) => response,
+        .None => validation_failure("invalid JSON"),
+    }
+}
+
+priv fn dashboard_input(content_type: Option<str>, body: [u8], save: bool) -> DashboardInput fails { Response } {
+    if body.len() > 65536 { fail problem(413, "request body is too large limit=65536 bytes") }
+    if body.is_empty() { fail problem(400, "request body is required") }
+    if !accepts_json_media(content_type) { fail media_validation_failure(422, content_type) }
+    let fields = metadata_fields(body, ["definition", "expected_revision"]) catch {
+        MetadataInputError.Json => fail dashboard_json_failure(body)
+        _ => fail problem(400, "invalid request")
+    }
+    if fields.is_empty() || (!save && fields.len() != 1) { fail problem(400, "invalid request") }
+    if save && fields.len() != 2 { fail problem(400, "expected revision required") }
+    let .Some(definition) = fields.lookup("definition") else { fail invalid_dashboard() }
+    let revision: i64 = 0
+    if save {
+        revision = std.json.decode<i64>(fields.lookup("expected_revision") ?? "") ?? fail problem(400, "invalid revision")
+        if revision < 1 { fail problem(400, "invalid revision") }
+    }
+    DashboardInput { definition: move definition, revision }
+}

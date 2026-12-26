@@ -1,0 +1,33 @@
+namespace hearthd.tools
+
+test "exact success and modeled failure text matches structured content" {
+    let raw = r#"{"n":9007199254740993,"v":1.0000000000000001}"#
+    let ok = success_json(raw.clone())
+    assert !ok.is_error()
+    assert ok.text() == raw
+    let err = failure("entity_disabled", "entity is disabled", r#"{"status":"entity_disabled","message":"ignored"}"#)
+    assert err.is_error()
+    assert err.text() == r#"{"failure_code":"entity_disabled","message":"entity is disabled","status":"entity_disabled"}"#
+    let request = hearthd.mcp.Request {
+        id: std.json.decode<jsonrpc.Id>("1")?, name: "get_entity", arguments: "{}", cancel_on_disconnect: false,
+    }
+    for output in [move ok, move err] {
+        let reply = hearthd.mcp.tool_reply(request, output.text(), output.is_error())
+        assert reply.body.contains("\"structuredContent\":${output.text()}")
+        assert reply.body.contains("\"text\":${std.json.encode(output.text())}")
+        assert reply.body.contains("\"isError\":true") == output.is_error()
+    }
+}
+
+test "invalid arguments disclose only schema names and internal errors are fixed" {
+    let args = Parameters.parse(r#"{"secret":"private"}"#)?
+    let .Err(reason) = try args.only(["title", "message"]) else { assert false; return }
+    assert invalid_parameters(reason).text() == r#"{"diagnostics":[{"code":"unknown_property","path":"","allowed":["message","title"]}],"failure_code":"invalid_arguments","message":"invalid tool arguments"}"#
+    assert invalid_parameters(.MissingProperty("message")).text() == r#"{"diagnostics":[{"code":"missing_property","path":"/message"}],"failure_code":"invalid_arguments","message":"invalid tool arguments"}"#
+    assert invalid_parameters(.ItemTypeMismatch("a~/b", 12)).text() ==
+        r#"{"diagnostics":[{"code":"type_mismatch","path":"/a~0~1b/12"}],"failure_code":"invalid_arguments","message":"invalid tool arguments"}"#
+    let hidden = r#"{"failure_code":"internal_error","message":"internal error"}"#
+    assert failure("internal_error", "private", r#"{"cause":"private"}"#).text() == hidden
+    assert success_json("[]").text() == hidden
+    assert failure("x", "private", "{").text() == hidden
+}

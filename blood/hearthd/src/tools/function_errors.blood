@@ -1,0 +1,14 @@
+namespace hearthd.tools
+
+priv fn invalid_function_input() -> ToolResult {
+    failure("invalid_input", "invalid function input", "{}")
+}
+
+priv fn discovery_failure(error: hearthd.core.adapters.DiscoveryError) -> ToolResult {
+    match error {
+        .InvalidAdapter => invalid_function_input(),
+        .AdapterNotFound => failure("adapter_not_found", "adapter not found", "{}"),
+        .FunctionNotFound => failure("function_not_found", "function not found", "{}"),
+        .Storage => internal_error(),
+    }
+}

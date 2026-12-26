@@ -1,0 +1,20 @@
+namespace hearthd.api
+
+@derive(Copy)
+pub enum CommandProblem { Route, Method, TooLarge, Media, BadJson, Shape, EntityId, Invalid, MissingEntity, Closed, Internal }
+
+pub fn command_problem(reason: CommandProblem) -> Response {
+    match reason {
+        .Route => problem(404, "not found"),
+        .Method => problem(405, "method not allowed"),
+        .TooLarge => problem(413, "request body too large"),
+        .Media => problem(415, "unsupported media type"),
+        .BadJson => problem(400, "invalid JSON"),
+        .Shape => problem(422, "validation failed"),
+        .EntityId => problem(400, "entity_id must be a canonical Hearth Entity ID"),
+        .Invalid => problem(400, "invalid command"),
+        .MissingEntity => problem(404, "entity not found"),
+        .Closed => problem(503, "command admission is unavailable"),
+        .Internal => problem(500, "internal error"),
+    }
+}

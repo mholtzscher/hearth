@@ -1,0 +1,51 @@
+namespace hearthd.api
+
+priv fn history_detail(entry: hearthd.core.automations.HistoryEntry) -> Response {
+    let fields = history_fields(entry.summary, true)
+    match entry.detail {
+        .Run(run) => {
+            let decision = run_decision(entry.decision, run.snapshot)
+            let .Run(status) = entry.summary.kind else { return automation_failure() }
+            let steps: Vec<str> = []
+            for step in run.executions { steps.push(history_execution(step)) }
+            let data = if run.initialization is .Legacy { "legacy_unavailable" } else { "recorded" }
+            let init = history_initialization(run.initialization)
+            let body = "{\"kind\":\"run\",\"run\":{$fields,\"condition_decision\":$decision,\"status\":\"${history_status(status)}\""
+            body.push(lifecycle_times(entry.summary.started_at, entry.summary.completed_at))
+            if entry.summary.failure_code is .Some(reason) { body.push(",\"failure_code\":${std.json.encode(reason)}") }
+            body.push(",\"matched_trigger_ids\":${std.json.encode(run.matched_trigger_ids)},\"snapshot\":${hearthd.core.automations.encode_definition(run.snapshot)}")
+            body.push(",\"data_evidence\":\"$data\",\"value_initialization\":$init,\"executions\":[${std.text.join(steps, ",")}]}}")
+            json(200, move body)
+        },
+        .Skip(triggers) => {
+            let decision = entry.decision.json()
+            let .Skip(reason) = entry.summary.kind else { return automation_failure() }
+            let items: Vec<str> = []
+            for trigger in triggers { items.push(hearthd.core.automations.encode_trigger(trigger)) }
+            let at = std.time.format_rfc3339(entry.summary.recorded_at)
+            json(200, "{\"kind\":\"skip\",\"skip\":{$fields,\"condition_decision\":$decision,\"skipped_at\":\"$at\",\"reason\":\"${skip_reason(reason)}\",\"matched_triggers\":[${std.text.join(items, ",")}]}}")
+        },
+    }
+}
+
+pub fn get_automation_history_entry(mut db: hearthd.storage.Database, target: Target) -> Response needs { hearthd.storage.SQLite } {
+    let parts = target.segments
+    if parts.len() != 5 || parts[0] != "v1" || parts[1] != "automations" || parts[3] != "history" {
+        return problem(404, "Not Found")
+    }
+    let parent = parts[2]
+    if !hearthd.core.automations.automation_id_valid(parent) {
+        return automation_problem(400, "invalid_automation_id", "automation_id is not canonical")
+    }
+    if !hearthd.core.automations.history_id_valid(parts[4]) {
+        return automation_problem(400, "invalid_entry_id", "entry_id is not a canonical history ID")
+    }
+    let entry = hearthd.core.automations.get_history(mut db, parent, parts[4]) catch {
+        hearthd.core.automations.HistoryError.NotFound => return automation_problem(404, "not_found", "automation resource not found"),
+        hearthd.core.automations.HistoryError.InvalidPosition |
+        hearthd.storage.StorageError.Create(_) | hearthd.storage.StorageError.InvalidInput |
+        hearthd.storage.StorageError.SQLiteCode(_) | hearthd.storage.StorageError.Parameters |
+        hearthd.storage.StorageError.InvalidColumn | hearthd.storage.StorageError.Configuration => return automation_failure(),
+    }
+    return history_detail(entry)
+}

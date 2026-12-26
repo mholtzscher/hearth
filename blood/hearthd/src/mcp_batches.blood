@@ -1,0 +1,90 @@
+namespace hearthd
+
+priv struct McpStream {
+    token: api.Token,
+    batch: mcp.Batch,
+    deadline: u64,
+    waiting: bool = false,
+    frame: str = "",
+    offset: u64 = 0,
+}
+
+priv fn start_batch(mut app: Application, mut server: api.Server, token: api.Token, move batch: mcp.Batch)
+    needs { api.Http, std.sys.Clock } fails { api.HttpError } {
+    server.header(token, "Cache-Control", "no-cache, no-transform")?
+    server.header(token, "Connection", "keep-alive")?
+    server.header(token, "X-Accel-Buffering", "no")?
+    server.begin(token, 200, "text/event-stream")?
+    // begin clears the native held-request deadline. Keep the same 65-second budget.
+    app.batches.push(McpStream { token, batch: move batch, deadline: std.sys.Clock.now() + 65_000_000_000 })
+}
+
+priv fn deliver_mcp(mut app: Application, mut server: api.Server, token: api.Token, move reply: mcp.Reply)
+    needs { api.Http } fails { api.HttpError } {
+    for stream in mut app.batches {
+        if stream.token == token {
+            stream.frame = move reply.body
+            stream.waiting = false
+            return
+        }
+    }
+    write_mcp(mut server, token, reply)?
+}
+
+// A large event can span HTTP chunks. The native transport accepts at most one MiB.
+priv fn send_frame(mut stream: McpStream, mut server: api.Server) needs { api.Http } fails { api.HttpError } {
+    let end = stream.frame.floor_char_boundary(std.num.min(stream.frame.len(), stream.offset + 1048576))
+    server.chunk(stream.token, stream.frame[stream.offset..end])?
+    if end == stream.frame.len() {
+        stream.frame = ""
+        stream.offset = 0
+    } else {
+        stream.offset = end
+    }
+}
+
+// Rotate one writable stream to the back. A disconnected tool still belongs to
+// ToolSessions until its normal completion; the retired token cannot be reused.
+priv fn advance_batches(mut app: Application, mut server: api.Server, mut db: storage.Database,
+    mut supervisor: Supervisor, mut commands: Commands, mut deliveries: Deliveries, mut invocations: Invocations,
+    units: str) -> bool
+    needs { telemetry.Completion, storage.AdmissionCommit, core.Digest, api.Http, storage.SQLite,
+        std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    if app.batches.is_empty() { return false }
+    let selected: Option<McpStream> = .None
+    let now = std.sys.Clock.now()
+    for stream in move std.mem.take(mut app.batches) {
+        if !app.accepting || supervisor.stopping || now >= stream.deadline {
+            server.end(stream.token) catch { error => client_failure(error) }
+            continue
+        }
+        let drained = server.drained(stream.token) catch { error => { client_failure(error); continue } }
+        if drained && !stream.waiting && selected.is_none() {
+            selected = .Some(move stream)
+        } else {
+            app.batches.push(move stream)
+        }
+    }
+    let .Some(active) = move selected else { return false }
+    let token = active.token
+    if !active.frame.is_empty() {
+        send_frame(mut active, mut server) catch {
+            error => {
+                client_failure(error)
+                server.end(token) catch { failure => client_failure(failure) }
+                return true
+            }
+        }
+        app.batches.push(move active)
+        return true
+    }
+    let .Some(action) = active.batch.next(app.catalog) else {
+        server.end(token) catch { error => client_failure(error) }
+        return true
+    }
+    active.waiting = true
+    app.batches.push(move active)
+    dispatch_mcp(mut app, mut server, mut db, mut supervisor, mut commands, mut deliveries,
+        mut invocations, token, move action, units, true) catch { error => client_failure(error) }
+    true
+}

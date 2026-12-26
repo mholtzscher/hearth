@@ -1,0 +1,29 @@
+namespace hearthd.api
+
+pub fn list_dashboards(mut db: hearthd.storage.Database, target: Target) -> Response
+    needs { hearthd.storage.SQLite, std.sys.Stdio } {
+    let limit = target.page_limit() catch {
+        LimitError.InvalidInteger(_) | LimitError.BelowMinimum(_) | LimitError.AboveMaximum(_) =>
+            return problem(400, "invalid limit")
+    }
+    let cursor = target.query("cursor") ?? return problem(400, "invalid cursor")
+    let item = hearthd.core.views.list_dashboards(mut db, cursor ?? "", limit) catch {
+        hearthd.core.views.DashboardError.InvalidLimit => return problem(400, "invalid limit")
+        hearthd.core.views.DashboardError.InvalidCursor => return problem(400, "invalid cursor")
+        hearthd.core.views.DashboardError.InvalidId |
+            hearthd.core.views.DashboardError.InvalidRevision | hearthd.core.views.DashboardError.NotFound |
+            hearthd.core.views.DashboardError.RevisionConflict | hearthd.core.views.DashboardError.Indeterminate(_) |
+            hearthd.storage.StorageError.Create(_) | hearthd.storage.StorageError.InvalidInput |
+            hearthd.storage.StorageError.SQLiteCode(_) | hearthd.storage.StorageError.Parameters |
+            hearthd.storage.StorageError.InvalidColumn | hearthd.storage.StorageError.Configuration =>
+            return dashboard_failure("list-dashboards", "StorageError")
+    }
+    let items: Vec<DashboardSummaryBody> = []
+    for d in item.items {
+        items.push(DashboardSummaryBody {
+            id: d.id.as_str().to_owned(), title: d.title.clone(), revision: d.revision,
+            created_at: std.time.format_rfc3339(d.created_at), updated_at: std.time.format_rfc3339(d.updated_at),
+        })
+    }
+    json(200, std.json.encode(DashboardListBody { items, next_cursor: item.next_cursor ?? "" }))
+}

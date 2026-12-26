@@ -1,0 +1,29 @@
+namespace hearthd
+
+priv fn route_dashboard(mut server: api.Server, mut db: storage.Database, request: api.Request,
+    target: api.Target, ready: bool)
+    needs { api.Http, storage.SQLite, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { api.HttpError } {
+    let token = request.token
+    let method = request.method
+    let collection = target.segments.len() == 2
+    if !collection && (target.segments.len() != 3 || target.segments[2].is_empty()) {
+        return server.respond(token, api.problem(404, "not found"))?
+    }
+    if method == .Get {
+        let reply = if collection { api.list_dashboards(mut db, target) } else { api.get_dashboard(mut db, target) }
+        return server.respond(token, move reply)?
+    }
+    if (collection && method != .Post) || (!collection && method != .Put && method != .Delete) {
+        server.header(token, "Allow", if collection { "GET, POST" } else { "GET, PUT, DELETE" })?
+        return server.respond(token, api.problem(405, "method not allowed"))?
+    }
+    if !ready { return server.respond(token, api.problem(503, "service unavailable"))? }
+    if method == .Delete { return server.respond(token, api.delete_dashboard(mut db, target))? }
+    let media = server.content_type(token) catch {
+        api.HttpError.Invalid => return server.respond(token, api.problem(415, "unsupported media type"))?,
+        _ => ?,
+    }
+    let reply = if collection { api.create_dashboard(mut db, media, request.body) }
+        else { api.save_dashboard(mut db, target, media, request.body) }
+    server.respond(token, move reply)?
+}

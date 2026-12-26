@@ -1,0 +1,34 @@
+namespace hearthd
+
+priv fn turn_http(reason: core.agent.TurnFailure) -> api.AgentTurnError {
+    match reason {
+        .Missing => .Dialog(.Missing),
+        .ProviderChanged => .Dialog(.ProviderChanged),
+        .BudgetExceeded => .Dialog(.BudgetExceeded),
+        .QuestionClosed => .Answer(.Closed),
+        .InvalidAnswer => .Answer(.Invalid),
+        .AdmissionClosed => .Unavailable,
+        .Cancelled => .Canceled,
+        .Deadline => .Deadline,
+        .Continues => .Continues,
+        .Failed => .Model,
+    }
+}
+
+priv fn waiting_turn(q: AgentTurns, key: str) -> bool {
+    for handle in q.pending.keys_view() {
+        if q.pending.get_view(handle) is .Some(item) && item.id.as_str() == key { return true }
+    }
+    false
+}
+
+priv fn release_turn(mut q: AgentTurns, owner: TurnOwner, failure: Option<core.agent.TurnFailure>) {
+    let _ = q.busy.remove(owner.key)
+    if waiting_turn(q, owner.key) { return }
+    if failure is .Some(reason) && !(reason is .Cancelled) {
+        q.states.insert(owner.key.clone(), .Failed { started_at: owner.started,
+            error: api.turn_failure_text(reason), prompt: owner.prompt.clone() })
+    } else {
+        let _ = q.states.remove(owner.key)
+    }
+}

@@ -1,0 +1,67 @@
+namespace hearthd.tools
+
+test "update device returns committed metadata and distinguishes omission from clearing" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-03-01T00:00:00Z")?
+        let registration = metadata_station(mut db, at)?
+        let id = registration.device.as_str().to_owned()
+        let key = "\"device_id\":\"$id\""
+        let area = hearthd.core.devices.create_label(mut db, .Area, "Den", at)?.id
+        let tag = hearthd.core.devices.create_label(mut db, .Tag, "Home", at)?.id
+        let edits = "\"name_override\":\" Loft \",\"area_id\":\"$area\",\"tag_ids\":[\"$tag\"]"
+        let receipt = update_device(mut db, Parameters.parse("{$key,$edits}")?)
+        assert !receipt.is_error()
+        assert receipt.text().contains("\"name\":\"Loft\"")
+        assert receipt.text().contains("$tag") && receipt.text().contains("$area")
+        assert update_device(mut db, Parameters.parse("{$key}")?).text() == receipt.text()
+        let clear = Parameters.parse("{$key,\"name_override\":null,\"area_id\":null,\"tag_ids\":[]}")?
+        let result = update_device(mut db, clear)
+        assert result.text() == "{$key,\"name\":\"Station\",\"adapter_name\":\"Station\",\"name_override\":null,\"area\":null,\"tags\":[]}"
+        let invalid = update_device(mut db, Parameters.parse("{$key,\"area_id\":\"$tag\"}")?)
+        assert invalid.text() == r#"{"failure_code":"invalid_request","message":"name_override must be 1 to 128 code points after trimming and contain no control characters; area_id must name an Area; tag_ids must name at most 32 tags"}"#
+        let malformed = update_device(mut db, Parameters.parse("{$key,\"tag_ids\":null}")?)
+        assert malformed.text() == r#"{"failure_code":"invalid_label_id","message":"label IDs must be canonical Hearth Label IDs"}"#
+        let unknown = update_device(mut db, Parameters.parse("{$key,\"area_id\":\"$AREA_ID\"}")?)
+        assert unknown.text() == r#"{"failure_code":"label_not_found","message":"label not found"}"#
+        let ordered_area = "lbl_01950000-0000-7000-8000-000000000001"
+        let ordered_tag = "lbl_01950000-0000-7000-8000-000000000002"
+        let missing_low = "lbl_01950000-0000-7000-8000-000000000000"
+        let missing_high = "lbl_01950000-0000-7000-8000-000000000009"
+        db.batch("""
+            INSERT INTO labels(id,name,name_key,kind,created_at,updated_at)
+            VALUES('$ordered_area','Order Area','order area','area','2026-03-01T00:00:00Z','2026-03-01T00:00:00Z');
+            INSERT INTO labels(id,name,name_key,kind,created_at,updated_at)
+            VALUES('$ordered_tag','Order Tag','order tag','tag','2026-03-01T00:00:00Z','2026-03-01T00:00:00Z');
+            """)?
+        let invalid_request = r#"{"failure_code":"invalid_request","message":"name_override must be 1 to 128 code points after trimming and contain no control characters; area_id must name an Area; tag_ids must name at most 32 tags"}"#
+        let label_not_found = r#"{"failure_code":"label_not_found","message":"label not found"}"#
+        let blank_name = update_device(mut db, Parameters.parse("{$key,\"name_override\":\" \",\"area_id\":\"$missing_low\"}")?)
+        assert blank_name.text() == invalid_request
+        let overlap = update_device(mut db, Parameters.parse("{$key,\"area_id\":\"$missing_high\",\"tag_ids\":[\"$missing_high\"]}")?)
+        assert overlap.text() == invalid_request
+        let wrong_kind_first = update_device(mut db, Parameters.parse("{$key,\"area_id\":\"$missing_high\",\"tag_ids\":[\"$ordered_area\"]}")?)
+        assert wrong_kind_first.text() == invalid_request
+        let missing_first = update_device(mut db, Parameters.parse("{$key,\"area_id\":\"$missing_low\",\"tag_ids\":[\"$ordered_area\"]}")?)
+        assert missing_first.text() == label_not_found
+        let wrong_area_first = update_device(mut db, Parameters.parse("{$key,\"area_id\":\"$ordered_tag\",\"tag_ids\":[\"$missing_high\"]}")?)
+        assert wrong_area_first.text() == invalid_request
+        let missing_tag_first = update_device(mut db, Parameters.parse("{$key,\"area_id\":\"$ordered_tag\",\"tag_ids\":[\"$missing_low\"]}")?)
+        assert missing_tag_first.text() == label_not_found
+    }
+}
+
+priv fn metadata_station(mut db: hearthd.storage.Database, at: std.time.Timestamp) -> sdk.Registration
+    needs { hearthd.storage.SQLite, std.sys.Random, std.sys.Clock }
+    fails { hearthd.storage.StorageError, hearthd.core.adapters.HealthError, std.os.Errno,
+        sdk.BindingError, sdk.IdentityError, sdk.MeasurementError, sdk.RegistrationError } {
+    let run = hearthd.core.adapters.activate(mut db, "one", "weather", "1", at)?
+    let _ = hearthd.core.adapters.record_health(mut db, "one", run, .Healthy, at, at)?
+    let sensor = sdk.EntitySpec.new(sdk.EntityKey.parse("level")?, "level", "Pollen",
+        .Numeric(sdk.Category.new(1, 5)?.numeric(.None)?), .Some(true))?
+    let site = sdk.binding(sdk.BindingKey.parse("home")?, sdk.DeviceSpec.new("Station", .Some("station"))?, [move sensor])?
+    hearthd.core.devices.register(mut db, "one", run, site, at)?
+}

@@ -1,0 +1,70 @@
+namespace hearthd
+
+priv fn publish_events(sender: hearthd.runtime.CoreSender) needs { std.sys.Clock }
+    fails { sdk.IdentityError, sdk.EventSupportError, sdk.EventError } {
+    let entity = sdk.EntityId.parse("ent_01950000-0000-7000-8000-000000000001")?
+    let support = sdk.EventSupport.new([sdk.EventName.parse("press")?, sdk.EventName.parse("hold")?])?
+    let id = sdk.EventId.parse("evt_01950000-0000-7000-8000-000000000001")?
+    let correlation = sdk.CorrelationId.parse("cor_01912345-6789-7abc-8def-0123456789ac")?
+    let at = std.sys.Clock.wall()
+    let event = support.event(id.clone(), entity.clone(), sdk.EventName.parse("press")?, at, correlation.clone())?
+    let changed = support.event(id.clone(), move entity, sdk.EventName.parse("hold")?, at, move correlation)?
+    provide { hearthd.runtime.CoreSender.Bound(sender) } {
+        assert (try sdk.CorePort.event(event.clone(), until_limit())) is .Err(.Closed)
+        let first = sdk.CorePort.event(event.clone(), until_limit())?
+        assert first.id() == id && first.decision() is .Recorded
+        assert sdk.CorePort.event(event.clone(), until_limit())?.decision() is .Duplicate
+        assert sdk.CorePort.event(move changed, until_limit())?.decision() is .Conflict
+        assert (try sdk.CorePort.event(move event, until_limit())) is .Err(.Closed)
+    }
+}
+
+test "drain and dead generations refuse events; receipt precedes consumption of the only occurrence" {
+    provide { telemetry.Completion.Discard, std.sys.Host, std.sys.Threads.Live, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("events.db")?, .Create)?
+        defer db.close()?
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let generation = s.start(mut db, settings("one"), "controls", "1", std.sys.Clock.wall()) { move ctx =>
+            defer hearthd.runtime.WorkerContext.release(move ctx)
+            provide { std.sys.Clock.Live } {
+                let result: Option<()> = try publish_events(ctx.sender)
+                assert result.is_some()
+            }
+        }?
+        let run = s.active_run("one", generation) ?? ""
+        assert !run.is_empty()
+        let _ = command_entity(mut db)?
+        db.batch("""
+            UPDATE entities SET type_id='hearth.enumevent/v1',
+                support_json='{"state":{},"operations":{},"events":{"names":["press","hold"]}}'
+            """)?
+        without_fact(write(mut db, s, take_write(s), false))
+        let fact = write(mut db, s, take_write(s), true)
+        let retry = take_write(s)
+        match move fact {
+            .None => assert false
+            .Some(item) => {
+                let body = hearthd.core.devices.DeviceFact.consume(move item)
+                if body is .Occurrence(o) {
+                    assert o.runtime_id() == run && o.adapter_id() == "one"
+                    assert o.name().as_str() == "press" && o.receive_order() == 1
+                } else { assert false }
+            }
+        }
+        without_fact(write(mut db, s, move retry, true))
+        without_fact(write(mut db, s, take_write(s), true))
+        let held = take_write(s)
+        let stopped: Option<()> = try s.stop(mut db, std.sys.Clock.wall())
+        assert stopped.is_some() && s.active_run("one", generation).is_none()
+        without_fact(write(mut db, s, move held, true))
+        let limit = until_limit()
+        while !s.reap() { assert std.sys.Clock.now() < limit.monotonic_ns }
+        db.query("SELECT count(*) FROM entity_events", []) { row =>
+            assert row[0] == .Integer(1)
+            .Ok(())
+        }?
+    }
+}

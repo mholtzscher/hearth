@@ -1,0 +1,146 @@
+namespace hearthd
+
+priv layer FIFO.Bound(reader: view hearthd.runtime.Reader, control: view hearthd.runtime.WorkerControl): sdk.Inbox needs { std.sys.Clock } {
+    fn receive(until: sdk.Deadline) -> sdk.AdapterWork fails { sdk.ReceiveError } {
+        let work = hearthd.runtime.receive(reader, until)?
+        control.serviced()
+        move work
+    }
+}
+
+priv fn fifo_worker(move ctx: hearthd.runtime.WorkerContext<hearthd.config.Adapter>) needs { std.sys.Clock } {
+    let limit = until_limit()
+    provide { hearthd.runtime.CoreSender.Bound(ctx.sender), FIFO.Bound(ctx.inbox, ctx.control) } {
+        let reading: Option<sdk.Observation> = try observation()
+        if reading is .Some(item) {
+            let _ = try sdk.CorePort.report(item.clone(), limit)
+            consume_fifo(0, limit)
+            let _ = try sdk.CorePort.report(item.clone(), limit)
+            assert ctx.control.cancelled()
+        } else { assert false }
+    }
+    hearthd.runtime.WorkerContext.release(move ctx)
+}
+
+priv fn admitted<T: std.Portable>(move result: Option<hearthd.runtime.Dispatch<T>>) -> hearthd.runtime.Pending<T> {
+    loop (current: Option<hearthd.runtime.Dispatch<T>> = move result) {
+        match move current {
+            .Some(.Accepted(p)) => break move p
+            .None | .Some(.Refused(_)) | .Some(.Ended(_)) => { assert false; continue(.None) }
+        }
+    }
+}
+
+priv fn full_fifo<T: std.Portable>(move result: Option<hearthd.runtime.Dispatch<T>>) {
+    match move result {
+        .Some(.Accepted(p)) => { hearthd.runtime.cancel(move p); assert false }
+        .Some(.Refused(reason)) => { assert reason is .Busy }
+        .None | .Some(.Ended(_)) => { assert false }
+    }
+}
+
+priv fn fifo_answer<T: std.Portable>(move result: hearthd.runtime.Collection<T>) -> T {
+    loop (current: hearthd.runtime.Collection<T> = move result) {
+        match move current {
+            .Answer(value) => break move value
+            .Waiting(p) => { hearthd.runtime.cancel(move p); assert false; continue(.Stopped) }
+            .UnstartedExpired | .Unavailable | .Expired | .Stopped | .Discarded | .Fenced => { assert false; continue(.Stopped) }
+        }
+    }
+}
+
+priv struct FifoBatch { priv command: sdk.Command, priv call: sdk.Call, priv send: sdk.Send }
+
+test "supervisor drains a full mixed SDK inbox and fences a submitted receipt at shutdown" {
+    provide { std.sys.Host, std.sys.Threads.Live, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let g = s.start(mut db, settings("one"), "discord", "1", at) { move ctx =>
+            provide { std.sys.Clock.Live } { fifo_worker(move ctx) }
+        }?
+        let until = until_limit()
+        let attempt = sdk.AttemptId.parse("ntf_01912345-1234-7123-8123-123456789abc")?
+        let first = sdk.Send.new(attempt, "room", "", "message 0", until, std.time.Timestamp { ns: 1777687200000000123 })?
+        let gate = barrier(s, g)
+        let first_dispatch: Option<hearthd.runtime.Dispatch<sdk.SendOutcome>> = try s.enqueue(mut db, "one", g, move first, at)
+        let stale = admitted(move first_dispatch)
+        let commands = Vec.new_linear<hearthd.runtime.Pending<sdk.CommandAnswer>>()
+        let calls = Vec.new_linear<hearthd.runtime.Pending<sdk.CallOutcome>>()
+        let sends = Vec.new_linear<hearthd.runtime.Pending<sdk.SendOutcome>>()
+        for n in 0..6 {
+            let i = n * 3
+            let batch = loop {
+                let result: Option<FifoBatch> = try {
+                    let command = sdk.Command.new(sdk.CommandId.parse("cmd_01912345-6789-7abc-8def-0123456789a$n")?,
+                        sdk.CorrelationId.parse("cor_01912345-6789-7abc-8def-0123456789a$n")?,
+                        sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789ab")?,
+                        .CoverStop, g, until, std.time.Timestamp { ns: (i + 1).to_i64() })?
+                    let schema = sdk.ObjectSchema.parse(r#"{"type":"object"}"#)?
+                    let spec = sdk.FunctionSpec.new(sdk.FunctionKey.parse("refresh${i + 2}")?, "Refresh", schema.clone(), schema.clone(), 1000)?
+                    let call = sdk.Call.new(sdk.InvocationId.parse("afi_01912345-1234-7123-8123-123456789ab$n")?,
+                        sdk.Revision.parse("afc_01912345-1234-7123-8123-123456789abc")?, move spec,
+                        schema.check(sdk.Object.parse("{}")?)?, until)?
+                    let attempt = sdk.AttemptId.parse("ntf_01912345-1234-7123-8123-123456789abc")?
+                    let send = sdk.Send.new(attempt, "room", "", "message ${i + 3}", until,
+                        std.time.Timestamp { ns: 1777687200000000123 })?
+                    FifoBatch { command: move command, call: move call, send: move send }
+                }
+                match move result {
+                    .Some(value) => break move value
+                    .None => { assert false }
+                }
+            }
+            let FifoBatch { command, call, send } = move batch
+            if n == 5 {
+                assert (try s.can_enqueue("one", g)) is .Err(.Busy)
+                let dispatch: Option<hearthd.runtime.Dispatch<sdk.CommandAnswer>> = try s.enqueue_command(mut db, "one", g, move command, at)
+                full_fifo(move dispatch)
+                let dispatch: Option<hearthd.runtime.Dispatch<sdk.CallOutcome>> = try s.enqueue_call(mut db, "one", g, move call, at)
+                full_fifo(move dispatch)
+                let dispatch: Option<hearthd.runtime.Dispatch<sdk.SendOutcome>> = try s.enqueue(mut db, "one", g, move send, at)
+                full_fifo(move dispatch)
+            } else {
+                let dispatch: Option<hearthd.runtime.Dispatch<sdk.CommandAnswer>> = try s.enqueue_command(mut db, "one", g, move command, at)
+                commands.push_linear(admitted(move dispatch))
+                let dispatch: Option<hearthd.runtime.Dispatch<sdk.CallOutcome>> = try s.enqueue_call(mut db, "one", g, move call, at)
+                calls.push_linear(admitted(move dispatch))
+                let dispatch: Option<hearthd.runtime.Dispatch<sdk.SendOutcome>> = try s.enqueue(mut db, "one", g, move send, at)
+                sends.push_linear(admitted(move dispatch))
+            }
+        }
+        hearthd.runtime.CoreReply.discard(move gate)
+        let done = barrier(s, g)
+        assert (try s.can_enqueue("one", g)).is_ok()
+        let i: u64 = 1
+        Vec.drain_with(move commands) { move p =>
+            let answer = fifo_answer(s.collect("one", g, move p))
+            if i % 2 == 0 { assert answer is .Rejected(.EntityUnavailable) }
+            else { assert answer is .Rejected(.UpstreamRejected) }
+            i += 3
+        }
+        i = 2
+        Vec.drain_with(move calls) { move p =>
+            assert fifo_answer(s.collect("one", g, move p)) is .Failed(reason) && reason.as_str() == "offline$i"
+            i += 3
+        }
+        i = 3
+        Vec.drain_with(move sends) { move p =>
+            assert fifo_answer(s.collect("one", g, move p)) is .Accepted(.Some(receipt)) && receipt.as_str() == "receipt-$i"
+            i += 3
+        }
+        s.stop(mut db, at) catch { _ => { assert false } }
+        hearthd.runtime.CoreReply.discard(move done)
+        let result = s.collect("one", g, move stale)
+        match move result {
+            .Waiting(p) => { hearthd.runtime.cancel(move p); assert false }
+            .Fenced => {}
+            .UnstartedExpired | .Unavailable | .Expired | .Stopped | .Discarded | .Answer(_) => { assert false }
+        }
+        while !s.reap() { assert std.sys.Clock.now() < until.monotonic_ns }
+    }
+}

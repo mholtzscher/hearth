@@ -1,0 +1,405 @@
+namespace hearthd
+
+priv fn settings(id: str) -> hearthd.config.Adapter {
+    hearthd.config.Adapter { adapter_id: id.clone(), settings: .Discord { destinations: [] } }
+}
+
+priv fn homekit_adapter(id: str) -> hearthd.config.Adapter fails { NotFound } {
+    let .Some(settings) = homekit.Settings.new("Hearth", "/var/lib/hearth-adapter-homekit", [], 15_000_000_000, .Celsius, 21063) else { fail NotFound {} }
+    hearthd.config.Adapter { adapter_id: id.clone(), settings: .HomeKit(move settings) }
+}
+
+priv fn exit_worker(move ctx: hearthd.runtime.WorkerContext<hearthd.config.Adapter>) {
+    assert ctx.settings.adapter_id == "one"
+    hearthd.runtime.WorkerContext.release(move ctx)
+}
+
+priv fn dispose(move s: Supervisor) {
+    loop (current: Supervisor = move s) {
+        assert current.slots.is_empty_linear()
+        let result = Supervisor.finish(move current)
+        match move result {
+            .None => break
+            .Some(left) => continue(move left)
+        }
+    }
+}
+
+test "exit fences independently" {
+    provide { std.sys.Host, std.sys.Threads.Live, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let generation = s.start(mut db, settings("one"), "discord", "1", at, exit_worker)?
+        let limit = std.sys.Clock.now() + 5000000000
+        while s.active_run("one", generation).is_some() { assert std.sys.Clock.now() < limit }
+        let attempt = sdk.AttemptId.parse("ntf_01912345-1234-7123-8123-123456789abc")?
+        let request = sdk.Send.new(attempt, "room", "", "too late", until_limit(),
+            std.time.Timestamp { ns: 1777687200000000123 })?
+        let result = s.enqueue(mut db, "one", generation, move request, at)?
+        match move result {
+            .Accepted(pending) => { hearthd.runtime.cancel(move pending); assert false }
+            .Refused(_) => { assert false }
+            .Ended(reason) => { assert reason is .Exited }
+        }
+        assert s.reap()
+        assert s.active_run("one", generation).is_none()
+        s.stop(mut db, at)?
+        assert hearthd.core.adapters.read_health(mut db, "one")?.status is .Unhealthy("hearth.worker_exited")
+    }
+}
+
+priv fn until_limit() -> sdk.Deadline needs { std.sys.Clock } {
+    sdk.Deadline { monotonic_ns: std.sys.Clock.now() + 10000000000 }
+}
+
+priv fn observation() -> sdk.Observation fails { sdk.IdentityError, sdk.MeasurementError } {
+    sdk.Observation.new(
+        sdk.ObservationId.parse("obs_01912345-6789-7abc-8def-0123456789ab")?,
+        sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789ab")?,
+        .Numeric(sdk.Category.new(1, 5)?.numeric(.None)?.measure(4.0)?),
+        std.time.Timestamp { ns: 1777687200000000000 }, .None,
+    )
+}
+
+priv fn blocked(move ctx: hearthd.runtime.WorkerContext<hearthd.config.Adapter>) needs { std.sys.Clock } {
+    provide { hearthd.runtime.CoreSender.Bound(ctx.sender), hearthd.runtime.WorkerControl.Bound(ctx.control) } {
+        sdk.Turn.schedule(.Some(sdk.Deadline { monotonic_ns: 0 }))
+        assert ctx.settings.adapter_id == "one"
+        let reading: Option<sdk.Observation> = try observation()
+        if reading is .Some(item) {
+            let result = try sdk.CorePort.report(item.clone(), until_limit())
+            assert result is .Err(.Indeterminate(_))
+            assert ctx.control.cancelled()
+        } else { assert false }
+    }
+    hearthd.runtime.WorkerContext.release(move ctx)
+}
+
+priv fn barrier(s: Supervisor, generation: u64) -> hearthd.runtime.CoreReply<sdk.Receipt, sdk.ReportError> needs { std.sys.Clock } {
+    let limit = until_limit()
+    loop {
+        assert std.sys.Clock.now() < limit.monotonic_ns
+        let next = s.try_recv()
+        match move next {
+            .None => continue
+            .Some(work) => match move work {
+                .Report { adapter_id, generation: actual, until: _, reading: _, reply } => {
+                    assert adapter_id == "one" && actual == generation
+                    break move reply
+                }
+                .Register { adapter_id: _, generation: _, until: _, site: _, reply } => {
+                    hearthd.runtime.CoreReply.discard(move reply)
+                    assert false
+                }
+                .Health { adapter_id: _, generation: _, until: _, status: _, reply } => {
+                    hearthd.runtime.CoreReply.discard(move reply)
+                    assert false
+                }
+                .Availability { adapter_id: _, generation: _, until: _, revision: _, update: _, reply } => {
+                    hearthd.runtime.CoreReply.discard(move reply)
+                    assert false
+                }
+                .BridgeSnapshot { adapter_id: _, generation: _, until: _, reply } => {
+                    runtime.SnapshotReply.discard(move reply)
+                    assert false
+                }
+                .BridgeCommand { adapter_id: _, generation: _, until: _, entity: _, operation: _, reply } => {
+                    runtime.BridgeReply.discard(move reply)
+                    assert false
+                }
+                .Mappings { adapter_id: _, generation: _, until: _, after: _, reply } => {
+                    hearthd.runtime.CoreReply.discard(move reply)
+                    assert false
+                }
+                .Destinations { adapter_id: _, generation: _, until: _, entries: _, reply } => {
+                    hearthd.runtime.CoreReply.discard(move reply)
+                    assert false
+                }
+                .Event { adapter_id: _, generation: _, until: _, event: _, reply } => {
+                    hearthd.runtime.CoreReply.discard(move reply)
+                    assert false
+                }
+                .Catalog { adapter_id: _, generation: _, until: _, catalog: _, reply } => {
+                    hearthd.runtime.CoreReply.discard(move reply)
+                    assert false
+                }
+            }
+        }
+    }
+}
+
+namespace hearthd.runtime
+
+pub fn responsive_peer(move ctx: hearthd.runtime.WorkerContext<hearthd.config.Adapter>) needs { std.sys.Clock } {
+    assert ctx.settings.adapter_id == "two"
+    assert ctx.settings.settings is .Discord { destinations: _ }
+    let limit = sdk.Deadline { monotonic_ns: std.sys.Clock.now() + 10000000000 }
+    let hearthd.runtime.WorkerContext { settings: _, sender, inbox, control } = move ctx
+    provide { hearthd.runtime.WorkerInbox.Bound(move inbox, control) } {
+        let result = try sdk.Inbox.receive(limit)
+        match move result {
+            .Err(_) => { assert false }
+            .Ok(work) => match move work {
+                .Command { request: _, reply } => { let _ = sdk.discard_command(move reply); assert false }
+                .Function { request: _, reply } => { let _ = sdk.discard_call(move reply); assert false }
+                .Notification { request, reply } => {
+                    assert request.message() == "deliver"
+                    assert sdk.finish_send(move reply, .Accepted(.None)) is .Submitted
+                }
+            }
+        }
+    }
+    while !control.cancelled() && std.sys.Clock.now() < limit.monotonic_ns {}
+    assert control.cancelled()
+    hearthd.runtime.CoreSender.release(move sender)
+    hearthd.runtime.WorkerControl.release(move control)
+}
+
+namespace hearthd
+
+priv fn wait_for_stop(move ctx: hearthd.runtime.WorkerContext<hearthd.config.Adapter>) needs { std.sys.Clock } {
+    let limit = until_limit()
+    while !ctx.control.cancelled() && std.sys.Clock.now() < limit.monotonic_ns {}
+    assert ctx.control.cancelled()
+    provide { hearthd.runtime.CoreSender.Bound(ctx.sender) } {
+        let reading: Option<sdk.Observation> = try observation()
+        if reading is .Some(item) {
+            assert (try sdk.CorePort.report(item.clone(), until_limit())) is .Err(.Closed)
+            let status = sdk.Health { status: .Healthy, source_observed_at: item.adapter_received_at }
+            assert (try sdk.CorePort.health(move status, until_limit())) is .Err(.Closed)
+        } else { assert false }
+    }
+    hearthd.runtime.WorkerContext.release(move ctx)
+}
+
+priv fn answered(s: Supervisor, generation: u64, move pending: hearthd.runtime.Pending<sdk.SendOutcome>) needs { std.sys.Clock } {
+    let limit = until_limit()
+    loop (cell: hearthd.runtime.Pending<sdk.SendOutcome> = move pending) {
+        let result = s.collect("two", generation, move cell)
+        match move result {
+            .Waiting(left) => {
+                assert std.sys.Clock.now() < limit.monotonic_ns
+                continue(move left)
+            }
+            .Answer(value) => { assert value is .Accepted(.None); break }
+            .Fenced | .Stopped | .Discarded | .Expired | .Unavailable | .UnstartedExpired => { assert false }
+        }
+    }
+}
+
+priv fn closed(move result: hearthd.runtime.Dispatch<sdk.SendOutcome>) {
+    match move result {
+        .Accepted(pending) => { hearthd.runtime.cancel(move pending); assert false }
+        .Refused(error) => { assert error is .Closed }
+        .Ended(_) => { assert false }
+    }
+}
+
+test "a stalled timer fences only its generation and replacement waits for join" {
+    provide { std.sys.Host, std.sys.Threads.Live, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let first = s.start(mut db, settings("one"), "discord", "1", at) { move ctx => provide { std.sys.Clock.Live } { blocked(move ctx) } }?
+        let second = s.start(mut db, settings("two"), "discord", "1", at) { move ctx => provide { std.sys.Clock.Live } { hearthd.runtime.responsive_peer(move ctx) } }?
+        assert first != 0 && first != second
+        let original = s.active_run("one", first)
+        assert original.is_some() && original == hearthd.core.adapters.read_health(mut db, "one")?.generation
+        assert s.active_run("one", second).is_none()
+        let pinned = original ?? ""
+        assert s.active_generation("one", pinned) == .Some(first)
+        assert s.active_generation("two", pinned).is_none()
+        let other = s.active_run("two", second) ?? ""
+        assert hearthd.core.adapters.record_health(mut db, "two", other, .Healthy, at, at)? == 2
+        let attempt = sdk.AttemptId.parse("ntf_01912345-1234-7123-8123-123456789abc")?
+        let request = sdk.Send.new(attempt, "room", "", "deliver", until_limit(),
+            std.time.Timestamp { ns: 1777687200000000123 })?
+        {
+            let reply = barrier(s, first)
+            defer hearthd.runtime.CoreReply.discard(move reply)
+            provide { std.sys.Clock.Test } {
+                std.sys.Clock.Test.advance(std.time.nanos(14999999999))
+                s.check(mut db, at)?
+                assert s.active_run("one", first) == original
+                std.sys.Clock.Test.advance(std.time.nanos(1))
+                s.check(mut db, at)?
+            }
+            assert hearthd.core.adapters.read_health(mut db, "one")?.status is .Unhealthy("hearth.worker_stalled")
+            assert hearthd.core.adapters.read_health(mut db, "two")?.status is .Healthy
+            assert !s.reap()
+            assert s.active_run("one", first).is_none()
+            assert s.active_generation("one", pinned).is_none()
+            let refused = s.start(mut db, settings("one"), "discord", "1", at, exit_worker) catch {
+                hearthd.core.adapters.HealthError.Active => 0, _ => ?
+            }
+            assert refused == 0
+            let route = s.active_generation("two", other) ?? 0
+            assert route == second
+            let result = s.enqueue(mut db, "two", route, request.clone(), at)?
+            match move result {
+                .Accepted(pending) => answered(s, second, move pending)
+                .Refused(_) | .Ended(_) => { assert false }
+            }
+        }
+        let limit = until_limit()
+        while s.slots.len_linear() > 1 {
+            assert std.sys.Clock.now() < limit.monotonic_ns
+            let _ = s.reap()
+        }
+        let next = s.start(mut db, settings("one"), "discord", "1", at) { move ctx => provide { std.sys.Clock.Live } { wait_for_stop(move ctx) } }?
+        assert next != first && next != second
+        assert s.active_run("one", first).is_none()
+        assert s.active_run("one", next) != original
+        assert s.active_generation("one", pinned).is_none()
+        assert s.active_generation("one", s.active_run("one", next) ?? "") == .Some(next)
+        // The replacement must not inherit the old worker's overdue timer.
+        s.check(mut db, at)?
+        closed(s.enqueue(mut db, "one", first, move request, at)?)
+        assert s.active_run("one", next).is_some()
+        s.stop(mut db, at)?
+        while !s.reap() { assert std.sys.Clock.now() < limit.monotonic_ns }
+        assert hearthd.core.adapters.read_health(mut db, "two")?.status is .Unhealthy("hearth.stopped")
+        assert hearthd.core.adapters.read_health(mut db, "one")?.status is .Unhealthy("hearth.stopped")
+    }
+}
+
+test "permanent shutdown fence failure still stops the healthy peer and joins both workers" {
+    provide { std.sys.Host, std.sys.Threads.Live, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let generation = s.start(mut db, settings("one"), "discord", "1", at) { move ctx =>
+            provide { std.sys.Clock.Live } { wait_for_stop(move ctx) }
+        }?
+        let peer = s.start(mut db, settings("two"), "discord", "1", at) { move ctx =>
+            provide { std.sys.Clock.Live } { wait_for_stop(move ctx) }
+        }?
+        let other = s.active_run("two", peer) ?? ""
+        assert hearthd.core.adapters.record_health(mut db, "two", other, .Healthy, at, at)? == 2
+        let attempt = sdk.AttemptId.parse("ntf_01912345-1234-7123-8123-123456789abc")?
+        let request = sdk.Send.new(attempt, "room", "", "queued", until_limit(),
+            std.time.Timestamp { ns: 1777687200000000123 })?
+        db.batch("""
+            CREATE TEMP TRIGGER reject_end BEFORE UPDATE OF ended_at ON adapter_runtimes
+            WHEN OLD.adapter_id = 'one'
+            BEGIN SELECT RAISE(ABORT, 'fence unavailable'); END;
+            """)?
+        let result = s.enqueue(mut db, "one", generation, request.clone(), at)?
+        match move result {
+            .Accepted(pending) => {
+                let stopped: Option<()> = try s.stop(mut db, at)
+                assert stopped.is_none()
+                let answer = s.collect("one", generation, move pending)
+                match move answer {
+                    .Waiting(left) => { hearthd.runtime.cancel(move left); assert false }
+                    .Unavailable => {}
+                    .Answer(_) | .Stopped | .Discarded | .Expired | .Fenced | .UnstartedExpired => { assert false }
+                }
+            }
+            .Refused(_) | .Ended(_) => { assert false }
+        }
+        assert s.active_generation("two", other).is_none()
+        assert s.active_run("one", generation).is_none()
+        closed(s.enqueue(mut db, "one", generation, move request, at)?)
+        assert hearthd.core.adapters.read_health(mut db, "one")?.online
+        let limit = until_limit()
+        while !s.reap() { assert std.sys.Clock.now() < limit.monotonic_ns }
+        let rejected = try {
+            s.stop(mut db, at)?
+            false
+        } catch {
+            hearthd.storage.StorageError.SQLiteCode(_) => true,
+            _ => ?,
+        }
+        assert rejected
+        assert hearthd.core.adapters.read_health(mut db, "one")?.online
+        let stopped = hearthd.core.adapters.read_health(mut db, "two")?
+        assert !stopped.online && stopped.status is .Unhealthy("hearth.stopped")
+    }
+}
+
+test "an operational fence failure retains the finished worker until retry" {
+    provide { std.sys.Host, std.sys.Threads.Live, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let generation = s.start(mut db, settings("one"), "discord", "1", at, exit_worker)?
+        let run = hearthd.core.adapters.read_health(mut db, "one")?.generation ?? ""
+        let limit = until_limit()
+        while s.active_run("one", generation).is_some() { assert std.sys.Clock.now() < limit.monotonic_ns }
+        assert s.active_generation("one", run).is_none()
+        db.batch("""
+            CREATE TEMP TRIGGER reject_end BEFORE UPDATE OF ended_at ON adapter_runtimes
+            BEGIN SELECT RAISE(ABORT, 'fence unavailable'); END;
+            """)?
+        let checked: Option<()> = try s.check(mut db, at)
+        assert checked.is_none()
+        assert !s.reap()
+        db.batch("DROP TRIGGER reject_end")?
+        s.check(mut db, at)?
+        assert s.reap()
+        s.stop(mut db, at)?
+        assert hearthd.core.adapters.read_health(mut db, "one")?.status is .Unhealthy("hearth.worker_exited")
+    }
+}
+
+test "simulator settings retain control access and never grant bridge access" {
+    provide { std.sys.Host, std.sys.Threads.Live, storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("roles.db")?, .Create)?
+        defer db.close()?
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let generation = start_with_bridge(mut s, mut db, simulator_fixture("sim"), "test", "1",
+            std.sys.Clock.wall(), true) { move ctx =>
+            provide { std.sys.Clock.Live } { parked_delivery_worker(move ctx) }
+        }?
+        assert s.slots[0].worker.controls_enabled()
+        assert !bridge_enabled(s, "sim", generation)
+        finish_writer(mut s, mut db)?
+    }
+}
+
+test "HomeKit alone receives bridge authority and shutdown fences it" {
+    provide { std.sys.Host, std.sys.Threads.Live, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("homekit-roles.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let plain = s.start(mut db, homekit_adapter("plain")?, "test", "1", at) { move ctx =>
+            provide { std.sys.Clock.Live } { wait_for_stop(move ctx) }
+        }?
+        assert !bridge_enabled(s, "plain", plain)
+        let bridged = start_with_bridge(mut s, mut db, homekit_adapter("bridged")?, "test", "1", at, true) { move ctx =>
+            provide { std.sys.Clock.Live } { wait_for_stop(move ctx) }
+        }?
+        assert bridge_enabled(s, "bridged", bridged) && bridged > plain
+        s.stop(mut db, at)?
+        let limit = until_limit()
+        while !s.reap() { assert std.sys.Clock.now() < limit.monotonic_ns }
+        assert !bridge_enabled(s, "plain", plain) && !bridge_enabled(s, "bridged", bridged)
+        assert hearthd.core.adapters.read_health(mut db, "plain")?.status is .Unhealthy("hearth.stopped")
+        assert hearthd.core.adapters.read_health(mut db, "bridged")?.status is .Unhealthy("hearth.stopped")
+    }
+}

@@ -1,0 +1,70 @@
+namespace hearthd.config
+
+priv const MAX_SCRIPTED_BYTES: u64 = 1_048_576
+
+priv fn scripted_devices_json(doc: yaml.Doc, node: yaml.NodeId) -> str fails { Error } {
+    if doc.kind(node) != .Seq { fail .InvalidYaml }
+    let out = ""
+    scripted_value(doc, node, 0, mut out)?
+    out
+}
+
+priv fn scripted_value(doc: yaml.Doc, node: yaml.NodeId, depth: u64, mut out: str) fails { Error } {
+    if depth > 32 || out.len() >= MAX_SCRIPTED_BYTES { fail .InvalidYaml }
+    plain_node(doc, node)?
+    if doc.kind(node) == .Scalar {
+        let text = doc.as_str(node) ?? fail .InvalidYaml
+        if text.len() > MAX_SCRIPTED_BYTES || text.contains("\0") { fail .InvalidYaml }
+        if doc.scalar_style(node) == .Plain {
+            out.push(scripted_plain(text)?)
+        } else {
+            out.push(std.json.encode(text))
+        }
+    } else {
+        let object = doc.kind(node) == .Map
+        if !object && doc.kind(node) != .Seq { fail .InvalidYaml }
+        let keys: Set<str> = Set.new()
+        out.push(if object { "{" } else { "[" })
+        let next = doc.first_child(node)
+        while next is .Some(child) {
+            let value = child
+            if object {
+                let key = scalar(doc, child)?
+                if key.len() > MAX_SCRIPTED_BYTES || !keys.insert(key.clone()) { fail .InvalidYaml }
+                out.push(std.json.encode(key))
+                out.push(":")
+                value = doc.next_child(node, child) ?? fail .InvalidYaml
+            }
+            scripted_value(doc, value, depth + 1, mut out)?
+            next = doc.next_child(node, value)
+            if next.is_some() { out.push(",") }
+        }
+        out.push(if object { "}" } else { "]" })
+    }
+    if out.len() > MAX_SCRIPTED_BYTES { fail .InvalidYaml }
+}
+
+priv fn scripted_plain(text: str) -> str fails { Error } {
+    match text {
+        "" | "~" | "null" | "Null" | "NULL" => return "null",
+        "true" | "True" | "TRUE" => return "true",
+        "false" | "False" | "FALSE" => return "false",
+        _ => (),
+    }
+    let first = text.byte(0)
+    if !std.text.is_ascii_digit(first) && first != '-' && first != '+' && first != '.' {
+        return std.json.encode(text)
+    }
+    // Preserve decimal spelling. Intervals such as 5s are strings.
+    if (try std.json.decode<f64>(text)) is .Ok(number) {
+        if !number.is_finite() { fail .InvalidYaml }
+        return text.clone()
+    }
+    // Source and received time offsets can point in either direction.
+    let start: u64 = if first == '-' || first == '+' { 1 } else { 0 }
+    if start < text.len() && !std.text.is_ascii_digit(text.byte(text.len() - 1)) &&
+        (try duration_ns(text[start..text.len()])).is_ok() {
+        return std.json.encode(text)
+    }
+    fail .InvalidYaml
+}

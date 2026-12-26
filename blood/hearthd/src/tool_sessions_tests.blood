@@ -1,0 +1,60 @@
+namespace hearthd
+
+test "concurrent commands with identical call IDs retain distinct turns through drain" {
+    provide { storage.AdmissionCommit.Live, telemetry.Completion.Discard, std.sys.Host, std.sys.Threads.Live, storage.SQLite, core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("effects.db")?, .Create)?
+        defer db.close()?
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let commands = Commands.new()
+        defer finish_commands(move commands)
+        let deliveries = Deliveries.new()
+        defer finish_deliveries(move deliveries)
+        let invocations = Invocations.new()
+        defer finish_invocations(move invocations)
+        let sessions = ToolSessions.new()
+        let at = std.sys.Clock.wall()
+        let _ = s.start(mut db, settings("one"), "controls", "1", at) { move ctx =>
+            provide { std.sys.Clock.Live } { parked_delivery_worker(move ctx) }
+        }?
+        let entity = command_entity(mut db)?
+        db.batch("UPDATE entities SET enabled=0")?
+        let cmd = tools.Call.parse(.ExecuteEntityCommand, "{\"entity_id\":\"${entity.as_str()}\",\"operation\":\"stop\",\"parameters\":{}}")?
+        for turn in 1..=2 {
+            let target = ToolTarget.Agent { turn, call_id: "same" }
+            let pending = dispatch_tool(mut sessions, mut db, mut s, mut commands, mut deliveries, mut invocations,
+                cmd, move target, "metric", true) { move _ => assert false }
+            assert pending.is_none()
+        }
+        assert sessions.targets.len() == 2
+        s.stop(mut db, at)?
+        let results = commands.advance(mut db, s)
+        assert results.len() == 2
+        let turns: Set<u64> = Set.new()
+        let order: Vec<u64> = [1, 0]
+        for i in order {
+            let outcome = sessions.command(mut db, results[i]) ?? fail NotFound {}
+            let .Agent { turn, call_id } = outcome.target else { fail NotFound {} }
+            assert turns.insert(turn) && call_id == "same"
+            assert outcome.result.is_error() && outcome.result.text().contains("entity_disabled")
+            assert sessions.command(mut db, results[i]).is_none()
+        }
+        assert sessions.targets.len() == 0 && turns.contains(1) && turns.contains(2)
+        let limit = until_limit()
+        while !s.reap() { assert std.sys.Clock.now() < limit.monotonic_ns }
+    }
+}
+
+test "invocation persistence failure returns the durable ID to its owner once" {
+    let sessions = ToolSessions.new()
+    let id = sdk.InvocationId.parse("afi_01912345-1234-7123-8123-123456789abc")?
+    let failed = InvocationResult.PersistenceFailed { id: id.clone(), cause: .WriteTimeout }
+    assert sessions.invocation(failed).is_none()
+    sessions.waiters.slots.insert(id.as_str().to_owned(), 42)
+    sessions.targets.insert(42, .Agent { turn: 9, call_id: "inspect" })
+    let outcome = sessions.invocation(failed) ?? fail NotFound {}
+    assert outcome.result.is_error() && outcome.result.text().contains(id.as_str())
+    assert sessions.invocation(failed).is_none() && sessions.targets.len() == 0
+}

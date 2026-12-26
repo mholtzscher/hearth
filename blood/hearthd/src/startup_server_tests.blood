@@ -1,0 +1,35 @@
+namespace hearthd
+
+test "failed recovery joins probes and restores the listener before returning" {
+    provide { telemetry.Completion.Discard, telemetry.Traffic.Discard, telemetry.Vitals.Discard, std.sys.Host, storage.SQLite, storage.AdmissionCommit.Live,
+        core.Digest, api.Http, api.Assets, ProviderLive, std.sys.Threads.Live } {
+        let guard = std.sys.ignore_sigpipe_scoped()?
+        defer guard.restore()
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let path = dir.join("failed.db")?
+        let db = storage.Database.boot(path, .Create)?
+        defer db.close()?
+        db.batch("DROP TABLE adapter_runtimes")?
+        let server = api.Server.open("127.0.0.1", 0)?
+        defer server.close()
+        let port = server.bound_port()
+        provide { std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Signals.Test } {
+            std.sys.Env.Test.set("HEARTH_OPENAI_API_KEY", "synthetic")
+            std.sys.Env.Test.set("HEARTHD_SQLITE_PATH", path)
+            std.sys.Env.Test.set("HEARTHD_HOUSEHOLD_TIMEZONE", "UTC")
+            let cfg = config.load(std.os.args())?
+            let watcher = std.sys.Signals.open([.Int, .Term])?
+            defer watcher.close()?
+            assert run(mut db, mut server, watcher, move cfg) == 1
+            assert std.sys.Stdio.Capture.stderr_bytes() == std.bytes.of_str("hearthd: adapter recovery failed\n")
+        }
+        assert !db.transaction_open()
+        let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+        defer std.sys.Net.close_quiet(move fd)
+        std.sys.Net.send(fd, "GET /readyz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")?
+        let req = request(mut server)?
+        server.respond(req.token, api.readyz(true))?
+        assert response(mut server, fd)?.contains("200 OK")
+    }
+}

@@ -1,0 +1,106 @@
+namespace hearthd.simulator
+
+test "manual publish returns acknowledged identity and current state while paused" {
+    let out = std.sync.Channel.new<sdk.Observation>(4)
+    defer std.sync.Channel.release(move out)
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, Control, ScriptPort(out, false, false) } {
+        let id = sdk.EntityId.parse(LIGHT)?
+        let t = ControlTest { devices: Devices.start(parse_devices(CYCLE_ROW)?)?, notices: .None, calls: .None }
+        defer ControlTest.close(move t)
+        assert out.try_recv().is_ok()
+        assert t.ask(.Entities)? is .Entities(rows) && rows.len() == 1 && rows[0].id == id
+        assert t.ask(.Pause(sdk.EntityId.parse(DOOR)?))? is .NotFound
+        assert t.ask(.Pause(id.clone()))? is .Entity(row) && row.paused
+        assert t.ask(.Publish { entity: id.clone(), value: .Some(.State(.Null)) })? is .Invalid
+        assert out.try_recv().is_err()
+        let answer = t.ask(.Publish { entity: id.clone(), value: .Some(.State(.Power(false))) })?
+        let .Ok(reading) = out.try_recv() else { assert false; return }
+        assert answer is .Published { entity, report: .Observation(key) } && key == reading.id &&
+            entity.paused && entity.current is .Some(.State(.Power(false)))
+        let again = t.ask(.Publish { entity: id.clone(), value: .None })?
+        let .Ok(repeated) = out.try_recv() else { assert false; return }
+        assert again is .Published { entity: _, report: .Observation(key) } && key == repeated.id
+        assert repeated.value is .Power(false)
+        assert t.ask(.Resume(id.clone()))? is .Entity(row) && !row.paused
+    }
+}
+
+test "event acknowledgements never become state and expired pause cannot mutate" {
+    let out = std.sync.Channel.new<sdk.Observation>(1)
+    defer std.sync.Channel.release(move out)
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, Control, ScriptPort(out, false, false) } {
+        let id = sdk.EntityId.parse(LIGHT)?
+        let t = ControlTest { devices: Devices.start(parse_devices(BUTTON_ROW)?)?, notices: .None, calls: .None }
+        defer ControlTest.close(move t)
+        let port = Port.new()
+        defer Port.drain(move port)
+        let rx = port.receiver()
+        defer Receiver.release(move rx)
+        let pending = port.submit(.Pause(id.clone()), limit())?
+        let request = take_control(rx)
+        std.sys.Clock.Test.advance(std.time.nanos(5000000000))
+        assert dispatch_control(mut t.devices, mut t.notices, mut t.calls, move request)
+        assert terminal(move pending) is .Expired
+        let name = sdk.EventName.parse("single_press")?
+        let answer = t.ask(.Publish { entity: id.clone(), value: .Some(.Event(move name)) })?
+        assert answer is .Published { entity, report: .Event(_) } && entity.current is .Some(.Event(n)) && n.as_str() == "single_press" && !entity.paused
+        assert out.try_recv().is_err()
+    }
+}
+
+priv layer LostAcknowledgement(sent: view std.sync.Channel<ReportId>): sdk.CorePort {
+    fn register(move site: sdk.Binding, until: sdk.Deadline) -> sdk.Registration fails { sdk.RegistrationError } { fail .Closed }
+    fn catalog(move catalog: sdk.Catalog, until: sdk.Deadline) -> sdk.Revision fails { sdk.CatalogError } { fail .Closed }
+    fn health(move status: sdk.Health, until: sdk.Deadline) -> sdk.HealthRevision fails { sdk.HealthError } { fail .Closed }
+    fn availability(revision: sdk.HealthRevision, move update: sdk.Availability, until: sdk.Deadline)
+    -> sdk.AvailabilityReceipt fails { sdk.AvailabilityError } { fail .Closed }
+    fn destinations(move entries: sdk.Destinations, until: sdk.Deadline)
+    -> sdk.DestinationMap fails { sdk.DestinationError } { fail .Closed }
+
+    fn report(move reading: sdk.Observation, until: sdk.Deadline) -> sdk.Receipt fails { sdk.ReportError } {
+        assert sent.try_send(.Observation(reading.id.clone())).is_ok()
+        fail .Indeterminate(reading.id.clone())
+    }
+
+    fn event(move event: sdk.EntityEvent, until: sdk.Deadline) -> sdk.EventReceipt fails { sdk.EventError } {
+        assert sent.try_send(.Event(event.id().to_owned())).is_ok()
+        fail .Indeterminate(event.id().to_owned())
+    }
+}
+
+test "lost state and event acknowledgements retain submitted identity without retry" {
+    let out = std.sync.Channel.new<sdk.Observation>(2)
+    defer std.sync.Channel.release(move out)
+    let sent = std.sync.Channel.new<ReportId>(2)
+    defer std.sync.Channel.release(move sent)
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, Control, ScriptPort(out, false, false) } {
+        let id = sdk.EntityId.parse(LIGHT)?
+        let t = ControlTest { devices: Devices.start(parse_devices(CYCLE_ROW)?)?, notices: .None, calls: .None }
+        defer ControlTest.close(move t)
+        let button = Devices.start(parse_devices(BUTTON_ROW)?)?
+        provide { LostAcknowledgement(sent) } {
+            let state = t.ask(.Publish { entity: id.clone(), value: .Some(.State(.Power(false))) })?
+            assert state is .Indeterminate(.Observation(key)) && sent.try_recv() is .Ok(.Observation(actual)) && key == actual
+            assert t.devices.entity(id)?.current is .Some(.State(.Power(false)))
+            t.devices = move button
+            let name = sdk.EventName.parse("single_press")?
+            let event = t.ask(.Publish { entity: id.clone(), value: .Some(.Event(move name)) })?
+            assert event is .Indeterminate(.Event(key)) && sent.try_recv() is .Ok(.Event(actual)) && key == actual
+            assert sent.try_recv().is_err()
+        }
+    }
+}
+
+test "omission republishes unavailable worker initial value before any Core State exists" {
+    let out = std.sync.Channel.new<sdk.Observation>(1)
+    defer std.sync.Channel.release(move out)
+    let raw = CYCLE_ROW.replace(r#""initial":false"#, r#""initial":false,"available":false,"availability_reason":"adapter.offline""#)
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, Control, ScriptPort(out, false, false) } {
+        let d = Devices.start(parse_devices(raw)?)?
+        assert out.try_recv().is_err()
+        let result = publish_control(mut d, sdk.EntityId.parse(LIGHT)?, .None)?
+        let .Ok(reading) = out.try_recv() else { assert false; return }
+        assert result is .Published { entity: _, report: .Observation(key) } && key == reading.id
+        assert reading.value is .Power(false)
+    }
+}

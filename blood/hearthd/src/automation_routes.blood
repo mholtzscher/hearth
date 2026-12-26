@@ -1,0 +1,113 @@
+namespace hearthd
+
+@derive(Copy)
+priv enum AutomationResource { Collection, Item, Runs, History }
+
+priv fn automation_resource(path: Vec<str>) -> Option<AutomationResource> {
+    for part in path {
+        if part.is_empty() { return .None }
+    }
+    if path.len() == 2 { return .Some(.Collection) }
+    if path.len() == 3 { return .Some(.Item) }
+    if path.len() == 4 && path[3] == "runs" { return .Some(.Runs) }
+    if (path.len() == 4 || path.len() == 5) && path[3] == "history" { return .Some(.History) }
+    .None
+}
+
+@derive(Copy)
+priv enum AutomationAction { List, Create, Get, Replace, Delete, Run, History }
+
+priv fn automation_action(resource: AutomationResource, method: api.Method) -> Result<AutomationAction, str> {
+    match resource {
+        .Collection => match method {
+            .Get => .Ok(.List), .Post => .Ok(.Create), _ => .Err("GET, POST"),
+        },
+        .Item => match method {
+            .Get => .Ok(.Get), .Put => .Ok(.Replace), .Delete => .Ok(.Delete), _ => .Err("GET, PUT, DELETE"),
+        },
+        .Runs => if method == .Post { .Ok(.Run) } else { .Err("POST") },
+        .History => if method == .Get { .Ok(.History) } else { .Err("GET") },
+    }
+}
+
+priv fn manual_response(move outcome: api.ManualOutcome, launch: (move core.automations.Launch) -> ()) -> api.Response {
+    // The commit owns this decision even when response mapping failed.
+    match move outcome.launch {
+        .Some(item) => launch(move item),
+        .None => (),
+    }
+    move outcome.response
+}
+
+priv fn automation_response(mut db: storage.Database, action: AutomationAction, request: api.Request,
+    target: api.Target, ready: bool, launch: (move core.automations.Launch) -> ()) -> api.Response
+    needs { telemetry.Completion, storage.SQLite, storage.AdmissionCommit, core.Digest, std.sys.Clock, std.sys.Random } {
+    if !ready && (action is .Create || action is .Replace || action is .Delete) {
+        return api.problem(503, "automation admission is unavailable")
+    }
+    match action {
+        .List => api.list_automations(mut db, target),
+        .Get => api.get_automation(mut db, target, std.sys.Clock.wall()),
+        .Create => {
+            let .Ok(text) = try std.text.from_utf8(request.body) else {
+                return api.problem(400, "invalid automation request")
+            }
+            api.create_automation(mut db, target, text, std.sys.Clock.wall())
+        },
+        .Replace => api.replace_automation(mut db, request, std.sys.Clock.wall()),
+        .Delete => api.delete_automation(mut db, target),
+        .History => if target.segments.len() == 5 {
+            api.get_automation_history_entry(mut db, target)
+        } else {
+            api.list_automation_history(mut db, target)
+        },
+        .Run => manual_response(api.run_automation(mut db, request, ready, std.sys.Clock.wall()), launch),
+    }
+}
+
+priv fn automation_input_failure(mut server: api.Server, request: api.Request, action: AutomationAction)
+    -> Option<api.Response> needs { api.Http } fails { api.HttpError } {
+    let limit: u64 = if action is .Run { 1024 } else { 196608 }
+    if request.body.len() > limit {
+        return .Some(api.problem(413, "request body is too large limit=$limit bytes"))
+    }
+    if request.body.is_empty() {
+        if action is .Create || action is .Replace { return .Some(api.problem(400, "request body is required")) }
+        return .None
+    }
+    let media = server.content_type(request.token) catch {
+        api.HttpError.Invalid => return .Some(api.problem(415, "unsupported media type")),
+        _ => ?,
+    }
+    if !api.accepts_json_media(media) {
+        let status: i32 = if action is .Run { 415 } else { 422 }
+        return .Some(api.media_validation_failure(status, media))
+    }
+    .None
+}
+
+priv fn route_automation(mut server: api.Server, mut db: storage.Database, request: api.Request,
+    target: api.Target, ready: bool, launch: (move core.automations.Launch) -> ())
+    needs { telemetry.Completion, api.Http, storage.SQLite, storage.AdmissionCommit, core.Digest, std.sys.Clock, std.sys.Random }
+    fails { api.HttpError } {
+    let token = request.token
+    let .Some(resource) = automation_resource(target.segments) else {
+        return server.respond(token, api.problem(404, "not found"))?
+    }
+    let action = match automation_action(resource, request.method) {
+        .Ok(selected) => selected,
+        .Err(allow) => {
+            server.header(token, "Allow", allow)?
+            return server.respond(token, api.problem(405, "method not allowed"))?
+        },
+    }
+    if action is .Create || action is .Replace || action is .Run {
+        match try automation_input_failure(mut server, request, action) {
+            .Ok(.Some(failure)) => return server.respond(token, move failure)?,
+            .Ok(.None) => (),
+            .Err(error) => fail error,
+        }
+    }
+    let reply = automation_response(mut db, action, request, target, ready, launch)
+    server.respond(token, move reply)?
+}

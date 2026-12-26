@@ -1,0 +1,43 @@
+namespace hearthd.api
+
+priv fn response_schema(token: Token, response: Response) -> Option<str> {
+    let .Some(operation) = token.operation else { return .None }
+    let .Some(schema) = operation.schema(response.status) else { return .None }
+    if response.body.len() < 2 || !response.body.starts_with("{") { return .None }
+    if response.content_type == "application/problem+json" {
+        // Domain problems carry their own code even for shared validation statuses.
+        if (try std.json.Cursor.new(response.body).field("code")).is_ok() { return .None }
+    } else if response.content_type != "application/json" { return .None }
+    .Some(schema)
+}
+
+priv fn schema_body(host: str, path: str, body: str) -> str {
+    // Match Huma's prefix checks for the plain HTTP listener.
+    let local = host.starts_with("localhost") || host.starts_with("127.0.0.1")
+    let scheme = if local { "http" } else { "https" }
+    let url = std.json.encode("$scheme://$host$path")
+    let out = r#"{"$schema":"#
+    out.push(url)
+    if body.byte(1) != '}' { out.push(",") }
+    out.push(body[1..body.len()])
+    out
+}
+
+priv fn send_response(mut s: Server, token: Token, move response: Response) needs { Http } fails { HttpError } {
+    if response.location is .Some(path) { s.header(token, "Location", path)? }
+    if response_schema(token, response) is .Some(schema) {
+        let host = s.request_header(token, .Host) catch {
+            HttpError.Invalid => .None
+            _ => ?
+        }
+        if host is .Some(authority) && !authority.is_empty() {
+            let path = "/schemas/$schema.json"
+            s.header(token, "Link", "<$path>; rel=\"describedBy\"")?
+            response.body = schema_body(authority, path, response.body)
+        }
+    }
+    if token.operation.is_some() && !response.body.is_empty() && !response.body.ends_with("\n") {
+        response.body.push("\n")
+    }
+    s.reply(token, response.status, response.content_type, response.body)?
+}

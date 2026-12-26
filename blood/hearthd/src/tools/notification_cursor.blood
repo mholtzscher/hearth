@@ -1,0 +1,37 @@
+namespace hearthd.tools
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct NotificationCursor {
+    version: u64,
+    kind: str,
+    id: str,
+    time: str = "",
+    filter: str = "",
+}
+
+priv fn notification_cursor(page: Page, kind: str, filter: str) -> Option<NotificationCursor> fails { ParameterError } {
+    let .Some(raw) = page.cursor else { return .None }
+    if raw.len() > 2048 { fail .ConstraintViolation("cursor") }
+    let text = decode_cursor(raw)?
+    let .Ok(c) = try std.json.decode<NotificationCursor>(text) else { fail .ConstraintViolation("cursor") }
+    if c.version != 1 || c.kind != kind || c.filter != filter { fail .ConstraintViolation("cursor") }
+    .Some(move c)
+}
+
+priv fn destination_after(page: Page) -> Option<sdk.DestinationId> fails { ParameterError } {
+    let .Some(c) = notification_cursor(page, "destination", "")? else { return .None }
+    if !c.time.is_empty() { fail .ConstraintViolation("cursor") }
+    let .Ok(id) = try sdk.DestinationId.parse(c.id) else { fail .ConstraintViolation("cursor") }
+    .Some(move id)
+}
+
+priv fn attempt_before(page: Page, filter: str) -> Option<hearthd.core.notifications.Position> fails { ParameterError } {
+    let .Some(c) = notification_cursor(page, "attempt", filter)? else { return .None }
+    let .Ok(at) = try std.time.parse_rfc3339(c.time) else { fail .ConstraintViolation("cursor") }
+    if hearthd.core.storage_time(at) != c.time || !c.id.starts_with("ntf_") || c.id.len() != 40 {
+        fail .ConstraintViolation("cursor")
+    }
+    if (try sdk.DestinationId.parse("ndst_${c.id[4..]}")).is_err() { fail .ConstraintViolation("cursor") }
+    .Some(hearthd.core.notifications.Position { started_at: at, id: c.id.clone() })
+}

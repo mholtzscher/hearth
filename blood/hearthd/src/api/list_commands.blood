@@ -1,0 +1,21 @@
+namespace hearthd.api
+
+/// GET /v1/commands.
+pub fn list_commands(mut db: hearthd.storage.Database, target: Target) -> Response needs { hearthd.storage.SQLite } {
+    let parts = target.segments
+    if parts.len() != 2 || parts[0] != "v1" || parts[1] != "commands" { return command_problem(.Route) }
+    let limit = page_limit_or_problem(target) catch { error => return error }
+    let raw_filter = target.query("entity_id") ?? return command_problem(.EntityId)
+    let raw = raw_filter ?? ""
+    let entity: Option<sdk.EntityId> = if !raw.is_empty() {
+        .Some(sdk.EntityId.parse(raw) ?? return command_problem(.EntityId))
+    } else { .None }
+    let status_filter = target.query("status") ?? return problem(400, "invalid status")
+    let status = status_filter ?? ""
+    let statuses: Vec<str> = ["", "requested", "accepted", "satisfied", "dispatched", "rejected", "adapter_unhealthy",
+        "entity_unavailable", "entity_disabled", "outcome_timeout", "interrupted", "internal_failure"]
+    if !statuses.contains(status) {
+        return problem(400, "invalid status")
+    }
+    command_page(mut db, target, entity, status, limit, false)
+}

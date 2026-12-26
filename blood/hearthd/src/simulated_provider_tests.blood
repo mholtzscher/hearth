@@ -1,0 +1,43 @@
+namespace hearthd
+
+priv fn simulator_fixture(id: str) -> hearthd.config.Adapter fails { hearthd.simulator.ScenarioError } {
+    let profile = hearthd.simulator.Profile {
+        devices: hearthd.simulator.default_devices()?,
+        notifications: .None,
+        functions: .None,
+    }
+    hearthd.config.Adapter { adapter_id: id.clone(), settings: .Simulator { profile: move profile } }
+}
+
+test "supervised simulator commits both initial states and joins on stop" {
+    provide { telemetry.Completion.Discard, std.sys.Host, ProviderLive, std.sys.Threads.Live, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("sim.db")?, .Create)?
+        defer db.close()?
+        let s = Supervisor.new()
+        defer dispose(move s)
+        start_providers(mut s, mut db, [simulator_fixture("sim")?])?
+        // Two registrations, health and availability precede the first observations.
+        for _ in 0..4 { without_fact(write(mut db, s, take_write(s), true)) }
+        for i in 0..2 {
+            let fact = write(mut db, s, take_write(s), true)
+            match move fact {
+                .None => { assert false }
+                .Some(item) => {
+                    let body = hearthd.core.devices.DeviceFact.consume(move item)
+                    let .Reading(r) = move body else { fail NotFound {} }
+                    assert r.adapter_id() == "sim" && r.disposition() is .Applied
+                    if i == 0 { assert r.value() is .Power(true) }
+                    else { assert r.value() is .Cover(c) && c.position == 0 && c.motion is .Idle }
+                }
+            }
+        }
+        assert hearthd.core.adapters.read_health(mut db, "sim")?.status is .Healthy
+        s.stop(mut db, std.sys.Clock.wall())?
+        let limit = until_limit()
+        while !s.reap() { assert std.sys.Clock.now() < limit.monotonic_ns }
+        let stopped = hearthd.core.adapters.read_health(mut db, "sim")?
+        assert !stopped.online && stopped.status is .Unhealthy("hearth.stopped")
+    }
+}

@@ -1,0 +1,60 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["summary", "changes"],
+  "properties": {
+    "summary": {"type": "string", "minLength": 1, "maxLength": 240},
+    "changes": {
+      "type": "array", "minItems": 1, "maxItems": 32,
+      "items": {
+        "oneOf": [
+          {
+            "type": "object", "additionalProperties": false,
+            "required": ["op","target","pointer","value"],
+            "properties": {
+              "op": {"const":"set"},
+              "target": {"type":"string","pattern":"^(automation|(trigger|step):[a-z0-9][a-z0-9_-]{0,62}|branch:[a-z0-9][a-z0-9_-]{0,62}/[a-z0-9][a-z0-9_-]{0,62})$"},
+              "pointer": {"type":"string","description":"RFC 6901 pointer relative to the target."},
+              "value": {}
+            }
+          },
+          {
+            "type": "object", "additionalProperties": false,
+            "required": ["op","target"],
+            "properties": {
+              "op": {"const":"remove"},
+              "target": {"type":"string","pattern":"^(automation|(trigger|step):[a-z0-9][a-z0-9_-]{0,62}|branch:[a-z0-9][a-z0-9_-]{0,62}/[a-z0-9][a-z0-9_-]{0,62})$"},
+              "pointer": {"type":"string","description":"RFC 6901 pointer relative to the target."}
+            }
+          },
+          {
+            "type": "object", "additionalProperties": false,
+            "required": ["op","value","at"],
+            "properties": {
+              "op": {"const":"insert"},
+              "value": {},
+              "at": {"oneOf": [
+                {"type":"object","additionalProperties":false,"properties":{"before":{"type":"string","pattern":"^((trigger|step):[a-z0-9][a-z0-9_-]{0,62}|branch:[a-z0-9][a-z0-9_-]{0,62}/[a-z0-9][a-z0-9_-]{0,62})$"}},"required":["before"]},
+                {"type":"object","additionalProperties":false,"properties":{"after":{"type":"string","pattern":"^((trigger|step):[a-z0-9][a-z0-9_-]{0,62}|branch:[a-z0-9][a-z0-9_-]{0,62}/[a-z0-9][a-z0-9_-]{0,62})$"}},"required":["after"]},
+                {"type":"object","additionalProperties":false,"properties":{"into":{"type":"string","pattern":"^(steps|triggers|step:[a-z0-9][a-z0-9_-]{0,62}/(then|else|default|branches)|branch:[a-z0-9][a-z0-9_-]{0,62}/[a-z0-9][a-z0-9_-]{0,62})$"},"position":{"type":"string","enum":["start","end"]}},"required":["into","position"]}
+              ]}
+            }
+          },
+          {
+            "type": "object", "additionalProperties": false,
+            "required": ["op","target","at"],
+            "properties": {
+              "op": {"const":"move"},
+              "target": {"type":"string","pattern":"^((trigger|step):[a-z0-9][a-z0-9_-]{0,62}|branch:[a-z0-9][a-z0-9_-]{0,62}/[a-z0-9][a-z0-9_-]{0,62})$"},
+              "at": {"oneOf": [
+                {"type":"object","additionalProperties":false,"properties":{"before":{"type":"string","pattern":"^((trigger|step):[a-z0-9][a-z0-9_-]{0,62}|branch:[a-z0-9][a-z0-9_-]{0,62}/[a-z0-9][a-z0-9_-]{0,62})$"}},"required":["before"]},
+                {"type":"object","additionalProperties":false,"properties":{"after":{"type":"string","pattern":"^((trigger|step):[a-z0-9][a-z0-9_-]{0,62}|branch:[a-z0-9][a-z0-9_-]{0,62}/[a-z0-9][a-z0-9_-]{0,62})$"}},"required":["after"]},
+                {"type":"object","additionalProperties":false,"properties":{"into":{"type":"string","pattern":"^(steps|triggers|step:[a-z0-9][a-z0-9_-]{0,62}/(then|else|default|branches)|branch:[a-z0-9][a-z0-9_-]{0,62}/[a-z0-9][a-z0-9_-]{0,62})$"},"position":{"type":"string","enum":["start","end"]}},"required":["into","position"]}
+              ]}
+            }
+          }
+        ]
+      }
+    }
+  }
+}

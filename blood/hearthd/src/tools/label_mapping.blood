@@ -1,0 +1,13 @@
+namespace hearthd.tools
+
+@derive(std.Json)
+priv struct LabelDetail {
+    priv label_id: str
+    priv name: str
+    priv kind: str
+}
+
+priv fn label_detail(move label: hearthd.core.devices.Label) -> LabelDetail {
+    let kind = match label.kind { .Area => "area", .Tag => "tag" }
+    LabelDetail { label_id: move label.id, name: move label.name, kind }
+}

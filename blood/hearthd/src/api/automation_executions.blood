@@ -1,0 +1,14 @@
+namespace hearthd.api
+
+// Go's EncodePublicStepExecution uses the same evidence codec as persistence.
+// StepDetail owns the checked document; keep historical numbers and absent
+// legacy inputs intact, without joining live receipts or invocation records.
+priv fn history_execution(step: hearthd.core.automations.StepDetail) -> str {
+    let times = lifecycle_times(.Some(step.started_at), step.completed_at)
+    let id = std.json.encode(step.control.id)
+    let kind = step.control.kind.as_str()
+    let phase = history_status(step.phase)
+    """
+    {"step_id":$id,"sequence":${step.control.sequence},"kind":"$kind","phase":"$phase"$times,"evidence":${step.evidence_json()}}
+    """
+}

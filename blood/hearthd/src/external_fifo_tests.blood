@@ -1,0 +1,32 @@
+namespace hearthd
+
+// Hold every linear reply until the entire mixed queue has been read.
+priv fn consume_fifo(i: u64, until: sdk.Deadline) needs { sdk.Inbox, std.sys.Clock } {
+    if i == 16 { return }
+    let next = try sdk.Inbox.receive(until)
+    match move next {
+        .Err(_) => { assert false }
+        .Ok(work) => match move work {
+            .Notification { request, reply } => {
+                assert i % 3 == 0 && request.message() == "message $i"
+                consume_fifo(i + 1, until)
+                if (try sdk.ProviderReceipt.parse("receipt-$i")) is .Ok(value) {
+                    assert sdk.finish_send(move reply, .Accepted(.Some(value))) is .Submitted
+                } else { let _ = sdk.discard_send(move reply); assert false }
+            }
+            .Command { request, reply } => {
+                assert i % 3 == 1 && request.dispatched_at().ns == i.to_i64()
+                consume_fifo(i + 1, until)
+                let answer: sdk.CommandAnswer = if i % 2 == 0 { .Rejected(.EntityUnavailable) } else { .Rejected(.UpstreamRejected) }
+                assert (try sdk.answer(move reply, answer)) is .Ok(.Complete)
+            }
+            .Function { request, reply } => {
+                assert i % 3 == 2 && request.key().as_str() == "refresh$i"
+                consume_fifo(i + 1, until)
+                if (try sdk.CallFailure.parse("offline$i")) is .Ok(value) {
+                    assert sdk.finish_call(move reply, .Failed(value)) is .Submitted
+                } else { let _ = sdk.discard_call(move reply); assert false }
+            }
+        }
+    }
+}

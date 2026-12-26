@@ -1,0 +1,92 @@
+namespace hearthd.simulator
+
+priv fn shifted(at: std.time.Timestamp, offset: i64) -> std.time.Timestamp fails { DeviceError } {
+    if offset > 0 && at.ns > std.i64.MAX - offset { fail .InvalidTime }
+    if offset < 0 && at.ns < std.i64.MIN - offset { fail .InvalidTime }
+    std.time.Timestamp { ns: at.ns + offset }
+}
+
+priv fn observe(row: ScriptedEntity, value: sdk.StateValue, proof: Option<sdk.Evidence>)
+-> ReportId needs { sdk.CorePort, std.sys.Clock, std.sys.Random } fails { DeviceError } {
+    let now = std.sys.Clock.wall()
+    let source: Option<std.time.Timestamp> = .None
+    if row.plan.source_offset_ns() != 0 { source = .Some(shifted(now, row.plan.source_offset_ns())?) }
+    // Only adapter acquisition time shifts. Core stamps its own receipt.
+    let acquired = shifted(now, row.plan.received_offset_ns())?
+    let uuid = std.Uuid.v7() ?? fail .Identity
+    let id = sdk.ObservationId.parse("obs_$uuid") ?? fail .Identity
+    let reading = sdk.Observation.new(id.clone(), row.entity_id.clone(), value.clone(), acquired, source)
+    if proof is .Some(p) {
+        if p.command().entity() != row.entity_id { fail .Link(.WrongEntity) }
+        let linked = sdk.linked(p, reading.clone()) ?? move reading
+        return submit_reading(move linked, id)?
+    }
+    submit_reading(move reading, id)?
+}
+
+priv fn submit_reading(move reading: sdk.Observation, id: sdk.ObservationId)
+-> ReportId needs { sdk.CorePort, std.sys.Clock } fails { DeviceError } {
+    // Core records an action placeholder in history without applying State.
+    let placeholder = reading.value is .Setting(.Stateless)
+    let receipt = match try sdk.CorePort.report(move reading, limit()) {
+        .Ok(r) => r,
+        .Err(e) => fail .Report(e),
+    }
+    observation_result(id, receipt, placeholder)?
+}
+
+priv fn observation_result(id: sdk.ObservationId, receipt: sdk.Receipt, placeholder: bool)
+-> ReportId fails { DeviceError } {
+    if receipt.id() != id { fail .Receipt }
+    if receipt.decision() is .Rejected(code) {
+        if !placeholder || !(code is .UnsupportedValue) { fail .Rejected(code) }
+    } else if placeholder { fail .Receipt }
+    .Observation(id.clone())
+}
+
+priv fn emit_event(row: ScriptedEntity, name: sdk.EventName)
+-> ReportId needs { sdk.CorePort, std.sys.Clock, std.sys.Random } fails { DeviceError } {
+    let .EnumEvent(events) = row.support else { fail .InvalidValue }
+    let uuid = std.Uuid.v7() ?? fail .Identity
+    let id = sdk.EventId.parse("evt_$uuid") ?? fail .Identity
+    let correlation = sdk.CorrelationId.parse("cor_$uuid") ?? fail .Identity
+    let event = events.event(id.clone(), row.entity_id.clone(), name.clone(),
+        std.sys.Clock.wall(), move correlation) ?? fail .InvalidValue
+    let receipt = match try sdk.CorePort.event(move event, limit()) {
+        .Ok(r) => r,
+        .Err(e) => fail .Event(e),
+    }
+    if receipt.id() != id { fail .Receipt }
+    match receipt.decision() {
+        .Recorded => .Event(move id),
+        .Duplicate => .Event(move id),
+        .Rejected(code) => fail .EventRejected(code),
+        .Conflict => fail .Conflict,
+    }
+}
+
+priv fn send_value(mut row: ScriptedEntity, value: ScriptedValue, proof: Option<sdk.Evidence>)
+-> ReportId needs { sdk.CorePort, std.sys.Clock, std.sys.Random } fails { DeviceError } {
+    if !row.enabled { fail .Disabled }
+    match value {
+        .State(state) => {
+            if row.support is .EnumEvent(_) { fail .InvalidValue }
+            if (row.support is .Setting(.Action(_))) != (state is .Setting(.Stateless)) { fail .InvalidValue }
+            row.current = .Some(value.clone())
+            observe(row, state, proof)?
+        }
+        .Event(name) => {
+            if proof.is_some() { fail .InvalidValue }
+            let .EnumEvent(events) = row.support else { fail .InvalidValue }
+            if !events.contains(name) { fail .InvalidValue }
+            row.current = .Some(value.clone())
+            emit_event(row, name)?
+        }
+    }
+}
+
+pub fn Devices.publish_value(mut d: Devices, id: sdk.EntityId, value: ScriptedValue, proof: Option<sdk.Evidence>)
+-> ReportId needs { sdk.CorePort, std.sys.Clock, std.sys.Random } fails { DeviceError } {
+    let i = index_of(d, id)?
+    send_value(mut d.rows[i], value, proof)?
+}

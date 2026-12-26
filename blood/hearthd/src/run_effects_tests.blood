@@ -1,0 +1,119 @@
+namespace hearthd
+
+test "mixed admitted effects stay pinned across fencing and manual work drains independently" {
+    provide { telemetry.Completion.Discard, std.sys.Host, std.sys.Threads.Live, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("effects.db")?, .Create)?
+        defer db.close()?
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let commands = Commands.new()
+        defer finish_commands(move commands)
+        let sends = Deliveries.new()
+        defer finish_deliveries(move sends)
+        let calls = Invocations.new()
+        defer finish_invocations(move calls)
+        let waits = EffectWaiters.new()
+        let run = core.automations.RunId.parse("arn_01950000-0000-7000-8000-000000000001")?
+        let args = sdk.Object.parse("{}")?
+        let env = core.automations.BindingSnapshot.new(args.clone(), args.clone(), args.clone(), args.clone())?
+        let at = std.sys.Clock.wall()
+        let g = s.start(mut db, settings("one"), "controls", "1", at) { move ctx =>
+            provide { std.sys.Clock.Live } { parked_delivery_worker(move ctx) }
+        }?
+        let runtime = s.active_run("one", g) ?? ""
+        let entity = command_entity(mut db)?
+        let dest = delivery_destination(mut db, "one", runtime)?
+        let key = sdk.FunctionKey.parse("inspect")?
+        let schema = sdk.ObjectSchema.parse(r#"{"type":"object","properties":{}}"#)?
+        let spec = sdk.FunctionSpec.new(key.clone(), "Inspect", schema.clone(), schema.clone(), 60000)?
+        let revision = core.adapters.register_catalog(mut db, "one", runtime, sdk.Catalog.new([move spec])?, at)?
+        let live = core.adapters.get_function(mut db, "one", key)?
+        let steps = core.automations.decode_steps("""
+            [{"id":"n","kind":"notification","destination_id":"${dest.as_str()}","title":"","message":"Body"}]
+            """)?
+        let delivery = core.automations.reserve_effect(steps[0], env)?
+        let command: core.automations.StepEffect = .Command(core.automations.CommandEffect {
+            identity: core.devices.reserve_command_identity()?, entity: entity.clone(), operation: "stop", parameters: args.clone() })
+        let invalid: core.automations.StepEffect = .Command(core.automations.CommandEffect {
+            identity: core.devices.reserve_command_identity()?, entity: entity.clone(), operation: "set", parameters: args.clone() })
+        assert waits.dispatch(run, invalid, true, mut db, mut s, mut commands, mut sends, mut calls) is .Immediate(.NoCommand(.InvalidCommand))
+        let id = core.adapters.reserve_invocation_id()?
+        let stale: core.automations.StepEffect = .Function(core.automations.FunctionEffect {
+            id: id.clone(), adapter_id: "one", key: key.clone(), arguments: args.clone(),
+            fingerprint: core.adapters.ContractFingerprint.parse("sha256-v1:${std.text.join(Vec.filled<str>(64, "a"), "")}")? })
+        assert waits.dispatch(run, stale, true, mut db, mut s, mut commands, mut sends, mut calls) is .Immediate(.NoInvocation(.ContractChanged))
+        assert waits.is_empty() && calls.empty()
+        assert (try {
+            let _ = core.adapters.get_invocation(mut db, id)?
+            false
+        } catch { core.adapters.InvocationError.NotFound => true, _ => ? })
+        let invocation: core.automations.StepEffect = .Function(core.automations.FunctionEffect {
+            id: core.adapters.reserve_invocation_id()?, adapter_id: "one", key: key.clone(),
+            arguments: args.clone(), fingerprint: live.fingerprint.clone() })
+        let second = core.automations.RunId.parse("arn_01950000-0000-7000-8000-000000000002")?
+        let third = core.automations.RunId.parse("arn_01950000-0000-7000-8000-000000000003")?
+        let manual_command = commands.start(mut db, mut s, entity, .CoverStop)?
+        let manual_delivery = sends.send(mut db, mut s, dest, "", "manual")?
+        let manual_invocation = calls.start(mut db, mut s, "one", key, args)?
+        assert waits.dispatch(run, command, true, mut db, mut s, mut commands, mut sends, mut calls) is .Waiting
+        assert waits.dispatch(run, command, true, mut db, mut s, mut commands, mut sends, mut calls) is .Immediate(.Unverified)
+        assert waits.dispatch(second, delivery, true, mut db, mut s, mut commands, mut sends, mut calls) is .Waiting
+        assert waits.dispatch(run, delivery, true, mut db, mut s, mut commands, mut sends, mut calls) is .Immediate(.Unverified)
+        assert waits.dispatch(third, invocation, true, mut db, mut s, mut commands, mut sends, mut calls) is .Waiting
+        assert waits.dispatch(run, invocation, true, mut db, mut s, mut commands, mut sends, mut calls) is .Immediate(.Unverified)
+        s.stop(mut db, at)?
+        {
+            let results = commands.advance(mut db, s)
+            assert results.len() == 2
+            let matched = false
+            for result in results {
+                if waits.command(result) is .Some(reply) {
+                    assert !matched && reply.run == run && reply.receipt is .Command
+                    assert !command.reconcile(mut db, reply.receipt, at)?.advances()
+                    matched = true
+                } else {
+                    assert result is .Committed(row) && row.identity.id == manual_command.id
+                }
+                assert waits.command(result).is_none()
+            }
+            assert matched
+        }
+        {
+            let results = sends.advance(mut db, s)
+            assert results.len() == 2
+            let matched = false
+            for result in results {
+                if waits.delivery(result) is .Some(reply) {
+                    assert !matched && reply.run == second && reply.receipt is .Notification
+                    assert !delivery.reconcile(mut db, reply.receipt, at)?.advances()
+                    matched = true
+                } else {
+                    assert result is .Committed(row) && row.id == manual_delivery
+                }
+                assert waits.delivery(result).is_none()
+            }
+            assert matched
+        }
+        {
+            let results = calls.advance(mut db, s)
+            assert results.len() == 2
+            let matched = false
+            for result in results {
+                if waits.invocation(result) is .Some(reply) {
+                    assert !matched && reply.run == third && reply.receipt is .Function(rev) && rev == revision
+                    assert !invocation.reconcile(mut db, reply.receipt, at)?.advances()
+                    matched = true
+                } else {
+                    assert result is .Committed(row) && row.invocation.id == manual_invocation
+                }
+                assert waits.invocation(result).is_none()
+            }
+            assert matched
+        }
+        assert waits.is_empty()
+        let limit = until_limit()
+        while !s.reap() { assert std.sys.Clock.now() < limit.monotonic_ns }
+    }
+}

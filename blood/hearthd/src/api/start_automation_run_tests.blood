@@ -1,0 +1,163 @@
+namespace hearthd.api
+
+priv fn manual_request(id: str, body: str) -> Request {
+    Request { token: Token { id: 1 }, method: .Post, target: "/v1/automations/$id/runs", body: std.bytes.of_str(body) }
+}
+
+
+priv fn assert_manual_problem(response: Response, status: i32, title: str, message: str, location: str)
+    fails { std.json.Bad, NotFound } {
+    assert response.status == status && response.content_type == "application/problem+json"
+    let doc = std.json.Cursor.new(response.body)
+    assert doc.field("title")?.as_str()? == title
+    assert doc.field("status")?.as_i64()? == status.to_i64()
+    assert doc.field("detail")?.as_str()? == "validation failed"
+    let errors = doc.field("errors")?
+    let error = errors.next_elem()? ?? fail NotFound {}
+    assert error.field("message")?.as_str()? == message
+    assert error.field("location")?.as_str()? == location
+    assert errors.next_elem()?.is_none()
+}
+
+priv fn manual_definition(entity: str) -> str {
+    let conditions = if entity.is_empty() { "" } else {
+        """
+        "conditions":{"id":"check","kind":"entity_state","entity_id":"$entity","value_pointer":"","operator":"eq","operand":5,"max_age_seconds":1},
+        """
+    }
+    """
+    {"name":"Manual","enabled":false,"triggers":[],$conditions
+    "steps":[{"id":"notify","kind":"notification","destination_id":"ndst_01950000-0000-7000-8000-000000000002","title":"Tree","message":"High"}]}
+    """
+}
+
+test "disabled manual run links the pinned launch and busy adds no second run" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest, hearthd.storage.AdmissionCommit.Live, hearthd.telemetry.Completion.Discard } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("manual.db")?, .Create)?
+        defer db.close()?
+        let at = std.sys.Clock.wall()
+        let _ = hearthd.core.devices.garden(mut db, at)?
+        let saved = hearthd.core.automations.create(mut db, hearthd.core.automations.parse_create(manual_definition(""))?, at)?
+        let request = manual_request(saved.id, "")
+        let closed = run_automation(mut db, request, false, at)
+        assert closed.response.status == 503 && closed.launch.is_none()
+        let accepted = run_automation(mut db, request, true, at)
+        assert accepted.response.status == 202
+        let .Some(item) = accepted.launch else { fail NotFound {} }
+        assert !item.pinned.enabled()
+        assert accepted.response.location == .Some("/v1/automations/${saved.id}/history/${item.run.as_str()}")
+        assert std.json.Cursor.new(accepted.response.body).field("id")?.as_str()? == item.run.as_str()
+        assert accepted.response.body.contains("\"kind\":\"manual\"")
+        let busy = run_automation(mut db, request, true, at)
+        assert busy.response.status == 409 && busy.response.body.contains("automation_busy") && busy.launch.is_none()
+        assert !busy.response.body.contains("history_id")
+    }
+}
+
+test "invalid route query and body cannot admit and 1024 bytes is inclusive" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.storage.AdmissionCommit.Live, hearthd.telemetry.Completion.Discard } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("invalid.db")?, .Create)?
+        defer db.close()?
+        let at = std.sys.Clock.wall()
+        let id = "aut_01950000-0000-7000-8000-000000000001"
+        for body in ["null","[]","true","{\"command_id\":\"secret\"}","{\"bypass_conditions\":null}","{\"bypass_conditions\":1}"] {
+            let invalid = run_automation(mut db, manual_request(id, body), true, at)
+            assert invalid.response.status == 422 && invalid.launch.is_none()
+        }
+        let request = manual_request(id, "{} {}")
+        assert run_automation(mut db, request, true, at).response.status == 400
+        request.body = std.bytes.of_str("{}")
+        while request.body.len() < 1024 { request.body.push(32) }
+        assert run_automation(mut db, request, true, at).response.status == 404
+        request.body.push(32)
+        assert run_automation(mut db, request, true, at).response.status == 413
+        request.body.clear()
+        request.target.push("?bypass_conditions=true")
+        assert run_automation(mut db, request, true, at).response.status == 404
+        request.target = "/v1/automations/bad/runs"
+        assert run_automation(mut db, request, true, at).response.body.contains("invalid_automation_id")
+        request.method = .Get
+        assert run_automation(mut db, request, true, at).response.status == 405
+        request.target.push("/extra")
+        assert run_automation(mut db, request, true, at).response.status == 404
+    }
+}
+
+test "manual run body restores v0.46 safe validation and ignores query" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.storage.AdmissionCommit.Live, hearthd.telemetry.Completion.Discard } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("manual-input.db")?, .Create)?
+        defer db.close()?
+        let at = std.sys.Clock.wall()
+        let id = "aut_01950000-0000-7000-8000-000000000001"
+        for valid in ["", "{}", "{\"bypass_conditions\":false}", "{\"bypass_conditions\":true}",
+            "{\"bypass_conditio\\u006es\":true}"] {
+            let accepted = run_automation(mut db, manual_request(id, valid), true, at)
+            assert accepted.response.status == 404 && accepted.launch.is_none()
+        }
+
+        let null_body = run_automation(mut db, manual_request(id, "null"), true, at)
+        assert_manual_problem(null_body.response, 422, "Unprocessable Entity", "expected object", "body")?
+        assert null_body.launch.is_none() && !null_body.response.body.contains("\"value\"")
+
+        for (body, expected_value) in [("[]", "[]"), ("true", "true"), ("false", "false")] {
+            let invalid = run_automation(mut db, manual_request(id, body), true, at)
+            assert_manual_problem(invalid.response, 422, "Unprocessable Entity", "expected object", "body")?
+            assert invalid.launch.is_none()
+            assert invalid.response.body.contains("\"value\":$expected_value")
+        }
+
+        for (body, message) in [
+            ("{", "unexpected end of JSON input"),
+            ("{} {}", "invalid character '{' after top-level value"),
+            ("{\"bypass_conditions\":false,\"bypass_conditions\":true}", "duplicate object key"),
+            (r#"{"bypass_conditions":false,"bypass_conditio\u006es":true}"#, "duplicate object key"),
+        ] {
+            let invalid = run_automation(mut db, manual_request(id, body), true, at)
+            assert_manual_problem(invalid.response, 400, "Bad Request", message, "body")?
+            assert invalid.launch.is_none() && !invalid.response.body.contains("\"value\"")
+            assert !invalid.response.body.contains("bypass_conditions\":false")
+        }
+
+        for (body, expected_value) in [
+            ("{\"bypass_conditions\":\"yes\"}", "\"yes\""),
+            ("{\"bypass_conditions\":1}", "1"),
+        ] {
+            let invalid = run_automation(mut db, manual_request(id, body), true, at)
+            assert_manual_problem(invalid.response, 422, "Unprocessable Entity", "expected boolean", "body.bypass_conditions")?
+            assert invalid.launch.is_none()
+            assert invalid.response.body.contains("\"value\":$expected_value")
+        }
+
+        let bypass_null = run_automation(mut db, manual_request(id, "{\"bypass_conditions\":null}"), true, at)
+        assert_manual_problem(bypass_null.response, 422, "Unprocessable Entity",
+            "bypass_conditions must be a JSON boolean", "body")?
+        assert bypass_null.launch.is_none() && !bypass_null.response.body.contains("\"value\"")
+
+        let extra = run_automation(mut db, manual_request(id, r#"{"bypass_conditions":true,"command_id":"secret"}"#), true, at)
+        assert_manual_problem(extra.response, 422, "Unprocessable Entity", "unexpected property", "body.command_id")?
+        assert extra.launch.is_none() && !extra.response.body.contains("secret")
+        assert !extra.response.body.contains("\"value\"")
+
+        let request = manual_request(id, "{}")
+        while request.body.len() < 1024 { request.body.push(32) }
+        assert run_automation(mut db, request, true, at).response.status == 404
+        request.body.push(32)
+        let oversized = run_automation(mut db, request, true, at)
+        assert oversized.response.status == 413 && oversized.launch.is_none()
+        assert oversized.response.content_type == "application/problem+json"
+        let oversized_doc = std.json.Cursor.new(oversized.response.body)
+        assert oversized_doc.field("title")?.as_str()? == "Request Entity Too Large"
+        assert oversized_doc.field("detail")?.as_str()? == "request body is too large limit=1024 bytes"
+
+        let query = manual_request(id, "{}")
+        query.target = "/v1/automations/$id/runs?bypass_conditions=true"
+        let ignored = run_automation(mut db, query, true, at)
+        assert ignored.response.status == 404 && ignored.launch.is_none()
+    }
+}

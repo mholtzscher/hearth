@@ -1,0 +1,34 @@
+namespace hearthd.tools
+
+test "automation summary omits definitions and detail includes sequence progress" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("rules.db")?, .Create)?
+        defer db.close()?
+        hearthd.core.automations.seed_references(mut db)?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let raw = r#"{"name":"Tree","enabled":true,"triggers":[{"id":"tree","kind":"sequence","stages":[{"entity_id":"ent_01950000-0000-7000-8000-000000000001","comparisons":[{"value_pointer":"","operator":"gte","operand":4}],"for_seconds":10}]}],"steps":[{"id":"wait","kind":"delay","duration_ms":1}]}"#
+        let saved = hearthd.core.automations.create(mut db, hearthd.core.automations.parse_create(raw)?, at)?
+        let page = list_automations(mut db, Parameters.parse("{}")?)
+        assert page.text() == "{\"items\":[{\"automation_id\":\"${saved.id}\",\"name\":\"Tree\",\"enabled\":true,\"revision\":1}]}"
+        let detail = get_automation(mut db, Parameters.parse("{\"automation_id\":\"${saved.id}\"}")?)
+        assert detail.text().contains(r#""sequence_statuses":[{"trigger_id":"tree","stage":1}]"#)
+        assert detail.text().contains(raw)
+    }
+}
+
+test "automation reads reject missing, malformed and out of scope inputs" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("missing.db")?, .Create)?
+        defer db.close()?
+        let args = Parameters.parse(r#"{"automation_id":"aut_01950000-0000-7000-8000-000000000010"}"#)?
+        assert get_automation(mut db, args).text() == r#"{"failure_code":"automation_not_found","message":"automation resource not found"}"#
+        assert get_automation(mut db, Parameters.parse(r#"{"automation_id":"bad"}"#)?).text().contains("invalid_automation_id")
+        assert list_automations(mut db, Parameters.parse(r#"{"limit":0}"#)?).text().contains("invalid_limit")
+        assert list_automations(mut db, Parameters.parse(r#"{"cursor":"bad"}"#)?).text().contains("invalid_cursor")
+        assert list_automations(mut db, args).text().contains("unknown_property")
+    }
+}

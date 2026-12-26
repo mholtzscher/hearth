@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+"""Build a release in a fresh workspace."""
+
+import argparse
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+
+ROOT = Path(__file__).resolve().parents[1]
+BLOOD = ROOT / "blood"
+STARTUP_SWEEP = "let sweep: Sweep = .Startup"
+RETAINED_SWEEP = "let sweep: Sweep = .Waiting(std.u64.MAX)"
+MIGRATION_BARRIER = r'''// Instrumented-build barrier: announce one deterministic cut point and wait
+// for the parent to release it with a byte. IO failures remain StorageError.
+priv fn migration_cut_barrier(name: str)
+    needs { std.sys.Stdio } fails { hearthd.storage.StorageError } {
+    std.sys.Stdio.write_out(std.bytes.of_str("$name\n")) ?? fail .Configuration
+    let input = std.bytes.Bytes.new()
+    // The parent keeps stdin open and silent. EOF is a failed test.
+    if (std.sys.Stdio.read_in(mut input) ?? 0) == 0 { fail .Configuration }
+}
+'''
+
+
+def suspend_startup_pruning(workspace):
+    # The archived-Devices comparison fixture is older than the 30-day Core
+    # retention, so an unmodified release legitimately prunes it at startup.
+    # Only this temporary comparison workspace suspends that sweep: Waiting
+    # returns before pruning. Production exposes no switch for this behavior.
+    application = workspace / "hearthd/src/application.blood"
+    text = application.read_text()
+    count = text.count(STARTUP_SWEEP)
+    if count != 1:
+        raise SystemExit(
+            f"{application.relative_to(workspace)}: expected exactly one "
+            f"{STARTUP_SWEEP!r}, found {count}"
+        )
+    application.write_text(text.replace(STARTUP_SWEEP, RETAINED_SWEEP))
+
+
+def prepare_migration_cut(workspace):
+    # Disposable build only: install a minimal migration entry and add
+    # anchored barriers to the real conversion. Production files stay untouched.
+    entry = BLOOD / "tests/migration_cut.blood"
+    if not entry.is_file():
+        raise SystemExit("missing migration-cut entry: blood/tests/migration_cut.blood")
+    target = workspace / "hearthd/src/upgrade/migrate.blood"
+    text = target.read_text()
+    patches = (
+        (
+            "namespace hearthd.upgrade\n\n// Convert one private offline copy",
+            "namespace hearthd.upgrade\n\n" + MIGRATION_BARRIER + "\n// Convert one private offline copy",
+        ),
+        (
+            "priv fn convert(staging: str, backup: str, at: std.time.Timestamp) -> i64\n"
+            "    needs { hearthd.storage.SQLite, hearthd.core.Digest } fails { hearthd.storage.StorageError } {",
+            "priv fn convert(staging: str, backup: str, at: std.time.Timestamp) -> i64\n"
+            "    needs { hearthd.storage.SQLite, hearthd.core.Digest, std.sys.Stdio } fails { hearthd.storage.StorageError } {",
+        ),
+        (
+            "    check_integrity(mut db)?\n"
+            "    check_target_schema(mut db)?\n\n"
+            "    // Publish the marker last in its own transaction after all copies and",
+            "    check_integrity(mut db)?\n"
+            "    check_target_schema(mut db)?\n"
+            "    migration_cut_barrier(\"BEFORE_MARKER\")?\n\n"
+            "    // Publish the marker last in its own transaction after all copies and",
+        ),
+        (
+            "pub fn migrate(source: str, target: str, at: std.time.Timestamp)\n"
+            "    needs { hearthd.storage.SQLite, hearthd.core.Digest } fails { hearthd.storage.StorageError } {",
+            "pub fn migrate(source: str, target: str, at: std.time.Timestamp)\n"
+            "    needs { hearthd.storage.SQLite, hearthd.core.Digest, std.sys.Stdio } fails { hearthd.storage.StorageError } {",
+        ),
+        (
+            "    let _ = convert(staging, backup, at)?\n"
+            "    hearthd.storage.OfflineCopy.publish(mut copy)?",
+            "    let _ = convert(staging, backup, at)?\n"
+            "    migration_cut_barrier(\"BEFORE_PUBLISH\")?\n"
+            "    hearthd.storage.OfflineCopy.publish(mut copy)?",
+        ),
+    )
+    for label, (old, _) in enumerate(patches):
+        count = text.count(old)
+        if count != 1:
+            raise SystemExit(
+                f"{target.relative_to(workspace)}: migration-cut anchor {label} "
+                f"expected once, found {count}"
+            )
+    patched = text
+    for _, (old, new) in enumerate(patches):
+        patched = patched.replace(old, new, 1)
+    if (patched.count("migration_cut_barrier(") != 3
+            or patched.count('"BEFORE_MARKER"') != 1
+            or patched.count('"BEFORE_PUBLISH"') != 1):
+        raise SystemExit(f"{target.relative_to(workspace)}: unexpected migration-cut patch result")
+    shutil.copyfile(entry, workspace / "hearthd/src/main.blood")
+    target.write_text(patched)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    entry = parser.add_mutually_exclusive_group()
+    entry.add_argument("--cut", action="store_true", help="use the interrupted-commit test entry")
+    entry.add_argument(
+        "--migration-cut", action="store_true",
+        help="use the instrumented migration entry",
+    )
+    entry.add_argument(
+        "--retained", action="store_true",
+        help="comparison only: suspend Core startup pruning in the temporary workspace",
+    )
+    parser.add_argument("--output", type=Path, required=True, metavar="DEST")
+    args = parser.parse_args()
+    assets = [sys.executable, "-B", ROOT / "scripts/blood-assets"]
+
+    env = os.environ.copy()
+    env.pop("BLOOD_DB", None)
+    env["BLOOD_OFFLINE"] = "1"
+    lock = (BLOOD / "package.lock").read_bytes()
+    with tempfile.TemporaryDirectory(prefix="hearth-release-") as directory:
+        root = Path(directory).resolve()
+        workspace = root / "blood"
+        shutil.copytree(
+            BLOOD, workspace,
+            ignore=shutil.ignore_patterns(
+                ".blood", "cache", "tests", "*_tests.blood", "__pycache__",
+                ".gitignore", "Dockerfile*",
+            ),
+        )
+        if args.cut:
+            shutil.copyfile(BLOOD / "tests/cut.blood", workspace / "hearthd/src/main.blood")
+        if args.migration_cut:
+            prepare_migration_cut(workspace)
+        if args.retained:
+            suspend_startup_pruning(workspace)
+
+        source = workspace / "hearthd/native/assets.c"
+        source.unlink()
+        subprocess.run([*assets, "--output", source], cwd=root, env=env, check=True)
+        binary = root / "hearthd"
+        subprocess.run(
+            ["blood", "build", "--release", "hearthd.main", "-o", binary],
+            cwd=workspace, env=env, check=True, timeout=300,
+        )
+        if (workspace / "package.lock").read_bytes() != lock:
+            raise SystemExit("release build changed blood/package.lock")
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(binary, args.output)
+
+
+if __name__ == "__main__":
+    main()

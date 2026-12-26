@@ -1,0 +1,65 @@
+namespace hearthd.tools
+
+test "tool parameters preserve exact nested numbers and distinguish absent from null" {
+    let payload = r#"{"integer":9007199254740993,"decimal":1.0000000000000001,"huge":1e10000,"tiny":1e-10000}"#
+    let call = Call.parse(.InvokeAdapterFunction, "{\"payload\":$payload,\"title\":null,\"active\":false}")?
+    assert call.tool == .InvokeAdapterFunction
+    assert std.json.encode(call.arguments.required("payload")?) == payload
+    assert !call.arguments.boolean("active")?
+    assert call.arguments.optional_text("cursor")?.is_none()
+    assert (try call.arguments.optional_text("title")) is .Err(.TypeMismatch(_))
+    assert (try call.arguments.text("id")) is .Err(.MissingProperty(_))
+}
+
+test "only a single complete JSON object can enter a call" {
+    for raw in ["", "{", "{}{}", "{} garbage", "null", "[]", "true", "42"] {
+        assert (try Call.parse(.ListEntities, raw)).is_err()
+    }
+    let args = Parameters.parse(r#"{"id":"office"}"#)?
+    args.only(["id"])?
+    assert args.text("id")? == "office"
+}
+
+test "mathematical integers decode exactly within signed 64 bit bounds" {
+    for token in ["1", "1.0", "10e-1", "0.01E+2"] {
+        assert Parameters.parse("{\"n\":$token}")?.integer("n")? == 1
+    }
+    for token in ["9007199254740993", "-9223372036854775808", "9223372036854775807"] {
+        assert Parameters.parse("{\"n\":$token}")?.integer("n")? == std.num.parse_i64(token)?
+    }
+    for token in ["null", r#""1""#, "1.0000000000000001", "9223372036854775808", "1e10000", "true", "{}"] {
+        let p = Parameters.parse("{\"n\":$token}")?
+        assert (try p.integer("n")).is_err()
+    }
+}
+
+test "string arrays preserve omission, clearing, order and duplicates" {
+    let p = Parameters.parse(r#"{"tag_ids":[],"label_ids":[" b ","a","a"]}"#)?
+    assert p.strings("kinds")?.is_none()
+    assert p.strings("tag_ids")? is .Some(tags) && tags.is_empty()
+    assert p.strings("label_ids")? is .Some(ids) && ids == [" b ", "a", "a"]
+    for raw in ["null", "{}", r#""a""#] {
+        let bad = Parameters.parse("{\"kinds\":$raw}")?
+        assert (try bad.strings("kinds")) is .Err(.TypeMismatch("kinds"))
+    }
+    for raw in ["[null]", "[[]]"] {
+        let bad = Parameters.parse("{\"kinds\":$raw}")?
+        assert (try bad.strings("kinds")) is .Err(.ItemTypeMismatch("kinds", 0))
+    }
+    let later = Parameters.parse(r#"{"kinds":["a",1]}"#)?
+    assert (try later.strings("kinds")) is .Err(.ItemTypeMismatch("kinds", 1))
+}
+
+test "raw arguments preserve source tokens for decoded names" {
+    let value = r#"{ "literal": [1e-10000, "\u0061", { "definition": "}," }] }"#
+    let p = Parameters.parse("{\"def\\u0069nition\": \n$value \t,\"a\":null}")?
+    assert p.raw("definition")? == value
+    assert p.raw("a")? == "null"
+    assert (try p.raw("missing")) is .Err(.MissingProperty("missing"))
+}
+
+test "duplicate decoded names and malformed nested arguments are rejected" {
+    for text in [r#"{"x":1,"\u0078":2}"#, r#"{"a":[{"x":1,"x":2}]}"#, r#"{"a":1,}"#, r#"{"a":[1e-]}"#] {
+        assert (try Parameters.parse(text)).is_err()
+    }
+}

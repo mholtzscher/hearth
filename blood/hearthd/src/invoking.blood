@@ -1,0 +1,151 @@
+namespace hearthd
+
+/// The Core writer owns these reservations until terminal storage succeeds
+/// or fails. Only the Waiting variant can ever consult a worker.
+priv enum InvocationWork {
+    Waiting { call: sdk.Call, adapter: str, generation: u64, pending: hearthd.runtime.Pending<sdk.CallOutcome> },
+    Writing { call: sdk.Call, outcome: sdk.CallOutcome, at: std.time.Timestamp, until: u64 },
+}
+
+pub linear struct Invocations { priv work: Vec<InvocationWork> }
+
+@derive(Copy)
+pub enum InvocationFailure {
+    Storage(hearthd.storage.StorageError),
+    Invocation(hearthd.core.adapters.InvocationError),
+    WriteTimeout,
+}
+
+pub enum InvocationResult {
+    Committed(hearthd.core.adapters.InvocationChange),
+    PersistenceFailed { id: sdk.InvocationId, cause: InvocationFailure },
+}
+
+pub fn Invocations.new() -> Invocations {
+    Invocations { work: Vec.new_linear<InvocationWork>() }
+}
+
+pub fn Invocations.empty(owner: Invocations) -> bool { owner.work.is_empty_linear() }
+
+/// Automation supplies the exact Function checked against its saved contract.
+pub fn Invocations.start_reserved(mut owner: Invocations, mut db: hearthd.storage.Database, mut supervisor: Supervisor,
+    id: sdk.InvocationId, function: hearthd.core.adapters.Function, args: sdk.Object)
+    needs { hearthd.storage.SQLite, hearthd.core.Digest, std.sys.Clock }
+    fails { hearthd.storage.StorageError, hearthd.core.adapters.InvocationError } {
+    if !function.callable { fail .AdapterUnavailable }
+    let generation = supervisor.active_generation(function.adapter_id, function.runtime_id) ?? fail .AdapterUnavailable
+    let admission = hearthd.core.adapters.start_invocation(mut db, id, function, args, std.sys.Clock.wall(), std.sys.Clock.now())?
+    let work = dispatch_invocation(mut db, mut supervisor, generation, move admission)
+    owner.work.push_linear(move work)
+}
+
+priv fn invocation_proposal(call: sdk.Call, move outcome: sdk.CallOutcome) -> InvocationWork needs { std.sys.Clock } {
+    .Writing { call: call.clone(), outcome: move outcome, at: std.sys.Clock.wall(), until: std.sys.Clock.now() + 5000000000 }
+}
+
+priv fn refused_call(call: sdk.Call, reason: str) -> InvocationWork needs { std.sys.Clock } {
+    loop {
+        let .Ok(code) = try sdk.NoCall.parse(reason) else { assert false; continue }
+        break invocation_proposal(call, .NotExecuted(move code))
+    }
+}
+
+priv fn uncertain_call(call: sdk.Call, reason: str) -> InvocationWork needs { std.sys.Clock } {
+    loop {
+        let .Ok(code) = try sdk.CallUncertainty.parse(reason) else { assert false; continue }
+        break invocation_proposal(call, .Unknown(move code))
+    }
+}
+
+priv fn dispatch_invocation(mut db: hearthd.storage.Database, mut supervisor: Supervisor, generation: u64,
+    move admission: hearthd.core.adapters.InvocationAdmission) -> InvocationWork needs { hearthd.storage.SQLite, std.sys.Clock } {
+    let call = admission.call
+    if std.sys.Clock.now() >= call.until().monotonic_ns { return refused_call(call, "deadline_expired") }
+    let adapter = admission.adapter_id
+    // A fence persistence error happens before handoff. The supervisor keeps the pending fence.
+    let result: Option<hearthd.runtime.Dispatch<sdk.CallOutcome>> = try supervisor.enqueue_call(mut db, adapter, generation, call.clone(), std.sys.Clock.wall())
+    match move result {
+        .None => refused_call(call, "adapter_unavailable")
+        .Some(sent) => match move sent {
+            .Accepted(pending) => .Waiting { call: move call, adapter: move adapter, generation, pending: move pending }
+            .Refused(.Busy) => refused_call(call, "adapter_busy")
+            .Refused(.Expired) => refused_call(call, "deadline_expired")
+            .Refused(.Closed) | .Ended(_) => refused_call(call, "adapter_unavailable")
+        }
+    }
+}
+
+priv fn poll_invocation(supervisor: Supervisor, move work: InvocationWork) -> InvocationWork needs { std.sys.Clock } {
+    match move work {
+        .Writing { call, outcome, at, until } => .Writing { call: move call, outcome: move outcome, at, until }
+        .Waiting { call, adapter, generation, pending } => {
+            let result = supervisor.collect(adapter, generation, move pending)
+            match move result {
+                .Waiting(left) => .Waiting { call: move call, adapter: move adapter, generation, pending: move left }
+                .Answer(value) => invocation_proposal(call, move value)
+                .UnstartedExpired => refused_call(call, "deadline_expired")
+                .Unavailable => refused_call(call, "adapter_unavailable")
+                .Expired => uncertain_call(call, "outcome_timeout")
+                .Discarded | .Stopped | .Fenced => uncertain_call(call, "transport_error")
+            }
+        }
+    }
+}
+
+priv fn write_invocation(mut db: hearthd.storage.Database, call: sdk.Call, outcome: sdk.CallOutcome, at: std.time.Timestamp, until: u64)
+    -> Result<hearthd.core.adapters.InvocationChange, InvocationFailure> needs { hearthd.telemetry.Completion, hearthd.storage.SQLite, std.sys.Clock } {
+    try {
+        db.arm_write_budget(until)?
+        defer db.clear_write_budget()
+        .Ok(hearthd.core.adapters.complete_invocation(mut db, call, outcome, at)?)
+    } catch {
+        hearthd.core.adapters.InvocationError.InvalidArguments => .Err(.Invocation(.InvalidArguments)),
+        hearthd.core.adapters.InvocationError.CatalogChanged => .Err(.Invocation(.CatalogChanged)),
+        hearthd.core.adapters.InvocationError.AdapterUnavailable => .Err(.Invocation(.AdapterUnavailable)),
+        hearthd.core.adapters.InvocationError.DeadlineExpired => .Err(.Invocation(.DeadlineExpired)),
+        hearthd.core.adapters.InvocationError.IdConflict => .Err(.Invocation(.IdConflict)),
+        hearthd.core.adapters.InvocationError.NotFound => .Err(.Invocation(.NotFound)),
+        hearthd.core.adapters.InvocationError.InvalidFilter => .Err(.Invocation(.InvalidFilter)),
+        hearthd.core.adapters.InvocationError.AdapterNotFound => .Err(.Invocation(.AdapterNotFound)),
+        hearthd.core.adapters.InvocationError.Indeterminate => .Err(.Invocation(.Indeterminate)),
+        hearthd.storage.StorageError.SQLiteCode(9) => .Err(.WriteTimeout),
+        error => .Err(.Storage(error)),
+    }
+}
+
+/// One poll and at most one write per Invocation per turn. Retry only SQLITE_BUSY
+/// with the original proposal and timestamp; no retry can enter dispatch.
+pub fn Invocations.advance(mut owner: Invocations, mut db: hearthd.storage.Database, supervisor: Supervisor)
+    -> Vec<InvocationResult> needs { hearthd.telemetry.Completion, hearthd.storage.SQLite, std.sys.Clock } {
+    let results: Vec<InvocationResult> = []
+    let old = std.mem.replace(mut owner.work, Vec.new_linear<InvocationWork>())
+    Vec.drain_with(move old) { move work =>
+        let next = poll_invocation(supervisor, move work)
+        match move next {
+            .Waiting { call, adapter, generation, pending } => owner.work.push_linear(.Waiting {
+                call: move call, adapter: move adapter, generation, pending: move pending,
+            })
+            .Writing { call, outcome, at, until } => {
+                let saved = write_invocation(mut db, call, outcome, at, until)
+                match saved {
+                    .Ok(item) => results.push(.Committed(item.clone()))
+                    .Err(.Storage(.SQLiteCode(5))) => owner.work.push_linear(.Writing {
+                        call: move call, outcome: move outcome, at, until,
+                    })
+                    .Err(cause) => results.push(.PersistenceFailed { id: call.id().to_owned(), cause })
+                }
+            }
+        }
+    }
+    move results
+}
+
+/// Continue advancing before stopping the supervisor or closing SQLite.
+pub fn Invocations.finish(move owner: Invocations) -> Option<Invocations> {
+    let Invocations { work } = move owner
+    let result = Vec.into_empty(move work)
+    match move result {
+        .Ok(_) => .None
+        .Err(left) => .Some(Invocations { work: move left })
+    }
+}

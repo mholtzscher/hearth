@@ -1,0 +1,13 @@
+namespace hearthd.presentation
+
+test "threshold fields use the displayed household unit and the declared quantity" {
+    let temp: sdk.Support = .Sensor(.Temperature)
+    assert display_fields(temp, "canonical").is_empty()
+    let us = display_fields(temp, "us")
+    assert us.len() == 1 && us[0].field == "" && us[0].scale == 0.0018 && us[0].offset == 32.0
+    let metric = display_fields(temp, "metric")
+    assert metric[0].scale == 0.001 && metric[0].offset == 0.0
+    let xy = display_fields(.Light(.Xy), "metric")
+    assert xy.len() == 2 && xy[0].field == "/x" && xy[1].field == "/y" && xy[1].scale == 0.0001
+    assert display_fields(.Power, "us").is_empty()
+}

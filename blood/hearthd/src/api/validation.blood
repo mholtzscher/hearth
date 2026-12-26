@@ -1,0 +1,153 @@
+namespace hearthd.api
+
+@derive(std.Json)
+priv struct ValidationDetail { message: str, location: str, value: std.json.Value }
+
+@derive(std.Json)
+priv struct ValidationProblem { title: str, status: i32, detail: str, errors: Vec<ValidationDetail> }
+
+priv fn validation_problem(status: i32, move errors: Vec<ValidationDetail>) -> Response {
+    let title = if status == 400 { "Bad Request" } else { "Unprocessable Entity" }
+    let body = std.json.encode(ValidationProblem { title, status, detail: "validation failed", errors: move errors })
+    Response { status, content_type: "application/problem+json", body }
+}
+
+priv fn validation_title(status: i32) -> str {
+    match status {
+        400 => "Bad Request",
+        413 => "Request Entity Too Large",
+        415 => "Unsupported Media Type",
+        _ => "Unprocessable Entity",
+    }
+}
+
+priv fn validation_failure_at(status: i32, location: str, message: str) -> Response {
+    let title = validation_title(status)
+    let body = "{\"title\":\"$title\",\"status\":$status,\"detail\":\"validation failed\",\"errors\":[{\"message\":${std.json.encode(message)},\"location\":${std.json.encode(location)}}]}"
+    Response { status, content_type: "application/problem+json", body }
+}
+
+priv fn validation_failure(message: str) -> Response {
+    validation_failure_at(422, "body", message)
+}
+
+pub fn normalized_media(content_type: Option<str>) -> str {
+    let .Some(header) = content_type else { return "" }
+    if header.is_empty() { return "" }
+    std.text.ascii_lower_str(std.text.splitn(header, ";", 2)[0].trim())
+}
+
+pub fn accepts_json_media(content_type: Option<str>) -> bool {
+    let .Some(header) = content_type else { return true }
+    if header.is_empty() { return true }
+    let media = std.text.ascii_lower_str(std.text.splitn(header, ";", 2)[0].trim())
+    media == "application/json" || media == "json" || media.ends_with("+json")
+}
+
+pub fn media_validation_failure(status: i32, content_type: Option<str>) -> Response {
+    let media = normalized_media(content_type)
+    if media.is_empty() || media.len() > 127 { return validation_failure_at(status, "body", "unknown content type") }
+    let parts = media.split("/")
+    if parts.len() != 2 { return validation_failure_at(status, "body", "unknown content type") }
+    if !mime_token(parts[0]) || !mime_token(parts[1]) || media.contains("{") || media.contains("}") {
+        return validation_failure_at(status, "body", "unknown content type")
+    }
+    validation_failure_at(status, "body", "unknown content type: $media")
+}
+
+priv fn json_syntax_failure(text: str) -> Option<Response> {
+    let _ = std.json.Value.parse(text) catch {
+        std.json.Bad { at, .. } => {
+            let message = if at == text.len() { "unexpected end of JSON input" } else { "invalid JSON" }
+            return .Some(validation_failure(message))
+        },
+    }
+    let trimmed = text.trim()
+    let raw = std.json.Cursor.new(trimmed).raw() ?? return .Some(validation_failure("invalid JSON"))
+    if raw.len() != trimmed.len() { return .Some(validation_failure("invalid JSON")) }
+    .None
+}
+
+priv fn query_missing(key: str) -> Response {
+    validation_problem(422, [ValidationDetail {
+        message: "required query parameter is missing", location: "query.$key", value: .Str(""),
+    }])
+}
+
+priv fn query_int_minimum(target: Target, key: str, minimum: i64) -> Result<i64, Response> {
+    let found = target.query(key) catch {
+        _ => return .Err(query_missing(key)),
+    }
+    let .Some(text) = found else { return .Err(query_missing(key)) }
+    if text.is_empty() { return .Err(query_missing(key)) }
+    let parsed = std.num.parse_i64(text) catch {
+        _ => return .Err(validation_problem(422, [ValidationDetail {
+            message: "invalid integer", location: "query.$key", value: .Str(text.clone()),
+        }])),
+    }
+    if parsed < minimum {
+        return .Err(validation_problem(422, [ValidationDetail {
+            message: "expected number >= $minimum", location: "query.$key", value: std.json.Value.from_i64(parsed),
+        }]))
+    }
+    .Ok(parsed)
+}
+
+priv struct StringField { key: str, required: bool, choices: Vec<str> = [] }
+
+/// Public inputs only: Huma echoes submitted objects in property errors.
+/// Pass rules in schema validation order.
+priv fn public_strings(body: [u8], rules: Vec<StringField>) -> Map<str,str> fails { Response } {
+    if body.len() > 1048576 { fail metadata_problem(.TooLarge) }
+    if body.len() == 0 { fail problem(400, "request body is required") }
+    let text = std.text.from_utf8_slice(body) ?? fail metadata_problem(.Json)
+    let input = std.json.Value.parse(text) catch {
+        std.json.Bad { at, .. } => {
+            let message = if at == text.len() { "unexpected end of JSON input" } else { "invalid JSON" }
+            fail validation_problem(400, [ValidationDetail { message, location: "body", value: .Str(move text) }])
+        }
+    }
+    let .Object { keys, values } = input else {
+        fail validation_problem(422, [ValidationDetail { message: "expected object", location: "body", value: move input }])
+    }
+    let fields: Map<str,str> = Map.new()
+    let errors: Vec<ValidationDetail> = []
+    for rule in rules {
+        let key = rule.key
+        let found = false
+        for i in 0..keys.len() {
+            if keys[i] != key { continue }
+            if found { fail metadata_problem(.Shape) }
+            found = true
+            let location = "body.$key"
+            let .Str(value) = values[i] else {
+                errors.push(ValidationDetail { message: "expected string", location, value: values[i].clone() })
+                continue
+            }
+            if !rule.choices.is_empty() && !rule.choices.contains(value) {
+                let options = std.text.join(rule.choices, ", ")
+                let message = "expected value to be one of \"$options\""
+                errors.push(ValidationDetail { message, location, value: .Str(value.clone()) })
+            }
+            fields.insert(key.clone(), value.clone())
+        }
+        if !found && rule.required {
+            let message = "expected required property $key to be present"
+            errors.push(ValidationDetail { message, location: "body", value: input.clone() })
+        }
+    }
+    // Bound whole-object echoes for requests with many unknown keys.
+    for i in 0..keys.len() {
+        let key = keys[i]
+        let known = false
+        for rule in rules {
+            if rule.key == key { known = true }
+        }
+        if !known {
+            errors.push(ValidationDetail { message: "unexpected property", location: "body.$key", value: input.clone() })
+            break
+        }
+    }
+    if !errors.is_empty() { fail validation_problem(422, move errors) }
+    move fields
+}

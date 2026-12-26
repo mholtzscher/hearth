@@ -1,0 +1,57 @@
+namespace hearthd.simulator
+
+pub fn Notifications.register(adapter_id: str, until: sdk.Deadline) -> Notifications
+needs { sdk.CorePort } fails { sdk.DestinationError } {
+    let .Some(plan) = parse_notifications(r#"[
+        {"key":"accepted","name":"Simulated accepted notification","outcome":"accepted"},
+        {"key":"rejected","name":"Simulated rejected notification","outcome":"rejected","reason_code":"provider_rejected"},
+        {"key":"not-sent","name":"Simulated not-sent notification","outcome":"not_sent","reason_code":"adapter_busy"},
+        {"key":"unknown","name":"Simulated unknown notification","outcome":"unknown","reason_code":"provider_error"},
+        {"key":"held","name":"Simulated held notification","outcome":"accepted","hold":true}
+    ]"#) ?? fail .InvalidMapping else { fail .InvalidMapping }
+    plan.register(adapter_id, until)?
+}
+
+test "destination keys carry no implied behavior" {
+    let .Some(plan) = parse_notifications(r#"[
+        {"key":"porch","name":" Porch ","hold":true,"outcome":"unknown","reason_code":"transport_error"},
+        {"key":"held","name":"Front"}
+    ]"#)? else { assert false; return }
+    assert plan.batch.entries()[1].name() == "Porch"
+    assert plan.behaviors.lookup("held") is .Some(a) && !a.hold && a.outcome is .Accepted
+    assert plan.behaviors.lookup("porch") is .Some(b) && b.hold && b.outcome is .Unknown(.TransportError)
+}
+
+test "invalid destinations and mismatched evidence fail before registration" {
+    assert parse_notifications("[]")?.is_none()
+    assert parse_notifications(r#"{"notifications":[]}"#)?.is_none()
+    assert (try parse_notifications(r#"{"notifications":[],"other":[]}"#)).is_err()
+    let item = r#"{"key":"mail","name":"Mail"}"#
+    assert (try parse_notifications("[$item,$item]")).is_err()
+    for extra in [r#""outcome":"unknown","reason_code":"adapter_busy""#, r#""reason_code":"provider_error""#,
+        r#""outcome":"rejected""#, r#""hold":"true""#, r#""name":"Another""#, r#""other":true"#] {
+        let prefix = item[0..item.len()-1]
+        assert (try parse_notifications("[$prefix,$extra}]")).is_err()
+    }
+}
+
+test "registered destinations use configured evidence after release" {
+    let .Some(plan) = parse_notifications(r#"[
+        {"key":"porch","name":"Simulated porch notification","outcome":"rejected","reason_code":"provider_forbidden","hold":true},
+        {"key":"a","name":"Simulated a notification"},
+        {"key":"b","name":"Simulated b notification"},
+        {"key":"c","name":"Simulated c notification"},
+        {"key":"d","name":"Simulated d notification"}
+    ]"#)? else { assert false; return }
+    provide { std.sys.Clock.Test, NoticeCore } {
+        let owner = plan.register("test", limit())?
+        defer Notifications.cut(move owner)
+        let cell = std.sync.Channel.new<Option<sdk.SendOutcome>>(1)
+        defer std.sync.Channel.release(move cell)
+        let id = sdk.AttemptId.parse("ntf_01912345-6789-7abc-8def-0123456789ab")?
+        deliver_notice(mut owner, id, "porch", 200, cell)?
+        assert cell.try_recv().is_err()
+        owner.release(id)?
+        assert cell.try_recv() is .Ok(.Some(.Rejected(.ProviderForbidden)))
+    }
+}

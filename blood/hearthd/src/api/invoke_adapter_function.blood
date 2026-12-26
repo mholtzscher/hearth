@@ -1,0 +1,77 @@
+namespace hearthd.api
+
+pub struct InvocationInput {
+    pub adapter_id: str
+    pub function_key: sdk.FunctionKey
+    pub revision: sdk.Revision
+    pub arguments: sdk.Object
+}
+
+@derive(Copy)
+pub enum InvocationProblem { NotFound, Method, TooLarge, Empty, Invalid, Closed, Changed, Unavailable, Internal, Discovery(hearthd.core.adapters.DiscoveryError) }
+
+pub fn invocation_problem(reason: InvocationProblem) -> Response {
+    match reason {
+        .NotFound => problem(404, "not found"),
+        .Method => problem(405, "method not allowed"),
+        .TooLarge => problem(413, "request body is too large limit=131072 bytes"),
+        .Empty => problem(422, "invalid function input"),
+        .Invalid => invalid_function_input(),
+        .Closed => function_problem(503, "Service Unavailable", "admission_closed", "admission_closed"),
+        .Changed => function_problem(409, "Conflict", "catalog_changed", "catalog_changed"),
+        .Unavailable => function_problem(503, "Service Unavailable", "adapter_unavailable", "adapter_unavailable"),
+        .Internal => discovery_error(.Storage),
+        .Discovery(cause) => discovery_error(cause),
+    }
+}
+
+// Legacy Huma RawBody decodes JSON independently of the media header.
+pub fn parse_invocation(request: Request, content_type: Option<str>) -> InvocationInput fails { InvocationProblem } {
+    let _ = content_type
+    let target = Target.parse(request.target) ?? fail .Invalid
+    let parts = target.segments
+    if parts.len() != 6 || parts[0] != "v1" || parts[1] != "adapters" || parts[3] != "functions"
+        || parts[5] != "invocations" || parts[2].is_empty() || parts[4].is_empty() { fail .NotFound }
+    if request.method != .Post { fail .Method }
+    if request.body.len() > 131072 { fail .TooLarge }
+    if request.body.is_empty() { fail .Empty }
+    let _ = sdk.FunctionKey.parse(parts[2]) ?? fail .Invalid
+    let function_key = sdk.FunctionKey.parse(parts[4]) ?? fail .Invalid
+    std.bytes.validate_utf8(request.body) ?? fail .Invalid
+    if !paired_surrogates(request.body) { fail .Invalid }
+    let cursor = std.json.Cursor.new(request.body)
+    let revision: Option<sdk.Revision> = .None
+    let arguments: Option<sdk.Object> = .None
+    loop {
+        let .Some(field) = cursor.next_field() ?? fail .Invalid else { break }
+        let key = field.key_str() ?? fail .Invalid
+        if key == "catalog_revision" && revision.is_none() {
+            let text = field.value.as_str() ?? fail .Invalid
+            revision = .Some(sdk.Revision.parse(text) ?? fail .Invalid)
+        } else if key == "arguments" && arguments.is_none() {
+            let raw = field.value.raw() ?? fail .Invalid
+            arguments = .Some(sdk.Object.parse(raw) ?? fail .Invalid)
+        } else { fail .Invalid }
+    }
+    if !cursor.at_end() { fail .Invalid }
+    let .Some(rev) = move revision else { fail .Invalid }
+    let .Some(args) = move arguments else { fail .Invalid }
+    InvocationInput { adapter_id: parts[2].clone(), function_key, revision: move rev, arguments: move args }
+}
+
+pub fn invocation_result(item: hearthd.core.adapters.Invocation) -> Response {
+    let response = json(200, invocation_body(item))
+    response.location = .Some("/v1/adapter-function-invocations/${item.id.as_str()}")
+    response
+}
+
+@derive(std.Json)
+priv struct InvocationFault {
+    title: str = "Internal Server Error", status: i32 = 500, detail: str = "internal error",
+    code: str = "internal_error", invocation_id: str,
+}
+
+pub fn invocation_fault(id: sdk.InvocationId) -> Response {
+    let body = std.json.encode(InvocationFault { invocation_id: id.as_str().to_owned() })
+    Response { status: 500, content_type: "application/problem+json", body }
+}

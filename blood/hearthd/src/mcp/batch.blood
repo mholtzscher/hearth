@@ -1,0 +1,54 @@
+namespace hearthd.mcp
+
+pub struct Batch {
+    priv requests: Vec<Option<jsonrpc.Request>>,
+    priv index: u64,
+}
+
+// Only materialize a catalog or tool result when the previous event has drained.
+pub fn Batch.next(mut batch: Batch, catalog: str) -> Option<Action> {
+    if batch.index == batch.requests.len() { return .None }
+    let i = batch.index
+    batch.index += 1
+    let .Some(request) = std.mem.take(mut batch.requests[i]) else { return .None }
+    .Some(route(false, request, catalog))
+}
+
+priv fn receive_batch(h: Headers, body: [u8]) -> Action {
+    if payload_error(body) is .Some(reply) { return .Immediate(move reply) }
+    let cursor = std.json.Cursor.new(body)
+    let messages: Vec<jsonrpc.Message> = []
+    loop {
+        let .Some(element) = cursor.next_elem() ?? { return .Immediate(invalid_message()) } else { break }
+        if messages.len() == jsonrpc.Options.default().max_batch_len {
+            return .Immediate(plain(400, "malformed payload: batch too large"))
+        }
+        let raw = element.raw() ?? { return .Immediate(invalid_message()) }
+        match move decode_element(raw) {
+            .Ok(message) => messages.push(move message),
+            .Err(reply) => return .Immediate(move reply),
+        }
+    }
+    if messages.is_empty() { return .Immediate(plain(400, "malformed payload: empty batch")) }
+    if h.version >= "2025-06-18" {
+        return .Immediate(plain(400, "JSON-RPC batching is not supported in 2025-06-18 and later (request version: ${h.version})"))
+    }
+    let seen = Set.new<jsonrpc.Id>()
+    let requests: Vec<Option<jsonrpc.Request>> = []
+    for message in move messages {
+        match move message {
+            .Request(request) => {
+                if reject_request(h, request) is .Some(reply) { return .Immediate(move reply) }
+                if !request.id.is_null() && seen.insert(request.id.clone()) {
+                    requests.push(.Some(move request))
+                }
+            },
+            .Notification(note) => {
+                if reject_note(note.method) is .Some(reply) { return .Immediate(move reply) }
+            },
+            .Response(_) => {},
+        }
+    }
+    if requests.is_empty() { return .Immediate(accepted()) }
+    .Batch(Batch { requests: move requests, index: 0 })
+}

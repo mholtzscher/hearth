@@ -1,0 +1,100 @@
+namespace hearthd.tools
+
+pub fn entity_receipt(item: hearthd.core.devices.EntityRead) -> ToolResult {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("entity_id", item.id.as_str())
+    w.field_str("name", item.name_override ?? item.adapter_name)
+    w.field_str("adapter_name", item.adapter_name)
+    w.field("name_override", item.name_override)
+    w.field("enabled", item.enabled)
+    assigned_labels(mut w, item.area, item.tags, true)
+    w.end_object()
+    success_json(w.finish())
+}
+
+priv fn availability_fields(mut w: std.json.Writer, item: hearthd.core.devices.EntityRead, detail: bool) {
+    w.key("availability")
+    w.begin_object()
+    let reason = match item.availability.status {
+        .Available => {
+            w.field_str("status", "available")
+            ""
+        },
+        .Unavailable(code) => {
+            w.field_str("status", "unavailable")
+            code.clone()
+        },
+        .Unknown(code) => {
+            w.field_str("status", "unknown")
+            code.clone()
+        },
+    }
+    if !reason.is_empty() { w.field_str("reason_code", reason) }
+    if detail {
+        w.field_str("source", item.source)
+        w.field_str("since", std.time.format_rfc3339(item.availability.since))
+        w.field_str("evidence_at", std.time.format_rfc3339(item.availability.evidence_at))
+        if item.source_observed_at is .Some(at) { w.field_str("source_observed_at", std.time.format_rfc3339(at)) }
+    }
+    w.end_object()
+}
+
+priv fn write_entity(mut w: std.json.Writer, item: hearthd.core.devices.EntityRead, system: str, detail: bool) fails { std.json.Bad } {
+    w.begin_object()
+    w.field_str("entity_id", item.id.as_str())
+    w.field_str("device_id", item.device_id.as_str())
+    w.field_str("name", item.name_override ?? item.adapter_name)
+    w.field_str("type", hearthd.core.devices.type_id(item.support))
+    w.field("enabled", item.enabled)
+    if detail {
+        w.field_str("adapter_id", item.adapter_id)
+        w.field("support", std.json.Value.parse(hearthd.core.devices.encode_support(item.support))?)
+    }
+    availability_fields(mut w, item, detail)
+    if item.state is .Some(state) {
+        w.key("state")
+        w.begin_object()
+        hearthd.presentation.write_tree(mut w, "value", item, system, false)?
+        w.field_str("observed_at", std.time.format_rfc3339(state.observed_at))
+        if detail {
+            w.field_str("observation_id", state.observation_id.as_str())
+            w.field_str("adapter_received_at", std.time.format_rfc3339(state.adapter_received_at))
+            if state.source_updated_at is .Some(at) { w.field_str("source_updated_at", std.time.format_rfc3339(at)) }
+        }
+        w.end_object()
+    } else {
+        let absent: Option<str> = .None
+        w.field("state", absent)
+    }
+    assigned_labels(mut w, item.area, item.tags, true)
+    entity_quantities(mut w, item, system)?
+    if detail { write_operations(mut w, item.support)? }
+    w.end_object()
+}
+
+@derive(std.Json)
+priv struct QuantityFields { priv quantities: Map<str, std.json.Value> }
+
+// Go encodes the pointer map lexically, independent of registration and period order.
+priv fn entity_quantities(mut w: std.json.Writer, item: hearthd.core.devices.EntityRead, system: str) fails { std.json.Bad } {
+    if item.support is .Power || item.support is .Numeric(_) || item.support is .Cover(_) {
+        hearthd.presentation.write_quantities(mut w, item, system)
+        return
+    }
+    let metadata = std.json.Writer.new()
+    metadata.begin_object()
+    hearthd.presentation.write_quantities(mut metadata, item, system)
+    metadata.end_object()
+    let document = metadata.finish()
+    let fields = std.json.decode<QuantityFields>(document)?.quantities
+    let names: Vec<str> = []
+    for name in fields.keys_view() { names.push(name.clone()) }
+    names.sort()
+    w.key("quantities")
+    w.begin_object()
+    for name in names {
+        if fields.get_view(name) is .Some(value) { w.field(name, value) }
+    }
+    w.end_object()
+}

@@ -1,0 +1,90 @@
+namespace hearthd.api
+
+test "manual and child histories need no live parent and cannot claim trigger matches" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("child.db")?, .Create)?
+        defer db.close()?
+        let path = "/v1/automations/aut_01950000-0000-7000-8000-000000000010/history"
+        let target = Target.parse("$path/arn_01950000-0000-7000-8000-000000000020")?
+        hearthd.core.automations.seed_history(mut db)?
+        db.batch("""
+            UPDATE automation_history SET run_source='manual',fact_id=NULL,fact_entity_id=NULL,fact_family=NULL,
+                fact_variant=NULL,fact_causation_id=NULL,fact_emitted_at=NULL,fact_value_json=NULL;
+            """)?
+        assert get_automation_history_entry(mut db, target).status == 500
+        db.batch("UPDATE automation_history SET run_matched_trigger_ids_json='[]'")?
+        assert get_automation_history_entry(mut db, target).body.contains(r#"{"kind":"manual"}"#)
+        db.batch("""
+            UPDATE automation_history SET run_source='invocation',parent_step_id='invoke',
+                parent_automation_id='aut_01950000-0000-7000-8000-000000000080',
+                parent_run_id='arn_01950000-0000-7000-8000-000000000081';
+            """)?
+        let child = get_automation_history_entry(mut db, target)
+        assert child.status == 200 && child.body.contains(r#""kind":"invocation""#)
+        assert child.body.contains(r#""parent_step_id":"invoke""#)
+        assert child.body.contains(r#""parent_run_id":"arn_01950000-0000-7000-8000-000000000081""#)
+    }
+}
+
+test "schedule and sequence Skips check trigger kind and pinned duration" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("temporal.db")?, .Create)?
+        defer db.close()?
+        let path = "/v1/automations/aut_01950000-0000-7000-8000-000000000010/history"
+        let target = Target.parse("$path/ask_01950000-0000-7000-8000-000000000020")?
+        hearthd.core.automations.seed_history(mut db)?
+        hearthd.core.automations.seed_busy_skip(mut db)?
+        db.batch("""
+            UPDATE automation_history SET skip_source='schedule',fact_id=NULL,fact_entity_id=NULL,fact_family=NULL,
+                fact_variant=NULL,fact_causation_id=NULL,fact_emitted_at=NULL,fact_value_json=NULL,fact_previous_value_json=NULL,
+                skip_matched_triggers_json='[{"id":"daily","kind":"cron","expression":"0 10 * * *"}]' WHERE kind='skip';
+            """)?
+        let scheduled = get_automation_history_entry(mut db, target)
+        assert scheduled.status == 200 && scheduled.body.contains(r#"{"kind":"schedule"}"#)
+        assert scheduled.body.contains(r#""expression":"0 10 * * *""#)
+        db.batch("""
+            UPDATE automation_history SET skip_source='sequence',
+                skip_matched_triggers_json='[{"id":"hold","kind":"sequence","stages":[{"entity_id":"ent_01950000-0000-7000-8000-000000000001","comparisons":[{"value_pointer":"","operator":"eq","operand":4}],"for_seconds":10}]}]',
+                sequence_evidence_json='{"trigger_id":"hold","stages":[{"started_at":"2026-10-11T09:59:50Z","due_at":"2026-10-11T10:00:00Z","confirmed_at":"2026-10-11T10:00:00Z"}]}' WHERE kind='skip';
+            """)?
+        let sequence = get_automation_history_entry(mut db, target)
+        assert sequence.status == 200 && sequence.body.contains(r#""confirmed_at":"2026-10-11T10:00:00Z""#)
+        assert sequence.body.contains(r#""for_seconds":10"#)
+        let page = list_automation_history(mut db, Target.parse("$path?filter=skipped")?)
+        assert page.status == 200 && page.body.contains(r#"{"kind":"sequence"}"#) && !page.body.contains("evidence")
+        db.batch("UPDATE automation_history SET skip_matched_triggers_json=json_set(skip_matched_triggers_json,'$[0].stages[0].for_seconds',9) WHERE kind='skip'")?
+        assert get_automation_history_entry(mut db, target).status == 500
+    }
+}
+
+test "Skip fact and trigger retain exact operands, null and event identity" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("facts.db")?, .Create)?
+        defer db.close()?
+        hearthd.core.automations.seed_history(mut db)?
+        hearthd.core.automations.seed_busy_skip(mut db)?
+        let target = Target.parse("/v1/automations/aut_01950000-0000-7000-8000-000000000010/history/ask_01950000-0000-7000-8000-000000000020")?
+        db.batch("""
+            UPDATE automation_history SET fact_value_json='9007199254740993',
+                skip_matched_triggers_json='[{"id":"big","kind":"observation","entity_id":"ent_01950000-0000-7000-8000-000000000001","dispositions":["applied"],"comparisons":[{"value_pointer":"","operator":"eq","operand":9007199254740993}]}]' WHERE kind='skip';
+            """)?
+        let obs = get_automation_history_entry(mut db, target)
+        assert obs.status == 200 && obs.body.contains("\"value\":9007199254740993")
+        assert obs.body.contains("\"previous_value\":null") && obs.body.contains("\"operand\":9007199254740993")
+        db.batch("""
+            UPDATE automation_history SET fact_family='entity_event',fact_variant='press',
+                fact_causation_id='evt_01950000-0000-7000-8000-000000000001',fact_value_json=NULL,fact_previous_value_json=NULL,
+                skip_matched_triggers_json='[{"id":"door","kind":"entity_event","entity_id":"ent_01950000-0000-7000-8000-000000000001","event_name":"press"}]' WHERE kind='skip';
+            """)?
+        let event = get_automation_history_entry(mut db, target)
+        assert event.status == 200 && event.body.contains("\"event_id\":\"evt_01950000-0000-7000-8000-000000000001\"")
+        assert event.body.contains("\"name\":\"press\"") && event.body.contains("\"event_name\":\"press\"")
+        assert !event.body.contains("\"value\"")
+    }
+}

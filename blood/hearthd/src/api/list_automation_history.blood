@@ -1,0 +1,99 @@
+namespace hearthd.api
+
+@derive(std.Json)
+priv struct AutomationHistoryCursor { v: i64, resource: str, automation_id: str, recorded_at: str, id: str }
+
+priv fn history_position(cursor: str, parent: str) -> hearthd.core.automations.HistoryPosition fails { RequestError } {
+    let text = decode_cursor(cursor)?
+    let .Ok(fields) = try std.json.decode<Map<str, std.json.Value>>(text) else { fail .InvalidCursor }
+    if fields.len() != 5 { fail .InvalidCursor }
+    let .Ok(p) = try std.json.decode<AutomationHistoryCursor>(text) else { fail .InvalidCursor }
+    let .Ok(time) = try std.time.parse_rfc3339(p.recorded_at) else { fail .InvalidCursor }
+    if p.v != 1 || p.resource != "automation_history" || p.automation_id != parent ||
+        !hearthd.core.automations.history_id_valid(p.id) || std.time.format_rfc3339(time) != p.recorded_at { fail .InvalidCursor }
+    hearthd.core.automations.HistoryPosition { id: p.id.clone(), recorded_at: time }
+}
+
+priv fn history_summary(item: hearthd.core.automations.HistorySummary) -> str {
+    let at = std.time.format_rfc3339(item.recorded_at)
+    let body = "{${history_fields(item, false)},\"recorded_at\":\"$at\",${history_conditions(item.conditions)}"
+    match item.kind {
+        .Run(status) => {
+            body.push(",\"kind\":\"run\",\"status\":\"${history_status(status)}\"")
+            body.push(lifecycle_times(item.started_at, item.completed_at))
+            if status is .Interrupted {
+                if item.failure_code is .Some(code) { body.push(",\"context\":${std.json.encode(code)}") }
+            }
+        },
+        .Skip(reason) => body.push(",\"kind\":\"skip\",\"reason\":\"${skip_reason(reason)}\""),
+    }
+    body.push("}")
+    move body
+}
+
+priv fn history_page(page: hearthd.core.automations.HistoryPage) -> Response {
+    let items: Vec<str> = []
+    for item in page.items { items.push(history_summary(item)) }
+    let body = "{\"items\":[${std.text.join(items, ",")}]"
+    if page.more {
+        let last = page.items[page.items.len() - 1]
+        let cursor = AutomationHistoryCursor { v: 1, resource: "automation_history", automation_id: last.automation_id.clone(),
+            recorded_at: std.time.format_rfc3339(last.recorded_at), id: last.id.clone() }
+        let .Ok(encoded) = try encode_cursor(std.json.encode(cursor)) else { return automation_failure() }
+        body.push(",\"next_cursor\":\"$encoded\"")
+    }
+    if page.counts is .Some(c) {
+        body.push(",\"counts\":{\"all\":${c.all},\"problems\":${c.problems},\"completed\":${c.completed},\"skipped\":${c.skipped},\"running\":${c.running}}")
+    }
+    body.push("}")
+    json(200, move body)
+}
+
+pub fn list_automation_history(mut db: hearthd.storage.Database, target: Target) -> Response needs { hearthd.storage.SQLite } {
+    let parts = target.segments
+    if parts.len() != 4 || parts[0] != "v1" || parts[1] != "automations" || parts[3] != "history" {
+        return problem(404, "Not Found")
+    }
+    let parent = parts[2]
+    let errors: Vec<ValidationDetail> = []
+    let limit_result = try target.page_limit()
+    let limit: u64 = match limit_result {
+        .Ok(value) => move value,
+        .Err(error) => {
+            errors.push(limit_detail("limit", error))
+            50
+        },
+    }
+    let .Ok(value) = try target.query("filter") else { return problem(422, "invalid filter") }
+    let filter: Option<hearthd.core.automations.HistoryFilter> = match value {
+        .None => .None,
+        .Some("") => return problem(422, "invalid filter"),
+        .Some("all") => .Some(.All),
+        .Some("problems") => .Some(.Problems),
+        .Some("completed") => .Some(.Completed),
+        .Some("skipped") => .Some(.Skipped),
+        .Some("running") => .Some(.Running),
+        .Some(raw) => {
+            let message = "expected value to be one of \"all, problems, completed, skipped, running\""
+            errors.push(ValidationDetail { message, location: "query.filter", value: .Str(move raw) })
+            .None
+        },
+    }
+    if !errors.is_empty() { return validation_problem(422, move errors) }
+    if !hearthd.core.automations.automation_id_valid(parent) {
+        return automation_problem(400, "invalid_automation_id", "automation_id is not canonical")
+    }
+    let before: Option<hearthd.core.automations.HistoryPosition> = .None
+    let .Ok(cursor) = try target.query("cursor") else { return automation_problem(400, "invalid_cursor", "history cursor is invalid") }
+    if cursor is .Some(text) {
+        let .Ok(position) = try history_position(text, parent) else { return automation_problem(400, "invalid_cursor", "history cursor is invalid") }
+        before = .Some(move position)
+    }
+    let page = hearthd.core.automations.list_history(mut db, parent, filter, before, limit) catch {
+        hearthd.core.automations.HistoryError.InvalidPosition | hearthd.core.automations.HistoryError.NotFound |
+            hearthd.storage.StorageError.Create(_) | hearthd.storage.StorageError.InvalidInput |
+            hearthd.storage.StorageError.SQLiteCode(_) | hearthd.storage.StorageError.Parameters |
+            hearthd.storage.StorageError.InvalidColumn | hearthd.storage.StorageError.Configuration => return automation_failure(),
+    }
+    history_page(page)
+}

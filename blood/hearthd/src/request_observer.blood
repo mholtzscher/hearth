@@ -1,0 +1,20 @@
+namespace hearthd
+
+priv fn request_method_name(method: api.Method) -> str {
+    match method {
+        .Get => "GET",
+        .Post => "POST",
+        .Head => "HEAD",
+        .Put => "PUT",
+        .Delete => "DELETE",
+        .Options => "OPTIONS",
+        .Patch => "PATCH",
+    }
+}
+
+/// Finish every traced response mark produced for this server turn.
+priv fn drain_responses(mut server: api.Server) needs { telemetry.Traffic } {
+    for mark in server.take_responses() {
+        telemetry.Traffic.finish(mark.context, mark.status)
+    }
+}

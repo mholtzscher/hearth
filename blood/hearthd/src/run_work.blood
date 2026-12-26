@@ -1,0 +1,105 @@
+namespace hearthd
+
+@derive(Copy)
+priv struct WriteBudget { at: std.time.Timestamp, started: u64 }
+
+priv fn write_budget() -> WriteBudget needs { std.sys.Clock } {
+    WriteBudget { at: std.sys.Clock.wall(), started: std.sys.Clock.now() }
+}
+
+priv enum RunWork {
+    Launch(core.automations.Launch),
+    Ready(core.automations.RunExecution),
+    Resume(core.automations.RunExecution, core.automations.ExecutionInput, WriteBudget),
+    Cleanup(core.automations.RunId, RunFault, WriteBudget),
+}
+
+priv fn work_id(work: RunWork) -> core.automations.RunId {
+    match work {
+        .Launch(item) => item.run.clone(),
+        .Ready(cursor) => cursor.run_id().to_owned(),
+        .Resume(cursor, _, _) => cursor.run_id().to_owned(),
+        .Cleanup(run, _, _) => run.clone(),
+    }
+}
+
+priv fn drive_run(mut owner: Runs, run: core.automations.RunId, move work: RunWork, mut db: storage.Database, mut supervisor: Supervisor,
+    mut commands: Commands, mut deliveries: Deliveries, mut invocations: Invocations, accepting: bool) -> Option<RunOutcome>
+    needs { telemetry.Completion, storage.SQLite, storage.AdmissionCommit, core.Digest, std.sys.Clock, std.sys.Random } {
+    if db.transaction_open() { return .Some(.Unresolved { cause: .TransactionOpen, cleanup: .None }) }
+    let input: core.automations.ExecutionInput = .Advance
+    let budget = write_budget()
+    let cursor = match move work {
+        .Launch(item) => core.automations.RunExecution.new(mut db, move item) catch {
+            core.automations.ExecutionError.InvalidRun | core.automations.ExecutionError.Pending
+            | core.automations.ExecutionError.Conflict | core.automations.ExecutionError.Unresolved
+            | core.automations.ExecutionError.Indeterminate(_) | core.automations.BindingError.Invalid
+            | core.automations.BindingError.Limit | core.automations.BindingError.Missing
+            | core.automations.BindingError.WrongType | core.automations.BindingError.Unsupported
+            | core.automations.HistoryError.InvalidPosition | core.automations.HistoryError.NotFound
+            | storage.StorageError.Create(_) | storage.StorageError.InvalidInput
+            | storage.StorageError.SQLiteCode(_) | storage.StorageError.Parameters
+            | storage.StorageError.InvalidColumn | storage.StorageError.Configuration => return fault_run(mut owner, run, .Prepare, db.transaction_open())
+        },
+        .Ready(c) => move c,
+        .Resume(c, event, saved) => {
+            input = move event
+            budget = saved
+            move c
+        },
+        .Cleanup(id, cause, saved) => return cleanup_run(mut owner, mut db, id, cause, saved),
+    }
+    let progress = try {
+        db.arm_write_budget(budget.started + 5000000000)?
+        defer db.clear_write_budget()
+        cursor.transition(mut db, input, budget.at, accepting)?
+    } catch {
+        storage.StorageError.SQLiteCode(9) => return fault_run(mut owner, run, .WriteTimeout, db.transaction_open())
+        storage.StorageError.SQLiteCode(5) => {
+            // Advance may admit a child. Only completion writes are replayable.
+            if !db.transaction_open() && !(input is .Advance) {
+                owner.ready.push(.Resume(move cursor, move input, budget))
+                return .None
+            }
+            return fault_run(mut owner, run, .Storage(.SQLiteCode(5)), db.transaction_open())
+        }
+        core.automations.ExecutionError.Indeterminate(e) => return .Some(.Unresolved { cause: .Execution(.Indeterminate(e)), cleanup: .None })
+        core.automations.AdmissionError.Unresolved(e) => return .Some(.Unresolved { cause: .Admission(.Unresolved(e)), cleanup: .None })
+        core.automations.AdmissionError.IndeterminateCleaned(e) => return fault_run(mut owner, run, .Admission(.IndeterminateCleaned(e)), db.transaction_open())
+        core.automations.AdmissionError.RolledBack(e) => return fault_run(mut owner, run, .Admission(.RolledBack(e)), db.transaction_open())
+        core.automations.ExecutionError.Unresolved => return fault_run(mut owner, run, .Execution(.Unresolved), db.transaction_open())
+        core.automations.ExecutionError.Conflict => return fault_run(mut owner, run, .Execution(.Conflict), db.transaction_open())
+        storage.StorageError.SQLiteCode(n) => return fault_run(mut owner, run, .Storage(.SQLiteCode(n)), db.transaction_open())
+        core.automations.ExecutionError.InvalidRun | core.automations.ExecutionError.Pending
+        | core.DigestError { .. } | std.os.Errno { .. }
+        | sdk.IdentityError.InvalidId | sdk.IdentityError.InvalidKey
+        | storage.StorageError.Create(_) | storage.StorageError.InvalidInput
+        | storage.StorageError.Parameters | storage.StorageError.InvalidColumn
+        | storage.StorageError.Configuration => return fault_run(mut owner, run, .Prepare, db.transaction_open())
+    }
+    match move progress {
+        .Ready => owner.ready.push(.Ready(move cursor)),
+        .WaitingDelay(ms) => owner.delays.push(RunDelay { cursor: move cursor, due: budget.started + ms * 1000000 }),
+        .Reserved(effect) => {
+            match owner.effects.dispatch(run, effect, accepting, mut db, mut supervisor, mut commands, mut deliveries, mut invocations) {
+                .Waiting => owner.pending.insert(run.as_str().to_owned(), move cursor),
+                .Immediate(receipt) => {
+                    if db.transaction_open() { return .Some(.Unresolved { cause: .TransactionOpen, cleanup: .None }) }
+                    owner.ready.push(.Resume(move cursor, .Receipt(move receipt), write_budget()))
+                },
+            }
+        },
+        .LaunchedChild(item) => {
+            let key = item.run.as_str().to_owned()
+            if !owner.start(move item) { return fault_run(mut owner, run, .Execution(.Conflict), false) }
+            owner.parents.insert(move key, move cursor)
+        },
+        .Terminal(status) => return .Some(match status {
+            .Succeeded => .Succeeded,
+            .Failed => .Failed,
+            .Interrupted => .Interrupted(.Stopping),
+            .Running => .Unresolved { cause: .Execution(.Conflict), cleanup: .None },
+        }),
+    }
+    .None
+}

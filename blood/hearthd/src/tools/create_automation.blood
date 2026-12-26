@@ -1,0 +1,15 @@
+namespace hearthd.tools
+
+pub fn create_automation(mut db: hearthd.storage.Database, p: Parameters) -> ToolResult
+    needs { hearthd.storage.SQLite, hearthd.core.Digest, std.sys.Clock, std.sys.Random } {
+    if (try p.only(["definition"])) is .Err(e) { return invalid_parameters(e) }
+    let definition = write_definition(p) catch { e => return move e }
+    let saved = hearthd.core.automations.create(mut db, move definition, std.sys.Clock.wall()) catch {
+        hearthd.core.automations.DefinitionFailure.Invalid(issues) => return definition_failure(issues),
+        std.os.Errno { .. } |
+        hearthd.storage.StorageError.Create(_) | hearthd.storage.StorageError.InvalidInput |
+        hearthd.storage.StorageError.SQLiteCode(_) | hearthd.storage.StorageError.Parameters |
+        hearthd.storage.StorageError.InvalidColumn | hearthd.storage.StorageError.Configuration => return internal_error(),
+    }
+    automation_receipt(saved)
+}

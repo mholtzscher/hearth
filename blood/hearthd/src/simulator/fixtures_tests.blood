@@ -1,0 +1,67 @@
+namespace hearthd.simulator
+
+priv const LIGHT: str = "ent_01912345-6789-7abc-8def-0123456789ab"
+priv const DOOR: str = "ent_01912345-6789-7abc-8def-0123456789ac"
+
+priv fn command(entity: str, op: sdk.Operation, generation: u64) -> sdk.Command
+needs { std.sys.Clock } fails { sdk.IdentityError, sdk.CommandError } {
+    sdk.Command.new(
+        sdk.CommandId.parse("cmd_01912345-6789-7abc-8def-0123456789ab")?,
+        sdk.CorrelationId.parse("cor_01912345-6789-7abc-8def-0123456789ac")?,
+        sdk.EntityId.parse(entity)?, op, generation, limit(), std.sys.Clock.wall())?
+}
+
+priv layer Reports(out: view std.sync.Channel<sdk.Observation>): sdk.CorePort {
+    fn register(move site: sdk.Binding, until: sdk.Deadline) -> sdk.Registration fails { sdk.RegistrationError } {
+        fixture_registration(site)?
+    }
+    fn event(move event: sdk.EntityEvent, until: sdk.Deadline) -> sdk.EventReceipt fails { sdk.EventError } {
+        fail .Closed
+    }
+
+    fn catalog(move catalog: sdk.Catalog, until: sdk.Deadline) -> sdk.Revision fails { sdk.CatalogError } {
+        fail .Closed
+    }
+
+    fn health(move status: sdk.Health, until: sdk.Deadline) -> sdk.HealthRevision fails { sdk.HealthError } {
+        assert status.status is .Healthy
+        sdk.HealthRevision.new(31) ?? fail .Storage
+    }
+    fn availability(revision: sdk.HealthRevision, move update: sdk.Availability, until: sdk.Deadline)
+    -> sdk.AvailabilityReceipt fails { sdk.AvailabilityError } {
+        assert revision.value() == 31 && update.entries().len() == 2
+        assert update.entries()[0].entity.as_str() == LIGHT && update.entries()[1].entity.as_str() == DOOR
+        for entry in update.entries() { assert entry.status is .Available }
+        update.receipt(update.entries()[0].source_observed_at)
+    }
+    fn report(move reading: sdk.Observation, until: sdk.Deadline) -> sdk.Receipt fails { sdk.ReportError } {
+        let receipt = sdk.Receipt.observation(reading.id.clone(), .Applied)
+        assert out.try_send(move reading).is_ok()
+        move receipt
+    }
+    fn destinations(move entries: sdk.Destinations, until: sdk.Deadline) -> sdk.DestinationMap fails { sdk.DestinationError } {
+        fail .InvalidMapping
+    }
+}
+
+priv layer Control: sdk.Turn {
+    fn cancelled() -> bool { false }
+    fn schedule(next: Option<sdk.Deadline>) { assert next.is_none() }
+}
+
+priv fn fixture_registration(site: sdk.Binding) -> sdk.Registration fails { sdk.RegistrationError } {
+    assert site.entities().len() == 1
+    let spec = site.entities()[0]
+    let light = site.key().as_str() == "simulated-light"
+    if light {
+        assert spec.key().as_str() == "power" && spec.support().supports(.PowerSet(false))
+    } else {
+        assert site.key().as_str() == "simulated-garage-door" && spec.key().as_str() == "door"
+        assert spec.support().supports(.CoverSet(sdk.CoverPosition(64))) && spec.support().supports(.CoverStop)
+    }
+    let id = sdk.EntityId.parse(if light { LIGHT } else { DOOR }) ?? fail .InvalidMapping
+    let entities: Map<sdk.EntityKey, sdk.Registered> = Map.new()
+    entities.insert(spec.key().to_owned(), sdk.Registered { id: move id, enabled: true })
+    let device = sdk.DeviceId.parse("dev_01912345-6789-7abc-8def-0123456789ab") ?? fail .InvalidMapping
+    sdk.Registration { device: move device, entities: move entities }
+}

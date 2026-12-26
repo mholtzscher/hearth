@@ -1,0 +1,16 @@
+namespace hearthd.tools
+
+priv fn view_entities(mut db: hearthd.storage.Database, ids: Set<sdk.EntityId>, household: str)
+    -> Vec<hearthd.core.views.ComposeEntity> needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let entities: Vec<hearthd.core.views.ComposeEntity> = []
+    for id in ids.items_view() {
+        // The compiler attaches the specific argument path to missing bindings.
+        let .Some(entity) = hearthd.core.devices.get_entity(mut db, id)? else { continue }
+        entities.push(hearthd.core.views.ComposeEntity {
+            id: id.clone(),
+            entity_type: hearthd.core.devices.type_id(entity.support),
+            display: hearthd.presentation.display_fields(entity.support, household),
+        })
+    }
+    entities
+}

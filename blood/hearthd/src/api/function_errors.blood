@@ -1,0 +1,24 @@
+namespace hearthd.api
+
+@derive(std.Json)
+priv struct FunctionProblem { title: str, status: i32, detail: str, code: str }
+
+priv fn function_problem(status: i32, title: str, code: str, detail: str) -> Response {
+    let body = std.json.encode(FunctionProblem {
+        title: title.clone(), status, detail: detail.clone(), code: code.clone(),
+    })
+    Response { status, content_type: "application/problem+json", body }
+}
+
+priv fn invalid_function_input() -> Response {
+    function_problem(422, "Unprocessable Entity", "invalid_input", "invalid function input")
+}
+
+priv fn discovery_error(error: hearthd.core.adapters.DiscoveryError) -> Response {
+    match error {
+        .InvalidAdapter => invalid_function_input(),
+        .AdapterNotFound => function_problem(404, "Not Found", "adapter_not_found", "adapter not found"),
+        .FunctionNotFound => function_problem(404, "Not Found", "function_not_found", "function not found"),
+        .Storage => function_problem(500, "Internal Server Error", "internal_error", "internal error"),
+    }
+}

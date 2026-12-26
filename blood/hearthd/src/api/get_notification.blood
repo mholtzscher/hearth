@@ -1,0 +1,14 @@
+namespace hearthd.api
+
+pub fn get_notification(mut db: hearthd.storage.Database, target: Target) -> Response needs { hearthd.storage.SQLite } {
+    if target.segments.len() != 3 { return invalid_notification() }
+    let loaded: Option<hearthd.core.notifications.Attempt> = try {
+        hearthd.core.notifications.get_attempt(mut db, target.segments[2]) catch {
+            hearthd.core.notifications.Error.InvalidInput => return invalid_notification(),
+            hearthd.core.notifications.Error.AttemptNotFound => return problem(404, "notification attempt not found"),
+            _ => ?,
+        }
+    }
+    let .Some(a) = loaded else { return problem(500, "internal error") }
+    json(200, encode_notification(a))
+}

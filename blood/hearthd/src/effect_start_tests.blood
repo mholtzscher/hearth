@@ -1,0 +1,52 @@
+namespace hearthd
+
+test "closed and missing targets decline without pending work" {
+    provide { telemetry.Completion.Discard, std.sys.Host, std.sys.Threads.Live, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("effects.db")?, .Create)?
+        defer db.close()?
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let commands = Commands.new()
+        defer finish_commands(move commands)
+        let sends = Deliveries.new()
+        defer finish_deliveries(move sends)
+        let calls = Invocations.new()
+        defer finish_invocations(move calls)
+        let waits = EffectWaiters.new()
+        let run = core.automations.RunId.parse("arn_01950000-0000-7000-8000-000000000001")?
+        let args = sdk.Object.parse("{}")?
+        let env = core.automations.BindingSnapshot.new(args.clone(), args.clone(), args.clone(), args.clone())?
+        let uuid = "01950000-0000-7000-8000-000000000001"
+        let digest = std.text.join(Vec.filled<str>(64, "a"), "")
+        let steps = core.automations.decode_steps("""
+            [{"id":"c","kind":"command","entity_id":"ent_$uuid","operation":"stop","parameters":{}},
+             {"id":"f","kind":"function","adapter_id":"one","function_key":"inspect","contract_fingerprint":"sha256-v1:$digest","arguments":{}},
+             {"id":"n","kind":"notification","destination_id":"ndst_$uuid","title":"","message":"Body"}]
+            """)?
+        let command = core.automations.reserve_effect(steps[0], env)?
+        assert waits.dispatch(run, command, false, mut db, mut s, mut commands, mut sends, mut calls) is .Immediate(.NoCommand(.Stopping))
+        assert waits.dispatch(run, command, true, mut db, mut s, mut commands, mut sends, mut calls) is .Immediate(.NoCommand(.EntityNotFound))
+        let invocation = core.automations.reserve_effect(steps[1], env)?
+        assert waits.dispatch(run, invocation, false, mut db, mut s, mut commands, mut sends, mut calls) is .Immediate(.NoInvocation(.AdmissionClosed))
+        assert waits.dispatch(run, invocation, true, mut db, mut s, mut commands, mut sends, mut calls) is .Immediate(.NoInvocation(.AdapterNotFound))
+        let delivery = core.automations.reserve_effect(steps[2], env)?
+        assert waits.dispatch(run, delivery, false, mut db, mut s, mut commands, mut sends, mut calls) is .Immediate(.NoAttempt(.AdmissionClosed))
+        assert waits.dispatch(run, delivery, true, mut db, mut s, mut commands, mut sends, mut calls) is .Immediate(.NoAttempt(.DestinationNotFound))
+        assert waits.is_empty()
+    }
+}
+
+pub fn EffectWaiters.is_empty(owner: EffectWaiters) -> bool { owner.pending.len() == 0 }
+
+pub fn Invocations.start(mut owner: Invocations, mut db: hearthd.storage.Database, mut supervisor: Supervisor,
+    adapter: str, key: sdk.FunctionKey, args: sdk.Object) -> sdk.InvocationId
+    needs { hearthd.storage.SQLite, hearthd.core.Digest, std.sys.Clock, std.sys.Random }
+    fails { hearthd.storage.StorageError, hearthd.core.adapters.InvocationError, hearthd.core.adapters.DiscoveryError,
+        std.os.Errno, sdk.IdentityError } {
+    let id = hearthd.core.adapters.reserve_invocation_id()?
+    let function = hearthd.core.adapters.get_function(mut db, adapter, key)?
+    owner.start_reserved(mut db, mut supervisor, id, function, args)?
+    move id
+}

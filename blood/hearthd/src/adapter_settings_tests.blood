@@ -1,0 +1,224 @@
+namespace hearthd.config
+
+test "webhook credentials require the literal Discord host and incoming webhook path" {
+    assert webhook_url("https://discord.com/api/v10/webhooks/123/a_B-9")
+    for url in [
+        "https://discord.com.evil/api/webhooks/1/a", "https://discord.com:443/api/webhooks/1/a",
+        "https://user@discord.com/api/webhooks/1/a", "http://discord.com/api/webhooks/1/a",
+        "https://discord.com/api/webhooks/1/a?wait=true", "https://discord.com/api/webhooks/1/a#fragment",
+        "https://discord.com/api/webhooks/1/a%2fb", "https://discord.com/api/webhooks/id/a",
+        "https://discord.com/api/webhooks/1/", "https://discord.com/api/v/webhooks/1/a"
+    ] { assert !webhook_url(url) }
+}
+
+test "adapter list rejects duplicate ids, invalid locations and ambiguous or missing references" {
+    provide { std.sys.MemFs(), std.sys.Env.Test } {
+        std.sys.Env.Test.set("HEARTHD_HOUSEHOLD_TIMEZONE", "UTC")
+        std.sys.Env.Test.set("HEARTHD_SQLITE_PATH", "test.db")
+        std.sys.Env.Test.set("HEARTH_OPENAI_API_KEY", "test")
+        std.sys.Env.Test.set("WEATHER", "synthetic")
+        std.sys.Env.Test.set("HOOK", "https://discord.com/api/webhooks/1/secret")
+        let weather = "  - kind: accuweather\n    adapter_id: a\n    settings: {api_key_env: WEATHER, location: {name: Home, latitude: 0, longitude: 0}}\n"
+        let chat = "  - kind: discord\n    adapter_id: b\n    settings: {destinations: {home: {name: Home, webhook_url_env: HOOK}}}\n"
+        std.sys.write_text("test", "adapters:\n$weather$chat")?
+        let ok = load(["--config=test"])?
+        assert ok.adapters.len() == 2
+        let timed = weather.replace("WEATHER", "WEATHER, poll_interval: .25h")
+        std.sys.write_text("test", "adapters:\n$timed")?
+        let current = load(["--config=test"])?
+        let .AccuWeather { poll_interval_ns, .. } = current.adapters[0].settings else { assert false; return }
+        assert poll_interval_ns == 900_000_000_000
+        for bad in [
+            weather.replace("WEATHER", "WEATHER, poll_interval: 899.999999999s"),
+            weather.replace("WEATHER", "WEATHER, poll_interval: 24h1ns"),
+            "$weather$weather", weather.replace("latitude: 0", "latitude: 91"),
+            weather.replace("longitude: 0", "other: 0"), weather.replace("WEATHER", "MISSING"),
+            weather.replace("api_key_env", "api_key"), weather.replace("WEATHER", "WEATHER, api_key_file: path"),
+            weather.replace("WEATHER", "WEATHER, poll_interval: 14m"), chat.replace("webhook_url_env", "webhook_url"),
+            chat.replace("HOOK", "HOOK, webhook_url_file: path"), chat.replace("HOOK", "HOOK, unknown: true"),
+            chat.replace("webhook_url_env: HOOK", "webhook_url_file: missing")
+        ] {
+            std.sys.write_text("test", "adapters:\n$bad")?
+            let invalid: Option<Config> = try load(["--config=test"])
+            assert invalid.is_none()
+        }
+    }
+}
+
+test "credential failures expose only the startup error class" {
+    provide { std.sys.MemFs(), std.sys.Env.Test } {
+        std.sys.Env.Test.set("HEARTHD_HOUSEHOLD_TIMEZONE", "UTC")
+        std.sys.Env.Test.set("HEARTHD_SQLITE_PATH", "test.db")
+        std.sys.Env.Test.set("HEARTH_OPENAI_API_KEY", "synthetic")
+        std.sys.write_text("test", "adapters:\n  - kind: discord\n    adapter_id: b\n    settings: {destinations: {home: {name: Home, webhook_url_file: hook}}}\n")?
+        assert (try load(["--config=test"])) is .Err(.SecretUnavailable)
+        std.sys.write_text("hook", "https://discord.com/api/webhooks/1/synthetic?secret=redact-me")?
+        assert (try load(["--config=test"])) is .Err(.InvalidWebhook)
+        std.sys.Fs.write("hook", Vec.filled(4097, 97))?
+        assert (try load(["--config=test"])) is .Err(.SecretUnavailable)
+    }
+}
+
+priv fn instance(kind: str, settings: str) -> Settings needs { std.sys.Env, std.sys.Fs } fails { Error } {
+    let text = "- kind: $kind\n  adapter_id: home\n  settings: $settings\n"
+    let doc = yaml.Doc.parse_all_with(text, yaml.Options { allow_duplicate_keys: false }) ?? fail .InvalidYaml
+    let instances = adapters(doc, doc.doc_root(0) ?? fail .InvalidYaml)?
+    instances[0].settings.clone()
+}
+
+test "WhatsApp preserves the opaque recipient and requires one explicit token reference" {
+    provide { std.sys.MemFs(), std.sys.Env.Test } {
+        let input = "{recipient_id: 'user:A:b', token_env: TOKEN, destination: {key: household, name: ' Alerts '}}"
+        std.sys.Env.Test.set("TOKEN", "example")
+        let .WhatsApp { recipient_id, key, name, token } = instance("whatsapp", input)? else { assert false; return }
+        assert recipient_id == "user:A:b" && key == "household" && name == "Alerts" && token.expose() == "example"
+        std.sys.write_text("token", "example\n")?
+        std.sys.Env.Test.set("TOKEN", " example")
+        assert (try instance("whatsapp", input)) is .Err(.SecretUnavailable)
+        let file = input.replace("token_env: TOKEN", "token_file: token")
+        assert instance("whatsapp", file)? is .WhatsApp { .. }
+        for bad in [
+            file.replace("user:A:b", "user:"), file.replace("user:A:b", "user:x y"),
+            file.replace("user:A:b", "agent:1"), file.replace("household", "bad.key"),
+            file.replace("Alerts", ""), file.replace("token_file", "token"),
+            file.replace("token_file", "token_env: TOKEN, token_file"), file.replace("token_file: token, ", "")
+        ] { assert (try instance("whatsapp", bad)).is_err() }
+        std.sys.write_text("token", "two words")?
+        assert (try instance("whatsapp", file)) is .Err(.SecretUnavailable)
+    }
+}
+
+test "Pirate Weather defaults to fifteen minutes and validates coordinates and interval" {
+    provide { std.sys.MemFs(), std.sys.Env.Test } {
+        std.sys.Env.Test.set("KEY", "example")
+        let input = "{api_key_env: KEY, location: {name: Home, latitude: -90, longitude: 180}}"
+        let .PirateWeather { name, latitude, longitude, poll_interval_ns, api_key } = instance("pirateweather", input)? else { assert false; return }
+        assert name == "Home" && latitude == -90.0 && longitude == 180.0
+        assert poll_interval_ns == 900_000_000_000 && api_key.expose() == "example"
+        let timed = input.replace("KEY", "KEY, poll_interval: 24h")
+        let .PirateWeather { poll_interval_ns: ns, .. } = instance("pirateweather", timed)? else { assert false; return }
+        assert ns == 86_400_000_000_000
+        for bad in [
+            timed.replace("24h", "24h1ns"), timed.replace("24h", "899s"), input.replace("Home", "''"),
+            input.replace("-90", "-90.1"), input.replace("180", "181"), input.replace("-90", ".nan"),
+            input.replace("latitude: -90, ", ""), input.replace("api_key_env", "api_key")
+        ] { assert (try instance("pirateweather", bad)).is_err() }
+    }
+}
+
+test "Ecowitt requires a bare broker authority with explicit nonzero port" {
+    for url in [
+        "MQTT://host:1883", "mqtts://host:1883", "tcp://user@host:1", "tcp://host", "mqtt://host:0",
+        "tcp://host:65536", "tcp://host:1/", "tcp://host:1?", "tcp://host:1#", "tcp:///host:1",
+        "tcp://:1", "mqtt://host: 1", "tcp://[invalid]:1", "tcp://[:::]:1", "tcp://host:+1"
+    ] { assert (try broker(url)) is .Err(.InvalidAdapter) }
+    let (host, port) = broker("tcp://[::1]:65535")?
+    assert host == "::1" && port == 65535
+}
+
+test "Ecowitt checks topic, station cadence and nonzero hex passkey" {
+    provide { std.sys.MemFs(), std.sys.Env.Test } {
+        let input = "{mqtt: {url: 'mqtt://broker:1883', topic: 'eco/home'}, station: {gateway_name: Gateway, outdoor_array_name: Array, upload_interval_seconds: 8, passkey_file: key}}"
+        std.sys.write_text("key", "0123456789ABCDEF0123456789ABCDEF\n")?
+        let .Ecowitt { host, port, topic, gateway_name, outdoor_array_name, upload_interval_seconds, passkey } = instance("ecowitt", input)? else { assert false; return }
+        assert host == "broker" && port == 1883 && topic == "eco/home"
+        assert gateway_name == "Gateway" && outdoor_array_name == "Array" && upload_interval_seconds == 8
+        assert passkey.expose() == "0123456789abcdef0123456789abcdef"
+        assert instance("ecowitt", input.replace("seconds: 8", "seconds: 600"))? is .Ecowitt { .. }
+        for bad in [
+            input.replace("eco/home", "eco/+"), input.replace("eco/home", "#/home"),
+            input.replace("eco/home", "A/home"), input.replace("eco/home", "a/b/c"),
+            input.replace("seconds: 8", "seconds: 7"), input.replace("seconds: 8", "seconds: 601"),
+            input.replace("seconds: 8", "seconds: '8'"), input.replace("Gateway", "''"),
+            input.replace("Array", "' '"), input.replace("passkey_file", "passkey")
+        ] { assert (try instance("ecowitt", bad)).is_err() }
+        for bad in ["123", "00000000000000000000000000000000", "0123456789abcdef0123456789abcdeg"] {
+            std.sys.write_text("key", bad)?
+            assert (try instance("ecowitt", input)) is .Err(.SecretUnavailable)
+        }
+    }
+}
+
+test "provider settings require resolved credentials, read-only locks and trusted WebSocket endpoints" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = dir.join("login")?
+        let login = "credentials_file: '$path'"
+        let lock = "{$login, installation_id: '00000000-0000-4000-8000-000000000001', poll_interval: 1m, inventory_interval: 1m, locks: [{binding_key: front, lock_id: '11111111111111111111111111111111', commands_enabled: false}]}"
+        let purifier = "{$login, poll_interval: 30s, time_zone: UTC}"
+        assert (try instance("august", lock)) is .Err(.SecretUnavailable)
+        assert (try instance("levoit", purifier)) is .Err(.SecretUnavailable)
+        synthetic_file(path, r#"{"email":"synthetic@example.com","password":" password with spaces "}"#, 0o600)?
+        assert instance("august", lock)? is .August(_)
+        assert (try instance("august", lock.replace("false", "true"))) is .Err(.InvalidAdapter)
+        assert instance("levoit", purifier)? is .Levoit(_)
+        assert (try instance("levoit", purifier.replace("30s", "29s"))) is .Err(.InvalidDuration)
+    }
+    provide { std.sys.MemFs(), std.sys.Env.Test } {
+        let music = "{server_url: 'http://music-assistant:8095', token_file: music-token}"
+        assert (try instance("musicassistant", music)) is .Err(.SecretUnavailable)
+        std.sys.write_text("music-token", "synthetic")?
+        assert instance("musicassistant", music)? is .MusicAssistant(_)
+        let zwave = "{zwave_js: {url: 'ws://zwave-server:3000'}}"
+        assert instance("zwavejs", zwave)? is .ZWaveJS(_)
+        assert (try instance("zwavejs", zwave.replace("ws://", "http://"))) is .Err(.InvalidAdapter)
+    }
+}
+
+test "ESPHome requires the configured key and rejects conflicting plaintext policy" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = dir.join("noise")?
+        let device = "mac: '02:00:00:00:00:ab', address: esphome-device"
+        let keyed = "{devices: [{$device, encryption_key_file: '$path'}]}"
+        assert (try instance("esphome", keyed)) is .Err(.SecretUnavailable)
+        synthetic_file(path, "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n", 0o600)?
+        assert instance("esphome", keyed)? is .ESPHome(_)
+        assert (try instance("esphome", "{devices: [{$device}]}")) is .Err(.InvalidAdapter)
+        let conflict = keyed.replace("encryption_key_file", "insecure_plaintext: true, encryption_key_file")
+        assert (try instance("esphome", conflict)) is .Err(.InvalidAdapter)
+    }
+}
+
+test "HomeKit adapter decodes strictly and unknown kinds remain rejected" {
+    provide { std.sys.MemFs(), std.sys.Env.Test } {
+        std.sys.Env.Test.set("HEARTHD_HOUSEHOLD_TIMEZONE", "UTC")
+        std.sys.Env.Test.set("HEARTHD_SQLITE_PATH", "test.db")
+        std.sys.Env.Test.set("HEARTH_OPENAI_API_KEY", "synthetic")
+        let minimal = "  - kind: homekit\n    adapter_id: bridge\n    settings: {data_dir: /var/lib/hearth-adapter-homekit}\n"
+        std.sys.write_text("test", "adapters:\n$minimal")?
+        let loaded = load(["--config=test"])?
+        assert loaded.adapters.len() == 1 && loaded.adapters[0].adapter_id == "bridge"
+        assert loaded.adapters[0].settings is .HomeKit(_)
+        let full = "  - kind: homekit\n    adapter_id: bridge\n    settings: {data_dir: /bridge, bridge_name: East, listen_port: 1024, interfaces: [en0, en1], resync_interval: 0.25m, temperature_display_unit: fahrenheit}\n"
+        std.sys.write_text("test", "adapters:\n$full")?
+        let explicit = load(["--config=test"])?
+        assert explicit.adapters[0].settings is .HomeKit(_)
+        for bad in [
+            "  - kind: homekit\n    adapter_id: bridge\n    settings: {bridge_name: Hearth}\n",
+            "  - kind: homekit\n    adapter_id: bridge\n    settings: {data_dir: relative}\n",
+            "  - kind: homekit\n    adapter_id: bridge\n    settings: {data_dir: /bridge, listen_port: 1023}\n",
+            "  - kind: homekit\n    adapter_id: bridge\n    settings: {data_dir: /bridge, core_url: 'http://old'}\n",
+            "  - kind: homekit\n    adapter_id: bridge\n    settings: {data_dir: /bridge, nats_url: old}\n",
+            "  - kind: mystery\n    adapter_id: bridge\n    settings: {}\n"
+        ] {
+            std.sys.write_text("test", "adapters:\n$bad")?
+            let invalid: Option<Config> = try load(["--config=test"])
+            assert invalid.is_none()
+        }
+    }
+}
+
+test "Zigbee2MQTT requires a nested broker with explicit port and a single base topic" {
+    provide { std.sys.MemFs(), std.sys.Env.Test } {
+        let input = "{mqtt: {url: 'mqtt://zigbee-broker:1883', base_topic: zigbee2mqtt}}"
+        assert instance("zigbee2mqtt", input)? is .Zigbee2MQTT(_)
+        for bad in [
+            input.replace(":1883", ""), input.replace("zigbee-broker", "user@zigbee-broker"),
+            input.replace("zigbee2mqtt", "home/#"), input.replace("base_topic", "topic"),
+            "{url: 'mqtt://zigbee-broker:1883', base_topic: zigbee2mqtt}"
+        ] { assert (try instance("zigbee2mqtt", bad)).is_err() }
+    }
+}

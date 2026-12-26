@@ -1,0 +1,137 @@
+namespace hearthd
+
+priv const PROVIDER_VERSION: str = "0.46.0" // x-release-please-version
+
+priv fn provider_software(settings: hearthd.config.Settings) -> str {
+    match settings {
+        .MusicAssistant(_) => "hearth-adapter-music-assistant",
+        .August(_) => "hearth-adapter-august",
+        .Zigbee2MQTT(_) => "hearth-adapter-zigbee2mqtt",
+        .ZWaveJS(_) => "hearth-adapter-zwavejs",
+        .ESPHome(_) => "hearth-adapter-esphome",
+        .Levoit(_) => "hearth-adapter-levoit",
+        .Simulator { .. } => "hearth-adapter-simulator",
+        .AccuWeather { .. } => "hearth-adapter-accuweather",
+        .WhatsApp { .. } => "hearth-adapter-whatsapp",
+        .Ecowitt { .. } => "hearth-adapter-ecowitt",
+        .PirateWeather { .. } => "hearth-adapter-pirateweather",
+        .Discord { .. } => "hearth-adapter-discord",
+        .HomeKit(_) => "hearth-adapter-homekit",
+    }
+}
+
+priv bundle ProviderLive = { ecowitt.Identity, mqtt.Live, mqtt.BridgeLive, transport.Live, transport.WebSocketLive, levoit.Identity, hap.Live, homekit.PrivateFiles, esphome.NativeApiLive }
+
+/// Provide std.sys.Host, std.sys.Threads.Live, ProviderLive and hearthd.storage.SQLite at the root.
+/// The caller owns shutdown and joining of already started peers on failure.
+pub fn start_providers(mut supervisor: Supervisor, mut db: hearthd.storage.Database,
+    move adapters: Vec<hearthd.config.Adapter>)
+needs { hearthd.storage.SQLite, std.sys.Clock, std.sys.Random, std.sys.Fs, ecowitt.Identity, mqtt.Subscriber, mqtt.Bridge, std.sys.Threads, transport.Https,
+    transport.ProviderHttp, transport.WebSocket, providerid.Native, levoit.ClientIdentity, hap.Hap, hap.Dns, homekit.PrivateFiles, esphome.NativeApi }
+fails { hearthd.storage.StorageError, hearthd.core.adapters.HealthError, std.os.Errno, std.sys.IoError } {
+    for adapter in move adapters {
+        let software = provider_software(adapter.settings)
+        let _ = if adapter.settings is .HomeKit(_) {
+            start_with_bridge(mut supervisor, mut db, move adapter, software, PROVIDER_VERSION, std.sys.Clock.wall(), true, provider_entry)?
+        } else {
+            supervisor.start(mut db, move adapter, software, PROVIDER_VERSION, std.sys.Clock.wall(), provider_entry)?
+        }
+    }
+}
+
+pub fn provider_entry(move context: hearthd.runtime.WorkerContext<hearthd.config.Adapter>)
+needs { std.sys.Clock, std.sys.Random, std.sys.Fs, ecowitt.Identity, mqtt.Subscriber, mqtt.Bridge, transport.Https,
+    transport.ProviderHttp, transport.WebSocket, providerid.Native, levoit.ClientIdentity, hap.Hap, hap.Dns, homekit.PrivateFiles, esphome.NativeApi } {
+    hearthd.runtime.bind_provider(move context)
+}
+
+namespace hearthd.runtime
+
+priv fn bind_provider(move context: WorkerContext<hearthd.config.Adapter>)
+needs { std.sys.Clock, std.sys.Random, std.sys.Fs, ecowitt.Identity, mqtt.Subscriber, mqtt.Bridge, transport.Https,
+    transport.ProviderHttp, transport.WebSocket, providerid.Native, levoit.ClientIdentity, hap.Hap, hap.Dns, homekit.PrivateFiles, esphome.NativeApi } {
+    let WorkerContext { settings, sender, inbox, control } = move context
+    defer CoreSender.release(move sender)
+    defer WorkerControl.release(move control)
+    let hearthd.config.Adapter { adapter_id, settings: configured } = move settings
+    match move configured {
+        .HomeKit(config) => {
+            provide {
+                CoreSender.Bound(sender),
+                CoreSender.Mappings(sender),
+                CoreSender.BridgeBound(sender),
+                WorkerInbox.Bound(move inbox, control),
+                WorkerControl.Bound(control),
+            } {
+                homekit.run(move config) ?? return
+            }
+        }
+        other => {
+            provide {
+                CoreSender.Bound(sender),
+                CoreSender.Mappings(sender),
+                WorkerInbox.Bound(move inbox, control),
+                WorkerControl.Bound(control),
+                hearthd.simulator.Controls.Bound(control),
+            } {
+                run_provider(adapter_id, sender.generation, move other)
+            }
+        }
+    }
+}
+
+// A failed provider exits its generation. Supervisor.check owns the fence;
+// no provider arguments or credential-bearing errors cross the thread boundary.
+priv fn run_provider(adapter_id: str, generation: u64, move settings: hearthd.config.Settings)
+needs { hearthd.simulator.Controls, sdk.CorePort, sdk.OwnedMappings, sdk.Inbox, sdk.Turn, std.sys.Clock, std.sys.Random, std.sys.Fs, ecowitt.Identity, mqtt.Subscriber, mqtt.Bridge, transport.Https,
+    transport.ProviderHttp, transport.WebSocket, providerid.Native, levoit.ClientIdentity, hap.Dns, esphome.NativeApi } {
+    match move settings {
+        .MusicAssistant(config) => {
+            musicassistant.run(move config) ?? return
+        }
+        .Zigbee2MQTT(config) => {
+            zigbee2mqtt.run(adapter_id, move config) ?? return
+        }
+        .August(config) => {
+            august.run(move config) ?? return
+        }
+        .ZWaveJS(config) => {
+            zwavejs.run(move config)
+        }
+        .ESPHome(config) => {
+            esphome.run(move config) ?? return
+        }
+        .Levoit(config) => {
+            levoit.run(move config) ?? return
+        }
+        .Simulator { profile } => hearthd.simulator.run(adapter_id, generation, move profile),
+        .AccuWeather { name, latitude, longitude, poll_interval_ns, api_key } => {
+            let interval = std.time.Duration { ns: poll_interval_ns.to_i64() }
+            accuweather.run(name, latitude, longitude, interval, api_key.expose()) ?? return
+        }
+        .WhatsApp { recipient_id, key, name, token } => {
+            let .Some(recipient) = whatsapp.Recipient.check(recipient_id) else { return }
+            whatsapp.run(recipient, key, name, token.expose()) ?? return
+        }
+        .Ecowitt { host, port, topic, gateway_name, outdoor_array_name, upload_interval_seconds, passkey } => {
+            let station_key = ecowitt.Passkey.parse(passkey.expose()) ?? return
+            ecowitt.run(adapter_id, host, port, topic, gateway_name, outdoor_array_name,
+                upload_interval_seconds, station_key) ?? return
+        }
+        .PirateWeather { name, latitude, longitude, poll_interval_ns, api_key } => {
+            pirateweather.run(name, latitude, longitude, poll_interval_ns, api_key.expose()) ?? return
+        }
+        .Discord { destinations } => {
+            let routes: Vec<discord.Destination> = []
+            for dest in move destinations {
+                routes.push(discord.Destination {
+                    key: move dest.key, name: move dest.name, webhook: dest.webhook.expose().to_owned(),
+                })
+            }
+            let until = sdk.Deadline { monotonic_ns: std.sys.Clock.now() + 10_000_000_000 }
+            discord.run(routes, until) ?? return
+        }
+        // HomeKit is bound with CoreSender.BridgeBound in bind_provider.
+        .HomeKit(_) => assert false,
+    }
+}

@@ -1,0 +1,26 @@
+namespace hearthd.api
+
+priv fn invocation_reason(status: str, code: str) -> str {
+    "\"status\":\"$status\",\"reason_code\":${std.json.encode(code)}"
+}
+
+priv fn invocation_body(item: hearthd.core.adapters.Invocation) -> str {
+    let out = "{\"id\":\"${item.id.as_str()}\",\"adapter_id\":${std.json.encode(item.adapter_id)}"
+    out.push(",\"function_key\":\"${item.descriptor.key().as_str()}\"")
+    out.push(",\"catalog_revision\":\"${item.revision.as_str()}\"")
+    out.push(",\"arguments\":${item.arguments.object().normalized()},")
+    let completed = "null"
+    if item.completion is .Some(done) {
+        completed = std.json.encode(std.time.format_rfc3339(done.at))
+        let evidence = match done.outcome {
+            .Succeeded(result) => "\"status\":\"succeeded\",\"result\":${result.object().normalized()}",
+            .Failed(reason) => invocation_reason("failed", reason.as_str()),
+            .NotExecuted(reason) => invocation_reason("not_executed", reason.as_str()),
+            .Unknown(reason) => invocation_reason("unknown", reason.as_str()),
+        }
+        out.push(evidence)
+    } else { out.push("\"status\":\"running\"") }
+    out.push(",\"started_at\":\"${std.time.format_rfc3339(item.started_at)}\"")
+    out.push(",\"deadline\":\"${std.time.format_rfc3339(item.deadline)}\",\"completed_at\":$completed}")
+    out
+}

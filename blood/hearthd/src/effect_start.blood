@@ -1,0 +1,65 @@
+namespace hearthd
+
+priv fn start_step_command(mut db: storage.Database, mut s: Supervisor, mut commands: Commands,
+    c: core.automations.CommandEffect) -> core.automations.EffectReceipt
+    needs { telemetry.Completion, storage.SQLite, std.sys.Clock } {
+    let target = core.devices.command_target(mut db, c.entity) catch {
+        core.devices.CommandError.EntityNotFound => return .NoCommand(.EntityNotFound)
+        core.devices.CommandError.UnsupportedOperation | core.devices.CommandError.CommandIdConflict
+        | core.devices.CommandError.CommandNotFound | core.devices.CommandError.InvalidTransition
+        | storage.StorageError.Create(_) | storage.StorageError.InvalidInput
+        | storage.StorageError.SQLiteCode(_) | storage.StorageError.Parameters
+        | storage.StorageError.InvalidColumn | storage.StorageError.Configuration => return .NoCommand(.InternalError)
+    }
+    let op = core.devices.bound_operation(target.support, c.operation, c.parameters)
+        ?? return .NoCommand(.InvalidCommand)
+    let _ = commands.start_reserved(mut db, mut s, c.identity, c.entity, op) catch {
+        core.devices.CommandError.EntityNotFound => return .NoCommand(.EntityNotFound)
+        core.devices.CommandError.UnsupportedOperation => return .NoCommand(.InvalidCommand)
+        CommandAdmissionError.Unavailable => return .NoCommand(.InternalError)
+        core.devices.CommandError.CommandIdConflict | core.devices.CommandError.CommandNotFound
+        | core.devices.CommandError.InvalidTransition | CommandAdmissionError.TransactionOpen
+        | storage.StorageError.Create(_) | storage.StorageError.InvalidInput
+        | storage.StorageError.SQLiteCode(_) | storage.StorageError.Parameters
+        | storage.StorageError.InvalidColumn | storage.StorageError.Configuration => return .Unverified
+    }
+    .Command
+}
+
+priv fn start_step_delivery(mut db: storage.Database, mut s: Supervisor, mut deliveries: Deliveries,
+    n: core.automations.NotificationEffect) -> core.automations.EffectReceipt
+    needs { storage.SQLite, std.sys.Clock } {
+    deliveries.send_reserved(mut db, mut s, n.attempt.as_str().to_owned(), n.destination, n.title, n.message) catch {
+        core.notifications.Error.DestinationNotFound => return .NoAttempt(.DestinationNotFound)
+        core.notifications.Error.InvalidInput | core.notifications.Error.AttemptNotFound
+        | core.notifications.Error.AttemptIdConflict | core.notifications.Error.CompletionConflict
+        | storage.StorageError.Create(_) | storage.StorageError.InvalidInput
+        | storage.StorageError.SQLiteCode(_) | storage.StorageError.Parameters
+        | storage.StorageError.InvalidColumn | storage.StorageError.Configuration => return .Unverified
+    }
+    .Notification
+}
+
+priv fn start_step_function(mut db: storage.Database, mut s: Supervisor, mut calls: Invocations,
+    f: core.automations.FunctionEffect) -> core.automations.EffectReceipt
+    needs { storage.SQLite, core.Digest, std.sys.Clock } {
+    let live = core.adapters.get_function(mut db, f.adapter_id, f.key) catch {
+        core.adapters.DiscoveryError.AdapterNotFound => return .NoInvocation(.AdapterNotFound)
+        core.adapters.DiscoveryError.FunctionNotFound => return .NoInvocation(.FunctionNotFound)
+        core.adapters.DiscoveryError.InvalidAdapter | core.adapters.DiscoveryError.Storage => return .Unverified
+    }
+    if live.fingerprint.as_str() != f.fingerprint.as_str() { return .NoInvocation(.ContractChanged) }
+    calls.start_reserved(mut db, mut s, f.id, live, f.arguments) catch {
+        core.adapters.InvocationError.InvalidArguments => return .NoInvocation(.InvalidArguments)
+        core.adapters.InvocationError.CatalogChanged => return .NoInvocation(.CatalogChanged)
+        core.adapters.InvocationError.AdapterUnavailable => return .NoInvocation(.AdapterUnavailable)
+        core.adapters.InvocationError.AdapterNotFound => return .NoInvocation(.AdapterNotFound)
+        core.adapters.InvocationError.DeadlineExpired | core.adapters.InvocationError.IdConflict
+        | core.adapters.InvocationError.NotFound | core.adapters.InvocationError.InvalidFilter
+        | core.adapters.InvocationError.Indeterminate | storage.StorageError.Create(_)
+        | storage.StorageError.InvalidInput | storage.StorageError.SQLiteCode(_)
+        | storage.StorageError.Parameters | storage.StorageError.InvalidColumn
+        | storage.StorageError.Configuration => return .Unverified
+    }
+    .Function(live.revision.clone())
+}

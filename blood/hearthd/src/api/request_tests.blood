@@ -1,0 +1,105 @@
+namespace hearthd.api
+
+test "origin target splits before decoding and applies form rules only to query" {
+    let t = Target.parse("/v1/a+b/caf%C3%A9%3F/%252F/?q=a+b%2Bc%26d%3B&next=/a?x=y&&flag")?
+    assert t.segments == ["v1", "a+b", "café?", "%2F", ""]
+    assert t.query("q")? == .Some("a b+c&d;")
+    assert t.query("next")? == .Some("/a?x=y")
+    assert t.query("flag")? == .Some("")
+    assert t.query("absent")?.is_none()
+    assert Target.parse("/")?.segments.is_empty()
+    assert t.page_limit()? == 50
+}
+
+test "invalid origin targets and malformed path or form escapes fail" {
+    for raw in ["", "http://localhost/a", "*", "/a#b", "/a b", "/%2f", "/%2F", "/%GG", "/%C0%80", "/?x=%", "/?%FF=1", "/?x=1;z=2"] {
+        assert (try Target.parse(raw)) is .Err(.InvalidTarget)
+    }
+}
+
+test "query lookup checks decoded duplicates and limit boundaries" {
+    assert Target.parse("/?limit=1&%6cimit=2")?.page_limit()? == 1
+    assert Target.parse("/?%6cimit=2&limit=1")?.page_limit()? == 2
+    assert Target.parse("/?limit=1&limit=2&limit=3")?.page_limit()? == 1
+    assert Target.parse("/?limit=")?.page_limit()? == 50
+    assert Target.parse("/?limit=&limit=2")?.page_limit()? == 50
+    assert Target.parse("/?limit=1&limit=201")?.page_limit()? == 1
+    assert Target.parse("/?limit=%2B1")?.page_limit()? == 1
+    assert Target.parse("/?limit=%2b1")?.page_limit()? == 1
+    assert Target.parse("/?limit=01")?.page_limit()? == 1
+    assert Target.parse("/?limit=1")?.page_limit()? == 1
+    assert Target.parse("/?limit=200")?.page_limit()? == 200
+    assert (try Target.parse("/?q=1&%71=2")?.query("q")) is .Err(.DuplicateQuery)
+    assert (try Target.parse("/?cursor=a&%63ursor=b")?.query("cursor")) is .Err(.DuplicateQuery)
+    match try Target.parse("/?limit=abc&limit=1")?.page_limit() {
+        .Err(.InvalidInteger(raw)) => { assert raw == "abc" },
+        _ => { assert false },
+    }
+    match try Target.parse("/?limit=0&limit=1")?.page_limit() {
+        .Err(.BelowMinimum(value)) => { assert value == 0 },
+        _ => { assert false },
+    }
+    match try Target.parse("/?limit=201&limit=1")?.page_limit() {
+        .Err(.AboveMaximum(value)) => { assert value == 201 },
+        _ => { assert false },
+    }
+    match try Target.parse("/?limit=+1")?.page_limit() {
+        .Err(.InvalidInteger(raw)) => { assert raw == " 1" },
+        _ => { assert false },
+    }
+    match try Target.parse("/?limit=abc")?.page_limit() {
+        .Err(.InvalidInteger(raw)) => { assert raw == "abc" },
+        _ => { assert false },
+    }
+    match try Target.parse("/?limit=%2Babc")?.page_limit() {
+        .Err(.InvalidInteger(raw)) => { assert raw == "+abc" },
+        _ => { assert false },
+    }
+    match try Target.parse("/?limit=2.0")?.page_limit() {
+        .Err(.InvalidInteger(raw)) => { assert raw == "2.0" },
+        _ => { assert false },
+    }
+    match try Target.parse("/?limit=18446744073709551616")?.page_limit() {
+        .Err(.InvalidInteger(raw)) => { assert raw == "18446744073709551616" },
+        _ => { assert false },
+    }
+    match try Target.parse("/?limit=9223372036854775808")?.page_limit() {
+        .Err(.InvalidInteger(raw)) => { assert raw == "9223372036854775808" },
+        _ => { assert false },
+    }
+    match try Target.parse("/?limit=-9223372036854775809")?.page_limit() {
+        .Err(.InvalidInteger(raw)) => { assert raw == "-9223372036854775809" },
+        _ => { assert false },
+    }
+    match try Target.parse("/?limit=-1")?.page_limit() {
+        .Err(.BelowMinimum(value)) => { assert value == -1 },
+        _ => { assert false },
+    }
+    match try Target.parse("/?limit=0")?.page_limit() {
+        .Err(.BelowMinimum(value)) => { assert value == 0 },
+        _ => { assert false },
+    }
+    match try Target.parse("/?limit=%2B0")?.page_limit() {
+        .Err(.BelowMinimum(value)) => { assert value == 0 },
+        _ => { assert false },
+    }
+    match try Target.parse("/?limit=201")?.page_limit() {
+        .Err(.AboveMaximum(value)) => { assert value == 201 },
+        _ => { assert false },
+    }
+    match try Target.parse("/?limit=%2B201")?.page_limit() {
+        .Err(.AboveMaximum(value)) => { assert value == 201 },
+        _ => { assert false },
+    }
+}
+
+test "cursor is canonical unpadded base64url of exactly one UTF-8 JSON document" {
+    assert encode_cursor("{\"id\":1}")? == "eyJpZCI6MX0"
+    assert decode_cursor("eyJpZCI6MX0")? == "{\"id\":1}"
+    assert encode_cursor("\"ÿ\"")? == "IsO_Ig"
+    assert decode_cursor("In5-fiI")? == "\"~~~\""
+    for bad in ["IsO/Ig", "In5+fiI", "Iv8i", "", "e30=", "e31", "e30\n", "_w", "e317fQ", "e30gMQ", "e30!", "YWJj"] {
+        assert (try decode_cursor(bad)) is .Err(.InvalidCursor)
+    }
+    assert (try encode_cursor("{} []")) is .Err(.InvalidCursor)
+}

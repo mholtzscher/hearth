@@ -1,0 +1,190 @@
+namespace hearthd
+
+priv fn enqueue_launch(mut runs: Runs, move launch: core.automations.Launch) needs { std.sys.Stdio } {
+    if !runs.start(move launch) { std.sys.Stdio.eprintln("hearthd: duplicate active automation run") }
+}
+
+priv fn take_timer_batch(mut runs: Runs, move turn: TimerTurn) -> bool needs { std.sys.Stdio } {
+    match move turn {
+        .Idle => true
+        .StopWriter => false
+        .Admitted(batch) => {
+            for launch in move batch.launches { enqueue_launch(mut runs, move launch) }
+            true
+        }
+    }
+}
+
+priv fn timer_turns(mut app: Application, mut db: storage.Database, watcher: std.sys.SignalWatcher) -> bool
+needs { telemetry.Completion, std.sys.Signals, storage.SQLite, storage.AdmissionCommit, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    let schedule = schedule_turn(mut app.timers, mut db, app.accepting)
+    if !take_timer_batch(mut app.runs, move schedule) || db.transaction_open() { return false }
+    check_signal(mut app, watcher)
+    let sequence = sequence_turn(mut app.timers, mut db, app.accepting)
+    if !take_timer_batch(mut app.runs, move sequence) || db.transaction_open() { return false }
+    check_signal(mut app, watcher)
+    true
+}
+
+priv fn dispatch_client(mut app: Application, mut server: api.Server, mut db: storage.Database,
+    mut supervisor: Supervisor, mut deliveries: Deliveries, mut commands: Commands, mut invocations: Invocations,
+    mut artwork: ArtworkRequests, mut controls: SimulatorRequests, mut agents: Vec<AgentClients>,
+    settings: config.Agent, controls_enabled: bool, timezone: str, units: str) -> bool
+needs { telemetry.Completion, telemetry.Traffic, storage.AdmissionCommit, core.Digest, api.Http, api.Assets, transport.Https, storage.SQLite, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    let next = server.next() catch {
+        error => { client_failure(error); return false }
+    }
+    let .Some(request) = next else { return false }
+    let ready = app.accepting && !supervisor.stopping
+    let parsed = request_target(mut server, request) catch {
+        error => { client_failure(error); return true }
+    }
+    let .Some(target) = parsed else { return true }
+    let route = api.trace_route(target, request.method)
+    if route is .Some(template) {
+        // Traceparent is optional; a missing or unreadable header keeps dispatch unchanged.
+        let incoming: Option<str> = server.request_header(request.token, .Traceparent) ?? .None
+        if telemetry.Traffic.begin(request_method_name(request.method), template, incoming) is .Some(context) {
+            request.trace(context)
+        }
+    }
+    let path = target.segments
+    let sim = path.len() >= 3 && path[0] == "v1" && path[1] == "sim"
+    if sim && controls_enabled {
+        controls.route(mut server, mut db, mut supervisor, request, ready) catch { error => client_failure(error) }
+        drain_responses(mut server)
+        return true
+    }
+    if ready || sim {
+        let dispatch = server.check_route(mut request, target) catch {
+            error => { client_failure(error); drain_responses(mut server); return true }
+        }
+        if !dispatch { drain_responses(mut server); return true }
+    }
+    if path.len() >= 2 && path[0] == "v1" && path[1] == "agent" {
+        let active = try agents.pop_linear()
+        match move active {
+            .Ok(owner) => {
+                let routed = route_agent(mut owner.turns, mut owner.starters, mut server, mut db,
+                    request, target, settings, ready) catch { error => { client_failure(error); true } }
+                agents.push_linear(move owner)
+                if routed {
+                    drain_responses(mut server)
+                    return true
+                }
+            },
+            .Err(_) => {
+                drained_agent(mut server, mut db, request, target) catch { error => client_failure(error) }
+                drain_responses(mut server)
+                return true
+            },
+        }
+    }
+    let handled = serve_asset(mut server, mut db, mut artwork, request, target, ready) catch {
+        error => { client_failure(error); drain_responses(mut server); return true }
+    }
+    if handled {
+        drain_responses(mut server)
+        return true
+    }
+    serve_request(mut app, mut server, mut db, mut supervisor, mut deliveries, mut commands, mut invocations,
+        request, target, timezone, units, ready)
+    drain_responses(mut server)
+    true
+}
+
+priv fn serve_request(mut app: Application, mut server: api.Server, mut db: storage.Database,
+    mut supervisor: Supervisor, mut deliveries: Deliveries, mut commands: Commands, mut invocations: Invocations,
+    request: api.Request, target: api.Target, timezone: str, units: str, ready: bool)
+needs { telemetry.Completion, storage.AdmissionCommit, core.Digest, api.Http, storage.SQLite, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    if target.segments == ["mcp"] {
+        route_mcp(mut app, mut server, mut db, mut supervisor, mut commands, mut deliveries,
+            mut invocations, request, units, ready) catch { error => client_failure(error) }
+        return
+    }
+    if target.segments.len() >= 2 && target.segments[0] == "v1" && target.segments[1] == "dashboards" {
+        route_dashboard(mut server, mut db, request, target, ready) catch { error => client_failure(error) }
+        return
+    }
+    // The callback transfers custody before HTTP response I/O, even on disconnect.
+    let queued: Vec<core.automations.Launch> = []
+    route(mut server, mut db, mut supervisor, mut deliveries, mut app.sends, mut app.watchers,
+        mut commands, mut app.clients, mut invocations, mut app.invocation_clients,
+        request, target, timezone, units, ready) { move launch =>
+        queued.push(move launch)
+    } catch { error => client_failure(error) }
+    for launch in move queued { enqueue_launch(mut app.runs, move launch) }
+}
+
+priv fn admission_gap(order: i64, id: str, reason: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("hearthd: automation admission gap: $reason receive_order=$order fact_id=$id")
+}
+
+// A committed Fact owns this entire turn, including the admission transaction.
+// Never check a signal or service another writer between projection and admission.
+priv fn serve_provider(mut app: Application, mut db: storage.Database,
+    mut supervisor: Supervisor, mut commands: Commands) -> bool
+needs { telemetry.Completion, storage.SQLite, storage.AdmissionCommit, core.Digest, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    let next = supervisor.try_recv()
+    match move next {
+        .None => return false
+        .Some(work) => {
+            match move work {
+                .BridgeSnapshot { adapter_id, generation, until, reply } =>
+                    bridge_snapshot(mut db, supervisor, adapter_id, generation, app.accepting, until, move reply)
+                .BridgeCommand { adapter_id, generation, until, entity, operation, reply } =>
+                    bridge_command(mut db, mut supervisor, mut commands, adapter_id, generation, app.accepting,
+                        until, entity, operation, move reply)
+                other => return project_provider(mut app, mut db, supervisor, move other)
+            }
+            true
+        }
+    }
+}
+
+priv fn project_provider(mut app: Application, mut db: storage.Database, supervisor: Supervisor,
+    move work: runtime.CoreWork) -> bool
+needs { telemetry.Completion, storage.SQLite, storage.AdmissionCommit, core.Digest, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    let projected = write(mut db, supervisor, move work, app.accepting)
+    match move projected {
+        .None => return true
+        .Some(fact) => {
+            let order = fact.body().receive_order()
+            let id = fact.body().fact_id().as_str().to_owned()
+            app.watchers.publish(fact.body())
+            publish_bridge_fact(supervisor, fact.body())
+            if !app.accepting {
+                let _ = core.devices.DeviceFact.consume(move fact)
+                app.suppressed += 1
+                std.sys.Stdio.eprintln("hearthd: automation triggers suppressed during shutdown count=${app.suppressed} receive_order=$order fact_id=$id")
+                return true
+            }
+            let launches = core.automations.admit_since(mut db, move fact, std.sys.Clock.wall(), app.timers.startup) catch {
+                core.automations.AdmissionError.RolledBack(_) => {
+                    admission_gap(order, id, "rollback")
+                    return true
+                }
+                core.automations.AdmissionError.IndeterminateCleaned(_) => {
+                    admission_gap(order, id, "indeterminate-cleaned")
+                    return true
+                }
+                core.automations.AdmissionError.Unresolved(_) => {
+                    admission_gap(order, id, "unresolved")
+                    return true
+                }
+                storage.StorageError.Create(_)
+                | storage.StorageError.InvalidInput
+                | storage.StorageError.SQLiteCode(_)
+                | storage.StorageError.Parameters
+                | storage.StorageError.InvalidColumn
+                | storage.StorageError.Configuration
+                | std.os.Errno { .. } => {
+                    admission_gap(order, id, "precommit failure")
+                    return true
+                }
+            }
+            for launch in move launches { enqueue_launch(mut app.runs, move launch) }
+        }
+    }
+    true
+}

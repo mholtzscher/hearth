@@ -1,0 +1,60 @@
+namespace hearthd.simulator
+
+pub struct DevicePlan {
+    priv binding: sdk.Binding,
+    priv health: sdk.HealthStatus,
+    priv omit_availability: bool,
+    priv entities: Vec<EntityPlan>,
+}
+
+pub fn DevicePlan.binding(p: DevicePlan) -> view sdk.Binding { p.binding }
+pub fn DevicePlan.health(p: DevicePlan) -> view sdk.HealthStatus { p.health }
+pub fn DevicePlan.omit_availability(p: DevicePlan) -> bool { p.omit_availability }
+/// Same order as binding().entities().
+pub fn DevicePlan.entities(p: DevicePlan) -> [EntityPlan] { p.entities.view_of() }
+
+priv fn parse_device(raw: str, separator: str) -> DevicePlan fails { ScenarioError } {
+    let row = fields(raw, ["binding_key", "name", "kind", "health", "omit_availability_when_unhealthy", "entities"])?
+    let key = text(row, "binding_key")?
+    let id = sdk.BindingKey.parse(key) ?? fail .Device
+    let name = text(row, "name")?
+    if name.trim().is_empty() { fail .Device }
+    let kind: sdk.DeviceKind = match text(row, "kind")? {
+        "light" => .Light,
+        "relay" => .Relay,
+        "sensor" => .Sensor,
+        "air-purifier" => .AirPurifier,
+        "lock" => .Lock,
+        "cover" => .Cover,
+        "thermostat" => .Thermostat,
+        _ => fail .Device,
+    }
+    let device = sdk.DeviceSpec.new(name, .Some(key.clone()), kind) ?? fail .Device
+    let health = parse_health(text(row, "health")?.trim())?
+    let omit_availability = flag(row, "omit_availability_when_unhealthy", false)?
+    if omit_availability && health is .Healthy { fail .Fault }
+    let specs: Vec<sdk.EntitySpec> = []
+    let entities: Vec<EntityPlan> = []
+    let rows = elements(row.get("entities") ?? fail .Entity)?
+    if rows.is_empty() || rows.len() > 64 { fail .Entity }
+    for item in rows {
+        let (spec, plan) = parse_entity(key, separator, item)?
+        if health is .Unhealthy(_) {
+            let entity = fields(item, [])?
+            let support = fields(entity.get("support") ?? fail .Support, [])?
+            let operations = fields(support.lookup("operations") ?? "{}", [])?
+            for op in operations.keys_view() { plan.commands.insert(op.clone(), .Unhealthy) }
+        }
+        specs.push(move spec)
+        entities.push(move plan)
+    }
+    let binding = sdk.binding(move id, move device, move specs) ?? fail .Entity
+    DevicePlan { binding: move binding, health: move health, omit_availability, entities: move entities }
+}
+
+pub fn default_devices() -> Vec<DevicePlan> fails { ScenarioError } {
+    // D4 registered slash-separated external IDs before scripted config support.
+    let plans = device_list(r#"[{"binding_key":"simulated-light","name":"Simulated light","kind":"light","entities":[{"key":"power","name":"Power","type":"hearth.power/v1","support":{"state":{},"operations":{"set":{}}},"initial":true}]},{"binding_key":"simulated-garage-door","name":"Simulated garage door","kind":"cover","entities":[{"key":"door","name":"Door","type":"hearth.cover/v1","support":{"state":{},"operations":{"set":{},"stop":{}}},"initial":{"position":0,"motion":"idle"},"commands":{"stop":{"behavior":"accept-no-publish"}}}]}]"#, "/")?
+    plans[1].entities[0].commands.insert("set", .DefaultCoverSet)
+    plans
+}

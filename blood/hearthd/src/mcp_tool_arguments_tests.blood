@@ -1,0 +1,52 @@
+namespace hearthd
+
+priv fn assert_argument_failure(reply: str, code: str, path: str) {
+    let expected = "{\"diagnostics\":[{\"code\":\"$code\",\"path\":\"$path\"}],\"failure_code\":\"invalid_arguments\",\"message\":\"invalid tool arguments\"}"
+    let text = std.json.encode(expected)
+    assert reply.contains("HTTP/1.1 200")
+    assert reply.contains("\"result\":")
+    assert reply.contains("\"isError\":true")
+    assert reply.contains("\"structuredContent\":$expected")
+    assert reply.contains("\"text\":$text")
+    assert !reply.contains("PRIVATE")
+}
+
+test "MCP root argument errors preserve tool identity" {
+    provide { telemetry.Completion.Discard, telemetry.Traffic.Discard, std.sys.Host, std.sys.Threads.Live, api.Http, api.Assets,
+        transport.Live, storage.SQLite, storage.AdmissionCommit.Live, core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("mcp.db")?, .Create)?
+        defer db.close()?
+        assert app_exchange(mut db, rpc_message("missing", "[]"), true)?.contains("-32602")
+        for raw in ["[]", "null", "42", "false", r#""PRIVATE""#] {
+            assert_argument_failure(app_exchange(mut db, rpc_message("list_labels", raw), true)?, "type_mismatch", "")
+        }
+    }
+}
+
+test "MCP unsupported units report the declared enum field" {
+    provide { telemetry.Completion.Discard, telemetry.Traffic.Discard, std.sys.Host, std.sys.Threads.Live, api.Http, api.Assets,
+        transport.Live, storage.SQLite, storage.AdmissionCommit.Live, core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("mcp.db")?, .Create)?
+        defer db.close()?
+        let args = r#"{"units":"us"}"#
+        assert_argument_failure(app_exchange(mut db, rpc_message("list_entities", args), true)?, "constraint_violation", "/units")
+    }
+}
+
+test "MCP type selectors report the failing array index" {
+    provide { telemetry.Completion.Discard, telemetry.Traffic.Discard, std.sys.Host, std.sys.Threads.Live, api.Http, api.Assets,
+        transport.Live, storage.SQLite, storage.AdmissionCommit.Live, core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("mcp.db")?, .Create)?
+        defer db.close()?
+        let first = rpc_message("list_entities", r#"{"types":[1]}"#)
+        assert_argument_failure(app_exchange(mut db, first, true)?, "type_mismatch", "/types/0")
+        let later = rpc_message("list_entities", r#"{"ty\u0070es":["a","a",{"PRIVATE":1}]}"#)
+        assert_argument_failure(app_exchange(mut db, later, true)?, "type_mismatch", "/types/2")
+    }
+}

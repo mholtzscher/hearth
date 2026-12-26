@@ -1,0 +1,43 @@
+namespace hearthd
+
+/// A waiter owns only the HTTP response. Deliveries retains the Attempt
+/// independently of the peer and of public admission during drain.
+pub struct Sends { priv waiters: Map<str, hearthd.api.Token> }
+pub enum SendStart { Immediate(hearthd.api.Response), Deferred(str) }
+
+pub fn Sends.new() -> Sends { Sends { waiters: Map.new() } }
+
+pub fn Sends.start(mut sends: Sends, request: hearthd.api.Request, accepting: bool,
+    mut deliveries: Deliveries, mut db: hearthd.storage.Database, mut supervisor: Supervisor)
+    -> SendStart needs { hearthd.storage.SQLite, std.sys.Clock, std.sys.Random } {
+    let input = hearthd.api.send_notification(request) catch {
+        reason => return .Immediate(hearthd.api.send_problem(reason))
+    }
+    if !accepting { return .Immediate(hearthd.api.send_problem(.Closed)) }
+    let id = deliveries.send(mut db, mut supervisor, input.destination, input.title, input.message) catch {
+        hearthd.core.notifications.Error.InvalidInput => return .Immediate(hearthd.api.send_problem(.Invalid))
+        hearthd.core.notifications.Error.DestinationNotFound => return .Immediate(hearthd.api.send_problem(.MissingDestination))
+        hearthd.core.notifications.Error.AttemptIdConflict
+        | hearthd.core.notifications.Error.AttemptNotFound
+        | hearthd.core.notifications.Error.CompletionConflict
+        | hearthd.storage.StorageError.Create(_)
+        | hearthd.storage.StorageError.InvalidInput
+        | hearthd.storage.StorageError.SQLiteCode(_)
+        | hearthd.storage.StorageError.Parameters
+        | hearthd.storage.StorageError.InvalidColumn
+        | hearthd.storage.StorageError.Configuration
+        | std.os.Errno { .. } => return .Immediate(hearthd.api.send_problem(.Persistence))
+    }
+    // A committed insertion guarantees a fresh ID even if reservation collided.
+    sends.waiters.insert(id.clone(), request.token)
+    .Deferred(move id)
+}
+
+/// Return the original token once. Encode a committed Attempt with 201;
+/// for PersistenceFailed respond with hearthd.api.send_problem(.Persistence).
+pub fn Sends.detach(mut sends: Sends, result: DeliveryResult) -> Option<hearthd.api.Token> {
+    match result {
+        .Committed(item) => sends.waiters.remove(item.id)
+        .PersistenceFailed { id, cause: _ } => sends.waiters.remove(id)
+    }
+}

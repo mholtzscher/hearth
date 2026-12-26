@@ -1,0 +1,60 @@
+namespace hearthd.simulator
+
+// Accept a section by itself or a single named settings section.
+priv fn plan_items(raw: str, section: str) -> Vec<str> fails { ScenarioError } {
+    if !raw.trim().starts_with("{") { return elements(raw)? }
+    let docs = std.json.Cursor.new(raw)
+    let .Some(doc) = docs.next_doc() ?? fail .Shape else { fail .Shape }
+    let row = fields(std.text.from_utf8_slice(doc.raw() ?? fail .Shape) ?? fail .Shape, [section.clone()])?
+    if (docs.next_doc() ?? fail .Shape).is_some() { fail .Shape }
+    elements(row.lookup(section) ?? fail .Shape)?
+}
+
+priv fn description_trim(s: str) -> str {
+    let start = s.len()
+    let end: u64 = 0
+    let offset: u64 = 0
+    for c in s.chars() {
+        let next = offset + 1
+        while !s.is_char_boundary(next) { next += 1 }
+        if !std.text.is_whitespace(c) {
+            if start == s.len() { start = offset }
+            end = next
+        }
+        offset = next
+    }
+    if start >= end { return "" }
+    s[start..end].clone()
+}
+
+priv fn descriptor(row: Map<str, str>) -> sdk.FunctionSpec fails { ScenarioError } {
+    let key = sdk.FunctionKey.parse(text(row, "key")?) ?? fail .Value
+    let description = description_trim(text(row, "description")?)
+    let timeout = std.json.decode<u64>(row.lookup("timeout_ms") ?? "0") ?? fail .Shape
+    let input = sdk.ObjectSchema.parse(row.lookup("input_schema") ?? fail .Shape) ?? fail .Value
+    let output = sdk.ObjectSchema.parse(row.lookup("output_schema") ?? fail .Shape) ?? fail .Value
+    sdk.FunctionSpec.new(move key, description, move input, move output, if timeout == 0 { 1000 } else { timeout }) ?? fail .Value
+}
+
+pub struct FunctionPlan {
+    priv catalog: sdk.Catalog,
+    priv behaviors: Map<sdk.FunctionKey, FunctionBehavior>,
+}
+
+pub fn parse_functions(raw: str) -> Option<FunctionPlan> fails { ScenarioError } {
+    let items = plan_items(raw, "functions")?
+    if items.is_empty() { return .None }
+    if items.len() > 64 { fail .Value }
+    let entries: Vec<sdk.FunctionSpec> = []
+    let behaviors: Map<sdk.FunctionKey, FunctionBehavior> = Map.new()
+    for item in items {
+        let row = fields(item, ["key", "description", "timeout_ms", "input_schema", "output_schema",
+            "outcome", "reason_code", "result", "echo_arguments", "hold"])?
+        let spec = descriptor(row)?
+        behaviors.insert(spec.key().to_owned(), FunctionBehavior {
+            hold: flag(row, "hold", false)?, result: function_result(row, spec.output())?,
+        })
+        entries.push(move spec)
+    }
+    .Some(FunctionPlan { catalog: sdk.Catalog.new(move entries) ?? fail .Value, behaviors: move behaviors })
+}

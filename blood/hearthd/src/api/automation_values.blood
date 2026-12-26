@@ -1,0 +1,17 @@
+namespace hearthd.api
+
+priv fn history_initialization(init: hearthd.core.automations.RunInitialization) -> str {
+    match init {
+        .Legacy | .Pending => "null",
+        .Initialized(result) => {
+            let at = std.time.format_rfc3339(result.recorded_at)
+            "{\"kind\":\"initialized\",\"recorded_at\":\"$at\",\"values\":${result.values.normalized()}}"
+        },
+        .Failed(result) => {
+            let at = std.time.format_rfc3339(result.recorded_at)
+            let field = std.json.encode(result.failure.field)
+            let code = std.json.encode(result.failure.code)
+            "{\"kind\":\"failed\",\"recorded_at\":\"$at\",\"failure\":{\"field\":$field,\"failure_code\":$code}}"
+        },
+    }
+}

@@ -1,0 +1,69 @@
+namespace hearthd.api
+
+priv fn sim_query(t: Target) -> Result<SimulatorPlan, Response> {
+    let adapter_id: Option<str> = .None
+    for p in t.parameters {
+        if p.key == "adapter_id" {
+            if !p.value.is_empty() { adapter_id = .Some(p.value.clone()) }
+            break
+        }
+    }
+    let cursor = "after_sequence requires adapter_id and one cursor"
+    let after_sequence: u64 = 0
+    if (t.query("after_sequence") ?? return .Err(sim_error(400, cursor))) is .Some(raw) {
+        if adapter_id.is_none() { return .Err(sim_error(400, cursor)) }
+        after_sequence = std.num.parse_u64(raw) ?? return .Err(sim_error(400, "invalid after_sequence"))
+    }
+    let limit: u64 = 100
+    if (t.query("limit") ?? return .Err(sim_error(400, "one limit required"))) is .Some(raw) {
+        let number = if raw.starts_with("+") { raw[1..].clone() } else { raw.clone() }
+        limit = std.num.parse_u64(number) ?? return .Err(sim_error(400, "limit must be 1-1000"))
+        if limit < 1 || limit > 1000 { return .Err(sim_error(400, "limit must be 1-1000")) }
+    }
+    .Ok(SimulatorPlan { adapter_id, input: .Requests { after_sequence, limit } })
+}
+
+priv struct SimPages {
+    items: Vec<hearthd.simulator.NotificationCapture> = [],
+    metadata: Vec<hearthd.simulator.NotificationMetadata> = [],
+    more: bool = false,
+}
+
+priv fn sim_capture(c: hearthd.simulator.NotificationCapture) -> str {
+    let r = c.request
+    let deadline = std.time.format_rfc3339(r.recorded_deadline())
+    let finished = match c.finished_at {
+        .Some(at) => std.json.encode(std.time.format_rfc3339(at)),
+        .None => "null",
+    }
+    let body = "{\"adapter_id\":${std.json.encode(c.adapter_id)},\"sequence\":${c.sequence},\"attempt_id\":\"${r.id().as_str()}\""
+    body.push(",\"destination_id\":\"${c.destination_id.as_str()}\",\"local_key\":${std.json.encode(r.destination())}")
+    body.push(",\"message\":{\"Title\":${std.json.encode(r.title())},\"Text\":${std.json.encode(r.message())}}")
+    body.push(",\"received_at\":\"${std.time.format_rfc3339(c.received_at)}\",\"deadline\":\"$deadline\"")
+    body.push(",\"behavior\":${sim_behavior_json(c.behavior)},\"finished_at\":$finished}")
+    move body
+}
+
+priv fn sim_page(move pages: SimPages, limit: u64) -> Response {
+    let SimPages { items, metadata, more } = move pages
+    metadata.sort_by { a, b => a.adapter_id.cmp(b.adapter_id) }
+    items.sort_by { a, b =>
+        if a.received_at.ns != b.received_at.ns { a.received_at.ns.cmp(b.received_at.ns) }
+        else if a.adapter_id != b.adapter_id { a.adapter_id.cmp(b.adapter_id) }
+        else { a.sequence.cmp(b.sequence) }
+    }
+    let rows: Vec<str> = []
+    for item in items {
+        if rows.len() == limit { break }
+        rows.push(sim_capture(item))
+    }
+    let meta: Vec<str> = []
+    for m in metadata {
+        let entry = "{\"adapter_id\":${std.json.encode(m.adapter_id)},\"oldest_sequence\":${m.oldest_sequence},\"latest_sequence\":${m.latest_sequence}"
+        entry.push(",\"highest_evicted_sequence\":${m.highest_evicted_sequence},\"highest_dropped_sequence\":${m.highest_dropped_sequence}")
+        entry.push(",\"dropped_count\":${m.dropped_count},\"truncated\":${m.truncated}}")
+        meta.push(move entry)
+    }
+    let has_more = more || items.len() > limit
+    json(200, "{\"items\":[${std.text.join(rows, ",")}],\"metadata\":[${std.text.join(meta, ",")}],\"has_more\":$has_more}\n")
+}

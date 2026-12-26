@@ -1,0 +1,21 @@
+namespace hearthd.api
+
+priv fn device_cursor(id: str, parent: Option<sdk.DeviceId>) -> str fails { RequestError } {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    let version: i64 = 1
+    w.field("v", version)
+    w.field_str("resource", if parent.is_some() { "device_entities" } else { "devices" })
+    w.field_str("id", id)
+    if parent is .Some(device) { w.field_str("device_id", device.as_str()) }
+    w.end_object()
+    encode_cursor(w.finish())?
+}
+
+priv fn device_position(token: str, parent: Option<sdk.DeviceId>) -> str fails { RequestError } {
+    let doc = decode_cursor(token)?
+    let field = std.json.Cursor.new(doc).field("id") ?? fail .InvalidCursor
+    let raw = field.as_str() ?? fail .InvalidCursor
+    if token != device_cursor(raw, parent)? { fail .InvalidCursor }
+    raw
+}

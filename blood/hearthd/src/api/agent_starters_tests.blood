@@ -1,0 +1,16 @@
+namespace hearthd.api
+
+test "starter cache distinguishes disabled from pending and projects the last successful pass" {
+    let off = hearthd.core.agent.StarterCache.new(false)
+    assert list_agent_starter_questions(off.read()).body == r#"{"starter_questions":[],"enabled":false,"generated_at":null}"#
+    assert check_agent_refresh(off.read(), true) is .Some(error) && error.status == 503
+    let cache = hearthd.core.agent.StarterCache.new(true)
+    assert check_agent_refresh(cache.read(), true).is_none()
+    assert list_agent_starter_questions(cache.read()).body == r#"{"starter_questions":[],"enabled":true,"generated_at":null}"#
+    let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+    cache.commit_after_result(at, .Reply(r#"{"starter_questions":[{"title":"Today","prompt":"How warm?"},{"title":"Power","prompt":"What changed?"},{"title":"Water","prompt":"How much?"}]}"#))?
+    let body = list_agent_starter_questions(cache.read()).body
+    assert body.contains(r#"{"title":"Today","prompt":"How warm?"}"#)
+    assert body.contains(r#""generated_at":"2026-01-01T00:00:00Z""#)
+    assert agent_refresh_error(.Timeout).status == 502
+}

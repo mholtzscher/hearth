@@ -1,0 +1,70 @@
+namespace hearthd.api
+
+pub struct CommandInput { pub entity: sdk.EntityId, pub operation: sdk.Operation }
+
+pub fn parse_command(mut db: hearthd.storage.Database, request: Request, content_type: Option<str>)
+    -> CommandInput needs { hearthd.storage.SQLite } fails { CommandProblem } {
+    let target = Target.parse(request.target) ?? fail .Route
+    let parts = target.segments
+    if parts.len() != 4 || parts[0] != "v1" || parts[1] != "entities" ||
+        parts[3] != "commands" || parts[2].is_empty() { fail .Route }
+    if request.method != .Post { fail .Method }
+    if request.body.len() > 1048576 { fail .TooLarge }
+    if content_type is .Some(header) && !header.is_empty() {
+        let media = std.text.ascii_lower_str(std.text.splitn(header, ";", 2)[0].trim())
+        if media != "application/json" && media != "json" && !media.ends_with("+json") { fail .Media }
+    }
+    let text = std.text.from_utf8(request.body) ?? fail .BadJson
+    let _ = std.json.Value.parse(text) ?? fail .BadJson
+    let doc = std.json.Cursor.new(text)
+    let name: Option<str> = .None
+    let parameters: Option<str> = .None
+    loop {
+        let .Some(field) = doc.next_field() ?? fail .Shape else { break }
+        match field.key_str() ?? fail .Shape {
+            "operation" => name = try field.value.as_str(),
+            "parameters" => {
+                let raw = std.text.from_utf8_slice(field.value.raw() ?? fail .Shape) ?? fail .Shape
+                parameters = if raw.trim().starts_with("{") { .Some(move raw) } else { .None }
+            },
+            _ => fail .Shape,
+        }
+    }
+    let .Some(op) = name else { fail .Shape }
+    let .Some(args) = parameters else { fail .Shape }
+    let entity = sdk.EntityId.parse(parts[2]) ?? fail .EntityId
+    let route = hearthd.core.devices.command_target(mut db, entity) catch {
+        hearthd.core.devices.CommandError.EntityNotFound => fail .MissingEntity,
+        _ => fail .Internal,
+    }
+    let operation = hearthd.core.devices.decode_operation(route.support, op, args) ?? fail .Invalid
+    CommandInput { entity: move entity, operation }
+}
+
+pub fn command_result(mut db: hearthd.storage.Database, item: hearthd.core.devices.CommandRecord)
+    -> Response needs { hearthd.storage.SQLite } {
+    let id = item.identity.id.as_str()
+    match item.state {
+        .Satisfied(obs) => {
+            let value = hearthd.core.devices.command_evidence(mut db, item.entity, obs) ?? return command_problem(.Internal)
+            json(200, "{\"command_id\":\"$id\",\"status\":\"satisfied\",\"observation_id\":\"${obs.as_str()}\",\"value\":$value}")
+        },
+        .Dispatched => json(200, "{\"command_id\":\"$id\",\"status\":\"dispatched\"}"),
+        .EntityDisabled => Response {
+            status: 409, content_type: "application/problem+json",
+            body: "{\"type\":\"about:blank\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"entity is disabled\",\"code\":\"entity_disabled\",\"command_id\":\"$id\"}",
+        },
+        .Failed(reason) => match reason {
+            .AdapterUnhealthy => problem(503, "adapter unhealthy"),
+            .EntityUnavailable => problem(503, "entity unavailable"),
+            .Rejected => Response { status: 502, content_type: "application/problem+json",
+                body: r#"{"title":"Bad Gateway","status":502,"detail":"upstream rejected command"}"# },
+            .OutcomeTimeout => Response { status: 504, content_type: "application/problem+json",
+                body: r#"{"title":"Gateway Timeout","status":504,"detail":"command outcome timed out"}"# },
+            .InternalFailure => command_problem(.Internal),
+        },
+        .Requested => command_problem(.Internal),
+        .Accepted => command_problem(.Internal),
+        .Interrupted => command_problem(.Internal),
+    }
+}

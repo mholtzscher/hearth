@@ -1,0 +1,159 @@
+namespace hearthd
+
+priv const TRACE_WIRE: str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+
+priv fn trace_request(mut s: api.Server) -> api.Request needs { api.Http, std.sys.Clock } fails { api.HttpError } {
+    let until = std.sys.Clock.now() + 2000000000
+    loop {
+        s.step()?
+        if s.next()? is .Some(r) { return r }
+        assert std.sys.Clock.now() < until
+    }
+}
+
+priv fn trace_response(mut s: api.Server, fd: std.os.Fd) -> str needs { api.Http, std.sys.Clock, std.sys.Net } fails { api.HttpError, std.sys.IoError, std.Malformed } {
+    std.sys.Net.set_nonblocking(fd, true)?
+    let buf = std.bytes.Bytes.new()
+    let until = std.sys.Clock.now() + 2000000000
+    loop {
+        s.step()?
+        assert std.sys.Clock.now() < until
+        let n = std.sys.Net.recv_upto(fd, mut buf, 8192) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => continue
+            std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path }
+        }
+        if n == 0 { return buf.to_str()? }
+    }
+}
+
+priv fn trace_disconnected(mut s: api.Server) -> api.Request needs { api.Http, std.sys.Net, std.sys.Clock } fails { std.sys.IoError, api.HttpError } {
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(s.bound_port()), .None)?
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.send(fd, "GET /gone HTTP/1.1\r\nHost: localhost\r\n\r\n")?
+    trace_request(mut s)?
+}
+
+priv fn trace_drain(mut s: api.Server, token: api.Token) needs { api.Http, std.sys.Clock } fails { api.HttpError } {
+    let until = std.sys.Clock.now() + 2000000000
+    while !s.drained(token)? {
+        assert std.sys.Clock.now() < until
+        s.step()?
+    }
+}
+
+test "traced reply records one completed mark and preserves context through routing" {
+    provide { std.sys.Host, std.sys.Threads.Live, api.Http } {
+        let s = api.Server.open("127.0.0.1", 0)?
+        defer s.close()
+        let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(s.bound_port()), .None)?
+        defer std.sys.Net.close_quiet(move fd)
+        std.sys.Net.send(fd, "GET /v1/adapters HTTP/1.1\r\nHost: localhost\r\nTraceparent: $TRACE_WIRE\r\n\r\n")?
+        let r = trace_request(mut s)?
+        assert s.request_header(r.token, .Traceparent)? == .Some(TRACE_WIRE)
+        let .Some(context) = hearthd.telemetry.parse_traceparent(TRACE_WIRE) else {
+            assert false
+            return
+        }
+        assert r.token.context() == .None
+        r.trace(context)
+        assert r.token.context() == .Some(context)
+        let target = api.Target.parse(r.target)?
+        assert s.check_route(mut r, target)?
+        assert r.token.context() == .Some(context)
+        s.reply(r.token, 201, "text/plain", "ok")?
+        let retry = try s.reply(r.token, 202, "text/plain", "late")
+        assert retry is .Err(.Gone)
+        let marks = s.take_responses()
+        assert marks.len() == 1
+        assert marks[0].context == context && marks[0].status == 201
+        assert s.take_responses().is_empty()
+        let wire = trace_response(mut s, fd)?
+        assert wire.starts_with("HTTP/1.1 201 ") && wire.ends_with("ok")
+    }
+}
+
+test "traced streaming records one mark at begin and ignores chunks and end" {
+    provide { std.sys.Host, std.sys.Threads.Live, api.Http } {
+        let s = api.Server.open("127.0.0.1", 0)?
+        defer s.close()
+        let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(s.bound_port()), .None)?
+        defer std.sys.Net.close_quiet(move fd)
+        std.sys.Net.send(fd, "GET /stream HTTP/1.1\r\nHost: localhost\r\n\r\n")?
+        let r = trace_request(mut s)?
+        let .Some(context) = hearthd.telemetry.parse_traceparent(TRACE_WIRE) else {
+            assert false
+            return
+        }
+        r.trace(context)
+        s.begin(r.token, 200, "text/event-stream")?
+        let marks = s.take_responses()
+        assert marks.len() == 1
+        assert marks[0].context == context && marks[0].status == 200
+        trace_drain(mut s, r.token)?
+        s.chunk(r.token, "data: a\n\n")?
+        trace_drain(mut s, r.token)?
+        s.end(r.token)?
+        assert s.take_responses().is_empty()
+        let wire = trace_response(mut s, fd)?
+        assert wire.contains("text/event-stream") && wire.ends_with("data: a\n\n\r\n0\r\n\r\n")
+    }
+}
+
+test "disconnected traced reply and begin record status zero" {
+    provide { std.sys.Host, std.sys.Threads.Live, api.Http } {
+        let s = api.Server.open("127.0.0.1", 0)?
+        defer s.close()
+        let .Some(context) = hearthd.telemetry.parse_traceparent(TRACE_WIRE) else {
+            assert false
+            return
+        }
+        for begin in [false, true] {
+            let r = trace_disconnected(mut s)?
+            r.trace(context)
+            let until = std.sys.Clock.now() + 2000000000
+            while (try s.request_header(r.token, .Host)).is_ok() {
+                assert std.sys.Clock.now() < until
+                s.step()?
+            }
+            assert (try s.request_header(r.token, .Host)) is .Err(.Gone)
+            if begin {
+                let result = try s.begin(r.token, 200, "text/event-stream")
+                assert result is .Err(.Gone)
+            } else {
+                let result = try s.reply(r.token, 200, "text/plain", "late")
+                assert result is .Err(.Gone)
+            }
+            let marks = s.take_responses()
+            assert marks.len() == 1
+            assert marks[0].context == context && marks[0].status == 0
+            assert s.take_responses().is_empty()
+        }
+    }
+}
+
+test "untraced reply and streaming record no response marks" {
+    provide { std.sys.Host, std.sys.Threads.Live, api.Http } {
+        let s = api.Server.open("127.0.0.1", 0)?
+        defer s.close()
+        let plain = std.sys.Net.connect(std.sys.SocketAddr.localhost(s.bound_port()), .None)?
+        defer std.sys.Net.close_quiet(move plain)
+        std.sys.Net.send(plain, "GET /plain HTTP/1.1\r\nHost: localhost\r\n\r\n")?
+        let first = trace_request(mut s)?
+        assert first.token.context() == .None
+        s.reply(first.token, 200, "text/plain", "plain")?
+        assert s.take_responses().is_empty()
+        assert trace_response(mut s, plain)?.ends_with("plain")
+
+        let stream = std.sys.Net.connect(std.sys.SocketAddr.localhost(s.bound_port()), .None)?
+        defer std.sys.Net.close_quiet(move stream)
+        std.sys.Net.send(stream, "GET /stream HTTP/1.1\r\nHost: localhost\r\n\r\n")?
+        let second = trace_request(mut s)?
+        s.begin(second.token, 200, "text/event-stream")?
+        trace_drain(mut s, second.token)?
+        s.chunk(second.token, "data: a\n\n")?
+        trace_drain(mut s, second.token)?
+        s.end(second.token)?
+        assert s.take_responses().is_empty()
+        assert trace_response(mut s, stream)?.contains("data: a\n\n")
+    }
+}

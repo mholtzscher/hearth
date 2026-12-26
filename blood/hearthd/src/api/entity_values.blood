@@ -1,0 +1,90 @@
+namespace hearthd.presentation
+
+// Retained numeric readings and outlooks may predate the current support bounds.
+priv fn grouped_state(value: hearthd.core.devices.HistoryValue) -> Option<sdk.StateValue> {
+    match value {
+        .Light(s) => .Some(.Light(s)),
+        .Climate(s) => .Some(.Climate(s.clone())),
+        .Media(s) => .Some(.Media(s.clone())),
+        .Setting(s) => .Some(.Setting(s.clone())),
+        .Sensor(s) => .Some(.Sensor(s.clone())),
+        .Forecast(s) => .Some(.Forecast(s.clone())),
+        .EnumEvent => .Some(.EnumEvent),
+        .Null => .Some(.Null),
+        .Numeric(_) => .None,
+        .DailyOutlook(_) => .None,
+        .Control(_) => .None,
+    }
+}
+
+pub fn retained_field(mut w: std.json.Writer, key: str, value: hearthd.core.devices.HistoryValue) fails { std.json.Bad } {
+    if value is .Control(control) {
+        write_control(mut w, key, control, "canonical", false)
+        return
+    }
+    w.field(key, std.json.Value.parse(hearthd.core.devices.encode_retained(value))?)
+}
+
+priv fn canonical_field(mut w: std.json.Writer, key: str, state: sdk.StateValue) fails { std.json.Bad } {
+    w.field(key, std.json.Value.parse(hearthd.core.devices.encode_state(state))?)
+}
+
+priv fn write_group(mut w: std.json.Writer, key: str, support: sdk.Support, state: sdk.StateValue,
+    system: str, paired: bool) fails { std.json.Bad } {
+    if state is .Null {
+        canonical_field(mut w, key, state)?
+        return
+    }
+    let fields = hearthd.core.devices.quantities(support, state)
+    let mode: ReadingMode = if paired { .Paired } else { .Plain }
+    if fields.is_empty() || state is .Setting(.Choice(_)) {
+        canonical_field(mut w, key, state)?
+        return
+    }
+    if fields[0].path.is_empty() {
+        group_reading(mut w, key, support, fields[0], system, mode)
+        return
+    }
+    w.key(key)
+    w.begin_object()
+    if state is .Forecast(f) {
+        forecast_periods(mut w, f, support, fields, system, mode)
+    } else {
+        if state is .Light(light) {
+            match light {
+                .Hs { active, .. } => w.field("active", active),
+                .Rgb { active, .. } => w.field("active", active),
+                .Temperature { active, .. } => w.field("active", active),
+                .Xy { active, .. } => w.field("active", active),
+                .Mode(_) => (),
+                .Brightness(_) => (),
+            }
+        }
+        if state is .Setting(.Value(_)) { w.field_str("mode", "value") }
+        if state is .Climate(c) {
+            w.field_str("mode", c.mode.as_str())
+            if c.activity is .Some(a) { w.field_str("activity", a.as_str()) }
+            if c.fan_mode is .Some(fan) { w.field_str("fan_mode", fan.as_str()) }
+        }
+        if state is .Media(m) { media_context(mut w, m) }
+        for field in fields {
+            if field.sample is .Number(_) { group_reading(mut w, field.path[1..], support, field, system, mode) }
+        }
+    }
+    w.end_object()
+}
+
+priv fn media_context(mut w: std.json.Writer, m: sdk.MediaState) {
+    w.field_str("grouping", match m.grouping() {
+        .Standalone => "standalone", .Grouped => "grouped", .Unknown => "unknown",
+    })
+    w.field_str("playback", match m.playback() {
+        .Known(.Idle) => "idle", .Known(.Playing) => "playing", .Known(.Paused) => "paused", .Unknown => "unknown",
+    })
+    if m.album() is .Some(album) { w.field_str("album", album) }
+    if m.artist() is .Some(artist) { w.field_str("artist", artist) }
+    if m.artwork() is .Some(url) { w.field_str("artwork_url", url) }
+    if m.title() is .Some(title) { w.field_str("title", title) }
+    if m.muted() is .Some(muted) { w.field("muted", muted) }
+    if m.position() is .Some(p) { w.field_str("position_anchored_at", p.anchor()) }
+}

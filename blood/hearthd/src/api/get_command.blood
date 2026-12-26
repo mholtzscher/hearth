@@ -1,0 +1,18 @@
+namespace hearthd.api
+
+/// GET /v1/commands/{command_id}.
+pub fn get_command(mut db: hearthd.storage.Database, target: Target) -> Response needs { hearthd.storage.SQLite } {
+    let parts = target.segments
+    if parts.len() != 3 || parts[0] != "v1" || parts[1] != "commands" { return command_problem(.Route) }
+    let id = sdk.CommandId.parse(parts[2]) ?? return problem(400, "command_id must be a canonical Hearth Command ID")
+    let item = hearthd.core.devices.get_command(mut db, id) catch {
+        hearthd.core.devices.CommandError.CommandNotFound => return problem(404, "command not found"),
+        hearthd.core.devices.CommandError.EntityNotFound | hearthd.core.devices.CommandError.UnsupportedOperation |
+        hearthd.core.devices.CommandError.CommandIdConflict | hearthd.core.devices.CommandError.InvalidTransition =>
+            return command_problem(.Internal),
+        hearthd.storage.StorageError.Create(_) | hearthd.storage.StorageError.InvalidInput |
+        hearthd.storage.StorageError.SQLiteCode(_) | hearthd.storage.StorageError.Parameters |
+        hearthd.storage.StorageError.InvalidColumn | hearthd.storage.StorageError.Configuration => return command_problem(.Internal),
+    }
+    json(200, command_body(item))
+}

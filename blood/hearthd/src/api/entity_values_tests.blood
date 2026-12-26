@@ -1,0 +1,91 @@
+namespace hearthd.presentation
+
+priv fn render_reading(s: sdk.Support, v: hearthd.core.devices.HistoryValue, system: str, paired: bool) -> str fails { std.json.Bad } {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    write_value(mut w, "reading", s, v, system, paired)?
+    retained_field(mut w, "value", v)?
+    w.end_object()
+    w.finish()
+}
+
+test "Color coordinates scale only on display and null stays null" {
+    let v: hearthd.core.devices.HistoryValue = .Light(.Xy { active: false, color: sdk.ColorXy.new(2500, 5000)? })
+    let body = render_reading(.Light(.Xy), v, "metric", true)?
+    assert body.contains(r#""x":{"value":0.25,"unit":"1","label":"","fraction_digits":4}"#)
+    assert body.contains(r#""x":2500"#)
+    assert body.contains(r#""active":false"#)
+    assert render_reading(.Sensor(.Temperature), .Null, "us", true)? == r#"{"reading":null,"value":null}"#
+}
+
+test "household temperatures keep canonical history and choice settings omit missing numbers" {
+    let v: hearthd.core.devices.HistoryValue = .Sensor(sdk.SensorState.temperature(20000)?)
+    assert render_reading(.Sensor(.Temperature), v, "us", false)? == r#"{"reading":68,"value":20000}"#
+    assert render_reading(.Sensor(.Temperature), v, "metric", false)? == r#"{"reading":20,"value":20000}"#
+    assert render_reading(.Sensor(.Temperature), .Null, "us", false)? == r#"{"reading":null,"value":null}"#
+    let s: sdk.Support = .Setting(sdk.SettingSupport.numeric(0.0, 10.0, .None, .None, ["auto"])?)
+    let choice = render_reading(s, .Setting(.Choice(sdk.SettingLabel.new("auto")?)), "us", true)?
+    assert choice.contains(r#""choice":"auto""#) && !choice.contains("unit")
+    let manual = render_reading(s, .Setting(.Value(sdk.SettingNumber.new(0.0)?)), "metric", true)?
+    assert manual.contains(r#""value":0,"unit":"1""#)
+    assert manual.contains(r#""range":{"minimum":0,"maximum":10}"#)
+}
+
+test "media preserves title and zero volume without inventing position" {
+    let s: sdk.Support = .Media(sdk.MediaSupport.new([], [])?)
+    let m = sdk.MediaState.new(.Known(.Playing), .Standalone, .Some(sdk.MediaVolume(0)), .Some(false),
+        .Some("Song"), .None, .None, .None, .None, .None)?
+    let body = render_reading(s, .Media(m), "us", true)?
+    assert body.contains(r#""volume_percent":{"value":0,"unit":"%","label":"%","fraction_digits":0}"#)
+    assert body.contains(r#""title":"Song""#) && !body.contains("position")
+}
+
+test "forecast uses period indices and whole degree metadata without rounding readings" {
+    let s: sdk.Support = .Forecast(.Hourly)
+    let raw = r#"{"periods":[{"starts_at":"2026-11-09T19:00:00Z","temperature":21.5},{"starts_at":"2026-11-09T20:00:00Z","precipitation_probability":0}]}"#
+    let state = hearthd.core.devices.decode_state(s, raw)?
+    let .Forecast(f) = state else {
+        assert false
+        return
+    }
+    let body = render_reading(s, .Forecast(f.clone()), "us", true)?
+    assert body.contains(r#""temperature":{"value":70.7,"unit":"[degF]","label":"°F","fraction_digits":0}"#)
+    assert body.contains(r#""precipitation_probability":{"value":0,"unit":"%","label":"%","fraction_digits":0}"#)
+    assert body.contains(r#""temperature":21.5"#)
+    let w = std.json.Writer.new()
+    w.begin_object()
+    for field in hearthd.core.devices.quantities(s, state) {
+        group_reading(mut w, field.path, s, field, "canonical", .Metadata)
+    }
+    w.end_object()
+    let meta = w.finish()
+    assert meta.contains(r#""/periods/0/temperature":{"unit":"Cel","label":"°C","fraction_digits":0}"#)
+    assert meta.contains("/periods/1/precipitation_probability") && !meta.contains("/periods/1/temperature")
+}
+
+test "thermostat keeps mode and present zero humidity while projecting only reported temperatures" {
+    let limits = sdk.ClimateRange.new(sdk.MilliCelsius(0), sdk.MilliCelsius(30000))?
+    let s = sdk.ClimateSupport.new([.Heat], [], limits, sdk.ClimateHumidity(0.0), sdk.ClimateHumidity(100.0), [])?
+    let c = sdk.ClimateState { mode: .Heat, current_temperature: .Some(sdk.MilliCelsius(20000)), current_humidity: .Some(sdk.ClimateHumidity(0.0)) }
+    let body = render_reading(.Climate(s.clone()), .Climate(c.clone()), "us", true)?
+    assert body.contains(r#""mode":"heat""#)
+    assert body.contains(r#""current_temperature":{"value":68,"unit":"[degF]""#)
+    assert body.contains(r#""current_humidity":{"value":0,"unit":"%""#)
+    assert !body.contains("target_temperature")
+    let canonical = render_reading(.Climate(move s), .Climate(move c), "canonical", true)?
+    assert canonical.contains(r#""current_temperature":{"value":20000,"unit":"mCel"}"#)
+}
+
+test "outlook distinguishes an empty details object from an absent one" {
+    let key = sdk.SeriesKey.parse("pollen")?
+    let scale = sdk.Scale.new(.Category, [sdk.Band.new(1.0, "Low", .Normal)?, sdk.Band.new(2.0, "High", .High)?])?
+    let n = sdk.Category.new(1, 2)?.numeric(.Some(move scale))?
+    let o = sdk.OutlookSupport.new([sdk.Series.new(key.clone(), "Pollen", move n, .None)?])?
+    let values: Map<sdk.SeriesKey, f64> = Map.new()
+    values.insert(move key, 1.0)
+    let day = hearthd.core.devices.HistoryDay { date: sdk.Date.parse("2026-11-09")?, values: move values, details: .Some(Map.new()) }
+    let body = render_reading(.DailyOutlook(o.clone()), .DailyOutlook([day.clone()]), "metric", false)?
+    assert body.split(r#""details":{}"#).len() == 3
+    day.details = .None
+    assert !render_reading(.DailyOutlook(move o), .DailyOutlook([move day]), "metric", false)?.contains("details")
+}

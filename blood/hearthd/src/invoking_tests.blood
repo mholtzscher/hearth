@@ -1,0 +1,242 @@
+namespace hearthd
+
+priv fn finish_invocations(move owner: Invocations) {
+    loop (current: Invocations = move owner) {
+        assert current.empty()
+        let result = Invocations.finish(move current)
+        match move result {
+            .None => break
+            .Some(left) => continue(move left)
+        }
+    }
+}
+
+test "mixed FIFO saturation records refusal and fences prevent queued work" {
+    provide { telemetry.Completion.Discard, std.sys.Host, std.sys.Threads.Live, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let path = dir.join("invoke.db")?
+        let db = hearthd.storage.Database.boot(path, .Create)?
+        defer db.close()?
+        let lock = hearthd.storage.Database.open(path, .ReadWrite)?
+        defer lock.close()?
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let owner = Invocations.new()
+        defer finish_invocations(move owner)
+        let at = std.sys.Clock.wall()
+        let g = s.start(mut db, settings("one"), "controls", "1", at) { move ctx =>
+            provide { std.sys.Clock.Live } { parked_delivery_worker(move ctx) }
+        }?
+        let run = s.active_run("one", g) ?? ""
+        let key = sdk.FunctionKey.parse("inspect")?
+        let schema = sdk.ObjectSchema.parse(r#"{"type":"object","properties":{"n":{"type":"number"}},"required":["n"]}"#)?
+        let spec = sdk.FunctionSpec.new(key.clone(), "Inspect", schema.clone(), schema.clone(), 60000)?
+        let catalog = sdk.Catalog.new([move spec])?
+        let revision = hearthd.core.adapters.register_catalog(mut db, "one", run, catalog, at)?
+        let f = hearthd.core.adapters.get_function(mut db, "one", key)?
+        let args = sdk.Object.parse(r#"{"n":9007199254740993}"#)?
+        let id = hearthd.core.adapters.reserve_invocation_id()?
+        let bad = sdk.Object.parse("{}")?
+        assert (try {
+            owner.start_reserved(mut db, mut s, id, f, bad)?
+            false
+        } catch { hearthd.core.adapters.InvocationError.InvalidArguments => true, _ => ? })
+        owner.start_reserved(mut db, mut s, id, f, args)?
+        assert (try {
+            owner.start_reserved(mut db, mut s, id, f, args)?
+            false
+        } catch { hearthd.core.adapters.InvocationError.IdConflict => true, _ => ? })
+        let sends = Deliveries.new()
+        defer finish_deliveries(move sends)
+        let dest = delivery_destination(mut db, "one", run)?
+        for _ in 0..15 { let _ = sends.send(mut db, mut s, dest, "Title", "Body")? }
+        let busy = owner.start(mut db, mut s, "one", key, args)?
+        let saved = owner.advance(mut db, s)
+        assert saved.len() == 1 && saved[0] is .Committed(change) && change.changed && change.invocation.id == busy
+        let row = hearthd.core.adapters.get_invocation(mut db, busy)?
+        assert row.completion is .Some(done) && done.outcome is .NotExecuted(code) && code.as_str() == "adapter_busy"
+        let timeout = owner.start(mut db, mut s, "one", key, args)?
+        lock.batch("BEGIN IMMEDIATE")?
+        let now = std.sys.Clock.now()
+        provide { std.sys.Clock.Test } {
+            std.sys.Clock.Test.advance(std.time.nanos(now - std.sys.Clock.now()))
+            assert owner.advance(mut db, s).is_empty()
+            std.sys.Clock.Test.advance(std.time.nanos(5000000000))
+            let errors = owner.advance(mut db, s)
+            assert errors.len() == 1 && errors[0] is .PersistenceFailed { id: failed, cause: .WriteTimeout } && failed == timeout
+        }
+        lock.rollback()?
+        s.stop(mut db, at)?
+        assert sends.advance(mut db, s).len() == 15
+        assert owner.advance(mut db, s).len() == 1
+        let fenced = hearthd.core.adapters.get_invocation(mut db, id)?
+        assert fenced.revision == revision && fenced.completion is .Some(end) && end.outcome is .NotExecuted(unavailable) && unavailable.as_str() == "adapter_unavailable"
+        assert hearthd.core.adapters.get_invocation(mut db, timeout)?.completion.is_none()
+        let absent = hearthd.core.adapters.reserve_invocation_id()?
+        assert (try {
+            owner.start_reserved(mut db, mut s, absent, f, args)?
+            false
+        } catch { hearthd.core.adapters.InvocationError.AdapterUnavailable => true, _ => ? })
+        assert (try {
+            let _ = hearthd.core.adapters.get_invocation(mut db, absent)?
+            false
+        } catch { hearthd.core.adapters.InvocationError.NotFound => true, _ => ? })
+        let limit = until_limit()
+        while !s.reap() { assert std.sys.Clock.now() < limit.monotonic_ns }
+    }
+}
+
+priv fn invocation_worker(move ctx: hearthd.runtime.WorkerContext<hearthd.config.Adapter>) needs { std.sys.Clock } {
+    let limit = until_limit()
+    for i in 0..3 {
+        let result = try hearthd.runtime.receive(ctx.inbox, limit)
+        match move result {
+            .Err(_) => { assert false }
+            .Ok(job) => match move job {
+                .Notification { request: _, reply } => { let _ = sdk.discard_send(move reply); assert false }
+                .Command { request: _, reply } => { let _ = sdk.discard_command(move reply); assert false }
+                .Function { request, reply } => {
+                    if i == 2 {
+                        let _ = sdk.discard_call(move reply)
+                    } else {
+                        let text = if i == 0 { request.arguments().object().normalized() } else { "{}" }
+                        let .Ok(value) = try sdk.Object.parse(text) else {
+                            let _ = sdk.discard_call(move reply)
+                            assert false
+                            continue
+                        }
+                        let _ = sdk.finish_call(move reply, request.result(move value))
+                    }
+                    ctx.control.serviced()
+                }
+            }
+        }
+    }
+    provide { hearthd.runtime.CoreSender.Bound(ctx.sender) } {
+        let reading: Option<sdk.Observation> = try observation()
+        if reading is .Some(item) {
+            let _ = try sdk.CorePort.report(item.clone(), limit)
+        } else { assert false }
+    }
+    parked_delivery_worker(move ctx)
+}
+
+test "unattended replies retain their original contract across catalog replacement and age independently" {
+    provide { telemetry.Completion.Discard, std.sys.Host, std.sys.Threads.Live, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let path = dir.join("invoke.db")?
+        let db = hearthd.storage.Database.boot(path, .Create)?
+        defer db.close()?
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let owner = Invocations.new()
+        defer finish_invocations(move owner)
+        let at = std.sys.Clock.wall()
+        let g = s.start(mut db, settings("one"), "controls", "1", at) { move ctx =>
+            provide { std.sys.Clock.Live } { invocation_worker(move ctx) }
+        }?
+        let run = s.active_run("one", g) ?? ""
+        let key = sdk.FunctionKey.parse("inspect")?
+        let schema = sdk.ObjectSchema.parse(r#"{"type":"object","properties":{"n":{"type":"number"}},"required":["n"]}"#)?
+        let spec = sdk.FunctionSpec.new(key.clone(), "Inspect", schema.clone(), schema.clone(), 60000)?
+        let catalog = sdk.Catalog.new([move spec])?
+        let revision = hearthd.core.adapters.register_catalog(mut db, "one", run, catalog, at)?
+        let args = sdk.Object.parse(r#"{"n":9007199254740993}"#)?
+        let first = owner.start(mut db, mut s, "one", key, args)?
+        let second = owner.start(mut db, mut s, "one", key, args)?
+        let third = owner.start(mut db, mut s, "one", key, args)?
+        let fourth = owner.start(mut db, mut s, "one", key, args)?
+        {
+            let gate = barrier(s, g)
+            defer hearthd.runtime.CoreReply.discard(move gate)
+            // Simulate retained catalog replacement independently of worker fencing.
+            db.batch("""
+                UPDATE adapter_function_catalogs SET catalog_revision='afc_01912345-1234-7123-8123-123456789abc',
+                functions_json=replace(functions_json,'Inspect','Replacement') WHERE adapter_id='one'
+                """)?
+            assert hearthd.core.adapters.get_function(mut db, "one", key)?.revision != revision
+            let saved = owner.advance(mut db, s)
+            assert saved.len() == 3
+            let row = hearthd.core.adapters.get_invocation(mut db, first)?
+            assert row.revision == revision && row.deadline.ns == row.started_at.ns + 60000000000
+            assert row.arguments.object().normalized() == args.normalized()
+            assert row.completion is .Some(done) && done.outcome is .Succeeded(value) && value.object().normalized() == args.normalized()
+            let invalid = hearthd.core.adapters.get_invocation(mut db, second)?
+            assert invalid.completion is .Some(bad) && bad.outcome is .Unknown(reason) && reason.as_str() == "invalid_response"
+            let lost = hearthd.core.adapters.get_invocation(mut db, third)?
+            assert lost.completion is .Some(discarded) && discarded.outcome is .Unknown(_)
+            let now = std.sys.Clock.now()
+            provide { std.sys.Clock.Test } {
+                std.sys.Clock.Test.advance(std.time.nanos(now + 61000000000 - std.sys.Clock.now()))
+                let aged = owner.advance(mut db, s)
+                assert aged.len() == 1 && aged[0] is .Committed(c) && c.invocation.id == fourth
+                let expired = hearthd.core.adapters.get_invocation(mut db, fourth)?
+                assert expired.completion is .Some(timeout) && timeout.outcome is .NotExecuted(expiry) && expiry.as_str() == "deadline_expired"
+            }
+            assert owner.advance(mut db, s).is_empty()
+        }
+        s.stop(mut db, at)?
+        let limit = until_limit()
+        while !s.reap() { assert std.sys.Clock.now() < limit.monotonic_ns }
+    }
+}
+
+test "lost and expired handoffs remain distinct and repeated terminals never report a new change" {
+    provide { telemetry.Completion.Discard, std.sys.Host, std.sys.Threads.Live, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let path = dir.join("invoke.db")?
+        let db = hearthd.storage.Database.boot(path, .Create)?
+        defer db.close()?
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let owner = Invocations.new()
+        defer finish_invocations(move owner)
+        let at = std.sys.Clock.wall()
+        let run = hearthd.core.adapters.activate(mut db, "one", "controls", "1", at)?
+        let key = sdk.FunctionKey.parse("inspect")?
+        let schema = sdk.ObjectSchema.parse(r#"{"type":"object","properties":{"n":{"type":"number"}},"required":["n"]}"#)?
+        let spec = sdk.FunctionSpec.new(key.clone(), "Inspect", schema.clone(), schema.clone(), 60000)?
+        let catalog = sdk.Catalog.new([move spec])?
+        let _ = hearthd.core.adapters.register_catalog(mut db, "one", run, catalog, at)?
+        let f = hearthd.core.adapters.get_function(mut db, "one", key)?
+        let args = sdk.Object.parse(r#"{"n":9007199254740993}"#)?
+        let id = hearthd.core.adapters.reserve_invocation_id()?
+        let ns = std.sys.Clock.now()
+        let lost = hearthd.core.adapters.start_invocation(mut db, id, f, args, at, ns)?
+        let again = lost.call.clone()
+        let expired_id = hearthd.core.adapters.reserve_invocation_id()?
+        let expired = hearthd.core.adapters.start_invocation(mut db, expired_id, f, args, at, ns)?
+        let unavailable = dispatch_invocation(mut db, mut s, 1, move lost)
+        owner.work.push_linear(move unavailable)
+        let result = owner.advance(mut db, s)
+        assert result.len() == 1 && result[0] is .Committed(first) && first.changed
+        let row = hearthd.core.adapters.get_invocation(mut db, id)?
+        assert row.completion is .Some(done) && done.outcome is .NotExecuted(code) && code.as_str() == "adapter_unavailable"
+        owner.work.push_linear(uncertain_call(again, "transport_error"))
+        let repeated = owner.advance(mut db, s)
+        assert repeated.len() == 1 && repeated[0] is .Committed(second) && !second.changed
+        provide { std.sys.Clock.Test } {
+            std.sys.Clock.Test.advance(std.time.nanos(ns + 60000000000 - std.sys.Clock.now()))
+            let late = dispatch_invocation(mut db, mut s, 1, move expired)
+            owner.work.push_linear(move late)
+            assert owner.advance(mut db, s).len() == 1
+        }
+        let late_row = hearthd.core.adapters.get_invocation(mut db, expired_id)?
+        assert late_row.completion is .Some(end) && end.outcome is .NotExecuted(reason) && reason.as_str() == "deadline_expired"
+        let fault_id = hearthd.core.adapters.reserve_invocation_id()?
+        let fault = hearthd.core.adapters.start_invocation(mut db, fault_id, f, args, at, ns)?
+        owner.work.push_linear(uncertain_call(fault.call, "transport_error"))
+        db.batch("""
+            CREATE TEMP TRIGGER fail_completion BEFORE UPDATE ON adapter_function_invocations
+            BEGIN SELECT RAISE(ABORT,'write failed'); END;
+            """)?
+        let failed = owner.advance(mut db, s)
+        assert failed.len() == 1 && failed[0] is .PersistenceFailed { id: failed_id, cause: .Storage(_) } && failed_id == fault_id
+        db.batch("DROP TRIGGER fail_completion")?
+        assert owner.advance(mut db, s).is_empty()
+        assert hearthd.core.adapters.get_invocation(mut db, fault_id)?.completion.is_none()
+    }
+}

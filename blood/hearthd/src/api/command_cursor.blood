@@ -1,0 +1,27 @@
+namespace hearthd.api
+
+@derive(std.Json)
+priv struct CommandCursor {
+    v: i64, resource: str, requested_at: str, id: str,
+    @std.Json(omit_empty: true) entity_id: str = "",
+    @std.Json(omit_empty: true) status: str = "",
+}
+
+priv struct CommandCursorScope { resource: str, entity_id: str, status: str }
+
+priv fn command_position(token: str, scope: CommandCursorScope)
+    -> hearthd.core.devices.CommandPosition fails { RequestError } {
+    let text = decode_cursor(token)?
+    let fields = std.json.decode<Map<str, std.json.Value>>(text) ?? fail .InvalidCursor
+    for key in fields.keys_view() {
+        if key == "status" && scope.resource == "commands" { continue }
+        if key != "v" && key != "resource" && key != "requested_at" && key != "id" && key != "entity_id" {
+            fail .InvalidCursor
+        }
+    }
+    let p = std.json.decode<CommandCursor>(text) ?? fail .InvalidCursor
+    let at = std.time.parse_rfc3339(p.requested_at) ?? fail .InvalidCursor
+    if p.v != 1 || p.resource != scope.resource || p.entity_id != scope.entity_id || p.status != scope.status ||
+        std.time.format_rfc3339(at) != p.requested_at { fail .InvalidCursor }
+    hearthd.core.devices.CommandPosition { requested_at: at, id: sdk.CommandId.parse(p.id) ?? fail .InvalidCursor }
+}

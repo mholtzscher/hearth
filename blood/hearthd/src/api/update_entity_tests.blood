@@ -1,0 +1,37 @@
+namespace hearthd.api
+
+test "Entity patches change enablement and restore Device inheritance on null" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+        defer db.close()?
+        let media: Option<str> = .Some("application/merge-patch+json; charset=utf-8")
+        let at = std.sys.Clock.wall()
+        let run = hearthd.core.adapters.activate(mut db, "custom", "monitor", "1", at)?
+        let _ = hearthd.core.adapters.record_health(mut db, "custom", run, .Healthy, at, at)?
+        entity_fixture(mut db)?
+        let target = Target.parse("/v1/entities/$FIRST_ENTITY")?
+        let patch_problem = r#"{"title":"Bad Request","status":400,"detail":"invalid metadata patch"}"#
+        let initial = update_entity(mut db, target, media, "{}", "us")
+        assert initial.status == 200
+        assert update_entity(mut db, target, media, "{\"enabled\":null}", "us").status == 422
+        let bad = "{\"tag_ids\":[\"lbl_01950000-0000-7000-8000-000000000009\"]}"
+        let absent = update_entity(mut db, target, media, bad, "us")
+        assert absent.status == 400 && absent.content_type == "application/problem+json" && absent.body == patch_problem
+        let wrong = "{\"name_override\":\"Lost\",\"area_id\":\"lbl_01950000-0000-7000-8000-000000000002\"}"
+        let wrong_kind = update_entity(mut db, target, media, wrong, "us")
+        assert wrong_kind.status == 400 && wrong_kind.content_type == "application/problem+json" && wrong_kind.body == patch_problem
+        let overlap = "{\"area_id\":\"lbl_01950000-0000-7000-8000-000000000009\",\"tag_ids\":[\"lbl_01950000-0000-7000-8000-000000000009\"]}"
+        let both = update_entity(mut db, target, media, overlap, "us")
+        assert both.status == 400 && both.content_type == "application/problem+json" && both.body == patch_problem
+        assert update_entity(mut db, target, media, "{}", "us").body == initial.body
+        let edit = "{\"enabled\":true,\"area_id\":\"lbl_01950000-0000-7000-8000-000000000001\"}"
+        let changed = update_entity(mut db, target, media, edit, "us")
+        assert changed.status == 200 && changed.body.contains("\"enabled\":true")
+        assert changed.body.contains("\"source\":\"entity\"") && changed.body.contains("Trees")
+        let cleared = update_entity(mut db, target, media, "{\"area_id\":null,\"name_override\":null}", "us")
+        assert cleared.body.contains("\"source\":\"device\"") && cleared.body.contains("\"name\":\"Tree Pollen Level\"")
+        assert update_entity(mut db, target, media, "{}", "us").body == cleared.body
+    }
+}

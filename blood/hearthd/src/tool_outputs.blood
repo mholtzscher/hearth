@@ -1,0 +1,12 @@
+namespace hearthd
+
+priv fn tool_output(mut app: Application, mut server: api.Server, move outcome: ToolOutcome)
+    needs { api.Http, std.sys.Stdio } {
+    if outcome.target is .Agent { .. } {
+        app.pending_agent.push(move outcome)
+        return
+    }
+    let .Mcp { token, request } = move outcome.target else { return }
+    let reply = mcp.tool_reply(request, outcome.result.text(), outcome.result.is_error())
+    deliver_mcp(mut app, mut server, token, move reply) catch { error => client_failure(error) }
+}

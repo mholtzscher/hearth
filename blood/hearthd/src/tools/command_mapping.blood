@@ -1,0 +1,43 @@
+namespace hearthd.tools
+
+priv fn command_summary(mut w: std.json.Writer, item: hearthd.core.devices.CommandRecord) {
+    w.field("command_id", item.identity.id.as_str())
+    w.field("entity_id", item.entity.as_str())
+    w.field("operation", hearthd.core.devices.operation_name(item.operation))
+    w.field("status", hearthd.core.devices.command_status(item.state))
+    w.field("requested_at", std.time.format_rfc3339(item.requested_at))
+    if item.completed_at is .Some(at) { w.field("completed_at", std.time.format_rfc3339(at)) }
+    if hearthd.core.devices.command_failure_code(item.state) is .Some(code) { w.field("failure_code", code) }
+}
+
+priv fn command_detail(item: hearthd.core.devices.CommandRecord) -> ToolResult {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    command_summary(mut w, item)
+    let parameters = std.json.Value.parse(hearthd.core.devices.encode_parameters(item.operation)) ?? return internal_error()
+    w.field("parameters", parameters)
+    w.field("deadline_at", std.time.format_rfc3339(item.deadline))
+    if item.accepted_at is .Some(at) { w.field("accepted_at", std.time.format_rfc3339(at)) }
+    if item.state is .Satisfied(obs) { w.field("outcome_observation_id", obs.as_str()) }
+    w.end_object()
+    success_json(w.finish())
+}
+
+priv fn command_page(page: hearthd.core.devices.CommandPage, scope: CommandScope) -> ToolResult {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.key("items")
+    w.begin_array()
+    for item in page.items {
+        w.begin_object()
+        command_summary(mut w, item)
+        w.end_object()
+    }
+    w.end_array()
+    if page.more && !page.items.is_empty() {
+        let token = command_token(page.items[page.items.len() - 1], scope) ?? return internal_error()
+        w.field("next_cursor", token)
+    }
+    w.end_object()
+    success_json(w.finish())
+}

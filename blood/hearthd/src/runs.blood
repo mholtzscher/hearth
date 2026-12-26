@@ -1,0 +1,61 @@
+namespace hearthd
+
+pub struct Runs {
+    priv active: Set<str>
+    priv ready: Vec<RunWork>
+    priv effects: EffectWaiters
+    priv pending: Map<str, core.automations.RunExecution>
+    priv parents: Map<str, core.automations.RunExecution>
+    priv delays: Vec<RunDelay>
+}
+
+priv struct RunDelay { cursor: core.automations.RunExecution, due: u64 }
+
+pub fn Runs.new() -> Runs {
+    Runs { active: Set.new(), ready: [], effects: EffectWaiters.new(), pending: Map.new(), parents: Map.new(), delays: [] }
+}
+
+pub fn Runs.is_empty(owner: Runs) -> bool { owner.active.len() == 0 }
+
+pub fn Runs.start(mut owner: Runs, move launch: core.automations.Launch) -> bool {
+    if !owner.active.insert(launch.run.as_str().to_owned()) { return false }
+    owner.ready.push(.Launch(move launch))
+    true
+}
+
+priv fn wake_delays(mut owner: Runs, accepting: bool) needs { std.sys.Clock } {
+    let waiting = std.mem.replace(mut owner.delays, [])
+    let now = std.sys.Clock.now()
+    while !waiting.is_empty() {
+        let .Ok(delay) = try waiting.pop() else { break }
+        if accepting && now < delay.due { owner.delays.push(move delay); continue }
+        owner.ready.push(.Resume(move delay.cursor, .DelayElapsed, write_budget()))
+    }
+}
+
+/// Snapshot after waking timers. Immediate refusals and child completions
+/// enqueue their continuations for a later turn.
+pub fn Runs.advance(mut owner: Runs, mut db: storage.Database, mut supervisor: Supervisor,
+    mut commands: Commands, mut deliveries: Deliveries, mut invocations: Invocations, accepting: bool) -> Vec<RunResult>
+    needs { telemetry.Completion, storage.SQLite, storage.AdmissionCommit, core.Digest, std.sys.Clock, std.sys.Random } {
+    wake_delays(mut owner, accepting)
+    let batch = std.mem.replace(mut owner.ready, [])
+    let results: Vec<RunResult> = []
+    while !batch.is_empty() {
+        let .Ok(work) = try batch.pop() else { break }
+        let run = work_id(work)
+        let outcome = drive_run(mut owner, run, move work, mut db, mut supervisor, mut commands, mut deliveries, mut invocations, accepting)
+        if outcome is .Some(done) {
+            let _ = owner.active.remove(run.as_str())
+            if owner.parents.remove(run.as_str()) is .Some(parent) {
+                if done is .Unresolved { .. } {
+                    owner.ready.push(.Cleanup(parent.run_id().to_owned(), .Execution(.Unresolved), write_budget()))
+                } else {
+                    owner.ready.push(.Resume(move parent, .ChildCompleted(run.clone()), write_budget()))
+                }
+            }
+            results.push(RunResult { run: move run, outcome: done })
+        }
+    }
+    move results
+}

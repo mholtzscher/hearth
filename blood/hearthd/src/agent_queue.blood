@@ -1,0 +1,59 @@
+namespace hearthd
+
+priv fn start_turn(mut q: AgentTurns, mut server: api.Server, mut db: storage.Database,
+    handle: u64, move item: QueuedTurn, settings: config.Agent, assets: api.AgentAssets, catalog: str, units: str)
+    needs { api.Http, std.sys.Clock, storage.SQLite, telemetry.Completion } {
+    let owner = TurnOwner { handle, key: item.id.as_str().to_owned(), prompt: item.input.prompt().to_owned(),
+        started: std.sys.Clock.wall() }
+    let _ = q.busy.insert(owner.key.clone())
+    q.states.insert(owner.key.clone(), .Running(owner.started))
+    let admitted = core.agent.admit_turn(mut db, settings, item.id, move item.input, item.deadline, item.submitted) catch {
+        core.agent.DialogError.Missing => return reject_turn(mut q, mut server, owner, .Missing, .None),
+        core.agent.DialogError.ProviderChanged => return reject_turn(mut q, mut server, owner, .ProviderChanged, .None),
+        core.agent.DialogError.BudgetExceeded => return reject_turn(mut q, mut server, owner, .BudgetExceeded, .None),
+        core.agent.AnswerError.Closed => return reject_turn(mut q, mut server, owner, .QuestionClosed, .None),
+        core.agent.AnswerError.Invalid => return reject_turn(mut q, mut server, owner, .InvalidAnswer, .None),
+        core.agent.AdmissionError.Timeout => return reject_turn(mut q, mut server, owner, .Deadline, .None),
+        core.agent.DialogError.Indeterminate(_) | storage.StorageError.Create(_) | storage.StorageError.InvalidInput
+        | storage.StorageError.SQLiteCode(_) | storage.StorageError.Parameters | storage.StorageError.InvalidColumn
+        | storage.StorageError.Configuration => return reject_turn(mut q, mut server, owner, .Failed, .Some(.Persist)),
+    }
+    let actor = AgentTurn.new(move admitted, settings, assets, catalog, units)
+        ?? return reject_turn(mut q, mut server, owner, .Failed, .Some(.Runner))
+    q.active.push_linear(ActiveTurn { owner: move owner, actor: move actor })
+}
+
+priv fn reject_turn(mut q: AgentTurns, mut server: api.Server, owner: TurnOwner,
+    reason: core.agent.TurnFailure, failure: Option<AgentFailure>)
+    needs { api.Http, std.sys.Clock, telemetry.Completion } {
+    q.listeners.emit(mut server, owner.handle, .Failed(reason))
+    let error: api.AgentTurnError = if reason is .Failed { .Internal } else { turn_http(reason) }
+    q.listeners.failure(mut server, owner.handle, error)
+    let detail = failure ?? agent_reason_failure(reason)
+    publish_agent_failed(owner.key, detail, .Some(owner.started), 0, 0)
+    release_turn(mut q, owner, .Some(reason))
+}
+
+// Snapshot insertion order. Only the first unblocked entry can take a gate.
+priv fn admit_ready(mut q: AgentTurns, mut server: api.Server, mut db: storage.Database,
+    settings: config.Agent, assets: api.AgentAssets, catalog: str, units: str)
+    needs { api.Http, std.sys.Clock, storage.SQLite, telemetry.Completion } {
+    let handles: Vec<u64> = []
+    for handle in q.pending.keys_view() { handles.push(handle) }
+    for handle in handles {
+        let .Some(entry) = q.pending.get_view(handle) else { continue }
+        let key = entry.id.as_str().to_owned()
+        if std.sys.Clock.now() >= entry.deadline.monotonic_ns {
+            let _ = q.pending.shift_remove(handle)
+            q.listeners.emit(mut server, handle, .Failed(.Deadline))
+            q.listeners.failure(mut server, handle, .Deadline)
+            publish_agent_failed(key, .Deadline, .None, 0, 0)
+            if !q.busy.contains(key) && !waiting_turn(q, key) && q.states.get_view(key) is .Some(.Running(_)) {
+                let _ = q.states.remove(key)
+            }
+        } else if !q.busy.contains(key) {
+            let .Some(item) = q.pending.shift_remove(handle) else { continue }
+            start_turn(mut q, mut server, mut db, handle, move item, settings, assets, catalog, units)
+        }
+    }
+}

@@ -1,0 +1,20 @@
+namespace hearthd.tools
+
+pub fn create_label(mut db: hearthd.storage.Database, p: Parameters) -> ToolResult
+    needs { hearthd.storage.SQLite, std.sys.Clock, std.sys.Random } {
+    if (try p.only(["name", "kind"])) is .Err(reason) { return invalid_parameters(reason) }
+    let name = match move (try p.text("name")) {
+        .Err(reason) => return invalid_parameters(reason),
+        .Ok(value) => move value,
+    }
+    let kind: hearthd.core.devices.LabelKind = match move (try p.text("kind")) {
+        .Err(reason) => return invalid_parameters(reason),
+        .Ok("area") => .Area,
+        .Ok("tag") => .Tag,
+        .Ok(_) => return invalid_parameters(.ConstraintViolation("kind")),
+    }
+    match move (try hearthd.core.devices.create_label(mut db, kind, name, std.sys.Clock.wall())) {
+        .Err(error) => label_failure(error),
+        .Ok(label) => success(label_detail(move label)),
+    }
+}

@@ -1,0 +1,85 @@
+namespace hearthd
+
+priv layer TermOnCommit: storage.AdmissionCommit needs { storage.SQLite, std.sys.Signals.TestControl } {
+    fn finish(mut db: storage.Database) -> storage.Commit {
+        assert db.commit_write() is .Committed
+        std.sys.Signals.Test.inject(.Term)
+        .Committed
+    }
+}
+
+test "termination at schedule commit retains the launch and leaves due sequence unclaimed" {
+    provide { telemetry.Completion.Discard, std.sys.Host, storage.SQLite, core.Digest, storage.AdmissionCommit.Live } {
+        provide { std.sys.Signals.Test } {
+            let dir = std.r#test.TempDir.new()?
+            defer dir.close()?
+            let db = storage.Database.boot(dir.join("cut.db")?, .Create)?
+            defer db.close()?
+            let watcher = std.sys.Signals.open([.Term])?
+            defer watcher.close()?
+            let site = core.devices.garden(mut db, turn_time(0))?
+            let entity = site.entity.as_str()
+            let raw = """
+                {"name":"Alarm","enabled":true,"triggers":[{"id":"alarm","kind":"cron","expression":"1 * * * *"},
+                {"id":"tree","kind":"sequence","stages":[{"entity_id":"$entity","for_seconds":2,
+                "comparisons":[{"value_pointer":"","operator":"gte","operand":4}]}]}],
+                "steps":[{"id":"send","kind":"notification","destination_id":"ndst_01950000-0000-7000-8000-000000000002","title":"","message":"ok"}]}
+                """
+            let _ = core.automations.create(mut db, core.automations.parse_create(raw)?, turn_time(0))?
+            let timers = provide { TimerClock(turn_time(0)) } { boot_timers(mut db, "UTC")? }
+            let app = new_application(move timers)
+            provide { TimerClock(turn_time(1)) } {
+                let fact = core.devices.report_tree(mut db, site, "1", 4.0)?
+                assert core.automations.admit_since(mut db, move fact, turn_time(1), app.timers.startup)?.is_empty()
+            }
+            check_rows(mut db, "SELECT count(*) FROM automation_sequences WHERE due_at IS NOT NULL", 1)?
+            provide { TimerClock(turn_time(60)), TermOnCommit } {
+                assert timer_turns(mut app, mut db, watcher)
+            }
+            assert !app.accepting && !app.runs.is_empty() && app.timers.stopped
+            assert app.timers.sequence_second == 0 && !db.transaction_open()
+            check_rows(mut db, "SELECT count(*) FROM automation_history", 1)?
+            check_rows(mut db, "SELECT count(*) FROM automation_sequences WHERE due_at IS NOT NULL", 1)?
+        }
+    }
+}
+
+test "a cut at sequence commit permits idle pacing even with a full batch and more due" {
+    provide { telemetry.Completion.Discard, std.sys.Host, storage.SQLite, core.Digest, storage.AdmissionCommit.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("holds.db")?, .Create)?
+        defer db.close()?
+        let site = core.devices.garden(mut db, turn_time(0))?
+        let timers = provide { TimerClock(turn_time(0)) } { boot_timers(mut db, "UTC")? }
+        let entity = site.entity.as_str()
+        let raw = """
+            {"name":"Hold","enabled":true,"triggers":[{"id":"tree","kind":"sequence","stages":[{"entity_id":"$entity","for_seconds":2,
+            "comparisons":[{"value_pointer":"","operator":"gte","operand":4}]}]}],
+            "steps":[{"id":"send","kind":"notification","destination_id":"ndst_01950000-0000-7000-8000-000000000002","title":"","message":"ok"}]}
+            """
+        for i in 0..101 {
+            let _ = core.automations.create(mut db, core.automations.parse_create(raw)?, turn_time(0))?
+        }
+        provide { TimerClock(turn_time(1)) } {
+            let fact = core.devices.report_tree(mut db, site, "1", 4.0)?
+            assert core.automations.admit_since(mut db, move fact, turn_time(1), timers.startup)?.is_empty()
+        }
+
+        let app = new_application(move timers)
+        provide { std.sys.Signals.Test, TimerClock(turn_time(3)) } {
+            let watcher = std.sys.Signals.open([.Term])?
+            defer watcher.close()?
+            assert schedule_turn(mut app.timers, mut db, true) is .Admitted(batch) && batch.launches.is_empty()
+            provide { TermOnCommit } {
+                assert timer_turns(mut app, mut db, watcher)
+            }
+            assert !app.accepting && !app.runs.is_empty()
+            assert should_idle(app, false, false, .Idle)
+            assert timer_turns(mut app, mut db, watcher)
+            assert app.timers.stopped && !app.timers.backlog
+            check_rows(mut db, "SELECT count(*) FROM automation_history", 100)?
+            check_rows(mut db, "SELECT count(*) FROM automation_sequences WHERE due_at IS NOT NULL", 1)?
+        }
+    }
+}

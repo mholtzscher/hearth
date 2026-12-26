@@ -1,0 +1,27 @@
+namespace hearthd.runtime
+
+// WorkerContext is linear and can only be unpacked by its owner.
+pub fn household_inbox(move ctx: WorkerContext<hearthd.config.Adapter>) needs { std.sys.Clock } {
+    let WorkerContext { settings, sender, inbox, control } = move ctx
+    provide { WorkerInbox.Bound(move inbox, control), CoreSender.Bound(sender) } {
+        hearthd.serve_household(settings.adapter_id)
+        let until = sdk.Deadline { monotonic_ns: std.sys.Clock.now() + 10000000000 }
+        let next = try sdk.Inbox.receive(until)
+        match move next {
+            .Err(error) => assert error is .Closed,
+            .Ok(work) => match move work {
+                .Command { request: _, reply } => {
+                    let _ = sdk.discard_command(move reply)
+                    assert false
+                }
+                .Function { request: _, reply } => { let _ = sdk.discard_call(move reply); assert false }
+                .Notification { request: _, reply } => {
+                    let _ = sdk.discard_send(move reply)
+                    assert false
+                },
+            },
+        }
+    }
+    CoreSender.release(move sender)
+    WorkerControl.release(move control)
+}

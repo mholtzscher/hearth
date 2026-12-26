@@ -1,0 +1,54 @@
+namespace hearthd.simulator
+
+priv fn notification_outcome(outcome: str, reason: str) -> NotificationOutcome fails { ScenarioError } {
+    if (outcome == "" || outcome == "accepted") && reason == "" { return .Accepted }
+    match outcome {
+        "rejected" => match reason {
+            "destination_unknown" => .Rejected(.DestinationUnknown),
+            "invalid_message" => .Rejected(.InvalidMessage),
+            "provider_forbidden" => .Rejected(.ProviderForbidden),
+            "provider_rate_limited" => .Rejected(.ProviderRateLimited),
+            "provider_rejected" => .Rejected(.ProviderRejected),
+            _ => fail .Value,
+        },
+        "not_sent" => match reason {
+            "destination_unavailable" => .NotSent(.DestinationUnavailable),
+            "adapter_busy" => .NotSent(.AdapterBusy),
+            "deadline_expired" => .NotSent(.DeadlineExpired),
+            _ => fail .Value,
+        },
+        "unknown" => match reason {
+            "outcome_timeout" => .Unknown(.OutcomeTimeout),
+            "invalid_response" => .Unknown(.InvalidResponse),
+            "transport_error" => .Unknown(.TransportError),
+            "core_restarted" => .Unknown(.CoreRestarted),
+            "provider_error" => .Unknown(.ProviderError),
+            _ => fail .Value,
+        },
+        _ => fail .Value,
+    }
+}
+
+pub struct NotificationPlan {
+    priv batch: sdk.Destinations,
+    priv behaviors: Map<str, NotificationBehavior>,
+}
+
+pub fn parse_notifications(raw: str) -> Option<NotificationPlan> fails { ScenarioError } {
+    let items = plan_items(raw, "notifications")?
+    if items.is_empty() { return .None }
+    if items.len() > 64 { fail .Value }
+    let entries: Vec<sdk.DestinationSpec> = []
+    let behaviors: Map<str, NotificationBehavior> = Map.new()
+    for item in items {
+        let row = fields(item, ["key", "name", "outcome", "reason_code", "hold"])?
+        let key = sdk.DestinationKey.parse(text(row, "key")?) ?? fail .Value
+        let spec = sdk.DestinationSpec.new(move key, text(row, "name")?) ?? fail .Value
+        behaviors.insert(spec.key().as_str().to_owned(), NotificationBehavior {
+            outcome: notification_outcome(text(row, "outcome")?, text(row, "reason_code")?)?,
+            hold: flag(row, "hold", false)?,
+        })
+        entries.push(move spec)
+    }
+    .Some(NotificationPlan { batch: sdk.Destinations.new(move entries) ?? fail .Value, behaviors: move behaviors })
+}

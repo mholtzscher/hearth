@@ -1,0 +1,36 @@
+namespace hearthd.api
+
+test "limited documents resolve from fixed immutable keys" {
+    provide { Assets } {
+        let kinds: Vec<Document> = [.OpenApiJson, .OpenApi30Json, .OpenApiYaml, .OpenApi30Yaml, .Docs]
+        let mimes: Vec<str> = ["application/openapi+json", "application/openapi+json", "application/openapi+yaml", "application/openapi+yaml", "text/html"]
+        let bodies: Vec<str> = ["{}", "{\"oas\":\"3.0\"}", "openapi: 3.1.0", "openapi: 3.0.0", "<!doctype html><title>docs</title>"]
+        for i in 0..kinds.len() {
+            let .Some(file) = document(kinds[i]) else { assert false; return }
+            assert file.mime == mimes[i]
+            assert file.body == std.bytes.of_str(bodies[i])
+        }
+    }
+}
+
+test "public schemas resolve only through safe component keys" {
+    provide { Assets } {
+        let .Some(definition) = schema("AutomationDefinition") else { assert false; return }
+        assert definition.mime == "application/json"
+        assert definition.body == std.bytes.of_str("{\"title\":\"AutomationDefinition\"}")
+        let .Some(error) = schema("ErrorModel") else { assert false; return }
+        assert error.body == std.bytes.of_str("{\"title\":\"ErrorModel\"}")
+        for name in ["", "missing", "Name/extra", "../mcp", "agent/system_prompt.md", "AutomationDefinition.json", "A.B", "A B"] {
+            assert schema(name).is_none()
+        }
+    }
+}
+
+test "MCP catalog and Agent contracts stay available through private lookups" {
+    provide { Assets } {
+        assert mcp_catalog() == "[]"
+        let bundle = agent_assets()?
+        assert bundle.system_prompt == "prompt" && bundle.automation_skill == "skill"
+        assert bundle.compose_schema == "{}" && bundle.proposal_schema == "{}"
+    }
+}

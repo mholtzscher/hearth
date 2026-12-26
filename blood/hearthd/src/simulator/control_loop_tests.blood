@@ -1,0 +1,51 @@
+namespace hearthd.simulator
+
+priv layer TestControls(reader: view Receiver): Controls needs { std.sys.Clock } {
+    fn poll() -> Option<Request> { reader.try_recv() }
+}
+
+priv layer ClosingInbox(step: view Shared<Atomic<u64>>): sdk.Inbox {
+    fn receive(until: sdk.Deadline) -> sdk.AdapterWork fails { sdk.ReceiveError } {
+        let n = step.with { a => a.fetch_add(1, .Release) }
+        if n < 2 {
+            assert until.monotonic_ns > 0 && until.monotonic_ns < 8_000_000
+            fail .Timeout
+        }
+        assert until.monotonic_ns == 8_000_000
+        fail .Closed
+    }
+}
+
+priv layer CycleTurn(step: view Shared<Atomic<u64>>): sdk.Turn {
+    fn cancelled() -> bool { false }
+    fn schedule(next: Option<sdk.Deadline>) {
+        if step.with({ a => a.load(.Acquire) }) == 0 { assert next.is_none() }
+        else { assert next is .Some(d) && d.monotonic_ns == 5_000_000_000 }
+    }
+}
+
+test "pause and resume each yield an inbox turn and restore the device schedule before idle" {
+    let step = Shared.new_atomic<u64>(0)
+    defer Shared.release_atomic(move step)
+    let port = Port.new()
+    defer Port.drain(move port)
+    let reader = port.receiver()
+    defer Receiver.release(move reader)
+    let out = std.sync.Channel.new<sdk.Observation>(2)
+    defer std.sync.Channel.release(move out)
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, ScriptPort(out, false, false),
+        TestControls(reader), ClosingInbox(step), CycleTurn(step) } {
+        let devices = parse_devices(CYCLE_ROW)?
+        let id = sdk.EntityId.parse(LIGHT)?
+        let pause = port.submit(.Pause(id.clone()), limit())?
+        let .Ok(resume) = try port.submit(.Resume(move id), limit()) else {
+            ControlPending.cancel(move pause)
+            assert false
+            return
+        }
+        run("sim", 7, Profile { devices: move devices, notifications: .None, functions: .None })
+        assert terminal(move pause) is .Answer(.Entity(a)) && a.paused
+        assert terminal(move resume) is .Answer(.Entity(b)) && !b.paused
+        assert step.with { a => a.load(.Acquire) } == 3
+    }
+}

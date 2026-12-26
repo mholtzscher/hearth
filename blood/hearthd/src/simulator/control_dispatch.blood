@@ -1,0 +1,74 @@
+namespace hearthd.simulator
+
+priv fn notice_control(mut owner: Notifications, input: Input) -> Output needs { std.sys.Clock } {
+    match input {
+        .Destinations => .Destinations(owner.destinations()),
+        .SetBehavior { destination, behavior } => {
+            owner.set_behavior(destination, behavior) ?? return .NotFound
+            .Behavior(behavior)
+        }
+        .Requests { after_sequence, limit } => .Requests(owner.page(after_sequence, limit) ?? return .Invalid),
+        .ReleaseAttempt(id) => {
+            owner.release(id) ?? return .NotFound
+            .Released
+        }
+        _ => .Invalid,
+    }
+}
+
+priv fn control_output(mut devices: Devices, mut notifications: Option<Notifications>,
+    mut functions: Option<Functions>, input: Input) -> Output
+needs { sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random } fails { DeviceError } {
+    match input {
+        .Entities => {
+            let items: Vec<EntityInfo> = []
+            for row in devices.entities() { items.push(row.info()) }
+            .Entities(move items)
+        }
+        .Publish { entity, value } => publish_control(mut devices, entity, value)?,
+        .Pause(id) => pause_control(mut devices, id, true)?,
+        .Resume(id) => pause_control(mut devices, id, false)?,
+        .Destinations | .SetBehavior { .. } | .Requests { .. } | .ReleaseAttempt(_) => {
+            let slot = std.mem.replace(mut notifications, .None)
+            match move slot {
+                .None => .NotFound,
+                .Some(owner) => {
+                    let output = notice_control(mut owner, input)
+                    let empty = std.mem.replace(mut notifications, .Some(move owner))
+                    match move empty { .Some(old) => Notifications.cut(move old), .None => {} }
+                    move output
+                }
+            }
+        }
+        .Invocations | .ReleaseInvocation(_) => {
+            let slot = std.mem.replace(mut functions, .None)
+            match move slot {
+                .None => .NotFound,
+                .Some(owner) => {
+                    let output: Output = if input is .ReleaseInvocation(id) {
+                        if owner.release(id) { .Released } else { .NotFound }
+                    } else { .Invocations(owner.pending()) }
+                    let empty = std.mem.replace(mut functions, .Some(move owner))
+                    match move empty { .Some(old) => Functions.stop(move old), .None => {} }
+                    move output
+                }
+            }
+        }
+    }
+}
+
+pub fn dispatch_control(mut devices: Devices, mut notifications: Option<Notifications>,
+    mut functions: Option<Functions>, move request: Request) -> bool
+needs { sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random } {
+    if request.cancelled() || sdk.Turn.cancelled() {
+        Request.discard(move request)
+        return !sdk.Turn.cancelled()
+    }
+    let result = try control_output(mut devices, mut notifications, mut functions, request.input)
+    let output = match move result {
+        .Ok(value) => move value,
+        .Err(reason) => device_failure(move reason),
+    }
+    let _ = Request.answer(move request, move output)
+    !sdk.Turn.cancelled()
+}
