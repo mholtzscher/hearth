@@ -342,8 +342,8 @@ test "homekit watch discards snapshot overtaken by gap overflow and recovers com
         let generation = start_with_bridge(mut s, mut db, homekit_adapter("gap")?, "test", "1", std.sys.Clock.wall(), true) { move ctx =>
             provide { std.sys.Clock.Live } { homekit_gap_watcher(move ctx) }
         }?
-        // Register, report, snapshot, gate, 64 events, report, two events, snapshot, gate.
-        for _ in 0..74 { bridge_turn(mut app, mut db, mut s, mut commands) }
+        // Register, report, snapshot, gate, 64 events, report, two events, gate, snapshot, gate.
+        for _ in 0..75 { bridge_turn(mut app, mut db, mut s, mut commands) }
         let limit = until_limit()
         while s.active_run("gap", generation).is_some() { assert std.sys.Clock.now() < limit.monotonic_ns }
         finish_writer(mut s, mut db)?

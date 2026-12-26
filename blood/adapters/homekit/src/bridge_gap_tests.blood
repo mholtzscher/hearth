@@ -83,6 +83,8 @@ fails { sdk.BridgeClosed,
     assert sdk.CorePort.event(move live_one, gap_limit())?.decision() is .Recorded
     let live_two = gap_event(events, button_id, "double", 65)?
     assert sdk.CorePort.event(move live_two, gap_limit())?.decision() is .Recorded
+    // Core replies to live_two before publish_bridge_fact runs; gate on the next turn.
+    gap_health()?
 
     let t_discard = std.num.max(t_old + 1_000_000, std.sys.Clock.now())
     let stale = watch_advance(mut w, t_discard, std.sys.Clock.wall())?
