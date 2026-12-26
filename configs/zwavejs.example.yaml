@@ -1,4 +1,44 @@
-adapter_id: zwavejs
-nats_url: nats://127.0.0.1:4222
-zwave_js:
-  url: ws://127.0.0.1:3000
+# Standalone household configuration for one selected Adapter. Save as a
+# private configs/zwavejs.yaml. Use --create only when sqlite_path is a
+# fresh path.
+http_addr: 127.0.0.1:8080
+adapters:
+  # Enable the embedded Z-Wave JS server in operator-managed Z-Wave JS UI; keep
+  # the controller, network cache, and S0/S2 keys there. The server must
+  # advertise API schema 29. Use a lowercase ws:// URL with an explicit host and
+  # port, no credentials, query, fragment, or non-root path; wss:// is
+  # unsupported. Keep the server, Adapter, and unauthenticated HTTP API on
+  # loopback or a trusted private network. Disabling optimistic value updates in
+  # Z-Wave JS UI is recommended; Command satisfaction requires fresh poll evidence.
+  - kind: zwavejs
+    adapter_id: zwavejs
+    settings:
+      zwave_js:
+        url: ws://127.0.0.1:3000
+sqlite_path: .data/hearthd.db
+
+# Retention windows apply on the startup prune pass.
+observation_retention: 720h
+automation_history_retention: 720h
+
+# The household agent is required. The selected provider reads its credential
+# from the process environment (HEARTH_OPENAI_API_KEY for openai; opencode-go
+# uses HEARTH_OPENCODE_GO_API_KEY and fireworks uses HEARTH_FIREWORKS_API_KEY).
+# Keep credentials out of YAML and command arguments.
+agent:
+  provider: openai
+  model: gpt-5.6-luna
+  base_url: ""
+  reasoning_effort: none
+  service_tier: ""
+  max_iterations: 10
+  history_retention: 720h
+  starter_questions:
+    enabled: true
+    refresh_interval: 1h
+  turn_timeout: 5m
+
+# IANA timezone; required, changes take effect after restart.
+household_timezone: UTC
+# Display units for people: "metric" (default) or "us". Stored State stays canonical.
+household_unit_system: metric

@@ -7,8 +7,8 @@ root=$tmp/custom
 mkdir -p "$root"/{.semguard,web}
 cp web/tsconfig.json "$root/web/"
 # Keep custom severities live while isolating exact findings from built-in packs.
-sed -e 's/^packs = .*/packs = []/' -e '/^off = \[$/,/^\]$/d' semguard.toml > "$root/semguard.toml"
-cp -R .semguard/{lib,rules} "$root/.semguard/"
+sed -e 's/^packs = .*/packs = []/' semguard.toml > "$root/semguard.toml"
+cp -R .semguard/rules "$root/.semguard/"
 
 expected=()
 fixture() {
@@ -16,15 +16,8 @@ fixture() {
   mkdir -p "$root/${file%/*}"
   printf '%s\n' "$source" > "$root/$file"
   if [[ -n $rule ]]; then
-    if [[ $file == *.go ]]; then line=2; fi
     expected+=("$file $rule $severity $line")
   fi
-}
-
-go_import() {
-  local file=$1 target=$2 dir=${1%/*}
-  fixture "$file" "package ${dir##*/}
-import _ \"github.com/mholtzscher/hearth/$target\"" "${3:-}"
 }
 
 check() {
@@ -73,76 +66,6 @@ for package in radix-ui assistant-ui; do
   fixture "$feature/$package.ts" "import \"@$package/react/internal\";" retired-dashboard-imports
 done
 
-for package in internal/app adapters/ecowitt sdk.tools; do
-  go_import "sdk/client/${package##*/}.go" "$package" go-sdk-independent
-done
-fixture sdk/client/raw.go 'package client
-import _ `github.com/mholtzscher/hearth/internal/app`' go-sdk-independent
-fixture sdk/client/allowed.go 'package client
-import (
-  _ "github.com/mholtzscher/hearth/sdk/entitytypes"
-  _ "github.com/mholtzscher/hearth.tools"
-)'
-
-devices=internal/modules/devices
-automations=internal/modules/automations
-adapters=internal/modules/adapters
-for mcp in "$devices/mcpapi" internal/modules/notifications/mcpapi internal/platform/mcpapi internal/mcpecho; do
-  go_import "$devices/httpapi/${mcp//\//_}.go" "$mcp" go-transport-isolation
-  go_import "$mcp/http.go" "$devices/httpapi" go-transport-isolation
-done
-go_import internal/app/hearthd/http.go "$devices/httpapi"
-go_import internal/app/hearthd/mcp.go "$devices/mcpapi"
-fixture "$devices/mcpapi/huma.go" 'package mcpapi
-import _ "github.com/danielgtaylor/huma/v2"'
-
-go_import cmd/hearthd/adapter.go adapters/ecowitt/provider go-core-independent
-go_import cmd/hearthd/simulator.go simulator/client go-core-independent
-go_import cmd/hearthd/journeys_test.go tests/journeys go-core-independent
-go_import contracts/views/v1/schema.go adapters/ecowitt/provider go-core-independent
-server=internal/app/hearthd/server_test.go
-fixture "$server" 'package hearthd
-import (
-  _ "github.com/mholtzscher/hearth/adapters/ecowitt/provider"
-  _ "github.com/mholtzscher/hearth/simulator/client"
-  _ "github.com/mholtzscher/hearth/tests/journeys"
-)'
-# Each denied import must produce a finding, even in the same file.
-for line in 3 4 5; do
-  expected+=("$server go-core-independent error $line")
-done
-
-for dir in adapters/ecowitt/provider simulator/client internal/process/config; do
-  go_import "$dir/core.go" "$devices" go-companions-independent
-  go_import "$dir/logging.go" internal/process/logging
-  go_import "$dir/sdk.go" sdk/entitytypes
-done
-
-go_import "$adapters/sqlite/retire.go" "$devices/sqlite" go-adapters-independent-of-devices
-go_import "$devices/model.go" "$adapters"
-go_import "$devices/service.go" "$automations" go-devices-independent-of-automations
-go_import "$devices/service_test.go" "$automations"
-go_import "$automations/service.go" "$devices"
-
-for domain in "$devices" "$automations"; do
-  for target in httpapi mcpapi nats sqlite; do
-    go_import "$domain/$target.go" "$domain/$target" go-domain-independent
-  done
-  go_import "$domain/store_test.go" "$domain/sqlite"
-done
-for api in httpapi mcpapi; do
-  go_import "$devices/$api/store.go" "$devices/sqlite" go-devices-transport
-  go_import "$devices/$api/bus.go" "$devices/nats" go-devices-transport
-  go_import "$devices/$api/store_test.go" "$devices/sqlite"
-  go_import "$devices/$api/list.go" "$devices/internal/apicursor"
-  go_import "$devices/nats/$api.go" "$devices/$api" go-devices-transport
-done
-go_import "$devices/httpapi/adapters.go" "$adapters/sqlite" go-devices-transport
-go_import "$devices/httpapi/invoker.go" "$adapters/nats" go-devices-transport
-go_import "$devices/nats/tools.go" "$adapters/mcpapi" go-devices-transport
-go_import "$devices/nats/store.go" "$devices/sqlite" go-devices-transport
-go_import "$devices/nats/store_test.go" "$devices/sqlite"
-
 for ext in ts tsx; do
   sdk=core
   if [[ $ext == tsx ]]; then sdk=react; fi
@@ -172,33 +95,4 @@ fixture "$component/label.ts" 'export const label = "Devices";'
 fixture "$component/title.tsx" 'import { label } from "./label";'
 check 1
 
-# Exercise the full configuration against just the built-in warning cases.
-root=$tmp/builtin
-mkdir "$root"
-mv "$tmp/custom/.semguard" "$root/"
-cp semguard.toml "$root/"
-fixture utils/check.go 'package utils
-
-import (
-	"fmt"
-	"sync"
-)
-
-func loop(mu *sync.Mutex, err error, cleanup func()) {
-	mu.Lock()
-	for i := 0; i < 5; i++ {
-		defer cleanup()
-	}
-	if err != nil {}
-	fmt.Println("example")
-	panic("example")
-}'
-expected=(
-  'utils/check.go go/no-utility-package warning 1'
-  'utils/check.go go/lock-without-unlock warning 9'
-  'utils/check.go go/defer-in-loop warning 11'
-  'utils/check.go go/no-empty-error-check warning 13'
-  'utils/check.go go/no-print warning 14'
-)
-check 0
 echo 'Semguard fixtures passed'

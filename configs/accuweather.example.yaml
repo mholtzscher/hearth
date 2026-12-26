@@ -1,7 +1,39 @@
-adapter_id: accuweather-home
-nats_url: nats://127.0.0.1:4222
-location:
-  name: Home Allergy (AccuWeather)
-  latitude: 45.42
-  longitude: -75.69
-poll_interval: 1h
+# AccuWeather allergy levels and outlook for one location.
+# Copy this file to a private configuration file, or copy the `adapters` entry
+# below into an existing household configuration. See docs/guides/accuweather.md.
+# Use --create only when sqlite_path does not exist yet.
+# Set HOME_WEATHER_KEY in the process environment to the AccuWeather API key;
+# the Adapter reads only the environment variable named by api_key_env.
+http_addr: 127.0.0.1:8080
+sqlite_path: .data/hearthd.db
+household_timezone: UTC
+household_unit_system: metric
+observation_retention: 720h
+automation_history_retention: 720h
+agent:
+  provider: openai
+  model: gpt-5.6-luna
+  base_url: ""
+  reasoning_effort: none
+  service_tier: ""
+  max_iterations: 10
+  history_retention: 720h
+  starter_questions:
+    enabled: true
+    refresh_interval: 1h
+  turn_timeout: 5m
+# Core always constructs the household agent; set HEARTH_OPENAI_API_KEY in the
+# process environment for the selected openai provider. Keep keys out of YAML.
+
+adapters:
+  - kind: accuweather
+    adapter_id: accuweather-home
+    settings:
+      api_key_env: HOME_WEATHER_KEY
+      # Replace the example display name and coordinates with your location.
+      location:
+        name: Home Allergy (AccuWeather)
+        latitude: 45.42
+        longitude: -75.69
+      # Poll interval for daily forecasts; accepted range is 15m to 24h.
+      poll_interval: 1h

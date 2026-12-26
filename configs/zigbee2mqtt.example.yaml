@@ -1,6 +1,45 @@
-# Manual deployment placeholders: use operator-managed NATS and MQTT endpoints.
-adapter_id: zigbee2mqtt
-nats_url: nats://127.0.0.1:4222
-mqtt:
-  url: tcp://127.0.0.1:1883
-  base_topic: zigbee2mqtt
+# Standalone household configuration for one selected Adapter. Save as a
+# private configs/zigbee2mqtt.yaml. Use --create only when sqlite_path is a
+# fresh path.
+http_addr: 127.0.0.1:8080
+adapters:
+  # Zigbee2MQTT is an operator-managed external MQTT service. It must publish
+  # retained bridge/state, bridge/info, and bridge/devices, with mqtt.version: 4,
+  # availability.enabled: true, and device_options.optimistic: false in its
+  # effective configuration. The Adapter uses plain mqtt:// or tcp:// with an
+  # explicit host and port; it has no MQTT authentication or TLS settings, so
+  # keep MQTT, Zigbee2MQTT, and the unauthenticated HTTP API on loopback or a
+  # trusted private network. base_topic is one subject-safe topic level.
+  - kind: zigbee2mqtt
+    adapter_id: zigbee2mqtt
+    settings:
+      mqtt:
+        url: tcp://127.0.0.1:1883
+        base_topic: zigbee2mqtt
+sqlite_path: .data/hearthd.db
+
+# Retention windows apply on the startup prune pass.
+observation_retention: 720h
+automation_history_retention: 720h
+
+# The household agent is required. The selected provider reads its credential
+# from the process environment (HEARTH_OPENAI_API_KEY for openai; opencode-go
+# uses HEARTH_OPENCODE_GO_API_KEY and fireworks uses HEARTH_FIREWORKS_API_KEY).
+# Keep credentials out of YAML and command arguments.
+agent:
+  provider: openai
+  model: gpt-5.6-luna
+  base_url: ""
+  reasoning_effort: none
+  service_tier: ""
+  max_iterations: 10
+  history_retention: 720h
+  starter_questions:
+    enabled: true
+    refresh_interval: 1h
+  turn_timeout: 5m
+
+# IANA timezone; required, changes take effect after restart.
+household_timezone: UTC
+# Display units for people: "metric" (default) or "us". Stored State stays canonical.
+household_unit_system: metric

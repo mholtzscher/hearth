@@ -1,5 +1,15 @@
-adapter_id: levoit-home
-nats_url: nats://127.0.0.1:4222
-credentials_file: /run/secrets/levoit.json
-poll_interval: 60s
-time_zone: UTC
+# Standalone household configuration for one Adapter instance.
+# Household settings and Agent provider credential: see configs/hearthd.example.yaml.
+# Pass --create only when sqlite_path is a fresh path.
+http_addr: 127.0.0.1:8080
+sqlite_path: .data/hearthd.db
+household_timezone: UTC
+household_unit_system: metric
+adapters:
+  - kind: levoit
+    adapter_id: levoit-home
+    settings:
+      # Private mode-0600 JSON file containing email and password.
+      credentials_file: /run/secrets/levoit.json
+      poll_interval: 60s
+      time_zone: UTC
