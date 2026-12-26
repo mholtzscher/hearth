@@ -25,14 +25,14 @@ priv fn routes(reg: sdk.Registration) -> Routes fails { WeatherError } {
     for f in fields() { keys.push(f.key.clone()) }
     keys.push("hourly-forecast")
     keys.push("daily-forecast")
-    if reg.entities.len() != keys.len() { fail .InvalidMapping }
+    if reg.entities().len() != keys.len() { fail .InvalidMapping }
     let ids: Map<str, sdk.EntityId> = Map.new()
     let seen: Set<str> = Set.new()
     for key in keys {
         let slug = sdk.EntityKey.parse(key) ?? fail .InvalidMapping
-        let .Some(entry) = reg.entities.get_view(slug) else { fail .InvalidMapping }
-        if !seen.insert(entry.id.as_str().to_owned()) { fail .InvalidMapping }
-        ids.insert(key.clone(), entry.id.clone())
+        let .Some(entry) = reg.entities().get_view(slug) else { fail .InvalidMapping }
+        if !seen.insert(entry.id().as_str().to_owned()) { fail .InvalidMapping }
+        ids.insert(key.clone(), entry.id().to_owned())
     }
     Routes { ids: move ids }
 }

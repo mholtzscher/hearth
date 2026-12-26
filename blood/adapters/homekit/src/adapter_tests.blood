@@ -87,7 +87,7 @@ priv layer Listener(move script: CallbackScript, failed: bool): hap.Hap needs { 
     fn cached(mut server: hap.Server, aid: u64, iid: u64) -> hap.Value fails { hap.Error } { fail .State }
 }
 
-priv layer Removal(call: view sdk.Call, replies: view std.sync.Channel<Option<sdk.CallOutcome>>,
+priv layer Removal(call: view sdk.Call, replies: view std.sync.Channel<sdk.Published<sdk.CallOutcome>>,
     base: u64): sdk.Inbox needs { std.sys.Clock } {
     fn receive(until: sdk.Deadline) -> sdk.AdapterWork fails { sdk.ReceiveError } {
         let now = std.sys.Clock.now()
@@ -114,7 +114,7 @@ test "removal stays pending through poll turns and failed reload never reports s
             let _ = store.expose(e.device_id.as_str().to_owned(), "switch", "", [assignment])?
             let step: Shared<Atomic<u64>> = Shared.new_atomic(0)
             defer Shared.release_atomic(move step)
-            let replies = std.sync.Channel.new<Option<sdk.CallOutcome>>(1)
+            let replies = std.sync.Channel.new<sdk.Published<sdk.CallOutcome>>(1)
             defer std.sync.Channel.release(move replies)
             let raw = management_call(functions()?, "unexpose_device", r#"{"device_id":"dev_01912345-6789-7abc-8def-0123456789ab"}"#)?
             provide { std.sys.Clock.Test, Poll, Changes, TestCore(failed),
@@ -126,10 +126,10 @@ test "removal stays pending through poll turns and failed reload never reports s
             }
             if failed {
                 assert callback_count(step) == 5
-                assert replies.try_recv() is .Ok(.Some(.Failed(code))) && code.as_str() == "reload_failed"
+                assert replies.try_recv() is .Ok(reply) && reply.value is .Some(.Failed(code)) && code.as_str() == "reload_failed"
             } else {
                 assert callback_count(step) == 4
-                assert replies.try_recv() is .Ok(.Some(.Succeeded(_)))
+                assert replies.try_recv() is .Ok(reply) && reply.value is .Some(.Succeeded(_))
             }
             assert replies.try_recv().is_err()
         }

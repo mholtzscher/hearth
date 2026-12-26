@@ -14,9 +14,9 @@ test "unknown, absent and malformed readings leave real zero and valid siblings 
         let entry = rs[5].availability(.Available, received)
         let m = p.measurements[0].clone()
         let obs = Measurement.observation(move m, sdk.ObservationId.parse("obs_01912345-6789-7abc-8def-0123456789ab")?)
-        assert obs.entity == entry.entity
-        assert obs.adapter_received_at == received
-        assert obs.source_updated_at == report.source_at
+        assert obs.entity() == entry.entity
+        assert obs.adapter_received_at() == received
+        assert obs.source_updated_at() == report.source_at
     }
 }
 

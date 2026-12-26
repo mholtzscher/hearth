@@ -39,9 +39,9 @@ priv fn register(mut a: Account, key: str, id: str, name: str, p: Player, until:
     let spec = sdk.EntitySpec.new(playback_key.clone(), id, "Playback", .Media(move controls), .None) ?? fail .Invalid
     let site = sdk.binding(move binding, move speaker, [move spec]) ?? fail .Invalid
     let result = sdk.CorePort.register(move site, until) catch { e => fail .Registration(e) }
-    if result.entities.len() != 1 { fail .Invalid }
-    let .Some(row) = result.entities.lookup(playback_key) else { fail .Invalid }
-    let device = Device { entity: row.id.clone(), name: name.clone(), capabilities }
+    if result.entities().len() != 1 { fail .Invalid }
+    let .Some(row) = result.entities().lookup(playback_key) else { fail .Invalid }
+    let device = Device { entity: row.id().to_owned(), name: name.clone(), capabilities }
     a.known.insert(key.clone(), device.clone())
     move device
 }

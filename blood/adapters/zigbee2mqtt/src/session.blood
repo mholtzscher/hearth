@@ -24,6 +24,7 @@ needs { sdk.CorePort, std.sys.Clock } fails { WorkerError } {
     remove_availability(mut s.buffered)
     let _ = health(.Unhealthy(reason(code)?)) catch {
         WorkerError.Health(sdk.HealthError.Closed) => return,
+        WorkerError.Health(sdk.HealthError.StaleGeneration) => return,
         e => fail e,
     }
 }
@@ -94,11 +95,13 @@ needs { mqtt.Bridge, sdk.CorePort, sdk.OwnedMappings, sdk.Turn, std.sys.Clock, s
     s.dirty = false
     let items = register_routes(doc) catch {
         WorkerError.Registration(sdk.RegistrationError.Closed) => return,
+        WorkerError.Registration(sdk.RegistrationError.StaleGeneration) => return,
         e => fail e,
     }
     if sdk.Turn.cancelled() || mqtt.Bridge.sealed(h) { return }
     let revision = health(.Healthy) catch {
         WorkerError.Health(sdk.HealthError.Closed) => return,
+        WorkerError.Health(sdk.HealthError.StaleGeneration) => return,
         e => fail e,
     }
     let routes = Routes { revision, items: move items }

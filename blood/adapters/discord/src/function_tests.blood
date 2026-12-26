@@ -33,17 +33,18 @@ fails { sdk.IdentityError, sdk.SchemaError, sdk.FunctionSpecError, sdk.CatalogEr
 
 priv const REVISION: str = "afc_01912345-1234-7123-8123-123456789abc"
 
-priv layer Mixed(first_call: bool, call: view sdk.Call, calls: view std.sync.Channel<Option<sdk.CallOutcome>>,
-    sends: view std.sync.Channel<Option<sdk.SendOutcome>>, base: u64): sdk.Inbox needs { std.sys.Clock } {
+priv layer Mixed(first_call: bool, call: view sdk.Call, calls: view std.sync.Channel<sdk.Published<sdk.CallOutcome>>,
+    sends: view std.sync.Channel<sdk.Published<sdk.SendOutcome>>, base: u64): sdk.Inbox needs { std.sys.Clock } {
     fn receive(until: sdk.Deadline) -> sdk.AdapterWork fails { sdk.ReceiveError } {
         let elapsed = std.sys.Clock.now() - base
         if elapsed > 2 {
             if first_call {
                 assert calls.try_recv().is_err()
-                assert sends.try_recv() is .Ok(.Some(.Accepted(.Some(_))))
+                assert sends.try_recv() is .Ok(item) && item.value is .Some(.Accepted(.Some(_)))
             } else {
                 assert sends.try_recv().is_err()
-                let .Ok(.Some(.Succeeded(value))) = calls.try_recv() else { assert false; fail .Closed }
+                let .Ok(item) = calls.try_recv() else { assert false; fail .Closed }
+                let .Some(.Succeeded(value)) = item.value else { assert false; fail .Closed }
                 assert value.object().normalized() == r#"{"destination":"home","receipt":"123456789","status":"sent"}"#
             }
             fail .Closed
@@ -62,23 +63,23 @@ test "a blocked call or notification allows the other kind to complete before sh
             let base = std.sys.Clock.now()
             let until = sdk.Deadline { monotonic_ns: base + 10_000_000 }
             let call = sample_call(REVISION, until, "hello")?
-            let calls = std.sync.Channel.new<Option<sdk.CallOutcome>>(1)
+            let calls = std.sync.Channel.new<sdk.Published<sdk.CallOutcome>>(1)
             defer std.sync.Channel.release(move calls)
-            let sends = std.sync.Channel.new<Option<sdk.SendOutcome>>(1)
+            let sends = std.sync.Channel.new<sdk.Published<sdk.SendOutcome>>(1)
             defer std.sync.Channel.release(move sends)
             provide { Registry, Control(base + 100), Mixed(first_call, call, calls, sends, base), Fixture(base + 4, 1) } {
                 run([Destination { key: "home", name: "Home", webhook: "https://discord.com/api/webhooks/1/token" }], until)?
             }
             if first_call {
-                assert calls.try_recv() is .Ok(.Some(.Unknown(reason))) && reason.as_str() == "transport_error"
+                assert calls.try_recv() is .Ok(item) && item.value is .Some(.Unknown(reason)) && reason.as_str() == "transport_error"
             } else {
-                assert sends.try_recv() is .Ok(.Some(.Unknown(.TransportError)))
+                assert sends.try_recv() is .Ok(item) && item.value is .Some(.Unknown(.TransportError))
             }
         }
     }
 }
 
-priv fn dispatch(move call: sdk.Call, cell: std.sync.Channel<Option<sdk.CallOutcome>>, mut active: Vec<Transfer>)
+priv fn dispatch(move call: sdk.Call, cell: std.sync.Channel<sdk.Published<sdk.CallOutcome>>, mut active: Vec<Transfer>)
 needs { transport.Https, std.sys.Clock, sdk.Turn }
 fails { sdk.IdentityError, sdk.SchemaError, sdk.FunctionSpecError, sdk.CatalogError } {
     let routes = home_routes()
@@ -96,7 +97,7 @@ test "stale revision and locally invalid text cannot begin a transfer" {
     provide { std.sys.Clock.Test, transport.Live } {
         let base = std.sys.Clock.now()
         let until = sdk.Deadline { monotonic_ns: base + 10_000_000 }
-        let cell = std.sync.Channel.new<Option<sdk.CallOutcome>>(1)
+        let cell = std.sync.Channel.new<sdk.Published<sdk.CallOutcome>>(1)
         defer std.sync.Channel.release(move cell)
         let anchor = cell.sink()
         defer std.sync.Sink.release(move anchor)
@@ -106,9 +107,9 @@ test "stale revision and locally invalid text cannot begin a transfer" {
             let active = Vec.new_linear<Transfer>()
             defer Vec.drain_with(move active) { move item => complete(move item, .None) }
             dispatch(move stale, cell, mut active)?
-            assert cell.try_recv() is .Ok(.Some(.NotExecuted(reason))) && reason.as_str() == "catalog_changed"
+            assert cell.try_recv() is .Ok(item) && item.value is .Some(.NotExecuted(reason)) && reason.as_str() == "catalog_changed"
             dispatch(move blank, cell, mut active)?
-            assert cell.try_recv() is .Ok(.Some(.NotExecuted(reason))) && reason.as_str() == "invalid_message"
+            assert cell.try_recv() is .Ok(item) && item.value is .Some(.NotExecuted(reason)) && reason.as_str() == "invalid_message"
             assert active.is_empty_linear()
         }
     }
@@ -122,7 +123,7 @@ test "call reply eligibility ends at the original nanosecond or provider ceiling
                 let base = std.sys.Clock.now()
                 let until = sdk.Deadline { monotonic_ns: base + (if limit == 999 { limit } else { 11_000_000_000 }) }
                 let call = sample_call(REVISION, until, "hello")?
-                let cell = std.sync.Channel.new<Option<sdk.CallOutcome>>(1)
+                let cell = std.sync.Channel.new<sdk.Published<sdk.CallOutcome>>(1)
                 defer std.sync.Channel.release(move cell)
                 provide { Control(base + 12_000_000_000), Fixture(base, delay) } {
                     let active = Vec.new_linear<Transfer>()
@@ -133,11 +134,11 @@ test "call reply eligibility ends at the original nanosecond or provider ceiling
                     assert active.is_empty_linear()
                 }
                 if delay < limit {
-                    assert cell.try_recv() is .Ok(.Some(.Succeeded(_)))
+                    assert cell.try_recv() is .Ok(item) && item.value is .Some(.Succeeded(_))
                 } else if limit == 999 {
                     assert cell.try_recv().is_err()
                 } else {
-                    assert cell.try_recv() is .Ok(.Some(.Unknown(reason))) && reason.as_str() == "transport_error"
+                    assert cell.try_recv() is .Ok(item) && item.value is .Some(.Unknown(reason)) && reason.as_str() == "transport_error"
                 }
             }
         }

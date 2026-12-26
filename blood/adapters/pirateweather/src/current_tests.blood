@@ -11,9 +11,9 @@ test "current rounds milli Celsius and isolates unavailable siblings" {
     assert entries.len() == 13
     let id = sdk.ObservationId.parse("obs_01912345-6789-7abc-8def-0123456789ab")?
     let .Some(obs) = evidence_observation(entries[0], id.clone()) else { assert false; return }
-    assert obs.entity.as_str() == "ent_01912345-6789-7abc-8def-012345678910"
-    assert obs.adapter_received_at == c.received && obs.source_updated_at == .Some(c.source)
-    assert obs.value is .Sensor(.Temperature(t)) && t == 12345
+    assert obs.entity().as_str() == "ent_01912345-6789-7abc-8def-012345678910"
+    assert obs.adapter_received_at() == c.received && obs.source_updated_at() == .Some(c.source)
+    assert obs.value() is .Sensor(.Temperature(t)) && t == 12345
     assert entries[1].value is .Some(.Sensor(.Temperature(n))) && n == -1
     assert entries[2].value is .Some(.Sensor(.Number(h))) && h.value() == 42.0
     assert entries[4].value is .Some(.Sensor(.Number(s))) && s.value() == 0.0

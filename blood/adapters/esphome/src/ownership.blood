@@ -42,21 +42,21 @@ priv struct Installed { plan: DevicePlan, registration: sdk.Registration }
 priv fn install(mut account: Account, mac: str, move plan: DevicePlan) -> Installed
     needs { sdk.CorePort, std.sys.Clock } fails { RuntimeError } {
     let reg = sdk.CorePort.register(plan.binding.clone(), budget()) catch { err => fail .Registration(err) }
-    if reg.entities.len() != plan.targets.len() { fail .Mapping }
+    if reg.entities().len() != plan.targets.len() { fail .Mapping }
     for spec in plan.binding.entities() {
-        let row = reg.entities.get_view(spec.key()) ?? fail .Mapping
+        let row = reg.entities().get_view(spec.key()) ?? fail .Mapping
         let found = false
         for prior in account.owned {
-            if prior.mac == mac && prior.device != reg.device { fail .Mapping }
-            if prior.mac != mac && prior.device == reg.device { fail .Mapping }
+            if prior.mac == mac && prior.device != reg.device() { fail .Mapping }
+            if prior.mac != mac && prior.device == reg.device() { fail .Mapping }
             if prior.mac == mac && prior.key == spec.key() {
-                if prior.entity != row.id { fail .Mapping }
+                if prior.entity != row.id() { fail .Mapping }
                 found = true
-            } else if prior.entity == row.id { fail .Mapping }
+            } else if prior.entity == row.id() { fail .Mapping }
         }
         if !found {
-            account.owned.push(Owned { mac: mac.clone(), device: reg.device.clone(),
-                key: spec.key().to_owned(), entity: row.id.clone() })
+            account.owned.push(Owned { mac: mac.clone(), device: reg.device().to_owned(),
+                key: spec.key().to_owned(), entity: row.id().to_owned() })
         }
     }
     Installed { plan, registration: move reg }

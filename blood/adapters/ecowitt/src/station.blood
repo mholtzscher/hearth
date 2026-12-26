@@ -35,8 +35,8 @@ needs { sdk.Turn, sdk.CorePort, std.sys.Clock } fails { WorkerError } {
     s.silence = std.u64.MAX
     s.health = if offline { .Offline } else { .Silent }
     for f in mut s.fields { f.announced = .Unknown }
-    let code = if offline { "hearth.external_system_unavailable" } else { "adapter.hearth-adapter-ecowitt.station_silent" }
-    let reason = sdk.HealthReason.parse(code) ?? fail .InvalidEvidence
+    let reason = if offline { sdk.HealthReason.external_system_unavailable() }
+        else { sdk.HealthReason.parse("adapter.hearth-adapter-ecowitt.station_silent") ?? fail .InvalidEvidence }
     if sdk.Turn.cancelled() { return }
     let status = sdk.Health { status: .Unhealthy(move reason), source_observed_at: std.sys.Clock.wall() }
     let _ = sdk.CorePort.health(move status, limit(s.silence)) catch { e => fail .Health(e) }

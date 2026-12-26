@@ -28,25 +28,25 @@ priv layer Registry(base: u64, trace: view std.sync.Channel<str>): sdk.CorePort 
         let entries: Map<sdk.EntityKey, sdk.Registered> = Map.new()
         for i in 0..3 {
             let id = sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789${suffix}$i") ?? fail .Storage
-            entries.insert(site.entities()[i].key().to_owned(), sdk.Registered { id: move id, enabled: true })
+            entries.insert(site.entities()[i].key().to_owned(), sdk.Registered.new(move id))
         }
         let device = sdk.DeviceId.parse("dev_01912345-6789-7abc-8def-0123456789ab") ?? fail .Storage
-        sdk.Registration { device: move device, entities: move entries }
+        sdk.Registration.new(move device, move entries)
     }
 
     fn report(move reading: sdk.Observation, until: sdk.Deadline) -> sdk.Receipt fails { sdk.ReportError } {
         let step = script_step(base)
-        assert reading.entity.as_str().ends_with(if std.sys.Clock.now() - base > 100 { "b0" } else { "a0" })
+        assert reading.entity().as_str().ends_with(if std.sys.Clock.now() - base > 100 { "b0" } else { "a0" })
         if step == 3 {
-            assert reading.evidence().is_none() && reading.value is .Power(false)
+            assert reading.evidence().is_none() && reading.value() is .Power(false)
         } else if step == 10 {
-            assert reading.evidence().is_none() && reading.value is .Power(true)
+            assert reading.evidence().is_none() && reading.value() is .Power(true)
         } else {
-            assert step == 12 && reading.value is .Power(true)
+            assert step == 12 && reading.value() is .Power(true)
             assert reading.evidence() is .Some(proof) && proof.command().generation() == 7
         }
         assert trace.try_send(if reading.evidence().is_some() { "linked" } else { "state" }).is_ok()
-        sdk.Receipt.observation(reading.id.clone(), .Applied)
+        sdk.Receipt.observation(reading.id().to_owned(), .Applied)
     }
 
     fn availability(revision: sdk.HealthRevision, move update: sdk.Availability, until: sdk.Deadline)
@@ -94,7 +94,7 @@ priv layer Mapping: sdk.OwnedMappings {
 @derive(Copy)
 priv enum Exchange { Normal, LateSet, WrongPoll, Reconnect }
 
-priv layer Requests(base: u64, cell: view std.sync.Channel<Option<sdk.CommandAnswer>>, exchange: Exchange): sdk.Inbox needs { std.sys.Clock } {
+priv layer Requests(base: u64, cell: view std.sync.Channel<sdk.Published<sdk.CommandAnswer>>, exchange: Exchange): sdk.Inbox needs { std.sys.Clock } {
     fn receive(until: sdk.Deadline) -> sdk.AdapterWork fails { sdk.ReceiveError } {
         let step = script_step(base)
         if step >= 15 || (exchange is .LateSet && step >= 8) || (exchange is .WrongPoll && step >= 11) { fail .Closed }
@@ -105,7 +105,7 @@ priv layer Requests(base: u64, cell: view std.sync.Channel<Option<sdk.CommandAns
         let end = if exchange is .LateSet && step == 4 { base + 8 } else { base + 100 }
         let request = sdk.Command.new(move id, move correlation, move entity, .PowerSet(step == 4), 7,
             sdk.Deadline { monotonic_ns: end }, std.sys.Clock.wall()) ?? fail .Closed
-        sdk.command(move request, cell.sink())
+        sdk.command(move request, 1, cell.sink())
     }
 }
 
@@ -155,7 +155,7 @@ test "scene and switch reports use canonical routes and only matching poll relea
     let exchange: Exchange = .Normal
     provide { std.sys.Clock.Test, std.sys.Random.Fixed, transport.WebSocketLive } {
         let base = std.sys.Clock.now()
-        let cell = std.sync.Channel.new<Option<sdk.CommandAnswer>>(3)
+        let cell = std.sync.Channel.new<sdk.Published<sdk.CommandAnswer>>(3)
         defer std.sync.Channel.release(move cell)
         let trace = std.sync.Channel.new<str>(16)
         defer std.sync.Channel.release(move trace)
@@ -168,8 +168,8 @@ test "scene and switch reports use canonical routes and only matching poll relea
             assert trace.try_recv() is .Ok(actual) && actual == expected
         }
         assert trace.try_recv().is_err()
-        assert cell.try_recv() is .Ok(.Some(.Accepted))
-        assert cell.try_recv() is .Ok(.Some(.Rejected(.UpstreamRejected)))
+        assert cell.try_recv() is .Ok(item) && item.value is .Some(.Accepted)
+        assert cell.try_recv() is .Ok(item) && item.value is .Some(.Rejected(.UpstreamRejected))
         assert cell.try_recv().is_err()
     }
 }
@@ -178,7 +178,7 @@ test "late set result seals socket and discards queued follower" {
     let exchange: Exchange = .LateSet
     provide { std.sys.Clock.Test, std.sys.Random.Fixed, transport.WebSocketLive } {
         let base = std.sys.Clock.now()
-        let cell = std.sync.Channel.new<Option<sdk.CommandAnswer>>(3)
+        let cell = std.sync.Channel.new<sdk.Published<sdk.CommandAnswer>>(3)
         defer std.sync.Channel.release(move cell)
         let trace = std.sync.Channel.new<str>(16)
         defer std.sync.Channel.release(move trace)
@@ -191,7 +191,7 @@ test "late set result seals socket and discards queued follower" {
             assert trace.try_recv() is .Ok(actual) && actual == expected
         }
         assert trace.try_recv().is_err()
-        assert cell.try_recv() is .Ok(.None)
+        assert cell.try_recv() is .Ok(item) && item.value is .None
         assert cell.try_recv().is_err()
     }
 }
@@ -382,7 +382,7 @@ priv layer BrightnessCore(trace: view std.sync.Channel<str>): sdk.CorePort {
 
     fn report(move reading: sdk.Observation, until: sdk.Deadline) -> sdk.Receipt fails { sdk.ReportError } {
         let linked = reading.evidence().is_some()
-        let tag = match reading.value.clone() {
+        let tag = match reading.value() {
             .Light(.Brightness(level)) => if linked {
                 if level == 49 { "linked:49" } else if level == 51 { "linked:51" } else { "linked:other" }
             } else if level == 49 { "state:49" } else if level == 51 { "state:51" } else { "state:other" },
@@ -391,7 +391,7 @@ priv layer BrightnessCore(trace: view std.sync.Channel<str>): sdk.CorePort {
             _ => "other",
         }
         assert trace.try_send(tag).is_ok()
-        sdk.Receipt.observation(reading.id.clone(), .Applied)
+        sdk.Receipt.observation(reading.id().to_owned(), .Applied)
     }
 
     fn availability(revision: sdk.HealthRevision, move update: sdk.Availability, until: sdk.Deadline)
@@ -424,26 +424,24 @@ test "brightness poll links canonical neighbor but holds reservation until exact
             id: power_id,
             plan: Plan { node: 12, ep: 0, cc: 38, key: sdk.EntityKey.parse("power")?,
                 brightness: false, initial: "", scene: "", names: Map.new() },
-            enabled: true,
         }
         let brightness = Route {
             id: brightness_id.clone(),
             plan: Plan { node: 12, ep: 0, cc: 38, key: sdk.EntityKey.parse("brightness")?,
                 brightness: true, initial: "", scene: "", names: Map.new() },
-            enabled: true,
         }
         let s = session(4, [power, brightness])
         s.serial = 4
         let writes = Vec.new_linear<Write>()
         defer abandon(move writes)
-        let cell = std.sync.Channel.new<Option<sdk.CommandAnswer>>(1)
+        let cell = std.sync.Channel.new<sdk.Published<sdk.CommandAnswer>>(1)
         defer std.sync.Channel.release(move cell)
         let .Some(percent) = sdk.Brightness.check(50) else { assert false; return }
         let request = sdk.Command.new(sdk.CommandId.parse("cmd_01912345-6789-7abc-8def-0123456789a4")?,
             sdk.CorrelationId.parse("cor_01912345-6789-7abc-8def-0123456789aa")?, brightness_id,
             .Light(.Brightness(percent)), 7,
             sdk.Deadline { monotonic_ns: base + 1_000_000 }, std.sys.Clock.wall())?
-        let work = sdk.command(move request, cell.sink())
+        let work = sdk.command(move request, 1, cell.sink())
         match move work {
             .Command { request: _, reply } => {
                 let .Observe(proof) = sdk.answer(move reply, .Accepted)? else { assert false; return }
@@ -484,12 +482,12 @@ test "mismatching poll stays linked and schedules a fresh verification without r
     defer std.sync.Channel.release(move trace)
     provide { std.sys.Clock.Test, std.sys.Random.Fixed } {
         let base = std.sys.Clock.now()
-        let cell = std.sync.Channel.new<Option<sdk.CommandAnswer>>(1)
+        let cell = std.sync.Channel.new<sdk.Published<sdk.CommandAnswer>>(1)
         defer std.sync.Channel.release(move cell)
         let id = sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789a0")?
         let plan = Plan { node: 12, ep: 0, cc: 37, key: sdk.EntityKey.parse("power")?,
             brightness: false, initial: "", scene: "", names: Map.new() }
-        let route = Route { id: id.clone(), plan: move plan, enabled: true }
+        let route = Route { id: id.clone(), plan: move plan }
         let s = session(4, [move route])
         s.serial = 4
         let writes = Vec.new_linear<Write>()
@@ -497,7 +495,7 @@ test "mismatching poll stays linked and schedules a fresh verification without r
         let request = sdk.Command.new(sdk.CommandId.parse("cmd_01912345-6789-7abc-8def-0123456789a4")?,
             sdk.CorrelationId.parse("cor_01912345-6789-7abc-8def-0123456789aa")?, move id, .PowerSet(false), 7,
             sdk.Deadline { monotonic_ns: base + 500_000_000 }, std.sys.Clock.wall())?
-        let work = sdk.command(move request, cell.sink())
+        let work = sdk.command(move request, 1, cell.sink())
         match move work {
             .Command { request: _, reply } => {
                 writes.push_linear(Write { reply: move reply, route: 0, value: "false", order: 3,
@@ -507,7 +505,7 @@ test "mismatching poll stays linked and schedules a fresh verification without r
             .Notification { request: _, reply } => { let _ = sdk.discard_send(move reply) }
         }
         finish_set(mut s, mut writes, 3, true)
-        assert writes.is_empty_linear() && cell.try_recv() is .Ok(.Some(.Accepted))
+        assert writes.is_empty_linear() && cell.try_recv() is .Ok(item) && item.value is .Some(.Accepted)
         let .Some(active) = s.polls.remove(12) else { assert false; return }
         let item = active.clone()
         item.message = 4
@@ -531,7 +529,7 @@ priv layer RejectedCore: sdk.CorePort {
         fail .Closed
     }
     fn report(move reading: sdk.Observation, until: sdk.Deadline) -> sdk.Receipt fails { sdk.ReportError } {
-        sdk.Receipt.observation(reading.id.clone(), .Rejected(.Disabled))
+        sdk.Receipt.observation(reading.id().to_owned(), .Rejected(.Disabled))
     }
     fn event(move event: sdk.EntityEvent, until: sdk.Deadline) -> sdk.EventReceipt fails { sdk.EventError } {
         event.receipt(.Rejected(.EntityDisabled))
@@ -555,7 +553,7 @@ test "disabled route snapshots do not suppress reports or scene events" {
         names.insert(1, sdk.EventName.parse("pressed")?)
         let plan = Plan { node: 12, ep: 0, cc: 37, key: sdk.EntityKey.parse("power")?,
             brightness: false, initial: "", scene: "", names: move names }
-        let route = Route { id, plan: move plan, enabled: false }
+        let route = Route { id, plan: move plan }
         assert !publish(route, "true", .None)?
         tap(route, 1)?
     }
@@ -564,7 +562,7 @@ test "disabled route snapshots do not suppress reports or scene events" {
 test "unknown poll ID seals the generation after optimistic state without linking or sending the follower" {
     provide { std.sys.Clock.Test, std.sys.Random.Fixed, transport.WebSocketLive } {
         let base = std.sys.Clock.now()
-        let cell = std.sync.Channel.new<Option<sdk.CommandAnswer>>(3)
+        let cell = std.sync.Channel.new<sdk.Published<sdk.CommandAnswer>>(3)
         defer std.sync.Channel.release(move cell)
         let trace = std.sync.Channel.new<str>(16)
         defer std.sync.Channel.release(move trace)
@@ -576,8 +574,8 @@ test "unknown poll ID seals the generation after optimistic state without linkin
             assert trace.try_recv() is .Ok(actual) && actual == expected
         }
         assert trace.try_recv().is_err()
-        assert cell.try_recv() is .Ok(.Some(.Accepted))
-        assert cell.try_recv() is .Ok(.None)
+        assert cell.try_recv() is .Ok(item) && item.value is .Some(.Accepted)
+        assert cell.try_recv() is .Ok(item) && item.value is .None
         assert cell.try_recv().is_err()
     }
 }

@@ -90,10 +90,10 @@ priv layer Core(t: view Trace): sdk.CorePort {
         for i in 0..3 {
             let spec = site.entities()[i]
             let id = sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789a$i") ?? fail .InvalidMapping
-            entities.insert(spec.key().to_owned(), sdk.Registered { id: move id, enabled: true })
+            entities.insert(spec.key().to_owned(), sdk.Registered.new(move id))
         }
         let device = sdk.DeviceId.parse("dev_01912345-6789-7abc-8def-0123456789ab") ?? fail .InvalidMapping
-        sdk.Registration { device: move device, entities: move entities }
+        sdk.Registration.new(move device, move entities)
     }
     fn event(move event: sdk.EntityEvent, until: sdk.Deadline) -> sdk.EventReceipt fails { sdk.EventError } { fail .Closed }
     fn catalog(move catalog: sdk.Catalog, until: sdk.Deadline) -> sdk.Revision fails { sdk.CatalogError } { fail .Closed }
@@ -113,12 +113,12 @@ priv layer Core(t: view Trace): sdk.CorePort {
     }
     fn report(move reading: sdk.Observation, until: sdk.Deadline) -> sdk.Receipt fails { sdk.ReportError } {
         assert t.at() == 4 || t.at() == 5 || t.at() == 11 || t.at() == 12
-        if reading.entity.as_str().ends_with("a0") { assert reading.value is .Setting(.Lock(.Locked)) }
-        if reading.entity.as_str().ends_with("a2") {
-            let .Numeric(n) = reading.value else { fail .Storage }
+        if reading.entity().as_str().ends_with("a0") { assert reading.value() is .Setting(.Lock(.Locked)) }
+        if reading.entity().as_str().ends_with("a2") {
+            let .Numeric(n) = reading.value() else { fail .Storage }
             assert n.value() == 40.0
         }
-        sdk.Receipt.observation(move reading.id, .Applied)
+        sdk.Receipt.observation(reading.id().to_owned(), .Applied)
     }
 }
 
@@ -316,6 +316,19 @@ test "queued recovery coalesces repeated messages; offline detail cannot be repl
     }
 }
 
+priv layer DisabledCore: sdk.CorePort {
+    fn register(move site: sdk.Binding, until: sdk.Deadline) -> sdk.Registration fails { sdk.RegistrationError } { fail .Closed }
+    fn event(move event: sdk.EntityEvent, until: sdk.Deadline) -> sdk.EventReceipt fails { sdk.EventError } { fail .Closed }
+    fn catalog(move catalog: sdk.Catalog, until: sdk.Deadline) -> sdk.Revision fails { sdk.CatalogError } { fail .Closed }
+    fn destinations(move entries: sdk.Destinations, until: sdk.Deadline) -> sdk.DestinationMap fails { sdk.DestinationError } { fail .Closed }
+    fn health(move status: sdk.Health, until: sdk.Deadline) -> sdk.HealthRevision fails { sdk.HealthError } { fail .Closed }
+    fn availability(revision: sdk.HealthRevision, move update: sdk.Availability, until: sdk.Deadline)
+    -> sdk.AvailabilityReceipt fails { sdk.AvailabilityError } { fail .Closed }
+    fn report(move reading: sdk.Observation, until: sdk.Deadline) -> sdk.Receipt fails { sdk.ReportError } {
+        sdk.Receipt.observation(reading.id().to_owned(), .Rejected(.Disabled))
+    }
+}
+
 test "disabled or failed publications cannot commit a newer high-water mark" {
     let t = Trace { step: Shared.new_atomic(0) }
     defer release(move t)
@@ -325,9 +338,10 @@ test "disabled or failed publications cannot commit a newer high-water mark" {
         let now = std.sys.Clock.wall()
         assert (try observe(mut f, .Bolt(.Unlocked), now, .Some(now))) is .Err(.Closed)
         assert f.source == .Some(std.time.Timestamp { ns: 10 }) && f.last == .Some(.Bolt(.Locked))
-        f.enabled = false
-        observe(mut f, .Bolt(.Unlocked), now, .Some(now))?
-        assert f.source == .Some(std.time.Timestamp { ns: 10 }) && f.last == .Some(.Bolt(.Locked))
+        provide { DisabledCore } {
+            observe(mut f, .Bolt(.Unlocked), now, .Some(now))?
+            assert f.source == .Some(std.time.Timestamp { ns: 10 }) && f.last == .Some(.Bolt(.Locked))
+        }
     }
 }
 

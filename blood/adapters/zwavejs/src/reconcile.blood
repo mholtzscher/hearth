@@ -3,7 +3,7 @@ namespace zwavejs
 @derive(Copy)
 priv enum Fault { Offline, Invalid, Schema, Network, Stop, Core }
 
-priv struct Route { plan: Plan, id: sdk.EntityId, enabled: bool }
+priv struct Route { plan: Plan, id: sdk.EntityId }
 
 priv fn due() -> sdk.Deadline needs { std.sys.Clock } {
     sdk.Deadline { monotonic_ns: std.sys.Clock.now() + 10_000_000_000 }
@@ -87,15 +87,15 @@ needs { sdk.OwnedMappings, sdk.CorePort, std.sys.Clock, std.sys.Random, sdk.Turn
         check_turn()?
         let device = devices.get(id) ?? fail .Core
         let registration = sdk.CorePort.register(device.site.clone(), due()) ?? fail .Core
-        if registration.entities.len() != device.plans.len() { fail .Core }
+        if registration.entities().len() != device.plans.len() { fail .Core }
         for plan in device.plans {
-            let item = registration.entities.get(plan.key) ?? fail .Core
-            if !active.insert(item.id.as_str().to_owned()) { fail .Core }
-            if (reasons.get(id) ?? "") != "node_unknown" || owned.contains(item.id.as_str()) {
-                owned.insert(item.id.as_str().to_owned(), id)
+            let item = registration.entities().get(plan.key) ?? fail .Core
+            if !active.insert(item.id().as_str().to_owned()) { fail .Core }
+            if (reasons.get(id) ?? "") != "node_unknown" || owned.contains(item.id().as_str()) {
+                owned.insert(item.id().as_str().to_owned(), id)
             }
             if (reasons.get(id) ?? "node_unknown") != "" { continue }
-            routes.push(Route { id: item.id.clone(), enabled: item.enabled, plan: plan.clone() })
+            routes.push(Route { id: item.id().to_owned(), plan: plan.clone() })
         }
     }
     check_turn()?

@@ -53,15 +53,15 @@ priv layer Registry(readings: view std.sync.Channel<bool>): sdk.CorePort {
         let device = sdk.DeviceId.parse("dev_01912345-6789-7abc-8def-0123456789ab") ?? fail .Storage
         let entity = sdk.EntityId.parse(ENTITY) ?? fail .Storage
         let entries: Map<sdk.EntityKey, sdk.Registered> = Map.new()
-        entries.insert(site.entities()[0].key().to_owned(), sdk.Registered { id: move entity, enabled: true })
-        sdk.Registration { device, entities: move entries }
+        entries.insert(site.entities()[0].key().to_owned(), sdk.Registered.new(move entity))
+        sdk.Registration.new(move device, move entries)
     }
 
     fn report(move reading: sdk.Observation, until: sdk.Deadline) -> sdk.Receipt fails { sdk.ReportError } {
         let linked = reading.evidence().is_some()
-        assert reading.value is .Media(s) && s.playback() == (if linked { sdk.MediaPlayback.Known(.Idle) } else { sdk.MediaPlayback.Known(.Playing) })
+        assert reading.value() is .Media(s) && s.playback() == (if linked { sdk.MediaPlayback.Known(.Idle) } else { sdk.MediaPlayback.Known(.Playing) })
         assert readings.try_send(linked).is_ok()
-        sdk.Receipt.observation(reading.id.clone(), .Applied)
+        sdk.Receipt.observation(reading.id().to_owned(), .Applied)
     }
 
     fn availability(revision: sdk.HealthRevision, move update: sdk.Availability, until: sdk.Deadline)
@@ -172,18 +172,18 @@ priv layer OrderedPeer(base: u64): transport.Https needs { transport.Https, std.
 }
 
 priv layer OrderedInbox(base: u64, cmd: view sdk.Command, call: view sdk.Call,
-    commands: view std.sync.Channel<Option<sdk.CommandAnswer>>, calls: view std.sync.Channel<Option<sdk.CallOutcome>>):
+    commands: view std.sync.Channel<sdk.Published<sdk.CommandAnswer>>, calls: view std.sync.Channel<sdk.Published<sdk.CallOutcome>>):
     sdk.Inbox needs { std.sys.Clock } {
     fn receive(until: sdk.Deadline) -> sdk.AdapterWork fails { sdk.ReceiveError } {
         let elapsed = std.sys.Clock.now() - base
         std.sys.Clock.sleep(std.time.nanos(1))
-        if elapsed == 0 { return sdk.command(cmd.to_owned(), commands.sink()) }
+        if elapsed == 0 { return sdk.command(cmd.to_owned(), 1, commands.sink()) }
         if elapsed == 1 { return sdk.call(call.to_owned(), calls.sink()) }
         if elapsed == 3 {
-            assert calls.try_recv() is .Ok(.Some(.Succeeded(_)))
+            assert calls.try_recv() is .Ok(item) && item.value is .Some(.Succeeded(_))
             assert commands.try_recv().is_err()
         }
-        if elapsed == 6 { assert commands.try_recv() is .Ok(.Some(.Accepted)) }
+        if elapsed == 6 { assert commands.try_recv() is .Ok(item) && item.value is .Some(.Accepted) }
         if elapsed >= 7 { fail .Closed }
         fail .Timeout
     }
@@ -200,9 +200,9 @@ test "discovery passes a pending poll but control waits for registration and lin
         let spec = catalog.entries()[0]
         let call = sdk.Call.new(sdk.InvocationId.parse("afi_01912345-1234-7123-8123-123456789abc")?,
             sdk.Revision.parse("afc_01912345-1234-7123-8123-123456789abc")?, spec.clone(), spec.input().check(sdk.Object.parse("{}")?)?, until)?
-        let commands = std.sync.Channel.new<Option<sdk.CommandAnswer>>(1)
+        let commands = std.sync.Channel.new<sdk.Published<sdk.CommandAnswer>>(1)
         defer std.sync.Channel.release(move commands)
-        let calls = std.sync.Channel.new<Option<sdk.CallOutcome>>(1)
+        let calls = std.sync.Channel.new<sdk.Published<sdk.CallOutcome>>(1)
         defer std.sync.Channel.release(move calls)
         let readings = std.sync.Channel.new<bool>(2)
         defer std.sync.Channel.release(move readings)
@@ -352,9 +352,9 @@ priv layer RefreshCore(calls: view Shared<Atomic<u64>>): sdk.CorePort {
         let key = site.entities()[0].key().to_owned()
         let entities: Map<sdk.EntityKey, sdk.Registered> = Map.new()
         let entity = sdk.EntityId.parse(ENTITY) ?? fail .InvalidMapping
-        entities.insert(move key, sdk.Registered { id: move entity, enabled: false })
+        entities.insert(move key, sdk.Registered.new(move entity))
         let device = sdk.DeviceId.parse("dev_01912345-6789-7abc-8def-0123456789ab") ?? fail .InvalidMapping
-        sdk.Registration { device, entities: move entities }
+        sdk.Registration.new(move device, move entities)
     }
     fn report(move reading: sdk.Observation, until: sdk.Deadline) -> sdk.Receipt fails { sdk.ReportError } {
         fail .Closed
@@ -398,11 +398,11 @@ priv layer ClosedAvailability: sdk.CorePort {
         let device = sdk.DeviceId.parse("dev_01912345-6789-7abc-8def-0123456789ab") ?? fail .Storage
         let entity = sdk.EntityId.parse(ENTITY) ?? fail .Storage
         let entries: Map<sdk.EntityKey, sdk.Registered> = Map.new()
-        entries.insert(site.entities()[0].key().to_owned(), sdk.Registered { id: move entity, enabled: true })
-        sdk.Registration { device, entities: move entries }
+        entries.insert(site.entities()[0].key().to_owned(), sdk.Registered.new(move entity))
+        sdk.Registration.new(move device, move entries)
     }
     fn report(move reading: sdk.Observation, until: sdk.Deadline) -> sdk.Receipt fails { sdk.ReportError } {
-        sdk.Receipt.observation(reading.id.clone(), .Applied)
+        sdk.Receipt.observation(reading.id().to_owned(), .Applied)
     }
     fn availability(revision: sdk.HealthRevision, move update: sdk.Availability, until: sdk.Deadline)
     -> sdk.AvailabilityReceipt fails { sdk.AvailabilityError } { fail .Closed }
@@ -433,9 +433,9 @@ test "drained inventory Closed preserves active functions and commands until inb
         let call = sdk.Call.new(sdk.InvocationId.parse("afi_01912345-1234-7123-8123-123456789abc")?,
             sdk.Revision.parse("afc_01912345-1234-7123-8123-123456789abc")?, spec.clone(),
             spec.input().check(sdk.Object.parse("{}")?)?, until)?
-        let commands = std.sync.Channel.new<Option<sdk.CommandAnswer>>(1)
+        let commands = std.sync.Channel.new<sdk.Published<sdk.CommandAnswer>>(1)
         defer std.sync.Channel.release(move commands)
-        let calls = std.sync.Channel.new<Option<sdk.CallOutcome>>(1)
+        let calls = std.sync.Channel.new<sdk.Published<sdk.CallOutcome>>(1)
         defer std.sync.Channel.release(move calls)
         provide { ClosedAvailability, Mapping, Stop, OrderedInbox(base, cmd, call, commands, calls),
             OrderedPost(base), OrderedPeer(base) } {

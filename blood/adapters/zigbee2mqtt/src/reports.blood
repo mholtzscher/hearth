@@ -2,10 +2,11 @@ namespace zigbee2mqtt
 
 priv fn submit_reading(move reading: sdk.Observation)
 needs { sdk.CorePort, std.sys.Clock } fails { WorkerError } {
-    let id = reading.id.clone()
+    let id = reading.id().to_owned()
     let linked = reading.evidence().is_some()
     let ack = sdk.CorePort.report(move reading, deadline()) catch {
         sdk.ReportError.Closed if !linked => return,
+        sdk.ReportError.StaleGeneration if !linked => return,
         e => fail .Report(move e),
     }
     if ack.id() != id { fail .WrongReceipt }
@@ -27,7 +28,7 @@ needs { sdk.CorePort, std.sys.Clock, std.sys.Random } fails { WorkerError } {
     let correlation = sdk.CorrelationId.parse("cor_$uuid") ?? fail .InvalidEvidence
     let event = choices.event(id.clone(), route.entity.clone(), move name, received, move correlation) ?? fail .InvalidEvidence
     let ack = sdk.CorePort.event(move event, deadline()) catch {
-        sdk.EventError.Closed => return,
+        sdk.EventError.Closed | sdk.EventError.StaleGeneration => return,
         e => fail .Event(move e),
     }
     if ack.id() != id { fail .WrongReceipt }

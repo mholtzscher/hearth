@@ -25,7 +25,7 @@ priv fn restore(mut w: Worker) needs { sdk.OwnedMappings, sdk.Turn, std.sys.Cloc
         for item in result.items {
             let key = item.binding.as_str().to_owned()
             let site = w.sites.remove(key) ?? Site { device: .None, ids: Map.new() }
-            site.ids.insert(item.key.as_str().to_owned(), sdk.Registered { id: item.entity.clone(), enabled: true })
+            site.ids.insert(item.key.as_str().to_owned(), sdk.Registered.new(item.entity.clone()))
             w.sites.insert(move key, move site)
         }
         after = move result.next
@@ -36,17 +36,18 @@ priv fn restore(mut w: Worker) needs { sdk.OwnedMappings, sdk.Turn, std.sys.Cloc
 priv fn register(mut w: Worker, d: Device) needs { sdk.CorePort, std.sys.Clock } fails { WorkerError } {
     let site = descriptor(d, w.plans) ?? fail .Mapping
     let result = sdk.CorePort.register(move site, deadline()) catch {
-        sdk.RegistrationError.Closed => fail .Closed,
+        sdk.RegistrationError.Closed | sdk.RegistrationError.StaleGeneration => fail .Closed,
         sdk.RegistrationError.InvalidMapping => fail .Rejected,
+        sdk.RegistrationError.Deadline => fail .Retry,
         _ => fail .Retry,
     }
-    if result.entities.len() != w.plans.len() { fail .Mapping }
+    if result.entities().len() != w.plans.len() { fail .Mapping }
     let ids: Map<str, sdk.Registered> = Map.new()
     let seen: Set<sdk.EntityId> = Set.new()
     for plan in w.plans {
         let key = sdk.EntityKey.parse(plan.key) ?? fail .Mapping
-        let entry = result.entities.get(key) ?? fail .Mapping
-        if !seen.insert(entry.id.clone()) { fail .Mapping }
+        let entry = result.entities().get(key) ?? fail .Mapping
+        if !seen.insert(entry.id().to_owned()) { fail .Mapping }
         ids.insert(plan.key.clone(), move entry)
     }
     w.sites.insert(d.binding.clone(), Site { device: .Some(d.clone()), ids })
@@ -89,7 +90,7 @@ needs { sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random } fails { WorkerEr
     let reason = health_reason(code)?
     for name in site.ids.keys_view() {
         let entry = site.ids.get(name) ?? fail .Mapping
-        entries.push(sdk.AvailabilityEntry { entity: move entry.id, status: .Unavailable(reason.clone()), source_observed_at: at })
+        entries.push(sdk.AvailabilityEntry { entity: entry.id().to_owned(), status: .Unavailable(reason.clone()), source_observed_at: at })
     }
     availability(w, move entries)?
 }
@@ -99,14 +100,14 @@ needs { sdk.CorePort, std.sys.Clock, std.sys.Random } fails { WorkerError } {
     let linked = proof.is_some()
     let uuid = std.Uuid.v7() ?? fail .Retry
     let id = sdk.ObservationId.parse("obs_$uuid") ?? fail .Mapping
-    let obs = sdk.Observation.new(id.clone(), entry.id.clone(), move value, at, .None)
+    let obs = sdk.Observation.new(id.clone(), entry.id().to_owned(), move value, at, .None)
     let until = deadline()
     if proof is .Some(p) {
         obs = sdk.linked(p, move obs) ?? fail .Retry
         until = p.command().until()
     }
     let receipt = sdk.CorePort.report(move obs, until) catch {
-        sdk.ReportError.Closed => fail .Closed,
+        sdk.ReportError.Closed | sdk.ReportError.StaleGeneration => fail .Closed,
         _ => fail .Retry,
     }
     if receipt.id() != id { fail .Mapping }
@@ -123,7 +124,7 @@ needs { sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random } fails { WorkerEr
     if !linked.is_empty() {
         let target = site.ids.get(linked) ?? fail .Mapping
         report(target, values.get(linked) ?? fail .Mapping, at, proof)?
-        entries.push(sdk.AvailabilityEntry { entity: move target.id, status: .Available, source_observed_at: at })
+        entries.push(sdk.AvailabilityEntry { entity: target.id().to_owned(), status: .Available, source_observed_at: at })
     }
     for f in w.plans {
         if sdk.Turn.cancelled() { return }
@@ -137,7 +138,7 @@ needs { sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random } fails { WorkerEr
         } else {
             status = .Unavailable(health_reason("measurement_unavailable")?)
         }
-        entries.push(sdk.AvailabilityEntry { entity: move entry.id, status, source_observed_at: at })
+        entries.push(sdk.AvailabilityEntry { entity: entry.id().to_owned(), status, source_observed_at: at })
     }
     availability(w, move entries)?
 }

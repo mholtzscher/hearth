@@ -39,13 +39,13 @@ priv layer Core(s: view Script): sdk.CorePort {
         update.receipt(std.time.Timestamp { ns: 1789223404000000000 })
     }
     fn report(move reading: sdk.Observation, until: sdk.Deadline) -> sdk.Receipt fails { sdk.ReportError } {
-        assert reading.entity.as_str().ends_with("21")
-        assert reading.source_updated_at == .Some(std.time.Timestamp { ns: 1789223400000000000 })
+        assert reading.entity().as_str().ends_with("21")
+        assert reading.source_updated_at() == .Some(std.time.Timestamp { ns: 1789223400000000000 })
         if at(s) == 8 { advance(s, 8) }
         else if s.scenario is .Expired { advance(s, 10) }
         else if at(s) == 12 { advance(s, 12) }
         else { advance(s, 21) }
-        sdk.Receipt.observation(move reading.id, .Applied)
+        sdk.Receipt.observation(reading.id().to_owned(), .Applied)
     }
     fn event(move event: sdk.EntityEvent, until: sdk.Deadline) -> sdk.EventReceipt fails { sdk.EventError } { fail .Closed }
     fn catalog(move catalog: sdk.Catalog, until: sdk.Deadline) -> sdk.Revision fails { sdk.CatalogError } { fail .Closed }
@@ -86,11 +86,11 @@ priv layer DisabledReportCore(count: view Shared<Atomic<u64>>): sdk.CorePort {
     fn report(move reading: sdk.Observation, until: sdk.Deadline) -> sdk.Receipt fails { sdk.ReportError } {
         let n = count.with { a => a.fetch_add(1, .Release) }
         if n == 0 {
-            assert reading.entity.as_str().ends_with("20")
-            return sdk.Receipt.observation(move reading.id, .Rejected(.Disabled))
+            assert reading.entity().as_str().ends_with("20")
+            return sdk.Receipt.observation(reading.id().to_owned(), .Rejected(.Disabled))
         }
-        assert n == 1 && reading.entity.as_str().ends_with("21")
-        sdk.Receipt.observation(move reading.id, .Applied)
+        assert n == 1 && reading.entity().as_str().ends_with("21")
+        sdk.Receipt.observation(reading.id().to_owned(), .Applied)
     }
 }
 
@@ -100,7 +100,6 @@ test "a disabled route is still reported and its rejection preserves sibling rep
             let count = Shared.new_atomic<u64>(0)
             defer Shared.release_atomic(move count)
             let rs = routes(registered(.Gateway)?, registered(.OutdoorArray)?)?
-            rs[4].enabled = false
             let s = new_station(rs, 8)
             let key = Passkey.parse("0123456789abcdef0123456789abcdef")?
             let message = mqtt.Message {

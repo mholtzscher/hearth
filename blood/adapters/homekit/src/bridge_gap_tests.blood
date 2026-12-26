@@ -40,8 +40,8 @@ fails { sdk.BridgeClosed,
     let site = sdk.binding(sdk.BindingKey.parse("fixture")?,
         sdk.DeviceSpec.new("Fixture", .None)?, [move button, move state])?
     let registered = sdk.CorePort.register(move site, gap_limit())?
-    let button_id = registered.entities.get(button_key)?.id
-    let state_id = registered.entities.get(state_key)?.id
+    let button_id = registered.entities().get(button_key)?.id().to_owned()
+    let state_id = registered.entities().get(state_key)?.id().to_owned()
     let state_text = state_id.as_str().to_owned()
     let initial = sdk.Observation.new(
         sdk.ObservationId.parse("obs_01950000-0000-7000-8000-000000000001")?,

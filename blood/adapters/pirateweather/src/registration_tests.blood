@@ -1,14 +1,23 @@
 namespace pirateweather
 
-priv fn registered_site() -> sdk.Registration fails { WeatherError, sdk.IdentityError } {
+priv fn registered_site_mode(mode: u64) -> sdk.Registration fails { WeatherError, sdk.IdentityError } {
     let site = binding("Home")?
     let entities: Map<sdk.EntityKey, sdk.Registered> = Map.new()
     for i in 0..site.entities().len() {
-        let n = i + 10
+        if mode == 1 && i == 0 { continue }
+        let n = if mode == 3 && i == 1 { 10 } else { i + 10 }
         let id = sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789$n")?
-        entities.insert(site.entities()[i].key().to_owned(), sdk.Registered { id: move id, enabled: true })
+        entities.insert(site.entities()[i].key().to_owned(), sdk.Registered.new(move id))
     }
-    sdk.Registration { device: sdk.DeviceId.parse("dev_01912345-6789-7abc-8def-0123456789ab")?, entities: move entities }
+    if mode == 2 {
+        let id = sdk.EntityId.parse("ent_01912345-6789-7abc-8def-012345678910")?
+        entities.insert(sdk.EntityKey.parse("other")?, sdk.Registered.new(move id))
+    }
+    sdk.Registration.new(sdk.DeviceId.parse("dev_01912345-6789-7abc-8def-0123456789ab")?, move entities)
+}
+
+priv fn registered_site() -> sdk.Registration fails { WeatherError, sdk.IdentityError } {
+    registered_site_mode(0)?
 }
 
 test "location uses exact ordered keys and rejects incomplete or aliased routes" {
@@ -23,15 +32,8 @@ test "location uses exact ordered keys and rejects incomplete or aliased routes"
     }
     assert site.entities()[11].support() is .Forecast(.Hourly)
     assert site.entities()[12].support() is .Forecast(.Daily)
-    let reg = registered_site()?
-    let _ = routes(reg)?
-    let entry = reg.entities.remove(site.entities()[0].key())
-    assert (try routes(reg)).is_err()
-    let .Some(first) = move entry else { assert false; return }
-    reg.entities.insert(sdk.EntityKey.parse("other")?, first.clone())
-    assert (try routes(reg)).is_err()
-    let _ = reg.entities.remove(sdk.EntityKey.parse("other")?)
-    reg.entities.insert(site.entities()[0].key().to_owned(), first.clone())
-    reg.entities.insert(site.entities()[1].key().to_owned(), move first)
-    assert (try routes(reg)).is_err()
+    let _ = routes(registered_site_mode(0)?)?
+    assert (try routes(registered_site_mode(1)?)).is_err()
+    assert (try routes(registered_site_mode(2)?)).is_err()
+    assert (try routes(registered_site_mode(3)?)).is_err()
 }

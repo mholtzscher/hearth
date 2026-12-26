@@ -11,7 +11,6 @@ priv struct Route {
     ieee: str
     friendly: str
     entity: sdk.EntityId
-    enabled: bool
     plan: EntityPlan
 }
 
@@ -28,9 +27,8 @@ priv fn deadline() -> sdk.Deadline needs { std.sys.Clock } {
 }
 
 priv fn reason(name: str) -> sdk.HealthReason fails { WorkerError } {
-    let code = if name == "external_system_unavailable" { "hearth.external_system_unavailable" }
-        else { "adapter.hearth-adapter-zigbee2mqtt.$name" }
-    sdk.HealthReason.parse(code) ?? fail .InvalidEvidence
+    if name == "external_system_unavailable" { return sdk.HealthReason.external_system_unavailable() }
+    sdk.HealthReason.parse("adapter.hearth-adapter-zigbee2mqtt.$name") ?? fail .InvalidEvidence
 }
 
 priv fn health(status: sdk.HealthStatus) -> sdk.HealthRevision
@@ -48,18 +46,18 @@ needs { sdk.CorePort, sdk.Turn, std.sys.Clock } fails { WorkerError } {
             sdk.RegistrationError.InvalidMapping => { continue }
             e => fail .Registration(e)
         }
-        if reg.entities.len() != device.entities.len() { continue }
+        if reg.entities().len() != device.entities.len() { continue }
         let valid = true
         let ids: Set<str> = Set.new()
         for plan in device.entities {
-            let .Some(entry) = reg.entities.get_view(plan.descriptor.key()) else { valid = false; break }
-            if !ids.insert(entry.id.as_str().to_owned()) { valid = false; break }
+            let .Some(entry) = reg.entities().get_view(plan.descriptor.key()) else { valid = false; break }
+            if !ids.insert(entry.id().as_str().to_owned()) { valid = false; break }
         }
         if !valid { continue }
         for plan in device.entities {
-            let entry = reg.entities.get_view(plan.descriptor.key()) ?? fail .InvalidEvidence
+            let entry = reg.entities().get_view(plan.descriptor.key()) ?? fail .InvalidEvidence
             items.push(Route { ieee: device.ieee.clone(), friendly: device.friendly_name.clone(),
-                entity: entry.id.clone(), enabled: entry.enabled, plan: plan.clone() })
+                entity: entry.id().to_owned(), plan: plan.clone() })
         }
     }
     items
@@ -97,7 +95,7 @@ needs { sdk.CorePort, std.sys.Clock, std.sys.Random } fails { WorkerError } {
     let count = entries.len()
     let update = sdk.Availability.new(id.clone(), move entries) ?? fail .InvalidEvidence
     let ack = sdk.CorePort.availability(revision, move update, deadline()) catch {
-        sdk.AvailabilityError.Closed => return,
+        sdk.AvailabilityError.Closed | sdk.AvailabilityError.StaleGeneration => return,
         e => fail .Availability(move e),
     }
     if ack.id() != id || ack.count() != count { fail .WrongReceipt }

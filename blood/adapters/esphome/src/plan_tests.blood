@@ -104,15 +104,15 @@ test "only registered switch readings become observations and wrong commands can
         let item = readings(plan, 7, .Switch(false))[0]
         let id = sdk.ObservationId.parse("obs_01912345-6789-7abc-8def-0123456789ab")?
         let entity = sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789ab")?
-        let reg = sdk.Registration { device: sdk.DeviceId.parse("dev_01912345-6789-7abc-8def-0123456789ab")?, entities: Map.new() }
+        let empty: Map<sdk.EntityKey, sdk.Registered> = Map.new()
+        let reg = sdk.Registration.new(sdk.DeviceId.parse("dev_01912345-6789-7abc-8def-0123456789ab")?, move empty)
         let at = std.time.Timestamp { ns: 1700000000000000000 }
         assert (try observation(item, reg, id.clone(), at)) is .Err(.Unregistered)
-        reg.entities.insert(item.key.clone(), sdk.Registered { id: entity.clone(), enabled: false })
-        let disabled = observation(item, reg, id.clone(), at)?
-        assert disabled.entity == entity && disabled.value is .Power(false)
-        reg.entities.insert(item.key.clone(), sdk.Registered { id: entity.clone(), enabled: true })
+        let entities: Map<sdk.EntityKey, sdk.Registered> = Map.new()
+        entities.insert(item.key.clone(), sdk.Registered.new(entity.clone()))
+        let reg = sdk.Registration.new(sdk.DeviceId.parse("dev_01912345-6789-7abc-8def-0123456789ab")?, move entities)
         let obs = observation(item, reg, move id, at)?
-        assert obs.entity == entity && obs.value is .Power(false) && obs.adapter_received_at == at
+        assert obs.entity() == entity && obs.value() is .Power(false) && obs.adapter_received_at() == at
         assert (try prepare_command(plan, item.key, .CoverStop)) is .Err(.Unsupported)
         assert (try prepare_command(plan, sdk.EntityKey.parse("missing")?, .PowerSet(false))) is .Err(.UnknownEntity)
     }

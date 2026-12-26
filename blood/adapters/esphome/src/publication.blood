@@ -10,7 +10,7 @@ priv fn prune(mut evidence: Vec<Attempt>, now: u64) {
 priv fn attach(mut evidence: Vec<Attempt>, move value: sdk.Observation) -> sdk.Observation needs { std.sys.Clock } {
     for i in 0..evidence.len() {
         let cmd = evidence[i].proof.command()
-        if cmd.entity() != value.entity || !cmd.operation().satisfies(value.value) { continue }
+        if cmd.entity() != value.entity() || !cmd.operation().satisfies(value.value()) { continue }
         let linked = sdk.linked(evidence[i].proof, value.clone()) ?? return move value
         let rest: Vec<Attempt> = []
         for j in 0..evidence.len() {

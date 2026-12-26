@@ -133,15 +133,15 @@ needs { mqtt.Bridge, std.sys.Clock, sdk.Turn } {
 priv fn correlate(mut attempts: Vec<Attempt>, message: mqtt.Message, reading: sdk.Observation)
     -> Option<sdk.Observation> needs { std.sys.Clock } {
     for item in mut attempts {
-        if item.request.entity() != reading.entity { continue }
+        if item.request.entity() != reading.entity() { continue }
         if !item.held.is_empty() {
             item.held.push(reading.clone())
             return .None
         }
         if message.retained || std.sys.Clock.now() >= item.request.until().monotonic_ns ||
             message.received_ns >= item.request.until().monotonic_ns ||
-            reading.adapter_received_at.ns < item.request.dispatched_at().ns ||
-            !matches(item.request.operation(), reading.value) { continue }
+            reading.adapter_received_at().ns < item.request.dispatched_at().ns ||
+            !matches(item.request.operation(), reading.value()) { continue }
         match item.phase {
             .Queued | .Done => {}
             .Publishing(since) => {

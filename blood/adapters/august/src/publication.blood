@@ -36,7 +36,6 @@ priv fn binding(lock: Lock, name: str) -> sdk.Binding fails { WorkerError } {
 priv struct Field {
     priv key: str,
     priv entity: sdk.EntityId,
-    priv enabled: bool = true,
     priv available: bool = false,
     priv source: Option<std.time.Timestamp> = .None,
     priv last: Option<Reading> = .None,
@@ -50,19 +49,20 @@ needs { sdk.CorePort, std.sys.Clock } fails { WorkerError } {
     let spec = binding(lock, name)?
     let reply = sdk.CorePort.register(spec.clone(), until()) catch {
         sdk.RegistrationError.InvalidMapping => fail .Registration,
-        sdk.RegistrationError.Closed => fail .Closed,
+        sdk.RegistrationError.Closed | sdk.RegistrationError.StaleGeneration => fail .Closed,
+        sdk.RegistrationError.Deadline => fail .Busy,
         _ => fail .Busy,
     }
-    if reply.entities.len() != 3 { fail .Mapping }
+    if reply.entities().len() != 3 { fail .Mapping }
     let next: Vec<Field> = []
     for item in spec.entities() {
-        let .Some(entry) = reply.entities.get_view(item.key()) else { fail .Mapping }
+        let .Some(entry) = reply.entities().get_view(item.key()) else { fail .Mapping }
         for other in next {
-            if other.entity == entry.id { fail .Mapping }
+            if other.entity == entry.id() { fail .Mapping }
         }
-        let field = Field { key: item.key().as_str().to_owned(), entity: entry.id.clone(), enabled: entry.enabled }
+        let field = Field { key: item.key().as_str().to_owned(), entity: entry.id().to_owned() }
         for old in fields {
-            if old.entity == entry.id && old.key == field.key {
+            if old.entity == entry.id() && old.key == field.key {
                 field.available = old.available
                 field.source = old.source
                 field.last = old.last
@@ -119,32 +119,30 @@ priv fn accepts(f: Field, source: Option<std.time.Timestamp>, value: Reading) ->
 priv fn observe(mut f: Field, reading: Reading, received: std.time.Timestamp, source: Option<std.time.Timestamp>)
 needs { sdk.CorePort, std.sys.Clock, std.sys.Random } fails { WorkerError } {
     if !accepts(f, source, reading) { return }
-    if f.enabled {
-        let value: sdk.StateValue = match reading {
-            .Bolt(v) => .Setting(.Lock(v)),
-            .Door(v) => .Sensor(.Binary(v)),
-            .Battery(v) => .Numeric(battery_support()?.measure(v) ?? fail .Evidence),
+    let value: sdk.StateValue = match reading {
+        .Bolt(v) => .Setting(.Lock(v)),
+        .Door(v) => .Sensor(.Binary(v)),
+        .Battery(v) => .Numeric(battery_support()?.measure(v) ?? fail .Evidence),
+    }
+    let uuid = std.Uuid.v7() ?? fail .Evidence
+    let id = sdk.ObservationId.parse("obs_$uuid") ?? fail .Evidence
+    let observation = sdk.Observation.new(id.clone(), f.entity.clone(), move value, received, source)
+    let ack = sdk.CorePort.report(move observation, until()) catch {
+        sdk.ReportError.Closed | sdk.ReportError.StaleGeneration => fail .Closed,
+        sdk.ReportError.Deadline => fail .Observation,
+        _ => fail .Observation,
+    }
+    if ack.id() != id { fail .Evidence }
+    match ack.decision() {
+        .Applied | .Unchanged => {
+            f.source = source
+            f.last = .Some(reading)
         }
-        let uuid = std.Uuid.v7() ?? fail .Evidence
-        let id = sdk.ObservationId.parse("obs_$uuid") ?? fail .Evidence
-        let observation = sdk.Observation.new(id.clone(), f.entity.clone(), move value, received, source)
-        let ack = sdk.CorePort.report(move observation, until()) catch {
-            sdk.ReportError.Closed => fail .Closed,
-            _ => fail .Observation,
-        }
-        if ack.id() != id { fail .Evidence }
-        match ack.decision() {
-            .Applied | .Unchanged => {}
-            .Rejected(.StaleRuntime) => fail .Closed
-            .Rejected(.Disabled) => { f.available = true; return }
-            _ => fail .Observation
-        }
+        .Rejected(.StaleRuntime) => fail .Closed
+        .Rejected(.Disabled) => { f.available = true; return }
+        _ => fail .Observation
     }
     f.available = true
-    if f.enabled {
-        f.source = source
-        f.last = .Some(reading)
-    }
 }
 
 @derive(Copy)

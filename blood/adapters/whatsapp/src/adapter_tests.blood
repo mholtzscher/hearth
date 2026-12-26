@@ -50,13 +50,13 @@ priv layer Control(stop: u64): sdk.Turn needs { std.sys.Clock } {
     }
 }
 
-priv layer Requests(first: view std.sync.Channel<Option<sdk.SendOutcome>>,
-    second: view std.sync.Channel<Option<sdk.SendOutcome>>, base: u64): sdk.Inbox needs { std.sys.Clock } {
+priv layer Requests(first: view std.sync.Channel<sdk.Published<sdk.SendOutcome>>,
+    second: view std.sync.Channel<sdk.Published<sdk.SendOutcome>>, base: u64): sdk.Inbox needs { std.sys.Clock } {
     fn receive(until: sdk.Deadline) -> sdk.AdapterWork fails { sdk.ReceiveError } {
         let elapsed = std.sys.Clock.now() - base
         if elapsed > 2 {
             assert first.try_recv().is_err()
-            assert second.try_recv() is .Ok(.Some(.NotSent(.AdapterBusy)))
+            assert second.try_recv() is .Ok(item) && item.value is .Some(.NotSent(.AdapterBusy))
             std.sys.Clock.sleep(std.time.nanos(100))
             fail .Timeout
         }
@@ -73,15 +73,15 @@ test "second notification is refused immediately while the first remains blocked
     provide { std.sys.Clock.Test, transport.Live } {
         let epoch = std.sys.Clock.now()
         let base = epoch + 2
-        let first = std.sync.Channel.new<Option<sdk.SendOutcome>>(1)
+        let first = std.sync.Channel.new<sdk.Published<sdk.SendOutcome>>(1)
         defer std.sync.Channel.release(move first)
-        let second = std.sync.Channel.new<Option<sdk.SendOutcome>>(1)
+        let second = std.sync.Channel.new<sdk.Published<sdk.SendOutcome>>(1)
         defer std.sync.Channel.release(move second)
         provide { Registry(epoch), Control(base + 100), Requests(first, second, base), Fixture(base + 4, 1, 10) } {
             let .Some(recipient) = Recipient.check("user:319") else { assert false; return }
             run(recipient, "home", "Home", "fixture-token")?
         }
-        assert first.try_recv() is .Ok(.Some(.Unknown(.TransportError)))
+        assert first.try_recv() is .Ok(item) && item.value is .Some(.Unknown(.TransportError))
     }
 }
 

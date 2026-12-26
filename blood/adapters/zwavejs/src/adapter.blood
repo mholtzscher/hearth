@@ -119,7 +119,7 @@ priv fn offline(error: Fault) needs { sdk.CorePort, std.sys.Clock } fails { Faul
         .Network => reason("network_identity_mismatch")?,
         .Schema => reason("incompatible_protocol")?,
         .Invalid => reason("invalid_snapshot")?,
-        _ => sdk.HealthReason.parse("hearth.external_system_unavailable") ?? fail .Core,
+        _ => sdk.HealthReason.external_system_unavailable(),
     }
     let health = sdk.Health { status: .Unhealthy(move code), source_observed_at: std.sys.Clock.wall() }
     let _ = sdk.CorePort.health(move health, due()) ?? fail .Core

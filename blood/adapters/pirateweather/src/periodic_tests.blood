@@ -62,7 +62,7 @@ priv layer ClosedAt(stage: RejectStage): sdk.CorePort {
     fn report(move reading: sdk.Observation, until: sdk.Deadline) -> sdk.Receipt fails { sdk.ReportError } {
         if stage is .Report { fail .Closed }
         assert false
-        sdk.Receipt.observation(move reading.id, .Applied)
+        sdk.Receipt.observation(reading.id().to_owned(), .Applied)
     }
 }
 
@@ -86,8 +86,8 @@ priv layer ReportRejects(first: sdk.Decision, count: view Shared<Atomic<u64>>): 
     }
     fn report(move reading: sdk.Observation, until: sdk.Deadline) -> sdk.Receipt fails { sdk.ReportError } {
         let n = count.with { a => a.fetch_add(1, .Release) }
-        if n == 0 { return sdk.Receipt.observation(move reading.id, first) }
-        sdk.Receipt.observation(move reading.id, .Applied)
+        if n == 0 { return sdk.Receipt.observation(reading.id().to_owned(), first) }
+        sdk.Receipt.observation(reading.id().to_owned(), .Applied)
     }
 }
 

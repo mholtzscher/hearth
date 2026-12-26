@@ -7,9 +7,9 @@ priv enum ReadingError { InvalidState, Unregistered, Disabled }
 
 priv fn observation(item: Reading, registration: sdk.Registration, move id: sdk.ObservationId,
     received: std.time.Timestamp) -> sdk.Observation fails { ReadingError } {
-    let registered = registration.entities.get_view(item.key) ?? fail .Unregistered
+    let registered = registration.entities().get_view(item.key) ?? fail .Unregistered
     let state = item.value ?? fail .InvalidState
-    sdk.Observation.new(move id, registered.id.clone(), state.clone(), received, .None)
+    sdk.Observation.new(move id, registered.id().to_owned(), state.clone(), received, .None)
 }
 
 priv fn state_platform(value: NativeState) -> Platform {

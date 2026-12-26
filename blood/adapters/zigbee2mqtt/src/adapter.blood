@@ -142,6 +142,7 @@ fails { WorkerError } {
         match checked {
             .Ok(_) => {},
             .Err(WorkerError.Health(sdk.HealthError.Closed)) => {},
+            .Err(WorkerError.Health(sdk.HealthError.StaleGeneration)) => {},
             .Err(e) => fail e,
         }
         if synchronized { delay = 250 }

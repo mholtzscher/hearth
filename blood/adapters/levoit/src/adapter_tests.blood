@@ -21,10 +21,10 @@ priv layer Registry: sdk.CorePort needs { std.sys.Clock } {
         let entities: Map<sdk.EntityKey, sdk.Registered> = Map.new()
         for f in site.entities() {
             let id = fixture_id(entities.len()) ?? fail .InvalidMapping
-            entities.insert(f.key().to_owned(), sdk.Registered { id, enabled: true })
+            entities.insert(f.key().to_owned(), sdk.Registered.new(move id))
         }
         let device = sdk.DeviceId.parse("dev_01912345-6789-7abc-8def-0123456789ab") ?? fail .InvalidMapping
-        sdk.Registration { device, entities }
+        sdk.Registration.new(move device, move entities)
     }
     fn catalog(move catalog: sdk.Catalog, until: sdk.Deadline) -> sdk.Revision fails { sdk.CatalogError } { fail .Closed }
     fn event(move event: sdk.EntityEvent, until: sdk.Deadline) -> sdk.EventReceipt fails { sdk.EventError } { fail .Closed }
@@ -55,12 +55,12 @@ priv layer Registry: sdk.CorePort needs { std.sys.Clock } {
     }
     fn report(move reading: sdk.Observation, until: sdk.Deadline) -> sdk.Receipt fails { sdk.ReportError } {
         if std.sys.Clock.now() == 7 {
-            assert reading.evidence().is_some() && reading.value is .Power(true)
+            assert reading.evidence().is_some() && reading.value() is .Power(true)
         } else {
-            assert reading.evidence().is_none() && reading.value is .Power(false)
+            assert reading.evidence().is_none() && reading.value() is .Power(false)
         }
         std.sys.Clock.sleep(std.time.nanos(1))
-        sdk.Receipt.observation(move reading.id, .Applied)
+        sdk.Receipt.observation(reading.id().to_owned(), .Applied)
     }
 }
 
@@ -114,7 +114,7 @@ priv layer Replies(body: str): transport.Https needs { transport.Https, std.sys.
     fn close(move handle: transport.Handle) { transport.cancel(move handle) }
 }
 
-priv layer Requests(cell: view std.sync.Channel<Option<sdk.CommandAnswer>>): sdk.Inbox needs { std.sys.Clock } {
+priv layer Requests(cell: view std.sync.Channel<sdk.Published<sdk.CommandAnswer>>): sdk.Inbox needs { std.sys.Clock } {
     fn receive(until: sdk.Deadline) -> sdk.AdapterWork fails { sdk.ReceiveError } {
         let now = std.sys.Clock.now()
         if now == 5 {
@@ -123,7 +123,7 @@ priv layer Requests(cell: view std.sync.Channel<Option<sdk.CommandAnswer>>): sdk
             let corr = sdk.CorrelationId.parse("cor_01912345-6789-7abc-8def-0123456789ab") ?? fail .Closed
             let entity = fixture_id(0) ?? fail .Closed
             let request = sdk.Command.new(id, corr, entity, .PowerSet(true), 1, deadline(), std.sys.Clock.wall()) ?? fail .Closed
-            return sdk.command(move request, cell.sink())
+            return sdk.command(move request, 1, cell.sink())
         }
         if now == 6 { fail .Timeout }
         if now == 8 {
@@ -137,14 +137,14 @@ priv layer Requests(cell: view std.sync.Channel<Option<sdk.CommandAnswer>>): sdk
 test "acknowledgement links evidence before a stale poll overwrites it" {
     provide { std.sys.Host, Identity, transport.Live } {
         provide { std.sys.Clock.Test, std.sys.Random.Fixed } {
-            let cell = std.sync.Channel.new<Option<sdk.CommandAnswer>>(1)
+            let cell = std.sync.Channel.new<sdk.Published<sdk.CommandAnswer>>(1)
             defer std.sync.Channel.release(move cell)
             provide { Registry, Mappings, Control(30000000012), Cloud, Replies(r#"{"code":0}"#), Requests(cell) } {
                 let .Some(settings) = Settings.new("fixture@example.invalid", "fixture", "UTC", 30000000000) else { fail WorkerError.Identity }
                 run(move settings)?
             }
             assert std.sys.Clock.now() == 30000000011
-            assert cell.try_recv() is .Ok(.Some(.Accepted))
+            assert cell.try_recv() is .Ok(item) && item.value is .Some(.Accepted)
         }
     }
 }
@@ -152,14 +152,14 @@ test "acknowledgement links evidence before a stale poll overwrites it" {
 test "missing acknowledgement discards the reply" {
     provide { std.sys.Host, Identity, transport.Live } {
         provide { std.sys.Clock.Test, std.sys.Random.Fixed } {
-            let cell = std.sync.Channel.new<Option<sdk.CommandAnswer>>(1)
+            let cell = std.sync.Channel.new<sdk.Published<sdk.CommandAnswer>>(1)
             defer std.sync.Channel.release(move cell)
             provide { Registry, Mappings, Control(8), Cloud, Replies(r#"{}"#), Requests(cell) } {
                 let .Some(settings) = Settings.new("fixture@example.invalid", "fixture", "UTC", 30000000000) else { fail WorkerError.Identity }
                 run(move settings)?
             }
             assert std.sys.Clock.now() == 7
-            assert cell.try_recv() is .Ok(.None)
+            assert cell.try_recv() is .Ok(item) && item.value is .None
         }
     }
 }
@@ -167,14 +167,14 @@ test "missing acknowledgement discards the reply" {
 test "explicit rejection answers once" {
     provide { std.sys.Host, Identity, transport.Live } {
         provide { std.sys.Clock.Test, std.sys.Random.Fixed } {
-            let cell = std.sync.Channel.new<Option<sdk.CommandAnswer>>(1)
+            let cell = std.sync.Channel.new<sdk.Published<sdk.CommandAnswer>>(1)
             defer std.sync.Channel.release(move cell)
             provide { Registry, Mappings, Control(8), Cloud, Replies(r#"{"code":11}"#), Requests(cell) } {
                 let .Some(settings) = Settings.new("fixture@example.invalid", "fixture", "UTC", 30000000000) else { fail WorkerError.Identity }
                 run(move settings)?
             }
             assert std.sys.Clock.now() == 7
-            assert cell.try_recv() is .Ok(.Some(.Rejected(.EntityUnavailable)))
+            assert cell.try_recv() is .Ok(item) && item.value is .Some(.Rejected(.EntityUnavailable))
         }
     }
 }
@@ -182,14 +182,14 @@ test "explicit rejection answers once" {
 test "cancellation closes a pending mutation without evidence" {
     provide { std.sys.Host, Identity, transport.Live } {
         provide { std.sys.Clock.Test, std.sys.Random.Fixed } {
-            let cell = std.sync.Channel.new<Option<sdk.CommandAnswer>>(1)
+            let cell = std.sync.Channel.new<sdk.Published<sdk.CommandAnswer>>(1)
             defer std.sync.Channel.release(move cell)
             provide { Registry, Mappings, Control(7), Cloud, Replies("pending"), Requests(cell) } {
                 let .Some(settings) = Settings.new("fixture@example.invalid", "fixture", "UTC", 30000000000) else { fail WorkerError.Identity }
                 run(move settings)?
             }
             assert std.sys.Clock.now() == 7
-            assert cell.try_recv() is .Ok(.None)
+            assert cell.try_recv() is .Ok(item) && item.value is .None
         }
     }
 }
@@ -197,7 +197,7 @@ test "cancellation closes a pending mutation without evidence" {
 test "an expired inventory request logs in once and repeats only the read" {
     provide { std.sys.Host, Identity, transport.Live } {
         provide { std.sys.Clock.Test, std.sys.Random.Fixed } {
-            let cell = std.sync.Channel.new<Option<sdk.CommandAnswer>>(1)
+            let cell = std.sync.Channel.new<sdk.Published<sdk.CommandAnswer>>(1)
             defer std.sync.Channel.release(move cell)
             std.sys.Clock.sleep(std.time.nanos(10))
             provide { Registry, Mappings, Control(15), Cloud, Replies("refresh"), Requests(cell) } {
@@ -226,10 +226,10 @@ priv layer DrainRegistry(calls: view Shared<Atomic<u64>>): sdk.CorePort needs { 
         let entities: Map<sdk.EntityKey, sdk.Registered> = Map.new()
         for f in site.entities() {
             let id = fixture_id(entities.len()) ?? fail .InvalidMapping
-            entities.insert(f.key().to_owned(), sdk.Registered { id, enabled: false })
+            entities.insert(f.key().to_owned(), sdk.Registered.new(move id))
         }
         let device = sdk.DeviceId.parse("dev_01912345-6789-7abc-8def-0123456789ab") ?? fail .InvalidMapping
-        sdk.Registration { device, entities }
+        sdk.Registration.new(move device, move entities)
     }
     fn catalog(move catalog: sdk.Catalog, until: sdk.Deadline) -> sdk.Revision fails { sdk.CatalogError } { fail .Closed }
     fn event(move event: sdk.EntityEvent, until: sdk.Deadline) -> sdk.EventReceipt fails { sdk.EventError } { fail .Closed }
@@ -246,7 +246,7 @@ priv layer DrainRegistry(calls: view Shared<Atomic<u64>>): sdk.CorePort needs { 
         update.receipt(std.sys.Clock.wall())
     }
     fn report(move reading: sdk.Observation, until: sdk.Deadline) -> sdk.Receipt fails { sdk.ReportError } {
-        let id = reading.id.clone()
+        let id = reading.id().to_owned()
         if reading.evidence().is_some() { sdk.Receipt.observation(move id, .Applied) }
         else { sdk.Receipt.observation(move id, .Rejected(.Disabled)) }
     }
@@ -280,7 +280,7 @@ priv layer DrainReplies(move calls: Shared<Atomic<u64>>): transport.Https needs 
     fn close(move handle: transport.Handle) { transport.cancel(move handle) }
 }
 
-priv layer DrainRequests(cell: view std.sync.Channel<Option<sdk.CommandAnswer>>,
+priv layer DrainRequests(cell: view std.sync.Channel<sdk.Published<sdk.CommandAnswer>>,
     calls: view Shared<Atomic<u64>>): sdk.Inbox needs { std.sys.Clock } {
     fn receive(until: sdk.Deadline) -> sdk.AdapterWork fails { sdk.ReceiveError } {
         let n = calls.with { a => a.fetch_add(1, .AcqRel) }
@@ -289,7 +289,7 @@ priv layer DrainRequests(cell: view std.sync.Channel<Option<sdk.CommandAnswer>>,
             let corr = sdk.CorrelationId.parse("cor_01912345-6789-7abc-8def-0123456789ab") ?? fail .Closed
             let entity = fixture_id(0) ?? fail .Closed
             let request = sdk.Command.new(id, corr, entity, .PowerSet(true), 1, deadline(), std.sys.Clock.wall()) ?? fail .Closed
-            return sdk.command(move request, cell.sink())
+            return sdk.command(move request, 1, cell.sink())
         }
         if n == 1 { fail .Timeout }
         fail .Closed
@@ -299,7 +299,7 @@ priv layer DrainRequests(cell: view std.sync.Channel<Option<sdk.CommandAnswer>>,
 test "drain Closed on ordinary poll availability preserves a pending disabled-route command" {
     provide { std.sys.Host, Identity, transport.Live } {
         provide { std.sys.Clock.Test, std.sys.Random.Fixed } {
-            let cell = std.sync.Channel.new<Option<sdk.CommandAnswer>>(1)
+            let cell = std.sync.Channel.new<sdk.Published<sdk.CommandAnswer>>(1)
             defer std.sync.Channel.release(move cell)
             let availability_calls: Shared<Atomic<u64>> = Shared.new_atomic(0)
             defer Shared.release_atomic(move availability_calls)
@@ -312,7 +312,7 @@ test "drain Closed on ordinary poll availability preserves a pending disabled-ro
                 let .Some(settings) = Settings.new("fixture@example.invalid", "fixture", "UTC", 30000000000) else { fail WorkerError.Identity }
                 run(move settings)?
             }
-            assert cell.try_recv() is .Ok(.Some(.Accepted))
+            assert cell.try_recv() is .Ok(item) && item.value is .Some(.Accepted)
         }
     }
 }
@@ -320,7 +320,7 @@ test "drain Closed on ordinary poll availability preserves a pending disabled-ro
 test "failed discovery keeps retained inventory and successful absence marks it missing" {
     provide { std.sys.Host, Identity, transport.Live } {
         provide { std.sys.Clock.Test, std.sys.Random.Fixed } {
-            let cell = std.sync.Channel.new<Option<sdk.CommandAnswer>>(1)
+            let cell = std.sync.Channel.new<sdk.Published<sdk.CommandAnswer>>(1)
             defer std.sync.Channel.release(move cell)
             std.sys.Clock.sleep(std.time.nanos(20))
             provide { Registry, Mappings, Control(24), Cloud, Replies("membership"), Requests(cell) } {
