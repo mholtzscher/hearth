@@ -30,7 +30,7 @@ priv fn prepare_assignments(values: RunValues, batch: VariableBindings, initial:
         changes.insert(name.to_owned(), value.to_sdk() ?? fail .Field(name.to_owned(), .Limit))
         vars.insert(name.to_owned(), move value)
     }
-    let evidence = sdk.Object.from_map(changes) ?? fail .Batch(.Limit)
+    let evidence = sdk.Object.from_map(move changes) ?? fail .Batch(.Limit)
     let _ = typed_fragment(.Object(evidence.clone())) ?? fail .Batch(.Limit)
     let next = checked_values(RunValues {
         run: values.run.clone(), trigger: values.trigger.clone(), steps: values.steps.clone(),

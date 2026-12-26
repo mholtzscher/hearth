@@ -214,9 +214,10 @@ pub fn drain(move queue: WorkQueue) {
 }
 
 priv fn completed<T: std.Portable>(move published: sdk.Published<T>) -> Collection<T> {
-    let sdk.Published { value, submitted_ns, submitted_at } = move published
-    match move value {
-        .Some(answer) => .Answer { value: move answer, submitted_ns, submitted_at }
-        .None => .Discarded
+    let submitted_ns = published.submitted_ns()
+    let submitted_at = published.submitted_at()
+    match move published.into_outcome() {
+        .Answered(answer) => .Answer { value: move answer, submitted_ns, submitted_at }
+        .Abandoned => .Discarded
     }
 }

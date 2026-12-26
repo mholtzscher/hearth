@@ -16,7 +16,7 @@ test "action observations spend their IDs but retain no value, State or Fact" {
         for i in 0..3 {
             let base = observation("$i", 4.0)?
             let reading = if i < values.len() {
-                sdk.Observation.with_normalized_value(move base, values[i].clone())
+                sdk.Observation.with_normalized_value(move base, values[i].clone())?
             } else { move base }
             let id = reading.id().to_owned()
             let result = project(mut db, "one", run, reading.clone(), at)?
@@ -44,7 +44,7 @@ test "an enum event observation is rejected without writing State or emitting a 
             UPDATE entities SET type_id='hearth.enumevent/v1',
                 support_json='{"state":{},"operations":{},"events":{"names":["press"]}}'
             """)?
-        let reading = sdk.Observation.with_normalized_value(observation("1", 4.0)?, .Power(true))
+        let reading = sdk.Observation.with_normalized_value(observation("1", 4.0)?, .Power(true))?
         let id = reading.id().to_owned()
         let result = project(mut db, "one", run, reading.clone(), at)?
         assert result.receipt.id().as_str() == id.as_str()

@@ -14,7 +14,7 @@ priv fn linked_command(mut db: hearthd.storage.Database, adapter_id: str, run: s
     if request.generation() != generation || request.entity() != entity
         || request.dispatched_at().ns > adapter_received_at.ns
         || adapter_received_at.ns > received.ns
-        || std.sys.Clock.now() >= request.until().monotonic_ns { return .None }
+        || request.until().expired_at(std.sys.Clock.now()) { return .None }
     let .Some(item) = command_if_present(mut db, request.id())? else { return .None }
     if !(item.state is .Requested || item.state is .Accepted)
         || item.identity.correlation != request.correlation() || item.entity != entity

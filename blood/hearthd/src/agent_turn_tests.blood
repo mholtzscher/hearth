@@ -39,7 +39,7 @@ test "bridge waits once after assistant commit and resumes from committed result
         let c = core.agent.create_conversation(mut db, std.sys.Clock.wall())?
         let id = core.agent.ConversationId.parse(c.id)?
         let now = std.sys.Clock.now()
-        let cap = sdk.Deadline { monotonic_ns: now + 30000000000 }
+        let cap = sdk.Deadline { monotonic_ns: sdk.DeadlineNs(now + 30000000000) }
         let input = core.agent.parse_turn_input(r#"{"text":"Read"}"#)?
         let admitted = core.agent.admit_turn(mut db, settings, id, move input, cap, now)?
         let turn = AgentTurn.new(move admitted, settings, tool_assets(), agent_catalog(), "us")?
@@ -80,7 +80,7 @@ test "last iteration question commits and ends before a later call" {
         let c = core.agent.create_conversation(mut db, std.sys.Clock.wall())?
         let id = core.agent.ConversationId.parse(c.id)?
         let now = std.sys.Clock.now()
-        let cap = sdk.Deadline { monotonic_ns: now + 30000000000 }
+        let cap = sdk.Deadline { monotonic_ns: sdk.DeadlineNs(now + 30000000000) }
         let input = core.agent.parse_turn_input(r#"{"text":"Ask"}"#)?
         let admitted = core.agent.admit_turn(mut db, settings, id, move input, cap, now)?
         let turn = AgentTurn.new(move admitted, settings, tool_assets(), agent_catalog(), "us")?
@@ -111,7 +111,7 @@ test "commit faults, cancellation, deadline and iteration cutoff fence every lat
             let id = core.agent.ConversationId.parse(c.id)?
             provide { std.sys.Clock.Test } {
                 let now = std.sys.Clock.now()
-                let cap = sdk.Deadline { monotonic_ns: now + 30000000000 }
+                let cap = sdk.Deadline { monotonic_ns: sdk.DeadlineNs(now + 30000000000) }
                 let input = core.agent.parse_turn_input(r#"{"text":"Read"}"#)?
                 let admitted = core.agent.admit_turn(mut db, settings, id, move input, cap, now)?
                 let turn = AgentTurn.new(move admitted, settings, tool_assets(), agent_catalog(), "us")?
@@ -173,7 +173,7 @@ test "ordered search then compose adopts committed discovery and returns one pre
         let c = core.agent.create_conversation(mut db, std.sys.Clock.wall())?
         let id = core.agent.ConversationId.parse(c.id)?
         let now = std.sys.Clock.now()
-        let cap = sdk.Deadline { monotonic_ns: now + 30000000000 }
+        let cap = sdk.Deadline { monotonic_ns: sdk.DeadlineNs(now + 30000000000) }
         let input = core.agent.parse_turn_input(r#"{"text":"Show"}"#)?
         let admitted = core.agent.admit_turn(mut db, settings, id, move input, cap, now)?
         let turn = AgentTurn.new(move admitted, settings, tool_assets(), agent_catalog(), "us")?
@@ -203,7 +203,7 @@ test "only the current admitted automation selection enables draft proposals" {
         let c = core.agent.create_conversation(mut db, std.sys.Clock.wall())?
         let id = core.agent.ConversationId.parse(c.id)?
         let now = std.sys.Clock.now()
-        let cap = sdk.Deadline { monotonic_ns: now + 30000000000 }
+        let cap = sdk.Deadline { monotonic_ns: sdk.DeadlineNs(now + 30000000000) }
         let definition = r#"{"enabled":false,"name":"Manual","steps":[{"duration_ms":1000,"id":"wait","kind":"delay"}],"triggers":[]}"#
         let edit = r#"{"text":"Edit","automation_context":{"mode":"create","definition_json":DATA}}"#.replace("DATA", std.json.encode(definition))
         for body in [edit.clone(), r#"{"text":"Read"}"#] {

@@ -46,7 +46,7 @@ priv fn enqueue_turn(mut q: AgentTurns, mut server: api.Server, id: core.agent.C
     move input: core.agent.TurnInput, token: api.Token, stream: bool, settings: config.Agent)
     needs { api.Http, std.sys.Clock } {
     let submitted = std.sys.Clock.now()
-    let deadline = core.agent.turn_deadline(settings, submitted, sdk.Deadline { monotonic_ns: std.u64.MAX })
+    let deadline = core.agent.turn_deadline(settings, submitted, sdk.Deadline { monotonic_ns: sdk.DeadlineNs(std.u64.MAX) })
     q.next += 1
     q.pending.insert(q.next, QueuedTurn { id: id.clone(), input: move input, submitted, deadline })
     // Admission survives a lost client, even during the initial stream write.

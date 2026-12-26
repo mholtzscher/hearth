@@ -14,7 +14,7 @@ priv fn complete_checked(mut db: hearthd.storage.Database, call: sdk.Call, outco
     at: std.time.Timestamp, submitted_ns: Option<u64> = .None) -> InvocationChange
     needs { hearthd.telemetry.Completion, hearthd.storage.SQLite, hearthd.storage.AdmissionCommit, std.sys.Clock } fails { hearthd.storage.StorageError, InvocationError } {
     let now = submitted_ns ?? std.sys.Clock.now()
-    let expired = now >= call.until().monotonic_ns
+    let expired = call.until().expired_at(now)
     db.begin()?
     defer { if db.transaction_open() { db.rollback() ?? fail .Indeterminate } }
     let item = get_invocation(mut db, call.id())?

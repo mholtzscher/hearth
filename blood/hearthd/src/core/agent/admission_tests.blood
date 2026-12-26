@@ -11,7 +11,7 @@ test "admission keeps drafts durable, repairs history and consumes an open answe
         let at = std.sys.Clock.wall()
         let c = create_conversation(mut db, at)?
         let id = ConversationId.parse(c.id)?
-        let cap = sdk.Deadline { monotonic_ns: now + 30000000000 }
+        let cap = sdk.Deadline { monotonic_ns: sdk.DeadlineNs(now + 30000000000) }
         let input = parse_turn_input(VIEW_BODY)?
         let first = admit_turn(mut db, settings, id, move input, cap, now)?
         assert first.deadline.monotonic_ns == cap.monotonic_ns && first.model == settings.model
@@ -51,7 +51,7 @@ test "failed user append produces no turn and synthetic repairs are model only" 
         let c = create_conversation(mut db, at)?
         let id = ConversationId.parse(c.id)?
         let now = std.sys.Clock.now()
-        let cap = sdk.Deadline { monotonic_ns: std.u64.MAX }
+        let cap = sdk.Deadline { monotonic_ns: sdk.DeadlineNs(std.u64.MAX) }
         let _ = append_message(mut db, c.id, user_message("start", .None, .None, .OpenAI)?, at)?
         let call = ToolCall { id: "missing", name: "read", arguments: "{}" }
         let pending = Message.Assistant(Response { text: "", calls: [move call], continuation: .Some(.Responses("[{}]")) })

@@ -247,13 +247,13 @@ test "outlook equality ignores key order and does not record numeric or discrete
         let run = projection_seed(mut db, at)?
         db.execute("UPDATE entities SET type_id='hearth.dailyoutlook/v1',support_json=?", [.Text(ALLERGY)])?
         let support = decode_support("hearth.dailyoutlook/v1", ALLERGY)?
-        let first = sdk.Observation.with_normalized_value(observation("1", 4.0)?, decode_state(support, DAYS)?)
+        let first = sdk.Observation.with_normalized_value(observation("1", 4.0)?, decode_state(support, DAYS)?)?
         let initial = accepted_reading(project(mut db, "one", run, move first, at)?)?
         assert initial.disposition() == .Applied
         let reordered = DAYS.replace(r#""air_quality":1,"tree_pollen":5"#, r#""tree_pollen":5,"air_quality":1"#)
         assert reordered != DAYS
         db.execute("UPDATE entity_states SET value_json=?", [.Text(reordered)])?
-        let second = sdk.Observation.with_normalized_value(observation("2", 4.0)?, decode_state(support, DAYS)?)
+        let second = sdk.Observation.with_normalized_value(observation("2", 4.0)?, decode_state(support, DAYS)?)?
         let same = accepted_reading(project(mut db, "one", run, move second, at)?)?
         assert same.disposition() == .Unchanged
         if same.previous() is .Present(v) { assert equal_retained(v, initial.value()) } else { assert false }
@@ -267,7 +267,7 @@ test "outlook equality ignores key order and does not record numeric or discrete
         let active = decode_support("hearth.dailyoutlook/v1", next)?
         assert (try normalize_state(active, same.value())) is .Err(.InvalidState)
         let third = sdk.Observation.with_normalized_value(observation("3", 4.0)?,
-            decode_state(active, DAYS.replace("tree_pollen", "new_tree"))?)
+            decode_state(active, DAYS.replace("tree_pollen", "new_tree"))?)?
         let changed = accepted_reading(project(mut db, "one", run, move third, at)?)?
         assert changed.disposition() == .Applied
         if changed.previous() is .Present(old) {

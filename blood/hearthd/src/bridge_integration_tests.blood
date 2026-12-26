@@ -52,12 +52,12 @@ fails { sdk.BridgeClosed, sdk.BridgeAdmissionError, sdk.BridgeSnapshotError, sdk
     sdk.BridgePort.snapshot(until_limit())?
     bridge_gate()
     let .Some(inv) = sdk.BridgePort.next_snapshot()? else { fail NotFound {} }
-    assert inv.entities.len() == 2 && inv.devices.len() == 2
-    for row in inv.entities {
-        if row.id == sensor {
-            let .Some(state) = row.state else { fail NotFound {} }
-            assert state.value is .Numeric(n) && n == 4.0
-        } else { assert row.id == entity && row.state.is_none() }
+    assert inv.entities().len() == 2 && inv.devices().len() == 2
+    for row in inv.entities() {
+        if row.id() == sensor {
+            let .Some(state) = row.state() else { fail NotFound {} }
+            assert state.value() is .Numeric(n) && n == 4.0
+        } else { assert row.id() == entity && row.state().is_none() }
     }
     for i in 65..=67 {
         let .Some(.Occurrence(o)) = sdk.BridgePort.next_change()? else { fail NotFound {} }
@@ -103,7 +103,7 @@ test "committed watch overflow recovers state without replaying occurrences" {
 priv fn command_probe(mode: str) needs { sdk.CorePort, sdk.BridgePort, std.sys.Clock }
 fails { sdk.IdentityError, sdk.BridgeAdmissionError, sdk.BridgeClosed, NotFound } {
     let entity = sdk.EntityId.parse("ent_01950000-0000-7000-8000-000000000001")?
-    let until = sdk.Deadline { monotonic_ns: std.sys.Clock.now() + 90000000000 }
+    let until = sdk.Deadline { monotonic_ns: sdk.DeadlineNs(std.sys.Clock.now() + 90000000000) }
     assert sdk.BridgePort.next_change()? is .Some(.Gap)
     let ticket = sdk.BridgePort.execute(entity.clone(), .CoverSet(sdk.CoverPosition(50)), until)?
     if mode == "linked" {

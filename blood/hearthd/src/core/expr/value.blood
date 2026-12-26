@@ -75,7 +75,7 @@ priv fn export_value(v: Value) -> sdk.Value fails { EvalError } {
                 out.insert(k.clone(), export_value(x)?)
             }
             // Live real spellings can occupy more bytes than Go evidence.
-            let .Ok(o) = try sdk.Object.from_map(out) else { fail .Limit }
+            let .Ok(o) = try sdk.Object.from_map(move out) else { fail .Limit }
             .Object(move o)
         }
     }

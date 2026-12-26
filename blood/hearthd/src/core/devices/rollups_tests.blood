@@ -105,7 +105,8 @@ test "minute cells include absent fixed leaves and exclude forecast periods" {
         let id = sdk.EntityId.parse("ent_01950000-0000-7000-8000-000000000001")?
         let at = std.time.Timestamp { ns: 0 }
         let range = sdk.ClimateRange.new(sdk.MilliCelsius(-10000), sdk.MilliCelsius(32000))?
-        let climate: sdk.Support = .Climate(sdk.ClimateSupport.new([.Heat], [], range, sdk.ClimateHumidity(0.0), sdk.ClimateHumidity(100.0), [])?)
+        let humidity = sdk.HumidityRange.new(sdk.ClimateHumidity(0.0), sdk.ClimateHumidity(100.0))?
+        let climate: sdk.Support = .Climate(sdk.ClimateSupport.new([.Heat], [], range, .Some(humidity), [])?)
         let c = sdk.ClimateState { mode: .Heat, current_temperature: .Some(sdk.MilliCelsius(-500)),
             target_humidity: .Some(sdk.ClimateHumidity(55.5)) }
         record_rollups(mut db, id, climate, .Climate(move c), at)?
@@ -114,7 +115,7 @@ test "minute cells include absent fixed leaves and exclude forecast periods" {
         let music = decode_media_state(speaker, r#"{"duration_seconds":200,"grouping":"standalone","playback":"playing","position_anchored_at":"2026-11-21T20:15:03Z","position_seconds":0,"volume_percent":42}"#)?
         record_rollups(mut db, id, .Media(move speaker), .Media(move music), at)?
         record_rollups(mut db, id, .Light(.Rgb), .Light(.Rgb { active: false, color: sdk.ColorRgb.new(5, 9, 0)? }), at)?
-        let dial: sdk.Support = .Setting(sdk.SettingSupport.numeric(0.0, 10.0, .None, .None, ["auto"])?)
+        let dial: sdk.Support = .Setting(sdk.SettingSupport.numeric(0.0, 10.0, .Unitless, ["auto"])?)
         record_rollups(mut db, id, dial, .Setting(.Choice(sdk.SettingLabel.new("auto")?)), at)?
         record_rollups(mut db, id, dial, .Setting(.Value(sdk.SettingNumber.new(1.25)?)), at)?
         record_rollups(mut db, id, .Sensor(.Speed), .Sensor(sdk.SensorState.number(.Speed, 2.5)?), at)?

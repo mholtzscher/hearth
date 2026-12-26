@@ -9,7 +9,7 @@ test "unprivileged sender cannot start or drain bridge requests" {
         let q = Ingress.new()
         let sender = q.bind("bridge", 7)
         provide { CoreSender.BridgeBound(sender) } {
-            assert (try sdk.BridgePort.snapshot(sdk.Deadline { monotonic_ns: 42 })) is .Err(.Closed)
+            assert (try sdk.BridgePort.snapshot(sdk.Deadline { monotonic_ns: sdk.DeadlineNs(42) })) is .Err(.Closed)
             assert (try sdk.BridgePort.next_change()) is .Err(.Closed)
             assert (try sdk.BridgePort.next_snapshot()) is .Err(.Closed)
             assert (try sdk.BridgePort.next_completion()) is .Err(.Closed)
@@ -50,7 +50,7 @@ test "snapshot and command reserve independent replies and fence late answers" {
         let sender = bridge_sender(q)
         defer CoreSender.release(move sender)
         provide { CoreSender.BridgeBound(sender) } {
-            let until = sdk.Deadline { monotonic_ns: std.sys.Clock.now() + 1000 }
+            let until = sdk.Deadline { monotonic_ns: sdk.DeadlineNs(std.sys.Clock.now() + 1000) }
             sdk.BridgePort.snapshot(until)?
             assert (try sdk.BridgePort.snapshot(until)) is .Err(.Busy)
             let ticket = sdk.BridgePort.execute(move entity, .PowerSet(true), until)?
@@ -61,16 +61,15 @@ test "snapshot and command reserve independent replies and fence late answers" {
                 .Some(work) => match move work {
                     .BridgeSnapshot { adapter_id, generation, until: _, reply } => {
                         assert generation == 7 && adapter_id == "bridge"
-                        assert SnapshotReply.answer(move reply, .Ok(sdk.BridgeInventory {
-                            devices: [], entities: [], read_at: std.time.Timestamp { ns: 17 },
-                        }))
+                        assert SnapshotReply.answer(move reply, .Ok(
+                            sdk.BridgeInventory.new([], [], std.time.Timestamp { ns: 17 })?))
                     }
                     other => { CoreWork.discard(move other); assert false }
                 }
                 .None => { assert false }
             }
             assert (try sdk.BridgePort.snapshot(until)) is .Err(.Busy)
-            if sdk.BridgePort.next_snapshot()? is .Some(item) { assert item.read_at.ns == 17 } else { assert false }
+            if sdk.BridgePort.next_snapshot()? is .Some(item) { assert item.read_at().ns == 17 } else { assert false }
             std.sys.Clock.Test.advance(std.time.nanos(1000))
             if sdk.BridgePort.next_completion()? is .Some(c) {
                 assert c.ticket == ticket && c.outcome is .Indeterminate(.None)
@@ -98,7 +97,7 @@ test "bridge reserves 32 command outcomes and collects later tickets before earl
         let sender = bridge_sender(q)
         defer CoreSender.release(move sender)
         provide { CoreSender.BridgeBound(sender) } {
-            let until = sdk.Deadline { monotonic_ns: std.sys.Clock.now() + 1000 }
+            let until = sdk.Deadline { monotonic_ns: sdk.DeadlineNs(std.sys.Clock.now() + 1000) }
             let tickets: Vec<sdk.BridgeTicket> = []
             for _ in 0..32 { if (try sdk.BridgePort.execute(entity.clone(), .PowerSet(false), until)) is .Ok(t) { tickets.push(t) } else { assert false } }
             assert (try sdk.BridgePort.execute(entity.clone(), .PowerSet(true), until)) is .Err(.Busy)
@@ -140,7 +139,7 @@ test "bridge saturation shares 128 slots and rolls back rejected handoffs" {
         defer Ingress.drain(move q)
         let sender = bridge_sender(q)
         defer CoreSender.release(move sender)
-        let until = sdk.Deadline { monotonic_ns: std.sys.Clock.now() + 1000 }
+        let until = sdk.Deadline { monotonic_ns: sdk.DeadlineNs(std.sys.Clock.now() + 1000) }
         for _ in 0..128 {
             let cell = std.sync.Channel.new<Result<sdk.MappingPage, sdk.MappingError>>(1)
             assert handoff(sender, until, .Mappings { after: .None, sink: cell.sink() }) is .Sent
@@ -212,12 +211,12 @@ test "expired snapshot reply cannot replace a newer reservation" {
         let sender = bridge_sender(q)
         defer CoreSender.release(move sender)
         provide { CoreSender.BridgeBound(sender) } {
-            let until = sdk.Deadline { monotonic_ns: std.sys.Clock.now() + 100 }
+            let until = sdk.Deadline { monotonic_ns: sdk.DeadlineNs(std.sys.Clock.now() + 100) }
             sdk.BridgePort.snapshot(until)?
             std.sys.Clock.Test.advance(std.time.nanos(100))
             assert (try sdk.BridgePort.next_snapshot()) is .Err(.Deadline)
             assert (try sdk.BridgePort.snapshot(until)) is .Err(.Deadline)
-            sdk.BridgePort.snapshot(sdk.Deadline { monotonic_ns: std.sys.Clock.now() + 100 })?
+            sdk.BridgePort.snapshot(sdk.Deadline { monotonic_ns: sdk.DeadlineNs(std.sys.Clock.now() + 100) })?
             for i in 0..2 {
                 let next = q.try_recv()
                 match move next {

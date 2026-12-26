@@ -4,11 +4,11 @@ priv const LIGHT: str = "ent_01912345-6789-7abc-8def-0123456789ab"
 priv const DOOR: str = "ent_01912345-6789-7abc-8def-0123456789ac"
 
 priv fn command(entity: str, op: sdk.Operation, generation: u64) -> sdk.Command
-needs { std.sys.Clock } fails { sdk.IdentityError, sdk.CommandError } {
+needs { std.sys.Clock } fails { sdk.IdentityError } {
     sdk.Command.new(
         sdk.CommandId.parse("cmd_01912345-6789-7abc-8def-0123456789ab")?,
         sdk.CorrelationId.parse("cor_01912345-6789-7abc-8def-0123456789ac")?,
-        sdk.EntityId.parse(entity)?, op, generation, limit(), std.sys.Clock.wall())?
+        sdk.EntityId.parse(entity)?, op.clone(), sdk.Generation(generation), limit(), std.sys.Clock.wall())
 }
 
 priv layer Reports(out: view std.sync.Channel<sdk.Observation>): sdk.CorePort {

@@ -29,7 +29,7 @@ priv layer NoticeCore: sdk.CorePort {
 
 priv fn deliver_notice(mut owner: Notifications, id: sdk.AttemptId, key: str, ns: u64,
     cell: std.sync.Channel<sdk.Published<sdk.SendOutcome>>) needs { std.sys.Clock } fails { sdk.SendError } {
-    let send = sdk.Send.new(id, key, "Title", " body ", sdk.Deadline { monotonic_ns: ns },
+    let send = sdk.Send.new(id.clone(), key, "Title", " body ", sdk.Deadline { monotonic_ns: sdk.DeadlineNs(ns) },
         std.time.Timestamp { ns: 1777687200000000123 })?
     let work = sdk.notification(move send, cell.sink())
     match move work {
@@ -56,14 +56,14 @@ test "release uses original behavior and durable identity in reverse order" {
         assert cell.try_recv().is_err()
         assert owner.next_deadline() is .Some(next) && next.monotonic_ns == 100
         owner.release(second)?
-        assert received(cell).value is .Some(.Rejected(.ProviderRejected))
+        assert received(cell) is .Answered(.Rejected(.ProviderRejected))
         let page = owner.page(0, 1)?
         assert page.has_more && page.items[0].request.id() == first
         assert page.items[0].finished_at.is_none() && page.items[0].behavior.outcome is .Accepted
         assert owner.page(1, 1)?.items[0].finished_at.is_some()
         owner.release(first)?
         owner.release(first)?
-        assert received(cell).value is .Some(.Accepted(.None))
+        assert received(cell) is .Answered(.Accepted(.None))
         owner.advance()
         assert owner.next_deadline().is_none()
     }
@@ -79,13 +79,13 @@ test "scripted outcomes preserve provider reason and unrecognized keys consume n
             defer std.sync.Channel.release(move cell)
             let id = sdk.AttemptId.parse("ntf_01912345-6789-7abc-8def-0123456789a$i")?
             deliver_notice(mut owner, id, keys[i], 500, cell)?
-            let reply = received(cell).value
+            let reply = received(cell)
             match i {
-                0 => { assert reply is .Some(.Rejected(.DestinationUnknown)) }
-                1 => { assert reply is .Some(.Accepted(.None)) }
-                2 => { assert reply is .Some(.NotSent(.AdapterBusy)) }
-                3 => { assert reply is .Some(.Rejected(.ProviderRejected)) }
-                _ => { assert reply is .Some(.Unknown(.ProviderError)) }
+                0 => { assert reply is .Answered(.Rejected(.DestinationUnknown)) }
+                1 => { assert reply is .Answered(.Accepted(.None)) }
+                2 => { assert reply is .Answered(.NotSent(.AdapterBusy)) }
+                3 => { assert reply is .Answered(.Rejected(.ProviderRejected)) }
+                _ => { assert reply is .Answered(.Unknown(.ProviderError)) }
             }
         }
         let page = owner.page(0, 0)?
@@ -130,7 +130,7 @@ test "deadline wins release and cut returns unavailable only for live holds" {
             assert owner.next_deadline() is .Some(next) && next.monotonic_ns == 300
             assert cell.try_recv().is_err()
         }
-        assert received(cell).value is .Some(.NotSent(.DestinationUnavailable))
+        assert received(cell) is .Answered(.NotSent(.DestinationUnavailable))
         assert cell.try_recv().is_err()
     }
 }
@@ -149,13 +149,13 @@ test "full pending window drops overflow and evicts oldest finished behind a hol
         let second = sdk.AttemptId.parse("ntf_01912345-6789-7abc-8def-012345671001")?
         let extra = sdk.AttemptId.parse("ntf_01912345-6789-7abc-8def-012345672000")?
         deliver_notice(mut owner, extra, "accepted", 500, cell)?
-        assert received(cell).value is .Some(.NotSent(.AdapterBusy))
+        assert received(cell) is .Answered(.NotSent(.AdapterBusy))
         owner.release(second)?
-        assert received(cell).value is .Some(.Accepted(.None))
+        assert received(cell) is .Answered(.Accepted(.None))
         deliver_notice(mut owner, first, "accepted", 500, cell)?
-        assert received(cell).value is .Some(.NotSent(.AdapterBusy))
+        assert received(cell) is .Answered(.NotSent(.AdapterBusy))
         deliver_notice(mut owner, extra, "accepted", 500, cell)?
-        assert received(cell).value is .Some(.Accepted(.None))
+        assert received(cell) is .Answered(.Accepted(.None))
         let page = owner.page(0, 1000)?
         assert page.items.len() == 1000 && !page.has_more
         assert page.items[0].request.id() == first && page.items[1].sequence == 3
@@ -168,7 +168,7 @@ test "full pending window drops overflow and evicts oldest finished behind a hol
 
 test "registration rejects a valid mapping for another batch" {
     provide { std.sys.Clock.Test, NoticeCore } {
-        let result = try Notifications.register("simulator", sdk.Deadline { monotonic_ns: 7 })
+        let result = try Notifications.register("simulator", sdk.Deadline { monotonic_ns: sdk.DeadlineNs(7) })
         match move result {
             .Ok(owner) => { Notifications.cut(move owner); assert false }
             .Err(reason) => { assert reason is .InvalidMapping }

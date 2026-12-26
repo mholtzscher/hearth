@@ -26,7 +26,7 @@ priv fn source_value(entity: ComposeEntity, field: str, window_name: str) -> sdk
         source.insert("kind", .Text("entity-series"))
         source.insert("window", .Text(window_name.clone()))
     }
-    packed(source)?
+    packed(move source)?
 }
 
 priv struct Scalar {

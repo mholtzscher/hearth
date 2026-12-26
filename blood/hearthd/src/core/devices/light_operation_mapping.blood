@@ -63,21 +63,25 @@ priv fn light_object(op: sdk.LightOperation, active: Option<bool>) -> str {
             w.field("value", value)
         },
         .Hs(c) => {
-            w.field("hue", c.hue())
-            w.field("saturation", c.saturation())
+            let hue: i64 = c.hue()
+            let saturation: i64 = c.saturation()
+            w.field("hue", hue)
+            w.field("saturation", saturation)
         },
         .Rgb(c) => {
-            w.field("blue", c.blue())
-            w.field("green", c.green())
-            w.field("red", c.red())
+            w.field("blue", c.blue().to_i64())
+            w.field("green", c.green().to_i64())
+            w.field("red", c.red().to_i64())
         },
         .Temperature(n) => {
             let value: i64 = n
             w.field("value", value)
         },
         .Xy(c) => {
-            w.field("x", c.x())
-            w.field("y", c.y())
+            let x: i64 = c.x()
+            let y: i64 = c.y()
+            w.field("x", x)
+            w.field("y", y)
         },
     }
     w.end_object()

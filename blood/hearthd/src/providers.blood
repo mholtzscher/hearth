@@ -128,7 +128,7 @@ needs { hearthd.simulator.Controls, sdk.CorePort, sdk.OwnedMappings, sdk.Inbox, 
                     key: move dest.key, name: move dest.name, webhook: dest.webhook.expose().to_owned(),
                 })
             }
-            let until = sdk.Deadline { monotonic_ns: std.sys.Clock.now() + 10_000_000_000 }
+            let until = sdk.Deadline { monotonic_ns: sdk.DeadlineNs(std.sys.Clock.now() + 10_000_000_000) }
             discord.run(routes, until) ?? return
         }
         // HomeKit is bound with CoreSender.BridgeBound in bind_provider.

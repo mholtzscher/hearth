@@ -12,7 +12,8 @@ priv fn descriptor_document(spec: sdk.FunctionSpec, description: bool) -> str {
     }
     out.push(",\"input_schema\":${spec.input().document().normalized()}")
     out.push(",\"output_schema\":${spec.output().document().normalized()}")
-    out.push(",\"timeout_ms\":${spec.timeout_ms()}}")
+    let timeout_ms: u64 = spec.timeout_ms()
+    out.push(",\"timeout_ms\":${timeout_ms}}")
     out
 }
 
@@ -55,7 +56,8 @@ pub fn decode_descriptor(text: str) -> sdk.FunctionSpec fails { hearthd.storage.
     let id = sdk.FunctionKey.parse(key) ?? fail .InvalidColumn
     let args = sdk.ObjectSchema.parse(input) ?? fail .InvalidColumn
     let result = sdk.ObjectSchema.parse(output) ?? fail .InvalidColumn
-    sdk.FunctionSpec.new(move id, description, move args, move result, timeout) ?? fail .InvalidColumn
+    let .Some(timeout_ms) = sdk.TimeoutMs.check(timeout) else { fail .InvalidColumn }
+    sdk.FunctionSpec.new(move id, description, move args, move result, timeout_ms) ?? fail .InvalidColumn
 }
 
 // next_field and next_elem advance past one complete value. Only accepted

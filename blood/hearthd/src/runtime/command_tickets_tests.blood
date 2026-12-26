@@ -5,12 +5,9 @@ priv fn stop_command(generation: u64, until: sdk.Deadline) -> sdk.Command {
         let .Ok(id) = try sdk.CommandId.parse("cmd_01912345-6789-7abc-8def-0123456789ab") else { assert false; continue }
         let .Ok(correlation) = try sdk.CorrelationId.parse("cor_01912345-6789-7abc-8def-0123456789ac") else { assert false; continue }
         let .Ok(entity) = try sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789ab") else { assert false; continue }
-        let result = try sdk.Command.new(move id, move correlation, move entity,
-            .CoverStop, generation, until, std.time.Timestamp { ns: 40 })
-        match move result {
-            .Ok(request) => break move request
-            .Err(_) => { assert false }
-        }
+        let request = sdk.Command.new(move id, move correlation, move entity,
+            .CoverStop, sdk.Generation(generation), until, std.time.Timestamp { ns: 40 })
+        break move request
     }
 }
 

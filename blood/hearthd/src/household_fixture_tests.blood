@@ -5,7 +5,7 @@ pub fn household_inbox(move ctx: WorkerContext<hearthd.config.Adapter>) needs { 
     let WorkerContext { settings, sender, inbox, control } = move ctx
     provide { WorkerInbox.Bound(move inbox, control), CoreSender.Bound(sender) } {
         hearthd.serve_household(settings.adapter_id)
-        let until = sdk.Deadline { monotonic_ns: std.sys.Clock.now() + 10000000000 }
+        let until = sdk.Deadline { monotonic_ns: sdk.DeadlineNs(std.sys.Clock.now() + 10000000000) }
         let next = try sdk.Inbox.receive(until)
         match move next {
             .Err(error) => assert error is .Closed,

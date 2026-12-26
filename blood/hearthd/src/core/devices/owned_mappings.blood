@@ -8,7 +8,7 @@ pub fn owned_mappings(mut db: hearthd.storage.Database, adapter_id: str, run: st
     let binding = ""
     let key = ""
     if after is .Some(cursor) {
-        let (b, k) = cursor.position(adapter_id)?
+        let (b, k) = sdk.MappingCursor.position(cursor.clone(), adapter_id)?
         binding = b.as_str().to_owned()
         key = k.as_str().to_owned()
     }
@@ -29,5 +29,5 @@ pub fn owned_mappings(mut db: hearthd.storage.Database, adapter_id: str, run: st
         }
         .Ok(())
     } ?? fail .Storage
-    sdk.MappingPage { items: move items, next: move next }
+    sdk.MappingPage.new(move items, move next)?
 }

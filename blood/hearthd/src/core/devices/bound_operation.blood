@@ -18,7 +18,7 @@ pub fn operation_supported(s: sdk.Support, name: str) -> bool {
             false
         },
         .Setting(setting) => {
-            if setting is .Lock(set) && !set { return false }
+            if setting is .Lock(control) && control == .ReadOnly { return false }
             name == setting_action(setting.type_id())
         },
         .Numeric(_) => false,

@@ -60,12 +60,16 @@ priv fn encode_media_support(s: sdk.MediaSupport) -> str {
     w.end_object()
     w.key("operations")
     w.begin_object()
-    for action in s.actions() {
+    let supported = s.actions()
+    for action in media_actions() {
+        if !supported.contains(action) { continue }
         w.key(action.name())
         w.begin_object()
         if action == .SetPlayback {
             let names: Vec<str> = []
-            for target in s.targets() { names.push(media_target_name(target)) }
+            if s.targets() is .Some(targets) {
+                for target in targets { names.push(media_target_name(target)) }
+            }
             w.field("states", names)
         }
         w.end_object()

@@ -15,7 +15,7 @@ priv fn compile_card(mut c: Compiler, entities: [ComposeEntity], o: sdk.Object, 
             let device: Map<str, sdk.Value> = Map.new()
             device.insert("kind", .Text("device"))
             device.insert("device_id", .Text(move id))
-            p.insert("device", packed(device)?)
+            p.insert("device", packed(move device)?)
             copy_text(o, mut p, ["label"])?
         }
         "State" | "WeekPattern" | "PeriodTotals" | "Metric" | "Gauge" | "WeekGrid" | "TimeInRange" => {
@@ -82,7 +82,7 @@ priv fn compile_rows(mut c: Compiler, entities: [ComposeEntity], o: sdk.Object, 
             row.insert("source", source_value(entities[s.index], s.field, span)?)
             if kind == "ReadingList" || kind == "StateTimeline" { copy_value(item, mut row, "words") }
         }
-        rows.push(packed(row)?)
+        rows.push(packed(move row)?)
     }
     copy_text(o, mut p, ["title"])?
     match kind {

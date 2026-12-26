@@ -9,8 +9,8 @@ priv fn control_seed(mut db: hearthd.storage.Database, at: std.time.Timestamp, s
 }
 
 priv fn control_sample(suffix: str, move value: sdk.StateValue) -> sdk.Observation
-    fails { sdk.IdentityError, sdk.MeasurementError } {
-    sdk.Observation.with_normalized_value(observation(suffix, 4.0)?, move value)
+    fails { sdk.IdentityError, sdk.MeasurementError, sdk.ObservationError } {
+    sdk.Observation.with_normalized_value(observation(suffix, 4.0)?, move value)?
 }
 
 priv fn expect_change(mut db: hearthd.storage.Database, order: i64, field: str, json: str)
@@ -91,7 +91,7 @@ test "projection compares typed catalog predecessors and logs only changed text 
             .Light(.Hs),
             .Climate(decode_climate_support("hearth.thermostat/v1", CLIMATE_EXAMPLE)?),
             .Media(sdk.MediaSupport.new([], [])?),
-            .Setting(sdk.SettingSupport.numeric(0.0, 10.0, .None, .None, ["auto"])?),
+            .Setting(sdk.SettingSupport.numeric(0.0, 10.0, .Unitless, ["auto"])?),
             .Sensor(.Binary(.None)),
         ]
         let reports: Vec<Vec<str>> = [

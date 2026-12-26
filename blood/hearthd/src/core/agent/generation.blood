@@ -23,13 +23,14 @@ pub linear struct Generation {
 pub fn turn_deadline(settings: hearthd.config.Agent, admitted_ns: u64, caller: sdk.Deadline) -> sdk.Deadline {
     let budget: u64 = if settings.turn_timeout_ns == 0 { 300000000000 } else { settings.turn_timeout_ns }
     let end = admitted_ns + std.num.min(budget, std.u64.MAX - admitted_ns)
-    sdk.Deadline { monotonic_ns: std.num.min(end, caller.monotonic_ns) }
+    let caller_ns: u64 = caller.monotonic_ns
+    sdk.Deadline { monotonic_ns: sdk.DeadlineNs(std.num.min(end, caller_ns)) }
 }
 
 priv fn open_model(request: ModelRequest, key: hearthd.config.Secret, session: transport.ModelSession,
     deadline: sdk.Deadline, now: u64) -> transport.ModelStream needs { transport.ModelIO } fails { GenerationError } {
-    if now >= deadline.monotonic_ns { fail .Timeout }
-    let timeout_ms = (deadline.monotonic_ns - now - 1) / 1000000 + 1
+    if deadline.expired_at(now) { fail .Timeout }
+    let timeout_ms = deadline.remaining_ms_ceil_at(now)
     transport.ModelIO.start(request.url, key.expose().to_owned(), session, request.body, timeout_ms) ?? fail .Transport
 }
 

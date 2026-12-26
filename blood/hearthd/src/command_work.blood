@@ -42,10 +42,11 @@ priv fn dispatch_command(mut db: hearthd.storage.Database, mut supervisor: Super
     needs { hearthd.storage.SQLite, std.sys.Clock, std.sys.Random } {
     let attempt = CommandAttempt { item: item.clone(), generation, until }
     let at = std.sys.Clock.wall()
-    let .Ok(request) = try sdk.Command.new(item.identity.id.clone(), item.identity.correlation.clone(),
-        item.entity.clone(), item.operation, generation, until, at) else {
+    let .Some(checked_generation) = sdk.Generation.check(generation) else {
         return command_write(move attempt, .Some(.InternalFailure))
     }
+    let request = sdk.Command.new(item.identity.id.clone(), item.identity.correlation.clone(),
+        item.entity.clone(), item.operation.clone(), checked_generation, until, at)
     // On fence persistence failure the supervisor retains the fence.
     let sent: Option<hearthd.runtime.Dispatch<sdk.CommandAnswer>> = try supervisor.enqueue_command(
         mut db, item.adapter_id, generation, move request, at)

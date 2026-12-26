@@ -42,7 +42,7 @@ test "only a shown question in the latest SQLite reply accepts an answer once" {
         let settings = model_settings()?
         let id = ConversationId.parse(c.id)?
         let now = std.sys.Clock.now()
-        let cap = sdk.Deadline { monotonic_ns: now + 30000000000 }
+        let cap = sdk.Deadline { monotonic_ns: sdk.DeadlineNs(now + 30000000000) }
         // Model execution requires an AdmittedTurn. Neither rejection can issue one.
         for key in ["stale", "q"] {
             for choices in [r#"["all","all"]"#, r#"["unknown"]"#, r#"[null]"#] {

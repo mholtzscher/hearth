@@ -82,5 +82,5 @@ test "group commands keep their names and typed parameters through storage" {
     let action = decode_setting_support(sdk.ENUM_ACTION,
         r#"{"state":{},"operations":{"trigger":{"values":["blink"]}}}"#)?
     check_operation(.Setting(action), sdk.ENUM_ACTION, "trigger", r#"{"name":"blink"}"#)?
-    check_operation(.Setting(.Lock(true)), sdk.LOCK, "set", r#"{"value":"locked"}"#)?
+    check_operation(.Setting(.Lock(.Controllable)), sdk.LOCK, "set", r#"{"value":"locked"}"#)?
 }

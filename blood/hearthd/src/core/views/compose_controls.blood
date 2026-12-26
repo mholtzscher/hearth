@@ -85,7 +85,7 @@ priv fn compile_control(mut c: Compiler, entities: [ComposeEntity], o: sdk.Objec
             for key in ["day", "week", "month", "year"] {
                 role(mut c, entities, totals, "$path/totals", mut periods, key, key, "numericsensor")?
             }
-            p.insert("totals", packed(periods)?)
+            p.insert("totals", packed(move periods)?)
         }
         "ToggleTile" if o.lookup("metric").is_some() => {
             let metric = obj(o, "metric") ?? fail .Definition(.Schema)
@@ -99,9 +99,9 @@ priv fn compile_control(mut c: Compiler, entities: [ComposeEntity], o: sdk.Objec
                 let props: Map<str, sdk.Value> = Map.new()
                 props.insert("source", source_value(entities[d.index], d.field, "")?)
                 copy_text(detail, mut props, ["label"])?
-                meter.insert("detail", packed(props)?)
+                meter.insert("detail", packed(move props)?)
             }
-            p.insert("metric", packed(meter)?)
+            p.insert("metric", packed(move meter)?)
         }
         _ => ()
     }

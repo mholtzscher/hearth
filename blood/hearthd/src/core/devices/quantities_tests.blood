@@ -15,7 +15,7 @@ test "light, sensor and setting fields retain native units and missing choice va
     assert pressure[0].unit == .Some("hPa") && pressure[0].sample == .Number(999.25)
     let cold = quantities(.Sensor(.Temperature), .Sensor(sdk.SensorState.temperature(-1500)?))
     assert cold[0].unit == .Some("mCel") && cold[0].sample == .Number(-1500.0)
-    let s: sdk.Support = .Setting(sdk.SettingSupport.numeric(0.0, 1.0, .None, .None, ["auto"])?)
+    let s: sdk.Support = .Setting(sdk.SettingSupport.numeric(0.0, 1.0, .Unitless, ["auto"])?)
     let manual = quantities(s, .Setting(.Value(sdk.SettingNumber.new(0.0)?)))
     assert manual[0].sample == .Number(0.0) && manual[0].unit.is_none()
     assert quantities(s, .Setting(.Choice(sdk.SettingLabel.new("auto")?)))[0].sample == .Missing
@@ -66,7 +66,7 @@ test "light temperatures, dimmers and fixed sensors use their catalog codes" {
     assert humidity[0].unit == .Some("%") && humidity[0].sample == .Number(0.5)
     let wind = quantities(.Sensor(.Speed), .Sensor(sdk.SensorState.number(.Speed, 12.25)?))
     assert wind[0].unit == .Some("m/s") && wind[0].sample == .Number(12.25)
-    let s: sdk.Support = .Setting(sdk.SettingSupport.numeric(0.0, 10.0, .Some(.Speed), .Some("m/s"), [])?)
+    let s: sdk.Support = .Setting(sdk.SettingSupport.numeric(0.0, 10.0, .Typed { kind: .Speed, unit: "m/s" }, [])?)
     let setting = quantities(s, .Setting(.Value(sdk.SettingNumber.new(4.75)?)))
     assert setting[0].unit == .Some("m/s") && setting[0].kind == .Some(.Speed) && setting[0].sample == .Number(4.75)
 }

@@ -5,7 +5,7 @@ priv fn weather_scalar(weather: sdk.ForecastWeather, field: str) -> Option<Scala
         "starts_at" => .Some(.Text(weather.starts_at().as_str().to_owned())),
         "condition" => {
             let .Some(c) = weather.condition() else { return .None }
-            .Some(.Text(c.as_str().to_owned()))
+            .Some(.Text(c.as_str()))
         },
         "summary" => {
             let .Some(s) = weather.summary() else { return .None }
@@ -23,6 +23,11 @@ priv fn weather_scalar(weather: sdk.ForecastWeather, field: str) -> Option<Scala
 }
 
 priv fn optional_number(value: Option<f64>) -> Option<Scalar> {
+    let .Some(n) = value else { return .None }
+    numeric_scalar(n)
+}
+
+priv fn optional_temperature(value: Option<sdk.ForecastCelsius>) -> Option<Scalar> {
     let .Some(n) = value else { return .None }
     numeric_scalar(n)
 }
@@ -55,8 +60,8 @@ priv fn forecast_leaf(v: sdk.ForecastState, pointer: str) -> Option<Scalar> {
             let day = days.periods()[index]
             match parts[3] {
                 "date" => .Some(.Text(day.date().as_str().to_owned())),
-                "temperature_min" => optional_number(day.temperature_min()),
-                "temperature_max" => optional_number(day.temperature_max()),
+                "temperature_min" => optional_temperature(day.temperature_min()),
+                "temperature_max" => optional_temperature(day.temperature_max()),
                 _ => weather_scalar(day.weather(), parts[3]),
             }
         },
@@ -64,8 +69,8 @@ priv fn forecast_leaf(v: sdk.ForecastState, pointer: str) -> Option<Scalar> {
             if index >= hours.periods().len() { return .None }
             let hour = hours.periods()[index]
             match parts[3] {
-                "temperature" => optional_number(hour.temperature()),
-                "apparent_temperature" => optional_number(hour.apparent_temperature()),
+                "temperature" => optional_temperature(hour.temperature()),
+                "apparent_temperature" => optional_temperature(hour.apparent_temperature()),
                 _ => weather_scalar(hour.weather(), parts[3]),
             }
         },

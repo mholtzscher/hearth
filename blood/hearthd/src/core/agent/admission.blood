@@ -21,18 +21,18 @@ pub fn admit_turn(mut db: hearthd.storage.Database, settings: hearthd.config.Age
 needs { hearthd.storage.SQLite, std.sys.Clock }
 fails { hearthd.storage.StorageError, DialogError, AnswerError, AdmissionError } {
     let deadline = turn_deadline(settings, admitted_ns, caller_deadline)
-    if std.sys.Clock.now() >= deadline.monotonic_ns { fail .Timeout }
+    if deadline.expired_at(std.sys.Clock.now()) { fail .Timeout }
     let key = id.value.clone()
     require_conversation(mut db, key)?
     check_question_answer(mut db, key, input.answer)?
     let started_at = std.sys.Clock.wall()
     let history = load_history(mut db, key, settings.provider)?
     let user = Message.User { text: input.text, context: input.context, answer: input.answer, provider: settings.provider }
-    if std.sys.Clock.now() >= deadline.monotonic_ns { fail .Timeout }
+    if deadline.expired_at(std.sys.Clock.now()) { fail .Timeout }
     let user_id = append_message(mut db, key, user, started_at)?
     let prepared = prepare_turn_input(history, user)?
     let messages = repair_history(prepared)
-    if std.sys.Clock.now() >= deadline.monotonic_ns { fail .Timeout }
+    if deadline.expired_at(std.sys.Clock.now()) { fail .Timeout }
     AdmittedTurn { id: id.clone(), user_id, started_at, deadline, provider: settings.provider,
         model: settings.model.clone(), user: move user, messages: move messages }
 }

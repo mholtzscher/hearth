@@ -34,7 +34,7 @@ priv fn decode_setting_support(id: str, json: str) -> sdk.SettingSupport fails {
     }
     if id == sdk.LOCK {
         let _ = members(state, [])?
-        return .Lock(writable)
+        return .Lock(if writable { .Controllable } else { .ReadOnly })
     }
     if !writable { fail .InvalidSupport }
     if id == sdk.ENUM_SETTING {
@@ -43,13 +43,21 @@ priv fn decode_setting_support(id: str, json: str) -> sdk.SettingSupport fails {
     }
     let keys = members(state, ["minimum", "maximum", "quantity_kind", "unit", "choices"])?
     let kind: Option<sdk.QuantityKind> = .None
-    let unit: Option<str> = .None
+    let has_unit = keys.contains("unit")
+    let unit_name = if has_unit { text(state, "unit")? } else { "" }
     if keys.contains("quantity_kind") {
         kind = .Some(sdk.QuantityKind.parse(text(state, "quantity_kind")?) ?? fail .InvalidSupport)
     }
-    if keys.contains("unit") { unit = .Some(text(state, "unit")?) }
+    let declared: sdk.SettingUnit = if kind is .Some(k) {
+        if !has_unit { fail .InvalidSupport }
+        .Typed { kind: k, unit: unit_name.clone() }
+    } else if has_unit {
+        .Unclassified(unit_name.clone())
+    } else {
+        .Unitless
+    }
     sdk.SettingSupport.numeric(number(state, "minimum")?, number(state, "maximum")?,
-        kind, move unit, setting_names(state, "choices")?) ?? fail .InvalidSupport
+        move declared, setting_names(state, "choices")?) ?? fail .InvalidSupport
 }
 
 priv fn encode_setting_support(s: sdk.SettingSupport) -> str {
@@ -61,8 +69,14 @@ priv fn encode_setting_support(s: sdk.SettingSupport) -> str {
         w.field("choices", n.choices())
         write_number(mut w, "maximum", n.maximum())
         write_number(mut w, "minimum", n.minimum())
-        if n.kind() is .Some(k) { w.field_str("quantity_kind", k.as_str()) }
-        if n.unit() is .Some(u) { w.field_str("unit", u) }
+        match n.unit() {
+            .Typed { kind, unit } => {
+                w.field_str("quantity_kind", kind.as_str())
+                w.field_str("unit", unit)
+            },
+            .Unclassified(unit) => w.field_str("unit", unit),
+            .Unitless => (),
+        }
     }
     if s is .Enumeration(e) { w.field("choices", e.values()) }
     w.end_object()
@@ -73,7 +87,7 @@ priv fn encode_setting_support(s: sdk.SettingSupport) -> str {
         w.begin_object()
         w.field("values", a.values())
         w.end_object()
-    } else if !(s is .Lock(set) && !set) {
+    } else if !(s is .Lock(control) && control == .ReadOnly) {
         w.key("set")
         w.begin_object()
         w.end_object()

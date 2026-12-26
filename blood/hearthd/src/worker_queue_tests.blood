@@ -79,7 +79,7 @@ test "supervisor drains a full mixed SDK inbox and fences a submitted receipt at
                     let command = sdk.Command.new(sdk.CommandId.parse("cmd_01912345-6789-7abc-8def-0123456789a$n")?,
                         sdk.CorrelationId.parse("cor_01912345-6789-7abc-8def-0123456789a$n")?,
                         sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789ab")?,
-                        .CoverStop, g, until, std.time.Timestamp { ns: (i + 1).to_i64() })?
+                        .CoverStop, sdk.Generation(g), until, std.time.Timestamp { ns: (i + 1).to_i64() })
                     let schema = sdk.ObjectSchema.parse(r#"{"type":"object"}"#)?
                     let spec = sdk.FunctionSpec.new(sdk.FunctionKey.parse("refresh${i + 2}")?, "Refresh", schema.clone(), schema.clone(), 1000)?
                     let call = sdk.Call.new(sdk.InvocationId.parse("afi_01912345-1234-7123-8123-123456789ab$n")?,

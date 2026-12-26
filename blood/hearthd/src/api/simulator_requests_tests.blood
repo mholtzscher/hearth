@@ -14,7 +14,7 @@ test "global limit preserves metadata and drop counts for omitted workers" {
     for adapter in ["z", "a"] {
         let id = sdk.AttemptId.parse("ntf_01912345-6789-7abc-8def-0123456789ab")?
         let recorded_deadline = std.time.Timestamp { ns: 1777687200000000123 }
-        let r = sdk.Send.new(id, "held", "Title", "text", sdk.Deadline { monotonic_ns: 200 }, recorded_deadline)?
+        let r = sdk.Send.new(id, "held", "Title", "text", sdk.Deadline { monotonic_ns: sdk.DeadlineNs(200) }, recorded_deadline)?
         let item = hearthd.simulator.NotificationCapture {
             adapter_id: adapter.clone(), sequence: 7, request: move r,
             destination_id: sdk.DestinationId.parse("ndst_01912345-6789-7abc-8def-0123456789ab")?,

@@ -23,8 +23,8 @@ test "default power and cover change with evidence while stop and invalid operat
         assert execute_work(mut d, sdk.command(command(DOOR, .CoverSet(sdk.CoverPosition(64)), 7)?, 7, replies.sink()))
         assert execute_work(mut d, sdk.command(command(DOOR, .CoverStop, 7)?, 7, replies.sink()))
         assert execute_work(mut d, sdk.command(command(DOOR, .PowerSet(true), 7)?, 7, replies.sink()))
-        for i in 0..3 { assert received(replies).value is .Some(.Accepted) }
-        assert received(replies).value is .Some(.Rejected(.EntityUnavailable))
+        for i in 0..3 { assert received(replies) is .Answered(.Accepted) }
+        assert received(replies) is .Answered(.Rejected(.EntityUnavailable))
         assert out.try_recv() is .Ok(a) && a.value() is .Power(false) && a.evidence().is_some()
         assert out.try_recv() is .Ok(b) && b.value() is .Cover(c) && c.position == 64 && b.evidence().is_some()
         assert out.try_recv().is_err()
@@ -46,8 +46,8 @@ test "scripted rejection, silent acceptance and ignored parameters preserve curr
             assert execute_work(mut d, sdk.command(command(LIGHT, .PowerSet(false), 7)?, 7, replies.sink()))
             assert d.entities()[0].current is .Some(.State(.Power(true)))
             if rule.contains("reject") {
-                assert received(replies).value is .Some(.Rejected(.UpstreamRejected))
-            } else { assert received(replies).value is .Some(.Accepted) }
+                assert received(replies) is .Answered(.Rejected(.UpstreamRejected))
+            } else { assert received(replies) is .Answered(.Accepted) }
             if rule.contains("apply_parameters") {
                 assert out.try_recv() is .Ok(a) && a.value() is .Power(true) && a.evidence().is_some()
             }
@@ -68,7 +68,7 @@ test "repair arms the output schedule and publishes the accepted state" {
         let d = Devices.start(parse_devices(raw)?)?
         assert d.next_deadline().is_none()
         assert execute_work(mut d, sdk.command(command(LIGHT, .PowerSet(true), 7)?, 7, replies.sink()))
-        assert received(replies).value is .Some(.Accepted)
+        assert received(replies) is .Answered(.Accepted)
         assert d.next_deadline().is_some()
         assert out.try_recv() is .Ok(a) && a.value() is .Power(true) && a.evidence().is_some()
     }
@@ -86,10 +86,10 @@ test "scripted covers retain position even when their binding matches the built-
         let d = Devices.start(parse_devices(raw)?)?
         assert out.try_recv().is_ok()
         assert execute_work(mut d, sdk.command(command(LIGHT, .CoverSet(sdk.CoverPosition(64)), 7)?, 7, replies.sink()))
-        assert received(replies).value is .Some(.Accepted)
+        assert received(replies) is .Answered(.Accepted)
         assert out.try_recv() is .Ok(a) && a.value() is .Cover(c) && c.position == 20 && a.evidence().is_some()
         assert execute_work(mut d, sdk.command(command(LIGHT, .CoverStop, 7)?, 7, replies.sink()))
-        assert received(replies).value is .Some(.Accepted)
+        assert received(replies) is .Answered(.Accepted)
         assert out.try_recv() is .Ok(b) && b.evidence().is_none()
     }
 }
@@ -112,12 +112,18 @@ test "cancelled, expired and stopped replies cannot change power" {
         provide { CancelCommand } {
             assert execute_work(mut d, sdk.command(command(LIGHT, .PowerSet(false), 7)?, 7, replies.sink()))
         }
-        assert received(replies).value.is_none()
+        assert received(replies) is .Abandoned
         let expired = command(LIGHT, .PowerSet(false), 7)?
         std.sys.Clock.Test.advance(std.time.seconds(5))
         assert execute_work(mut d, sdk.command(move expired, 7, replies.sink()))
         assert replies.try_recv().is_err()
-        assert replies.try_send(sdk.Published { value: .None, submitted_ns: 0, submitted_at: std.time.Timestamp { ns: 0 } }).is_ok()
+        let filler = command(LIGHT, .PowerSet(true), 7)?
+        match move sdk.command(move filler, 7, replies.sink()) {
+            .Command { request: _, reply } => { let _ = sdk.answer(move reply, .Accepted)? }
+            .Function { request: _, reply } => { let _ = sdk.discard_call(move reply); assert false }
+            .Notification { request: _, reply } => { let _ = sdk.discard_send(move reply); assert false }
+        }
+        assert replies.len() == 1
         assert !execute_work(mut d, sdk.command(command(LIGHT, .PowerSet(false), 7)?, 7, replies.sink()))
         assert out.try_recv().is_err() && d.entities()[0].current is .Some(.State(.Power(true)))
     }
@@ -132,7 +138,7 @@ test "unhealthy devices reject commands before availability repair" {
     provide { std.sys.Clock.Test, std.sys.Random.Fixed, Control, ScriptPort(out, false, true) } {
         let d = Devices.start(parse_devices("[$raw]")?)?
         assert execute_work(mut d, sdk.command(command(LIGHT, .PowerSet(true), 7)?, 7, replies.sink()))
-        assert received(replies).value is .Some(.Rejected(.EntityUnavailable))
+        assert received(replies) is .Answered(.Rejected(.EntityUnavailable))
         assert out.try_recv().is_err() && d.next_deadline().is_none()
     }
 }
@@ -154,7 +160,7 @@ test "action startup, periodic, trigger and manual reports spend IDs on invalid_
         assert out.try_recv() is .Ok(tick) && tick.value() is .Power(true)
         let trigger: sdk.Operation = .Setting(.Trigger(sdk.SettingLabel.new("blink")?))
         assert execute_work(mut d, sdk.command(command(LIGHT, trigger, 7)?, 7, replies.sink()))
-        assert received(replies).value is .Some(.Accepted)
+        assert received(replies) is .Answered(.Accepted)
         assert out.try_recv() is .Ok(sent) && sent.value() is .Power(true)
         let answer = publish_control(mut d, id, .None)?
         let .Ok(reading) = out.try_recv() else { assert false; return }

@@ -132,7 +132,9 @@ priv fn write_observation(mut db: hearthd.storage.Database, adapter_id: str, run
         let stored: Option<CommandRecord> = try get_command(mut db, item.identity.id)
         report = if stored is .Some(record) { command_report(record) } else { .Skipped }
     }
-    let normalized = sdk.Observation.with_normalized_value(move reading, move value)
+    let normalized = sdk.Observation.with_normalized_value(move reading, move value) catch {
+        sdk.ObservationError.UnsupportedValue => fail .InvalidColumn,
+    }
     let projection = accepted_projection(move normalized, move prior, disposition, adapter_id, run, order,
         received, std.sys.Clock.wall()) ?? fail .InvalidInput
     PendingProjection { projection: move projection, report: move report }

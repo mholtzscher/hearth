@@ -17,7 +17,7 @@ test "scripted cover position and dispatched stop preserve position and motion" 
 }
 
 test "numeric settings only replace an existing numeric value" {
-    let s: sdk.Support = .Setting(sdk.SettingSupport.numeric(0.0, 10.0, .None, .None, ["auto"])?)
+    let s: sdk.Support = .Setting(sdk.SettingSupport.numeric(0.0, 10.0, .Unitless, ["auto"])?)
     let op: sdk.Operation = .Setting(.Value(sdk.SettingNumber.new(7.5)?))
     let choice = sdk.SettingLabel.new("auto")?
     let old = sdk.SettingNumber.new(1.5)?
@@ -30,7 +30,7 @@ test "numeric settings only replace an existing numeric value" {
 }
 
 test "locks and enum settings replace scalar reports while triggers retain stateless reports" {
-    let lock = apply_command(.Setting(.Lock(true)), .Setting(.Lock(.Unlocked)), .Some(.Setting(.Lock(.Jammed))))
+    let lock = apply_command(.Setting(.Lock(.Controllable)), .Setting(.Lock(.Unlocked)), .Some(.Setting(.Lock(.Jammed))))
     assert lock is .Some(.Setting(.Lock(.Unlocked)))
     let choices = sdk.SettingSupport.enumeration(["a", "b"])?
     let op: sdk.Operation = .Setting(.Enumeration(sdk.SettingLabel.new("b")?))

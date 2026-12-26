@@ -19,7 +19,7 @@ priv fn fact_root(fact: FactSnapshot) -> sdk.Object fails { BindingError } {
             fields.insert("name", .Text(name.as_str().to_owned()))
         },
     }
-    sdk.Object.from_map(fields) ?? fail .Limit
+    sdk.Object.from_map(move fields) ?? fail .Limit
 }
 
 priv fn sequence_root(cause: SequenceCause) -> sdk.Object fails { BindingError } {
@@ -29,13 +29,13 @@ priv fn sequence_root(cause: SequenceCause) -> sdk.Object fails { BindingError }
         times.insert("started_at", .Text(std.time.format_rfc3339(stage.timer.started_at)))
         times.insert("due_at", .Text(std.time.format_rfc3339(stage.timer.due_at)))
         times.insert("confirmed_at", .Text(std.time.format_rfc3339(stage.confirmed_at)))
-        stages.push(.Object(sdk.Object.from_map(times) ?? fail .Limit))
+        stages.push(.Object(sdk.Object.from_map(move times) ?? fail .Limit))
     }
     let fields: Map<str, sdk.Value> = Map.new()
     fields.insert("trigger_id", .Text(cause.trigger_id.clone()))
     fields.insert("stages", .Items(move stages))
     if cause.deadline is .Some(end) { fields.insert("deadline", .Text(std.time.format_rfc3339(end))) }
-    sdk.Object.from_map(fields) ?? fail .Limit
+    sdk.Object.from_map(move fields) ?? fail .Limit
 }
 
 priv fn trigger_from_row(row: Vec<hearthd.storage.Value>) -> sdk.Object
@@ -73,7 +73,7 @@ priv fn trigger_from_row(row: Vec<hearthd.storage.Value>) -> sdk.Object
             evidence.insert("parent_automation_id", .Text(move parent))
             evidence.insert("parent_run_id", .Text(move run))
             evidence.insert("parent_step_id", .Text(move step))
-            fields.insert("evidence", .Object(sdk.Object.from_map(evidence) ?? fail .Limit))
+            fields.insert("evidence", .Object(sdk.Object.from_map(move evidence) ?? fail .Limit))
         },
         "sequence" => {
             let cause = decode_sequence_evidence(history_text(row, 10)?)?
@@ -87,5 +87,5 @@ priv fn trigger_from_row(row: Vec<hearthd.storage.Value>) -> sdk.Object
         },
         _ => fail .InvalidColumn,
     }
-    sdk.Object.from_map(fields) ?? fail .Limit
+    sdk.Object.from_map(move fields) ?? fail .Limit
 }

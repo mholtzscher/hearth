@@ -28,9 +28,9 @@ priv fn light_leaf(v: sdk.LightState, pointer: str) -> Option<Scalar> {
         },
         .Rgb { active, color } => match pointer {
             "/active" => .Some(.Boolean(active)),
-            "/red" => integer_scalar(color.red()),
-            "/green" => integer_scalar(color.green()),
-            "/blue" => integer_scalar(color.blue()),
+            "/red" => integer_scalar(color.red().to_i64()),
+            "/green" => integer_scalar(color.green().to_i64()),
+            "/blue" => integer_scalar(color.blue().to_i64()),
             _ => .None,
         },
         .Xy { active, color } => match pointer {

@@ -45,7 +45,7 @@ priv fn inbox_entry(move context: WorkerContext<str>) needs { std.sys.Clock } {
 
 priv fn timer_entry(move context: WorkerContext<str>) needs { std.sys.Clock } {
     provide { WorkerControl.Bound(context.control), CoreSender.Bound(context.sender) } {
-        sdk.Turn.schedule(.Some(deadline(0)))
+        sdk.Turn.schedule(.Some(deadline(1)))
         pause_turn()
         sdk.Turn.schedule(.Some(deadline(30000000000)))
         pause_turn()

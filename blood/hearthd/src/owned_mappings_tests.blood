@@ -4,7 +4,7 @@ priv fn mapping_worker(move ctx: runtime.WorkerContext<config.Adapter>) needs { 
     defer runtime.WorkerContext.release(move ctx)
     provide { runtime.CoreSender.Mappings(ctx.sender) } {
         let empty = try sdk.OwnedMappings.page(.None, until_limit())
-        assert empty is .Ok(page) && page.items.is_empty() && page.next.is_none()
+        assert empty is .Ok(page) && page.items().is_empty() && page.next().is_none()
         assert (try sdk.OwnedMappings.page(.None, until_limit())) is .Err(.Closed)
         assert (try sdk.OwnedMappings.page(.None, until_limit())) is .Err(.StaleGeneration)
     }

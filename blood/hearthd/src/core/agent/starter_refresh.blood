@@ -36,7 +36,7 @@ pub fn StarterRefresh.new(config: hearthd.config.Agent) -> StarterRefresh needs 
 pub fn StarterRefresh.read(r: StarterRefresh) -> view StarterQuestions { r.cache.read() }
 
 priv fn starter_run(r: StarterRefresh, leader: Option<u64>) -> StarterRun needs { std.sys.Clock } {
-    StarterRun { leader, callers: [], deadline: sdk.Deadline { monotonic_ns: starter_after(r.settings.pass_timeout_ns) },
+    StarterRun { leader, callers: [], deadline: sdk.Deadline.after_ns(r.settings.pass_timeout_ns),
         at: std.sys.Clock.wall() }
 }
 

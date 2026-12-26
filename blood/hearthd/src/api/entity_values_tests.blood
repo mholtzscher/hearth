@@ -23,7 +23,7 @@ test "household temperatures keep canonical history and choice settings omit mis
     assert render_reading(.Sensor(.Temperature), v, "us", false)? == r#"{"reading":68,"value":20000}"#
     assert render_reading(.Sensor(.Temperature), v, "metric", false)? == r#"{"reading":20,"value":20000}"#
     assert render_reading(.Sensor(.Temperature), .Null, "us", false)? == r#"{"reading":null,"value":null}"#
-    let s: sdk.Support = .Setting(sdk.SettingSupport.numeric(0.0, 10.0, .None, .None, ["auto"])?)
+    let s: sdk.Support = .Setting(sdk.SettingSupport.numeric(0.0, 10.0, .Unitless, ["auto"])?)
     let choice = render_reading(s, .Setting(.Choice(sdk.SettingLabel.new("auto")?)), "us", true)?
     assert choice.contains(r#""choice":"auto""#) && !choice.contains("unit")
     let manual = render_reading(s, .Setting(.Value(sdk.SettingNumber.new(0.0)?)), "metric", true)?
@@ -65,7 +65,8 @@ test "forecast uses period indices and whole degree metadata without rounding re
 
 test "thermostat keeps mode and present zero humidity while projecting only reported temperatures" {
     let limits = sdk.ClimateRange.new(sdk.MilliCelsius(0), sdk.MilliCelsius(30000))?
-    let s = sdk.ClimateSupport.new([.Heat], [], limits, sdk.ClimateHumidity(0.0), sdk.ClimateHumidity(100.0), [])?
+    let s = sdk.ClimateSupport.new([.Heat], [], limits,
+        .Some(sdk.HumidityRange.new(sdk.ClimateHumidity(0.0), sdk.ClimateHumidity(100.0))?), [])?
     let c = sdk.ClimateState { mode: .Heat, current_temperature: .Some(sdk.MilliCelsius(20000)), current_humidity: .Some(sdk.ClimateHumidity(0.0)) }
     let body = render_reading(.Climate(s.clone()), .Climate(c.clone()), "us", true)?
     assert body.contains(r#""mode":"heat""#)

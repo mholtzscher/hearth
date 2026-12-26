@@ -58,7 +58,7 @@ test "supervised providers register public metadata, isolate registration failur
         let limit = std.sys.Clock.now() + 8_000_000_000
         start_providers(mut s, mut db, provider_settings()?)?
         let chat = false
-        let chat_deadline: u64 = 0
+        let chat_deadline: sdk.DeadlineNs = sdk.DeadlineNs(1)
         let registered = false
         let weather = false
         let healthy = false

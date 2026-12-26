@@ -40,7 +40,7 @@ needs { std.sys.Clock } {
             2 => sdk.call(sample("hold", "{}", FIRST, REV) ?? fail .Closed, calls.sink()),
             3 => {
                 let id = sdk.AttemptId.parse("ntf_01912345-6789-7abc-8def-0123456789ab") ?? fail .Closed
-                let send = sdk.Send.new(id, "held", "Title", "message", sdk.Deadline { monotonic_ns: 500 },
+                let send = sdk.Send.new(id, "held", "Title", "message", sdk.Deadline { monotonic_ns: sdk.DeadlineNs(500) },
                     std.time.Timestamp { ns: 1777687200000000123 }) ?? fail .Closed
                 sdk.notification(move send, sends.sink())
             }
@@ -84,10 +84,10 @@ test "mixed unhealthy profile fences first stale command, rejects healthy siblin
             functions: .Some(default_functions()?),
         })
         assert step.with { a => a.load(.Acquire) } == 5
-        assert received(answers).value.is_none()
-        assert received(answers).value is .Some(.Rejected(.EntityUnavailable))
-        assert received(sends).value is .Some(.NotSent(.DestinationUnavailable))
-        assert received(calls).value is .Some(.Unknown(r)) && r.as_str() == "adapter_stopping"
+        assert received(answers) is .Abandoned
+        assert received(answers) is .Answered(.Rejected(.EntityUnavailable))
+        assert received(sends) is .Answered(.NotSent(.DestinationUnavailable))
+        assert received(calls) is .Answered(.Unknown(r)) && r.as_str() == "adapter_stopping"
     }
 }
 
@@ -99,7 +99,7 @@ test "worker expires held sends and calls in deadline order with no late success
     provide { std.sys.Clock.Test, std.sys.Random.Fixed, MixedProfile, Control } {
         let devices = Devices { rows: [], revision: sdk.HealthRevision.new(1)?, cursor: 0 }
         let id = sdk.AttemptId.parse("ntf_01912345-6789-7abc-8def-0123456789ab")?
-        let send = sdk.Send.new(id, "held", "Title", "message", sdk.Deadline { monotonic_ns: 500 },
+        let send = sdk.Send.new(id, "held", "Title", "message", sdk.Deadline { monotonic_ns: sdk.DeadlineNs(500) },
             std.time.Timestamp { ns: 1777687200000000123 })?
         let call = sample("hold", "{}", FIRST, REV)?
         let worker = ScriptedWorker {

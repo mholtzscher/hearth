@@ -30,11 +30,11 @@ priv fn cut_worker(move ctx: WorkerContext<hearthd.config.Adapter>) needs { std.
         WorkerInbox.Bound(move inbox, control),
         WorkerControl.Bound(control),
     } {
-        let until = sdk.Deadline { monotonic_ns: std.sys.Clock.now() + 8000000000 }
+        let until = sdk.Deadline { monotonic_ns: sdk.DeadlineNs(std.sys.Clock.now() + 8000000000) }
         if sdk.Turn.cancelled() || !(submit_sample(until) ?? false) { return }
         // Stay routable at the cut. Shutdown closes the inbox and wakes this wait.
         while !sdk.Turn.cancelled() {
-            let limit = sdk.Deadline { monotonic_ns: std.sys.Clock.now() + 60000000000 }
+            let limit = sdk.Deadline { monotonic_ns: sdk.DeadlineNs(std.sys.Clock.now() + 60000000000) }
             let next = try sdk.Inbox.receive(limit)
             match move next {
                 .Err(.Closed) => return

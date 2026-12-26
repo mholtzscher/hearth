@@ -40,10 +40,10 @@ test "worker registers controls and observes set operations only; stale and canc
         run("sim", 7, Profile { devices: default_devices()?, notifications: .None, functions: .None })
     }
     assert step.with { a => a.load(.Acquire) } == 6
-    for i in 0..3 { assert received(answers).value is .Some(.Accepted) }
-    assert received(answers).value is .Some(.Rejected(.EntityUnavailable))
-    assert received(answers).value.is_none()
-    assert received(answers).value.is_none()
+    for i in 0..3 { assert received(answers) is .Answered(.Accepted) }
+    assert received(answers) is .Answered(.Rejected(.EntityUnavailable))
+    assert received(answers) is .Abandoned
+    assert received(answers) is .Abandoned
     assert answers.try_recv().is_err()
     for i in 0..4 {
         let .Ok(reading) = out.try_recv() else { assert false; return }

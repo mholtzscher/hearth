@@ -30,10 +30,11 @@ priv fn description_trim(s: str) -> str {
 priv fn descriptor(row: Map<str, str>) -> sdk.FunctionSpec fails { ScenarioError } {
     let key = sdk.FunctionKey.parse(text(row, "key")?) ?? fail .Value
     let description = description_trim(text(row, "description")?)
-    let timeout = std.json.decode<u64>(row.lookup("timeout_ms") ?? "0") ?? fail .Shape
+    let raw_timeout = std.json.decode<u64>(row.lookup("timeout_ms") ?? "0") ?? fail .Shape
+    let timeout = sdk.TimeoutMs.check(if raw_timeout == 0 { 1000 } else { raw_timeout }) ?? fail .Value
     let input = sdk.ObjectSchema.parse(row.lookup("input_schema") ?? fail .Shape) ?? fail .Value
     let output = sdk.ObjectSchema.parse(row.lookup("output_schema") ?? fail .Shape) ?? fail .Value
-    sdk.FunctionSpec.new(move key, description, move input, move output, if timeout == 0 { 1000 } else { timeout }) ?? fail .Value
+    sdk.FunctionSpec.new(move key, description, move input, move output, timeout) ?? fail .Value
 }
 
 pub struct FunctionPlan {

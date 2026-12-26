@@ -20,7 +20,7 @@ pub fn Devices.next_deadline(d: Devices) -> Option<sdk.Deadline> {
     for row in d.rows {
         if row.due is .Some(ns) {
             if next is .Some(prior) && prior.monotonic_ns <= ns { continue }
-            next = .Some(sdk.Deadline { monotonic_ns: ns })
+            next = .Some(sdk.Deadline { monotonic_ns: sdk.DeadlineNs(ns) })
         }
     }
     next

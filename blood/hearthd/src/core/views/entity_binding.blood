@@ -74,8 +74,11 @@ priv fn numeric_unit(field: Field, support: sdk.Support) -> str fails { BindingE
     if !field.unit.is_empty() { return field.unit.clone() }
     if support is .Numeric(sensor) { return sensor.quantity().unit().to_owned() }
     if support is .Setting(.Numeric(setting)) {
-        if setting.unit() is .Some(unit) { return unit.clone() }
-        return "1"
+        match setting.unit() {
+            .Typed { unit, .. } => return unit.clone(),
+            .Unclassified(unit) => return unit.clone(),
+            .Unitless => return "1",
+        }
     }
     fail .Unit
 }

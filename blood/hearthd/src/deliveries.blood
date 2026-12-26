@@ -70,7 +70,6 @@ priv fn dispatch_notification(mut db: hearthd.storage.Database, mut supervisor: 
     }
     let request = match try sdk.Send.new(id, item.local_key, item.title, item.message, until, item.deadline) {
         .Ok(request) => request.clone(),
-        .Err(.InvalidDeadline) => return proposal(item.id, .NotSent(.DeadlineExpired)),
         .Err(_) => return proposal(item.id, .Rejected(.InvalidMessage)),
     }
     // enqueue can fail only while fencing a worker before handoff. The

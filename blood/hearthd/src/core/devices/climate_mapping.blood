@@ -56,7 +56,8 @@ priv fn decode_climate_support(id: str, json: str) -> sdk.ClimateSupport fails {
     let temperatures = sdk.ClimateRange.new(low, high) ?? fail .InvalidSupport
     let minimum = climate_humidity(state, "humidity_minimum")?
     let maximum = climate_humidity(state, "humidity_maximum")?
-    sdk.ClimateSupport.new(move modes, move fans, temperatures, minimum, maximum, move enabled) ?? fail .InvalidSupport
+    let humidity = sdk.HumidityRange.new(minimum, maximum) ?? fail .InvalidSupport
+    sdk.ClimateSupport.new(move modes, move fans, temperatures, .Some(humidity), move enabled) ?? fail .InvalidSupport
 }
 
 priv fn encode_climate_support(s: sdk.ClimateSupport) -> str {
@@ -67,8 +68,10 @@ priv fn encode_climate_support(s: sdk.ClimateSupport) -> str {
     let fans: Vec<str> = []
     for fan in s.fan_modes() { fans.push(fan.as_str().to_owned()) }
     w.field("fan_modes", fans)
-    write_number(mut w, "humidity_maximum", s.humidity_maximum())
-    write_number(mut w, "humidity_minimum", s.humidity_minimum())
+    if s.humidity_range() is .Some(range) {
+        write_number(mut w, "humidity_maximum", range.high())
+        write_number(mut w, "humidity_minimum", range.low())
+    }
     let modes: Vec<str> = []
     for mode in s.modes() { modes.push(mode.as_str()) }
     w.field("modes", modes)

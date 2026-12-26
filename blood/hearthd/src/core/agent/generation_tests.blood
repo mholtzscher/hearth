@@ -36,7 +36,7 @@ test "generation announces once before preserving Responses continuation and del
     provide { transport.Live, std.sys.Clock.Test, std.sys.Random.Fixed } {
         let settings = model_settings()?
         let now = std.sys.Clock.now()
-        let limit = turn_deadline(settings, now, sdk.Deadline { monotonic_ns: std.u64.MAX })
+        let limit = turn_deadline(settings, now, sdk.Deadline { monotonic_ns: sdk.DeadlineNs(std.u64.MAX) })
         assert limit.monotonic_ns == now + 300000000000
         let added = r#"{"type":"response.output_item.added","item":{"type":"function_call","call_id":"a","name":"read"}}"#
         provide { ModelPeer(sse(added)) } {

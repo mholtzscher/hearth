@@ -52,6 +52,6 @@ test "registered destinations use configured evidence after release" {
         deliver_notice(mut owner, id, "porch", 200, cell)?
         assert cell.try_recv().is_err()
         owner.release(id)?
-        assert received(cell).value is .Some(.Rejected(.ProviderForbidden))
+        assert received(cell) is .Answered(.Rejected(.ProviderForbidden))
     }
 }

@@ -1,6 +1,6 @@
 namespace hearthd.simulator
 
-priv fn default_functions() -> FunctionPlan fails { sdk.CatalogError } {
+priv fn default_functions() -> FunctionPlan fails { sdk.CatalogValueError } {
     let .Some(plan) = parse_functions(r#"[
         {"key":"inspect","description":"Echo the invocation arguments as the successful result.","input_schema":{"type":"object","additionalProperties":true},"output_schema":{"type":"object","additionalProperties":true},"echo_arguments":true},
         {"key":"fail","description":"Return a failed terminal outcome.","input_schema":{"type":"object"},"output_schema":{"type":"object"},"outcome":"failed","reason_code":"simulated_failure"},
@@ -11,13 +11,13 @@ priv fn default_functions() -> FunctionPlan fails { sdk.CatalogError } {
     move plan
 }
 
-priv fn function_catalog() -> sdk.Catalog fails { sdk.CatalogError } {
+priv fn function_catalog() -> sdk.Catalog fails { sdk.CatalogValueError } {
     let plan = default_functions()?
     plan.catalog.clone()
 }
 
 priv fn register_functions(until: sdk.Deadline, capacity: FunctionLimit) -> Functions
-needs { sdk.CorePort } fails { sdk.CatalogError } {
+needs { sdk.CorePort } fails { sdk.CatalogValueError, sdk.CatalogError } {
     let plan = default_functions()?
     FunctionPlan.register(move plan, until, capacity)?
 }
@@ -45,11 +45,11 @@ test "configured functions check static results and release the selected failure
             deliver(mut f, call, cell)
             if key == "measure" {
                 assert spec.description() == "Read" && spec.timeout_ms() == 250
-                assert received(cell).value is .Some(.Succeeded(v)) && v.object().normalized() == r#"{"n":37}"#
+                assert received(cell) is .Answered(.Succeeded(v)) && v.object().normalized() == r#"{"n":37}"#
             } else {
                 assert cell.try_recv().is_err()
                 assert f.release(call.id())
-                assert received(cell).value is .Some(.Failed(reason)) && reason.as_str() == "device.offline"
+                assert received(cell) is .Answered(.Failed(reason)) && reason.as_str() == "device.offline"
             }
         }
     }

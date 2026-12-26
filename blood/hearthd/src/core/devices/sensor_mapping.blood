@@ -63,7 +63,13 @@ priv fn decode_sensor_state(s: sdk.SensorSupport, json: str) -> sdk.SensorState 
         },
         _ => {
             let n = std.json.decode<f64>(json) ?? fail .InvalidState
-            sdk.SensorState.number(s, n) ?? fail .InvalidState
+            let kind: sdk.NumericSensorKind = match s {
+                .Pressure => .Pressure,
+                .RelativeHumidity => .RelativeHumidity,
+                .Speed => .Speed,
+                _ => fail .InvalidState,
+            }
+            sdk.SensorState.number(kind, n) ?? fail .InvalidState
         },
     }
 }

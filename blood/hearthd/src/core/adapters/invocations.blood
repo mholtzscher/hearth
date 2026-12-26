@@ -41,7 +41,7 @@ pub fn start_invocation(mut db: hearthd.storage.Database, id: sdk.InvocationId, 
     let spec = function.descriptor
     let span = spec.timeout_ms() * 1000000
     if started_ns > std.u64.MAX - span || at.ns > std.i64.MAX - span.to_i64() { fail .DeadlineExpired }
-    let until = sdk.Deadline { monotonic_ns: started_ns + span }
+    let .Some(until) = sdk.Deadline.at(started_ns + span) else { fail .DeadlineExpired }
     let deadline = std.time.Timestamp { ns: at.ns + span.to_i64() }
     let checked = spec.input().check(args.clone()) ?? fail .InvalidArguments
     let call = sdk.Call.new(id.clone(), function.revision.clone(), spec.clone(), move checked, until) ?? fail .InvalidArguments
@@ -73,7 +73,7 @@ pub fn start_invocation(mut db: hearthd.storage.Database, id: sdk.InvocationId, 
         .Ok(())
     }?
     if !inserted { fail .InvalidColumn }
-    if std.sys.Clock.now() >= until.monotonic_ns { fail .DeadlineExpired }
+    if until.expired_at(std.sys.Clock.now()) { fail .DeadlineExpired }
     finish_invocation_write(db.commit_write())?
     InvocationAdmission { call: move call, adapter_id: function.adapter_id.clone(),
         runtime_id: function.runtime_id.clone(), started_at: at, deadline }

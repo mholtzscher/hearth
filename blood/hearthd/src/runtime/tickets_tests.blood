@@ -13,7 +13,7 @@ priv layer Inbox.Bound(move reader: Reader): sdk.Inbox needs { std.sys.Clock } {
     }
 }
 
-priv fn deadline(ns: u64) -> sdk.Deadline { sdk.Deadline { monotonic_ns: ns } }
+priv fn deadline(ns: u64) -> sdk.Deadline { sdk.Deadline { monotonic_ns: sdk.DeadlineNs(ns) } }
 
 priv fn send(text: str, until: sdk.Deadline) -> sdk.Send {
     loop {

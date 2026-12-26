@@ -30,8 +30,8 @@ priv fn argument(path: str, move reason: str) -> ComposeError {
     .Argument { path: path.clone(), reason: move reason }
 }
 
-priv fn packed(properties: Map<str, sdk.Value>) -> sdk.Value fails { ComposeError } {
-    .Object(sdk.Object.from_map(properties) ?? fail .Definition(.Size))
+priv fn packed(move properties: Map<str, sdk.Value>) -> sdk.Value fails { ComposeError } {
+    .Object(sdk.Object.from_map(move properties) ?? fail .Definition(.Size))
 }
 
 priv fn author_text(o: sdk.Object, key: str) -> str fails { ComposeError } {
@@ -55,7 +55,7 @@ pub fn compose_view(name: str, layout: std.json.Value, entities: [ComposeEntity]
     let title = std.json.encode(name)
     let compiler = Compiler {}
     let root = add_node(mut compiler, entities, layout, "/layout", 1)?
-    let elements = sdk.Object.from_map(compiler.nodes) ?? fail .Definition(.Size)
+    let elements = sdk.Object.from_map(std.mem.take(mut compiler.nodes)) ?? fail .Definition(.Size)
     let spec = "{\"root\":\"$root\",\"elements\":${elements.normalized()}}"
     let raw = "{\"schema_version\":1,\"catalog_version\":\"hearth.dashboard/v1\",\"title\":$title,\"spec\":$spec}"
     match try parse_definition(raw) {

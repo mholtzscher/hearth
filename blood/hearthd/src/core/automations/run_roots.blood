@@ -20,7 +20,7 @@ priv fn roots_from_row(row: Vec<hearthd.storage.Value>) -> RunRoots
     fields.insert("automation_id", .Text(move automation))
     fields.insert("revision", .Number(sdk.NumberLiteral.parse("$revision") ?? fail .Invalid))
     fields.insert("started_at", .Text(std.time.format_rfc3339(started)))
-    let run = sdk.Object.from_map(fields) ?? fail .Limit
+    let run = sdk.Object.from_map(move fields) ?? fail .Limit
     RunRoots { run, trigger: trigger_from_row(row)? }
 }
 

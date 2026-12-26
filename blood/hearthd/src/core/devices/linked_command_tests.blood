@@ -3,11 +3,11 @@ namespace hearthd.core.devices
 priv const LINK_TOKEN: u64 = 42
 
 priv fn proof_reading_with(item: CommandRecord, suffix: str, on: bool, token: u64) -> sdk.Observation
-    needs { std.sys.Clock } fails { sdk.CommandError, sdk.IdentityError, sdk.AnswerError, sdk.LinkError, NotFound } {
+    needs { std.sys.Clock } fails { sdk.IdentityError, sdk.AnswerError, sdk.LinkError, NotFound } {
     let cell = std.sync.Channel.new<sdk.Published<sdk.CommandAnswer>>(1)
     defer std.sync.Channel.release(move cell)
     let request = sdk.Command.new(item.identity.id.clone(), item.identity.correlation.clone(), item.entity.clone(),
-        item.operation, 7, sdk.Deadline { monotonic_ns: std.sys.Clock.now() + 1000000000 }, item.requested_at)?
+        item.operation.clone(), sdk.Generation(7), sdk.Deadline.after_ns(1000000000), item.requested_at)
     let work = sdk.command(move request, token, cell.sink())
     let result = match move work {
         .Command { request: _, reply } => sdk.answer(move reply, .Accepted)?
@@ -24,7 +24,7 @@ priv fn proof_reading_with(item: CommandRecord, suffix: str, on: bool, token: u6
 }
 
 priv fn proof_reading(item: CommandRecord, suffix: str, on: bool) -> sdk.Observation
-    needs { std.sys.Clock } fails { sdk.CommandError, sdk.IdentityError, sdk.AnswerError, sdk.LinkError, NotFound } {
+    needs { std.sys.Clock } fails { sdk.IdentityError, sdk.AnswerError, sdk.LinkError, NotFound } {
     proof_reading_with(item, suffix, on, LINK_TOKEN)?
 }
 
@@ -87,7 +87,7 @@ test "a requested command satisfies a fresh value-changing linked reading while 
             """)?
         let sample = observation("1", 4.0)?
         let entity = sample.entity().to_owned()
-        let seed = sdk.Observation.with_normalized_value(observation("1", 4.0)?, .Power(true))
+        let seed = sdk.Observation.with_normalized_value(observation("1", 4.0)?, .Power(true))?
         let initial = accepted_reading(project_for_generation(mut db, "one", run, 7, move seed, at, true, .Some(LINK_TOKEN))?)?
         assert initial.disposition() == .Applied && initial.value() is .Power(true)
         let route: Option<str> = .Some(run.clone())
@@ -140,7 +140,12 @@ test "ineligible links only project ordinary State and failed satisfaction rolls
         wrong.operation = .PowerSet(false)
         let _ = accepted_reading(project_for_generation(mut db, "one", run, 7, proof_reading(wrong, "5", false)?, at, true, .Some(LINK_TOKEN))?)?
         let numeric = sdk.Category.new(1, 6)?.numeric(.None)?.measure(4.0)?
-        let invalid = sdk.Observation.with_normalized_value(proof_reading(item, "6", true)?, .Numeric(move numeric))
+        let proof = proof_reading(item, "6", true)?
+        assert (try sdk.Observation.with_normalized_value(proof, .Numeric(move numeric))) is .Err(.UnsupportedValue)
+        let other_numeric = sdk.Category.new(1, 6)?.numeric(.None)?.measure(4.0)?
+        let invalid = sdk.Observation.new(
+            sdk.ObservationId.parse("obs_01950000-0000-7000-8000-000000000006")?,
+            item.entity.clone(), .Numeric(move other_numeric), at, .None)
         assert no_fact(project_for_generation(mut db, "one", run, 7, move invalid, at, true, .Some(LINK_TOKEN))?) is .Rejected(.UnsupportedValue)
         assert no_fact(project_for_generation(mut db, "one", "old", 7, proof_reading(item, "7", true)?, at, true, .Some(LINK_TOKEN))?) is .Rejected(.StaleRuntime)
         assert get_command(mut db, item.identity.id)?.state is .Requested

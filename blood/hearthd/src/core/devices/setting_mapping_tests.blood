@@ -90,5 +90,5 @@ test "settings distinguish malformed support from unrecognized types" {
     let previous = "{\"mode\":\"choice\",\"choice\":\"previous\"}"
     assert !s.accepts(decode_setting_state(s, previous)?)
     assert (try decode_setting_operation(s, "set", previous)) is .Err(.InvalidParameters)
-    assert (try decode_setting_state(.Lock(true), "\"locked\" {}")) is .Err(.InvalidState)
+    assert (try decode_setting_state(.Lock(.Controllable), "\"locked\" {}")) is .Err(.InvalidState)
 }

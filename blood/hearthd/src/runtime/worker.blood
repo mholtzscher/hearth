@@ -22,7 +22,7 @@ pub layer WorkerControl.Bound(control: view WorkerControl): sdk.Turn {
     fn cancelled() -> bool { control.cancelled() }
 
     fn schedule(next: Option<sdk.Deadline>) {
-        let at = match next {
+        let at: u64 = match next {
             .Some(deadline) => deadline.monotonic_ns
             .None => std.u64.MAX
         }

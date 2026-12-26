@@ -83,7 +83,7 @@ test "Fact SSE distinguishes absent previous State from null and keeps Core rece
 
 priv fn hold_worker(move ctx: hearthd.runtime.WorkerContext<str>) needs { std.sys.Clock } {
     provide { hearthd.runtime.CoreSender.Bound(ctx.sender) } {
-        let until = sdk.Deadline { monotonic_ns: std.sys.Clock.now() + 5000000000 }
+        let until = sdk.Deadline { monotonic_ns: sdk.DeadlineNs(std.sys.Clock.now() + 5000000000) }
         let health = sdk.Health { status: .Healthy, source_observed_at: std.time.Timestamp { ns: 1 } }
         assert (try sdk.CorePort.health(move health, until)) is .Err(.Indeterminate)
     }

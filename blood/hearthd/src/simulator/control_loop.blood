@@ -62,7 +62,7 @@ needs { Controls, sdk.CorePort, sdk.Inbox, sdk.Turn, std.sys.Clock, std.sys.Rand
         if next is .Some(d) && d.monotonic_ns < until {
             until = if d.monotonic_ns <= now { now + 100_000 } else { d.monotonic_ns }
         }
-        let result = try sdk.Inbox.receive(sdk.Deadline { monotonic_ns: until })
+        let result = try sdk.Inbox.receive(sdk.Deadline { monotonic_ns: sdk.DeadlineNs(until) })
         match move result {
             .Err(.Closed) => return,
             .Err(.Timeout) => {}

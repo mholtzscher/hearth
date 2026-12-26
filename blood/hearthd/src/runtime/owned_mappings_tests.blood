@@ -5,7 +5,7 @@ test "mapping admission shares 128 slots and drain closes every reserved sink" {
         let site = sample_site()?
         let q = Ingress.new()
         let sender = q.bind("weather", 1)
-        let until = sdk.Deadline { monotonic_ns: std.sys.Clock.now() + 5000000000 }
+        let until = sdk.Deadline { monotonic_ns: sdk.DeadlineNs(std.sys.Clock.now() + 5000000000) }
         let cells = Vec.new_linear<std.sync.Channel<Result<sdk.MappingPage, sdk.MappingError>>>()
         for _ in 0..128 {
             let cell = std.sync.Channel.new<Result<sdk.MappingPage, sdk.MappingError>>(1)
@@ -15,7 +15,8 @@ test "mapping admission shares 128 slots and drain closes every reserved sink" {
         provide { CoreSender.Mappings(sender), CoreSender.Bound(sender) } {
             assert (try sdk.OwnedMappings.page(.None, until)) is .Err(.Busy)
             assert (try sdk.CorePort.register(move site, until)) is .Err(.Busy)
-            assert (try sdk.OwnedMappings.page(.None, sdk.Deadline { monotonic_ns: 0 })) is .Err(.Deadline)
+            std.sys.Clock.Test.advance(std.time.nanos(1))
+            assert (try sdk.OwnedMappings.page(.None, sdk.Deadline { monotonic_ns: sdk.DeadlineNs(1) })) is .Err(.Deadline)
             q.close()
             assert (try sdk.OwnedMappings.page(.None, until)) is .Err(.Closed)
         }

@@ -27,14 +27,14 @@ test "retained disabled mappings page within a binding and never cross adapter o
         let fresh = hearthd.core.adapters.activate(mut db, "one", "weather", "2", at)?
         assert (try owned_mappings(mut db, "one", run, .None)) is .Err(.StaleGeneration)
         let first = owned_mappings(mut db, "one", fresh, .None)?
-        assert first.items.len() == 200 && first.next.is_some()
-        assert (try owned_mappings(mut db, "two", other, first.next)) is .Err(.InvalidCursor)
+        assert first.items().len() == 200 && first.next().is_some()
+        assert (try owned_mappings(mut db, "two", other, first.next().to_owned())) is .Err(.InvalidCursor)
         assert (try owned_mappings(mut db, "one", other, .None)) is .Err(.StaleGeneration)
-        let second = owned_mappings(mut db, "one", fresh, first.next)?
-        assert second.items.len() == 8 && second.next.is_none()
-        assert second.items[7].key.as_str() == "key-9"
+        let second = owned_mappings(mut db, "one", fresh, first.next().to_owned())?
+        assert second.items().len() == 8 && second.next().is_none()
+        assert second.items()[7].key.as_str() == "key-9"
         for page in [move first, move second] {
-            for item in page.items {
+            for item in page.items() {
                 let b = item.binding.as_str().to_owned()
                 assert item.device == devices.get(b)? && item.device != foreign.device().to_owned()
                 let .Some(id) = expected.remove("$b/${item.key.as_str()}") else { assert false; return }

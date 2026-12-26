@@ -54,7 +54,7 @@ test "exit fences independently" {
 }
 
 priv fn until_limit() -> sdk.Deadline needs { std.sys.Clock } {
-    sdk.Deadline { monotonic_ns: std.sys.Clock.now() + 10000000000 }
+    sdk.Deadline { monotonic_ns: sdk.DeadlineNs(std.sys.Clock.now() + 10000000000) }
 }
 
 priv fn observation() -> sdk.Observation fails { sdk.IdentityError, sdk.MeasurementError } {
@@ -68,7 +68,7 @@ priv fn observation() -> sdk.Observation fails { sdk.IdentityError, sdk.Measurem
 
 priv fn blocked(move ctx: hearthd.runtime.WorkerContext<hearthd.config.Adapter>) needs { std.sys.Clock } {
     provide { hearthd.runtime.CoreSender.Bound(ctx.sender), hearthd.runtime.WorkerControl.Bound(ctx.control) } {
-        sdk.Turn.schedule(.Some(sdk.Deadline { monotonic_ns: 0 }))
+        sdk.Turn.schedule(.Some(sdk.Deadline { monotonic_ns: sdk.DeadlineNs(1) }))
         assert ctx.settings.adapter_id == "one"
         let reading: Option<sdk.Observation> = try observation()
         if reading is .Some(item) {
@@ -138,7 +138,7 @@ namespace hearthd.runtime
 pub fn responsive_peer(move ctx: hearthd.runtime.WorkerContext<hearthd.config.Adapter>) needs { std.sys.Clock } {
     assert ctx.settings.adapter_id == "two"
     assert ctx.settings.settings is .Discord { destinations: _ }
-    let limit = sdk.Deadline { monotonic_ns: std.sys.Clock.now() + 10000000000 }
+    let limit = sdk.Deadline { monotonic_ns: sdk.DeadlineNs(std.sys.Clock.now() + 10000000000) }
     let hearthd.runtime.WorkerContext { settings: _, sender, inbox, control } = move ctx
     provide { hearthd.runtime.WorkerInbox.Bound(move inbox, control) } {
         let result = try sdk.Inbox.receive(limit)
@@ -227,7 +227,7 @@ test "a stalled timer fences only its generation and replacement waits for join"
             let reply = barrier(s, first)
             defer hearthd.runtime.CoreReply.discard(move reply)
             provide { std.sys.Clock.Test } {
-                std.sys.Clock.Test.advance(std.time.nanos(14999999999))
+                std.sys.Clock.Test.advance(std.time.nanos(15000000000))
                 s.check(mut db, at)?
                 assert s.active_run("one", first) == original
                 std.sys.Clock.Test.advance(std.time.nanos(1))

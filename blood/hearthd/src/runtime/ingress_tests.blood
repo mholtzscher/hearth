@@ -16,7 +16,7 @@ priv fn ingress_event() -> sdk.EntityEvent fails { sdk.IdentityError, sdk.EventS
         std.time.Timestamp { ns: 1777687200000000001 }, sdk.CorrelationId.parse("cor_$uuid")?)?
 }
 
-priv fn ingress_catalog() -> sdk.Catalog fails { sdk.IdentityError, sdk.SchemaError, sdk.FunctionSpecError, sdk.CatalogError } {
+priv fn ingress_catalog() -> sdk.Catalog fails { sdk.IdentityError, sdk.SchemaError, sdk.FunctionSpecError, sdk.CatalogValueError } {
     let schema = sdk.ObjectSchema.parse(r#"{"type":"object"}"#)?
     let spec = sdk.FunctionSpec.new(sdk.FunctionKey.parse("refresh")?, "Refresh", schema.clone(), move schema, 1000)?
     sdk.Catalog.new([move spec])?
@@ -56,7 +56,7 @@ test "closed ingress refuses every operation before handoff" {
         let sender = q.bind("weather", 3)
         q.close()
         provide { CoreSender.Bound(sender) } {
-            let until = sdk.Deadline { monotonic_ns: std.sys.Clock.now() + 1000000000 }
+            let until = sdk.Deadline { monotonic_ns: sdk.DeadlineNs(std.sys.Clock.now() + 1000000000) }
             assert (try sdk.CorePort.report(move reading, until)) is .Err(.Closed)
             assert (try sdk.CorePort.register(move site, until)) is .Err(.Closed)
             assert (try sdk.CorePort.health(move data.health, until)) is .Err(.Closed)
@@ -188,7 +188,7 @@ test "writer receives bound requests and discarded replies preserve uncertainty"
             key: sdk.DestinationKey.parse("household")?,
             id: sdk.DestinationId.parse("ndst_01950000-0000-7000-8000-000000000002")?,
         }])?
-        let until = sdk.Deadline { monotonic_ns: std.sys.Clock.now() + 5000000000 }
+        let until = sdk.Deadline { monotonic_ns: sdk.DeadlineNs(std.sys.Clock.now() + 5000000000) }
         let q = Ingress.new()
         let sender = q.bind("weather", 7)
         let previous = q.bind("weather", 6)
@@ -268,7 +268,7 @@ test "128 mixed requests fill ingress and drain releases each reply" {
         let site = sample_site()?
         let q = Ingress.new()
         let sender = q.bind("weather", 1)
-        let until = sdk.Deadline { monotonic_ns: std.sys.Clock.now() + 5000000000 }
+        let until = sdk.Deadline { monotonic_ns: sdk.DeadlineNs(std.sys.Clock.now() + 5000000000) }
         let cells = Vec.new_linear<std.sync.Channel<Result<sdk.Receipt, sdk.ReportError>>>()
         let events = std.sync.Channel.new<Result<sdk.EventReceipt, sdk.EventError>>(1)
         let catalogs = std.sync.Channel.new<Result<sdk.Revision, sdk.CatalogError>>(1)
@@ -312,7 +312,7 @@ test "expired admission leaves no ticket and a timed out report closes its reply
         CoreSender.release(move old)
         let sender = q.bind("weather", 2)
         provide { CoreSender.Bound(sender) } {
-            let expired = sdk.Deadline { monotonic_ns: std.sys.Clock.now() }
+            let expired = sdk.Deadline { monotonic_ns: sdk.DeadlineNs(std.sys.Clock.now()) }
             assert (try sdk.CorePort.report(reading.clone(), expired)) is .Err(.Deadline)
             assert (try sdk.CorePort.health(move data.health, expired)) is .Err(.Deadline)
             assert (try sdk.CorePort.availability(data.revision, move data.update, expired)) is .Err(.Deadline)
@@ -320,7 +320,7 @@ test "expired admission leaves no ticket and a timed out report closes its reply
             assert (try sdk.CorePort.event(move event, expired)) is .Err(.Deadline)
             assert (try sdk.CorePort.catalog(move catalog, expired)) is .Err(.Deadline)
             assert q.queue.len() == 0
-            let until = sdk.Deadline { monotonic_ns: std.sys.Clock.now() + 50000000 }
+            let until = sdk.Deadline { monotonic_ns: sdk.DeadlineNs(std.sys.Clock.now() + 50000000) }
             let lost = try sdk.CorePort.report(move reading, until)
             if lost is .Err(.Indeterminate(id)) {
                 assert id.as_str() == "obs_01912345-6789-7abc-8def-0123456789ab"
@@ -379,10 +379,10 @@ test "event and catalog timeout close their reserved replies after admission" {
         let q = Ingress.new()
         let sender = q.bind("weather", 7)
         provide { CoreSender.Bound(sender) } {
-            let first = sdk.Deadline { monotonic_ns: std.sys.Clock.now() + 50000000 }
+            let first = sdk.Deadline { monotonic_ns: sdk.DeadlineNs(std.sys.Clock.now() + 50000000) }
             let lost = try sdk.CorePort.event(event.clone(), first)
             assert lost is .Err(.Indeterminate(id)) && id == event.id()
-            let second = sdk.Deadline { monotonic_ns: std.sys.Clock.now() + 50000000 }
+            let second = sdk.Deadline { monotonic_ns: sdk.DeadlineNs(std.sys.Clock.now() + 50000000) }
             assert (try sdk.CorePort.catalog(move catalog, second)) is .Err(.Indeterminate)
         }
         for i in 0..2 {

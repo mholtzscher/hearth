@@ -19,7 +19,7 @@ pub fn SimulatorRequests.route(mut owner: SimulatorRequests, mut server: api.Ser
     }
     let ids = supervisor.active_simulators()
     if plan.adapter_id.is_none() && ids.len() > 32 { return server.respond(token, simulator_busy())? }
-    let until = sdk.Deadline { monotonic_ns: std.sys.Clock.now() + 5_000_000_000 }
+    let until = sdk.Deadline { monotonic_ns: sdk.DeadlineNs(std.sys.Clock.now() + 5_000_000_000) }
     let batch = SimulatorBatch { token, plan: move plan, waiting: Vec.new_linear<ControlSlot>(), replies: [] }
     for id in ids {
         if batch.plan.adapter_id is .Some(target) && target != id { continue }

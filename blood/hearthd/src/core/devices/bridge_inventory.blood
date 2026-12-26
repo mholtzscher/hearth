@@ -18,7 +18,7 @@ priv fn bridge_kind(raw: str) -> sdk.DeviceKind fails { hearthd.storage.StorageE
     fail .InvalidColumn
 }
 
-priv fn bridge_value(value: HistoryValue) -> Option<sdk.BridgeValue> {
+priv fn bridge_value(value: HistoryValue) -> Option<sdk.BridgeValue> fails { hearthd.storage.StorageError } {
     match value {
         .Null | .EnumEvent => .None,
         .Control(.Power(on)) => .Some(.Power(on)),
@@ -27,9 +27,10 @@ priv fn bridge_value(value: HistoryValue) -> Option<sdk.BridgeValue> {
         .DailyOutlook(days) => {
             let result: Vec<sdk.BridgeDay> = []
             for day in days {
-                result.push(sdk.BridgeDay {
-                    date: day.date.clone(), values: day.values.clone(), details: day.details.clone(),
-                })
+                let details: Map<sdk.SeriesKey, f64> = if day.details is .Some(points) {
+                    points.clone()
+                } else { Map.new() }
+                result.push(sdk.BridgeDay.new(day.date.clone(), day.values.clone(), move details) ?? fail .InvalidColumn)
             }
             .Some(.DailyOutlook(move result))
         },
@@ -45,13 +46,12 @@ priv fn bridge_value(value: HistoryValue) -> Option<sdk.BridgeValue> {
 priv fn bridge_reading(row: Vec<hearthd.storage.Value>, support: sdk.Support)
     -> Option<sdk.BridgeReading> fails { hearthd.storage.StorageError } {
     if row[7] is .Null { return .None }
-    let .Some(value) = bridge_value(retained_value(support, entity_text(row[8])?)?) else { return .None }
+    let .Some(value) = bridge_value(retained_value(support, entity_text(row[8])?)?)? else { return .None }
     let .Integer(order) = row[10] else { fail .InvalidColumn }
     if order < 1 { fail .InvalidColumn }
-    .Some(sdk.BridgeReading {
-        observation_id: sdk.ObservationId.parse(entity_text(row[7])?) ?? fail .InvalidColumn,
-        observed_at: instant(row[9])?, receive_order: order, value: move value,
-    })
+    .Some(sdk.BridgeReading.new(
+        sdk.ObservationId.parse(entity_text(row[7])?) ?? fail .InvalidColumn,
+        instant(row[9])?, order, move value) ?? fail .InvalidColumn)
 }
 
 priv fn bridge_entity(row: Vec<hearthd.storage.Value>) -> sdk.BridgeEntity fails { hearthd.storage.StorageError } {
@@ -63,12 +63,11 @@ priv fn bridge_entity(row: Vec<hearthd.storage.Value>) -> sdk.BridgeEntity fails
         _ => fail .InvalidColumn,
     }
     let state = bridge_reading(row, support)?
-    sdk.BridgeEntity {
-        id: sdk.EntityId.parse(entity_text(row[0])?) ?? fail .InvalidColumn,
-        device_id: sdk.DeviceId.parse(entity_text(row[1])?) ?? fail .InvalidColumn,
-        name: entity_text(row[2])?, enabled: row[3] == .Integer(1),
-        support: move support, availability, state: move state,
-    }
+    sdk.BridgeEntity.new(
+        sdk.EntityId.parse(entity_text(row[0])?) ?? fail .InvalidColumn,
+        sdk.DeviceId.parse(entity_text(row[1])?) ?? fail .InvalidColumn,
+        entity_text(row[2])?, move support, row[3] == .Integer(1),
+        availability, move state) ?? fail .InvalidColumn
 }
 
 /// One read transaction includes empty devices and every mapped entity.
@@ -84,7 +83,8 @@ pub fn bridge_inventory(mut db: hearthd.storage.Database, now: std.time.Timestam
         let .Text(name) = row[1] else { return .Err(.InvalidColumn) }
         let .Text(label) = row[2] else { return .Err(.InvalidColumn) }
         let .Ok(kind) = try bridge_kind(label) else { return .Err(.InvalidColumn) }
-        devices.push(sdk.BridgeDevice { id: move id, name: name.clone(), kind })
+        let .Ok(device) = try sdk.BridgeDevice.new(move id, name.clone(), kind) else { return .Err(.InvalidColumn) }
+        devices.push(move device)
         .Ok(())
     }?
     let entities: Vec<sdk.BridgeEntity> = []
@@ -107,5 +107,5 @@ pub fn bridge_inventory(mut db: hearthd.storage.Database, now: std.time.Timestam
         }
         .Ok(())
     }?
-    sdk.BridgeInventory { devices: move devices, entities: move entities, read_at: now }
+    sdk.BridgeInventory.new(move devices, move entities, now) ?? fail .InvalidColumn
 }

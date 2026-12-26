@@ -10,7 +10,7 @@ test "generation waits for retry-after-ms and retries transient failures only on
         let settings = model_settings()?
         settings.provider = .Fireworks
         let now = std.sys.Clock.now()
-        let limit = sdk.Deadline { monotonic_ns: now + 1000000000 }
+        let limit = sdk.Deadline { monotonic_ns: sdk.DeadlineNs(now + 1000000000) }
         let codes: Vec<u64> = [408, 409, 429, 500, 599, 400, 401, 404, 307]
         for code in codes {
             provide { ModelPeer(rejected(code)) } {
@@ -35,7 +35,7 @@ test "caller timeout wins during backoff and pending transfers can be cancelled"
     provide { transport.Live, std.sys.Clock.Test, std.sys.Random.Fixed } {
         let settings = model_settings()?
         let now = std.sys.Clock.now()
-        let limit = turn_deadline(settings, now, sdk.Deadline { monotonic_ns: now + 5000000 })
+        let limit = turn_deadline(settings, now, sdk.Deadline { monotonic_ns: sdk.DeadlineNs(now + 5000000) })
         let events: Vec<Preparing> = []
         provide { ModelPeer(.Pending) } {
             let g = Generation.start(settings, "system", [], [], limit, "conv", false)?
@@ -57,7 +57,7 @@ test "stream evidence blocks retries but prior tool results and artifacts allow 
     provide { transport.Live, std.sys.Clock.Test, std.sys.Random.Fixed } {
         let settings = model_settings()?
         let now = std.sys.Clock.now()
-        let limit = sdk.Deadline { monotonic_ns: now + 1000000000 }
+        let limit = sdk.Deadline { monotonic_ns: sdk.DeadlineNs(now + 1000000000) }
         let events: Vec<Preparing> = []
         provide { ModelPeer(sse(r#"{"type":"response.output_item.added","item":{"type":"function_call","call_id":"a","name":"read"}}"#)) } {
             let g = Generation.start(settings, "system", [], [], limit, "conv", false)?
@@ -83,7 +83,7 @@ test "error bodies bypass the SSE decoder and malformed successful streams fail 
     provide { transport.Live, std.sys.Clock.Test, std.sys.Random.Fixed } {
         let settings = model_settings()?
         let now = std.sys.Clock.now()
-        let limit = sdk.Deadline { monotonic_ns: now + 1000000000 }
+        let limit = sdk.Deadline { monotonic_ns: sdk.DeadlineNs(now + 1000000000) }
         let events: Vec<Preparing> = []
         provide { ModelPeer(.Chunk { status: 403, bytes: std.bytes.of_str("data: private\n\n") }) } {
             let g = Generation.start(settings, "system", [], [], limit, "conv", false)?
@@ -124,7 +124,7 @@ test "retry hints override error status only and cancellation closes a waiting g
     provide { transport.Live, std.sys.Clock.Test, std.sys.Random.Fixed } {
         let settings = model_settings()?
         let now = std.sys.Clock.now()
-        let limit = sdk.Deadline { monotonic_ns: now + 1000000000 }
+        let limit = sdk.Deadline { monotonic_ns: sdk.DeadlineNs(now + 1000000000) }
         let events: Vec<Preparing> = []
         let end = transport.ModelEnd { status: 400, read_error: false, timed_out: false, over_limit: false,
             retry_after: "bad", retry_after_ms: "-2", should_retry: .Some(true) }
@@ -163,7 +163,7 @@ test "empty successful response with a retry hint is terminal even before the fi
     provide { transport.Live, std.sys.Clock.Test, std.sys.Random.Fixed } {
         let settings = model_settings()?
         let now = std.sys.Clock.now()
-        let limit = sdk.Deadline { monotonic_ns: now + 1000000000 }
+        let limit = sdk.Deadline { monotonic_ns: sdk.DeadlineNs(now + 1000000000) }
         let events: Vec<Preparing> = []
         let end = transport.ModelEnd { status: 200, read_error: false, timed_out: false, over_limit: false,
             retry_after: "0", retry_after_ms: "", should_retry: .Some(true) }

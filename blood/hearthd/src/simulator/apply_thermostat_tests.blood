@@ -4,7 +4,7 @@ test "scripted thermostat merges both endpoints and retains readings across sett
     let bounds = sdk.ClimateRange.new(sdk.MilliCelsius(10000), sdk.MilliCelsius(30000))?
     let fan = sdk.ClimateFanMode.new("Auto")?
     let s: sdk.Support = .Climate(sdk.ClimateSupport.new([.Off, .Heat], [fan.clone()], bounds,
-        sdk.ClimateHumidity(10.0), sdk.ClimateHumidity(80.0), sdk.climate_controls())?)
+        .Some(sdk.HumidityRange.new(sdk.ClimateHumidity(10.0), sdk.ClimateHumidity(80.0))?), sdk.climate_controls())?)
     let report = sdk.ClimateState { mode: .Off, activity: .Some(.Idle),
         current_temperature: .Some(sdk.MilliCelsius(15000)), current_humidity: .Some(sdk.ClimateHumidity(42.0)) }
     let mode = apply_command(s, .Climate(.Mode(.Heat)), .Some(.Climate(move report)))

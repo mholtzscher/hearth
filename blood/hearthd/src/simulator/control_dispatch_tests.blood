@@ -38,7 +38,7 @@ test "control lists held invocations and releases the matching reply once" {
         assert t.ask(.ReleaseInvocation(sdk.InvocationId.parse(SECOND)?))? is .NotFound
         assert t.ask(.Invocations)? is .Invocations(ids) && ids.len() == 1 && ids[0] == call.id()
         assert t.ask(.ReleaseInvocation(call.id().to_owned()))? is .Released
-        assert received(cell).value is .Some(.Succeeded(_))
+        assert received(cell) is .Answered(.Succeeded(_))
         assert t.ask(.Invocations)? is .Invocations(ids) && ids.is_empty()
         assert t.ask(.ReleaseInvocation(call.id().to_owned()))? is .NotFound
     }
@@ -73,7 +73,7 @@ test "capture pages preserve held outcomes across behavior changes" {
         assert t.ask(.Requests { after_sequence: 0, limit: 1 })? is .Requests(page) &&
             page.has_more && page.items.len() == 1 && page.items[0].request.id() == first
         assert t.ask(.ReleaseAttempt(second.clone()))? is .Released
-        assert received(cell).value is .Some(.Accepted(.None))
+        assert received(cell) is .Answered(.Accepted(.None))
         assert t.ask(.Requests { after_sequence: 1, limit: 1 })? is .Requests(page) &&
             !page.has_more && page.items[0].request.id() == second && page.items[0].finished_at.is_some()
     }

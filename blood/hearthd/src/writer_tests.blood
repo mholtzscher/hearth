@@ -183,7 +183,7 @@ priv fn lost_writer_worker(move ctx: hearthd.runtime.WorkerContext<hearthd.confi
     let .Some(reading) = sample else { assert false; return }
     provide { std.sys.Clock.Test } {
         provide { hearthd.runtime.CoreSender.Bound(ctx.sender) } {
-            let until = sdk.Deadline { monotonic_ns: std.sys.Clock.now() + 1000000 }
+            let until = sdk.Deadline { monotonic_ns: sdk.DeadlineNs(std.sys.Clock.now() + 1000000) }
             let lost = try sdk.CorePort.report(reading.clone(), until)
             if lost is .Err(.Indeterminate(id)) {
                 assert id.as_str() == reading.id().as_str()
@@ -276,13 +276,13 @@ namespace hearthd.runtime
 
 priv fn drain_report() needs { std.sys.Clock, sdk.CorePort, sdk.Inbox }
     fails { sdk.IdentityError, sdk.BindingError, sdk.RegistrationError, sdk.ReceiveError, sdk.AnswerError,
-        sdk.LinkError, sdk.ReportError, NotFound } {
+        sdk.LinkError, sdk.ReportError, sdk.ObservationError, NotFound } {
     let key = sdk.EntityKey.parse("switch")?
     let item = sdk.EntitySpec.new(key.clone(), "office/switch", "Power", .Power, .None)?
     let site = sdk.binding(sdk.BindingKey.parse("office")?, sdk.DeviceSpec.new("Office", .None)?, [move item])?
-    let registration = sdk.CorePort.register(move site, sdk.Deadline { monotonic_ns: std.sys.Clock.now() + 10000000000 })?
+    let registration = sdk.CorePort.register(move site, sdk.Deadline { monotonic_ns: sdk.DeadlineNs(std.sys.Clock.now() + 10000000000) })?
     let entity = registration.entities().get(key)?
-    let work = sdk.Inbox.receive(sdk.Deadline { monotonic_ns: std.sys.Clock.now() + 10000000000 })?
+    let work = sdk.Inbox.receive(sdk.Deadline { monotonic_ns: sdk.DeadlineNs(std.sys.Clock.now() + 10000000000) })?
     match move work {
         .Function { request: _, reply } => { let _ = sdk.discard_call(move reply); assert false }
         .Notification { request: _, reply } => { let _ = sdk.discard_send(move reply); assert false }
@@ -290,7 +290,7 @@ priv fn drain_report() needs { std.sys.Clock, sdk.CorePort, sdk.Inbox }
             let .Observe(proof) = sdk.answer(move reply, .Accepted)? else { fail NotFound {} }
             let reading = sdk.Observation.new(sdk.ObservationId.parse("obs_01950000-0000-7000-8000-000000000001")?,
                 entity.id().to_owned(), .Power(true), std.sys.Clock.wall(), .None)
-            let wrong = sdk.Observation.with_normalized_value(reading.clone(), .Power(false))
+            let wrong = sdk.Observation.with_normalized_value(reading.clone(), .Power(false))?
             let unmatched = sdk.linked(proof, move wrong)?
             assert (try sdk.CorePort.report(move unmatched, request.until())) is .Err(.Closed)
             let receipt = sdk.CorePort.report(sdk.linked(proof, move reading)?, request.until())?
@@ -305,7 +305,7 @@ pub fn drain_worker(move ctx: hearthd.runtime.WorkerContext<hearthd.config.Adapt
         let result: Option<()> = try drain_report()
         assert result.is_some()
     }
-    let limit = sdk.Deadline { monotonic_ns: std.sys.Clock.now() + 10000000000 }
+    let limit = sdk.Deadline { monotonic_ns: sdk.DeadlineNs(std.sys.Clock.now() + 10000000000) }
     while !control.cancelled() && std.sys.Clock.now() < limit.monotonic_ns {}
     assert control.cancelled()
     hearthd.runtime.CoreSender.release(move sender)
@@ -336,8 +336,8 @@ test "drain commits only matching reserved evidence and returns its Fact before 
         let key = hearthd.core.devices.reserve_command_identity()?
         let at = std.sys.Clock.wall()
         let item = hearthd.core.devices.start_command(mut db, key, entity, .PowerSet(true), s.active_run("one", generation), at)?
-        let request = sdk.Command.new(key.id.clone(), key.correlation.clone(), move entity, item.operation,
-            generation, until_limit(), at)?
+        let request = sdk.Command.new(key.id.clone(), key.correlation.clone(), move entity, item.operation.clone(),
+            sdk.Generation(generation), until_limit(), at)
         let result = s.enqueue_command(mut db, "one", generation, move request, at)?
         match move result {
             .Ended(_) | .Refused(_) => { assert false }

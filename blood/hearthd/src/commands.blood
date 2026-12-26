@@ -48,7 +48,7 @@ pub fn Commands.start_reserved(mut owner: Commands, mut db: hearthd.storage.Data
     // Only this writer enqueues. Admission rechecks eligibility and the
     // globally unique run in the same transaction as the insert.
     let route: Option<str> = if generation.is_some() { target.runtime_id.clone() } else { .None }
-    let until = sdk.Deadline { monotonic_ns: std.sys.Clock.now() + operation.policy().deadline_ms * 1000000 }
+    let until = sdk.Deadline { monotonic_ns: sdk.DeadlineNs(std.sys.Clock.now() + operation.policy().deadline_ms * 1000000) }
     let item = hearthd.core.devices.start_command(mut db, key, entity, operation, route, std.sys.Clock.wall())?
     if item.state is .Requested && generation is .Some(g) {
         owner.work.push_linear(dispatch_command(mut db, mut supervisor, item, g, until))
