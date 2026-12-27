@@ -1,0 +1,203 @@
+namespace hearthd.core.automations
+
+@derive(Copy)
+pub enum CommandOutcome { Satisfied, Dispatched }
+pub struct CommandHistory {
+    pub parameters: Option<sdk.Object>,
+    pub reservation: Option<CommandReservation>,
+    pub outcome: Option<CommandOutcome>,
+}
+pub struct CommandReservation {
+    pub id: sdk.CommandId,
+    pub correlation: sdk.CorrelationId,
+    pub verified: bool,
+}
+
+@derive(Copy)
+pub enum InvocationProof { Succeeded, Failed, NotExecuted, Unknown }
+pub struct FunctionHistory {
+    pub invocation: sdk.InvocationId,
+    pub arguments: Option<sdk.Object>,
+    pub proof: Option<InvocationHistory>,
+}
+pub struct InvocationHistory {
+    pub revision: sdk.Revision,
+    pub outcome: InvocationProof,
+    pub output: Option<sdk.Value>,
+    pub failure: Option<DataFailure>,
+}
+
+priv fn retained_command(doc: std.json.Cursor, phase: RunStatus, recorded: bool, mut reason: Option<str>)
+    -> CommandHistory fails { hearthd.storage.StorageError } {
+    let keys = payload_fields(doc, ["inputs", "command_id", "correlation_id", "verified_command_id",
+        "command_outcome", "reason_code"]) ?? fail .InvalidColumn
+    let reserved = keys.contains("command_id")
+    if reserved != keys.contains("correlation_id") { fail .InvalidColumn }
+    if keys.contains("inputs") != recorded && !(recorded && !reserved) { fail .InvalidColumn }
+    let history = CommandHistory { parameters: .None, reservation: .None, outcome: .None }
+    if keys.contains("inputs") { history.parameters = .Some(retained_object(doc, "parameters")?) }
+    let verified = keys.contains("verified_command_id")
+    if reserved {
+        let id = sdk.CommandId.parse(payload_text(doc, "command_id") ?? fail .InvalidColumn) ?? fail .InvalidColumn
+        let correlation = sdk.CorrelationId.parse(payload_text(doc, "correlation_id") ?? fail .InvalidColumn) ?? fail .InvalidColumn
+        if verified {
+            let proof = payload_text(doc, "verified_command_id") ?? fail .InvalidColumn
+            if proof != id.as_str() { fail .InvalidColumn }
+        }
+        history.reservation = .Some(CommandReservation { id: move id, correlation: move correlation, verified })
+    } else if phase != .Interrupted || verified { fail .InvalidColumn }
+    if keys.contains("command_outcome") != (phase == .Succeeded) { fail .InvalidColumn }
+    if keys.contains("reason_code") != (phase == .Failed || phase == .Interrupted) { fail .InvalidColumn }
+    match phase {
+        .Running => { if verified { fail .InvalidColumn } },
+        .Succeeded => {
+            if !verified { fail .InvalidColumn }
+            let token = payload_text(doc, "command_outcome") ?? fail .InvalidColumn
+            history.outcome = match token {
+                "satisfied" => .Some(.Satisfied), "dispatched" => .Some(.Dispatched), _ => fail .InvalidColumn,
+            }
+        },
+        .Failed | .Interrupted => {
+            let code = payload_text(doc, "reason_code") ?? fail .InvalidColumn
+            if code.is_empty() || (!reserved && !interruption(code)) { fail .InvalidColumn }
+            reason = .Some(move code)
+        },
+    }
+    move history
+}
+
+pub struct NotificationHistory {
+    pub attempt_id: str,
+    pub inputs: Option<RetainedMessage>,
+    pub outcome: Option<hearthd.core.notifications.Evidence>,
+}
+pub struct RetainedMessage { pub title: str, pub message: str }
+
+priv fn retained_notification(doc: std.json.Cursor, phase: RunStatus, recorded: bool, mut reason: Option<str>)
+    -> NotificationHistory fails { hearthd.storage.StorageError } {
+    let keys = payload_fields(doc, ["inputs", "attempt_id", "outcome", "reason_code"]) ?? fail .InvalidColumn
+    if keys.contains("inputs") != recorded { fail .InvalidColumn }
+    let attempt_id = payload_text(doc, "attempt_id") ?? fail .InvalidColumn
+    if !history_identity(attempt_id, "ntf_") { fail .InvalidColumn }
+    let n = NotificationHistory { attempt_id: move attempt_id, inputs: .None, outcome: .None }
+    if recorded {
+        let inputs = doc.field("inputs") ?? fail .InvalidColumn
+        let _ = payload_fields(inputs, ["title", "message"]) ?? fail .InvalidColumn
+        for key in ["title", "message"] {
+            let value = inputs.field(key) ?? fail .InvalidColumn
+            let fragment = raw_value(value) ?? fail .InvalidColumn
+            if fragment.len() > 65536 { fail .InvalidColumn }
+        }
+        let title = payload_text(inputs, "title") ?? fail .InvalidColumn
+        let message = payload_text(inputs, "message") ?? fail .InvalidColumn
+        if go_json(std.json.encode(title)).len() > 65536 || go_json(std.json.encode(message)).len() > 65536 {
+            fail .InvalidColumn
+        }
+        n.inputs = .Some(RetainedMessage { title: move title, message: move message })
+    }
+    if keys.contains("reason_code") != (phase == .Failed || phase == .Interrupted) { fail .InvalidColumn }
+    match phase {
+        .Running => { if keys.contains("outcome") { fail .InvalidColumn } },
+        .Succeeded => {
+            let outcome = payload_text(doc, "outcome") ?? fail .InvalidColumn
+            if outcome != "accepted" { fail .InvalidColumn }
+            n.outcome = .Some(.Accepted(.None))
+        },
+        .Failed | .Interrupted => {
+            let code = payload_text(doc, "reason_code") ?? fail .InvalidColumn
+            if phase == .Interrupted {
+                if keys.contains("outcome") || !interruption(code) { fail .InvalidColumn }
+            } else if keys.contains("outcome") {
+                let outcome = payload_text(doc, "outcome") ?? fail .InvalidColumn
+                n.outcome = .Some(retained_attempt_failure(outcome, code)?)
+            } else if code != "destination_not_found" && code != "notification_admission_closed" { fail .InvalidColumn }
+            reason = .Some(move code)
+        },
+    }
+    move n
+}
+
+priv fn retained_attempt_failure(outcome: str, code: str) -> hearthd.core.notifications.Evidence
+    fails { hearthd.storage.StorageError } {
+    match outcome {
+        "rejected" => match code {
+            "destination_unknown" => .Rejected(.DestinationUnknown),
+            "invalid_message" => .Rejected(.InvalidMessage),
+            "provider_forbidden" => .Rejected(.ProviderForbidden),
+            "provider_rate_limited" => .Rejected(.ProviderRateLimited),
+            "provider_rejected" => .Rejected(.ProviderRejected),
+            _ => fail .InvalidColumn,
+        },
+        "not_sent" => match code {
+            "destination_unavailable" => .NotSent(.DestinationUnavailable),
+            "adapter_busy" => .NotSent(.AdapterBusy),
+            "deadline_expired" => .NotSent(.DeadlineExpired),
+            _ => fail .InvalidColumn,
+        },
+        "unknown" => match code {
+            "outcome_timeout" => .Unknown(.OutcomeTimeout),
+            "invalid_response" => .Unknown(.InvalidResponse),
+            "transport_error" => .Unknown(.TransportError),
+            "core_restarted" => .Unknown(.CoreRestarted),
+            "provider_error" => .Unknown(.ProviderError),
+            _ => fail .InvalidColumn,
+        },
+        _ => fail .InvalidColumn,
+    }
+}
+
+priv fn retained_function(doc: std.json.Cursor, phase: RunStatus, recorded: bool, mut reason: Option<str>)
+    -> FunctionHistory fails { hearthd.storage.StorageError } {
+    let keys = payload_fields(doc, ["inputs", "invocation_id", "catalog_revision", "invocation_outcome",
+        "reason_code", "output", "value_failure"]) ?? fail .InvalidColumn
+    if keys.contains("inputs") != recorded { fail .InvalidColumn }
+    let id = payload_text(doc, "invocation_id") ?? fail .InvalidColumn
+    let invocation = sdk.InvocationId.parse(id) ?? fail .InvalidColumn
+    let history = FunctionHistory { invocation: move invocation, arguments: .None, proof: .None }
+    if recorded { history.arguments = .Some(retained_object(doc, "arguments")?) }
+    let has_proof = keys.contains("catalog_revision")
+    if has_proof != keys.contains("invocation_outcome") { fail .InvalidColumn }
+    let output_failed = keys.contains("value_failure")
+    let succeeded = phase == .Succeeded || output_failed
+    if keys.contains("output") != (recorded && phase == .Succeeded) { fail .InvalidColumn }
+    if output_failed && (!recorded || phase != .Failed) { fail .InvalidColumn }
+    if keys.contains("reason_code") != (!succeeded && phase != .Running) { fail .InvalidColumn }
+    if !has_proof {
+        if succeeded { fail .InvalidColumn }
+        if phase == .Running { return move history }
+        let code = payload_text(doc, "reason_code") ?? fail .InvalidColumn
+        if phase == .Interrupted {
+            if !interruption(code) { fail .InvalidColumn }
+        } else {
+            match code {
+                "adapter_not_found" | "function_not_found" | "function_contract_changed" | "catalog_changed" |
+                "adapter_unavailable" | "invalid_function_arguments" | "function_admission_closed" => (),
+                _ => fail .InvalidColumn,
+            }
+        }
+        reason = .Some(move code)
+        return move history
+    }
+    let revision = sdk.Revision.parse(payload_text(doc, "catalog_revision") ?? fail .InvalidColumn) ?? fail .InvalidColumn
+    let outcome = payload_text(doc, "invocation_outcome") ?? fail .InvalidColumn
+    let proof = InvocationHistory { revision: move revision, outcome: .Succeeded, output: .None, failure: .None }
+    if succeeded {
+        if outcome != "succeeded" { fail .InvalidColumn }
+        if output_failed {
+            let failure = effect_value_failure(doc, .Function, true)?
+            reason = .Some(failure.code.clone())
+            proof.failure = .Some(move failure)
+        } else if recorded { proof.output = .Some(history_fragment(doc, "output")?) }
+    } else {
+        if phase != .Failed { fail .InvalidColumn }
+        let code = payload_text(doc, "reason_code") ?? fail .InvalidColumn
+        let _ = sdk.CallFailure.parse(code) ?? fail .InvalidColumn
+        reason = .Some(move code)
+        proof.outcome = match outcome {
+            "failed" => .Failed, "not_executed" => .NotExecuted, "unknown" => .Unknown,
+            _ => fail .InvalidColumn,
+        }
+    }
+    history.proof = .Some(move proof)
+    move history
+}

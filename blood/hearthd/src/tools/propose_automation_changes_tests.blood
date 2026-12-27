@@ -1,0 +1,93 @@
+namespace hearthd.tools
+
+test "proposal validates on query-only SQLite and preserves selected revision and exact base" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("test.db")?, .Create)?
+        defer db.close()?
+        let id = save_draft(mut db)?
+        let target = "\"automation_id\":\"$id\""
+        let body = draft_body().replace("Manual", "Saved")
+        let advance = Parameters.parse("{$target,\"expected_revision\":1,\"definition\":$body}")?
+        assert replace_automation(mut db, advance).text() == "{$target,\"revision\":2}"
+        db.batch("PRAGMA query_only=ON")?
+        let original = " ${draft_body()}"
+        let raw = "{\"mode\":\"replace\",\"automation_id\":\"$id\",\"expected_revision\":1,\"focus\":[\"step:wait\"],\"definition_json\":${std.json.encode(original)}}"
+        let ctx = hearthd.core.agent.Context.Automation(std.json.Value.parse(raw)?)
+        let args = Parameters.parse(r#"{"summary":"Wait longer","changes":[{"op":"set","target":"step:wait","pointer":"/duration_ms","value":5000}]}"#)?
+        let proposal = propose_automation_changes(mut db, ctx, args)?
+        let artifact = proposal.result.text()
+        assert artifact.contains(hearthd.core.sha256_hex(original)?) && artifact.contains(id)
+        assert artifact.contains("Wait longer") && artifact.contains("aart_") && artifact.contains("hearth.automation_changes")
+        let .Automation(updated) = proposal.next else { fail internal_error() }
+        assert std.json.encode(updated).contains("step:wait")
+        let text = selected_draft(updated)?.definition_json
+        assert text.contains("\"duration_ms\":5000")
+        let payload = std.json.Cursor.new(artifact)
+        assert payload.field("base")?.field("expected_revision")?.as_u64()? == 1
+        assert payload.field("definition_json")?.as_str()? == text
+        assert text == r#"{"enabled":false,"name":"Manual","steps":[{"duration_ms":5000,"id":"wait","kind":"delay"}],"triggers":[]}"#
+        assert std.json.Cursor.new(std.json.encode(updated)).field("expected_revision")?.as_u64()? == 1
+        let .Automation(selected) = ctx else { fail internal_error() }
+        assert selected_draft(selected)?.definition_json == original
+        let missing = raw.replace(id, "aut_01950000-0000-7000-8000-000000000001")
+        let .Err(absent) = try propose_automation_changes(mut db, .Automation(std.json.Value.parse(missing)?), args) else { fail internal_error() }
+        assert absent.text().contains("automation_not_found")
+        let invalid = Parameters.parse(r#"{"summary":"Break delay","changes":[{"op":"set","target":"step:wait","pointer":"/duration_ms","value":-1}]}"#)?
+        let .Err(issue) = try propose_automation_changes(mut db, proposal.next, invalid) else { fail internal_error() }
+        assert issue.text().contains("invalid_definition") && issue.text().contains("diagnostics")
+        let unknown = Parameters.parse(r#"{"summary":"Change kind","changes":[{"op":"set","target":"step:wait","pointer":"/kind","value":"unknown"}]}"#)?
+        let .Err(step) = try propose_automation_changes(mut db, proposal.next, unknown) else { fail internal_error() }
+        assert step.is_error() && !step.text().contains("\"step_id\"")
+        assert step.text() == r#"{"diagnostics":[{"code":"unknown_kind","path":"/definition/steps/0/kind","allowed":["command","if","choose","delay","notification","function","set_variables","read_state","sub_automation"]}],"failure_code":"invalid_automation","message":"invalid automation request","path":"/steps/0/kind"}"#
+        let rename = Parameters.parse(r#"{"summary":"Rename","changes":[{"op":"set","target":"automation","pointer":"/name","value":"New"}]}"#)?
+        let next = propose_automation_changes(mut db, proposal.next, rename)?
+        assert next.result.text().contains(hearthd.core.sha256_hex(text)?) && next.result.text().contains("5000")
+        assert std.json.Cursor.new(next.result.text()).field("base")?.field("expected_revision")?.as_u64()? == 1
+        db.batch("PRAGMA query_only=OFF")?
+        let stale = Parameters.parse("{$target,\"expected_revision\":1,\"definition\":$text}")?
+        assert replace_automation(mut db, stale).text().contains("revision_conflict")
+        let saved = get_automation(mut db, Parameters.parse("{$target}")?)
+        assert std.json.Cursor.new(saved.text()).field("revision")?.as_u64()? == 2
+        assert std.json.Cursor.new(saved.text()).field("definition")?.field("name")?.as_str()? == "Saved"
+    }
+}
+
+test "proposal model uses the pinned Agent schema verbatim" {
+    provide { std.sys.Host } {
+        let schema = std.sys.Fs.read_text("hearthd/assets/agent/propose_automation_changes.schema.json")?
+        let tool = automation_changes_tool(schema)
+        assert tool.name == "propose_automation_changes"
+        assert tool.input_schema == schema
+        assert (try std.json.Value.parse(tool.input_schema)).is_ok()
+    }
+}
+
+test "create proposals retain draft fields and reject invalid summaries and change counts" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("test.db")?, .Create)?
+        defer db.close()?
+        db.batch("PRAGMA query_only=ON")?
+        let raw = "{\"mode\":\"create\",\"definition_json\":${std.json.encode(draft_body())}}"
+        let ctx = hearthd.core.agent.Context.Automation(std.json.Value.parse(raw)?)
+        let change = r#"[{"op":"set","target":"automation","pointer":"/name","value":"New"}]"#
+        let summary = ""
+        for _ in 0..240 { summary.push("私") }
+        let p = Parameters.parse("{\"summary\":\"$summary\",\"changes\":$change}")?
+        let proposal = propose_automation_changes(mut db, ctx, p)?
+        assert proposal.result.text().contains(summary) && !proposal.result.text().contains("expected_revision")
+        let .Automation(value) = ctx else { fail internal_error() }
+        assert selected_draft(value)?.definition_json == draft_body()
+        for invalid in [" ", "${summary}x"] {
+            let args = Parameters.parse("{\"summary\":\"$invalid\",\"changes\":$change}")?
+            let .Err(issue) = try propose_automation_changes(mut db, ctx, args) else { fail internal_error() }
+            assert issue.text().contains("1–240")
+        }
+        let empty = Parameters.parse(r#"{"summary":"Empty","changes":[]}"#)?
+        let .Err(issue) = try propose_automation_changes(mut db, ctx, empty) else { fail internal_error() }
+        assert issue.text() == "expected 1–32 changes"
+    }
+}

@@ -1,23 +1,32 @@
-# First-light simulator config: one Adapter with one scripted power Device. Copy to
-# configs/simulator.yaml (gitignored) and run:
-#   go run ./simulator/cmd/hearth-simulator --config configs/simulator.yaml
-#
-# Every Device and Entity is declared under an Adapter; see
-# docs/reference/simulator.md for the configuration reference and
-# configs/scripted.simulator.yaml for the full validation inventory.
-nats_url: nats://127.0.0.1:4222
+# First-light native household configuration: one Adapter of kind simulator
+# with one scripted power Device. Copy to configs/simulator.yaml (gitignored).
+# Supply the selected Agent provider's credential through the environment; this
+# example disables starter questions and points the provider at an unused
+# loopback address so no model calls succeed.
+http_addr: 127.0.0.1:8080
+sqlite_path: .data/hearthd.db
+# Use --create only when the SQLite database path does not exist.
+
+household_timezone: UTC
+agent:
+  base_url: https://127.0.0.1:1
+  starter_questions:
+    enabled: false
+
 adapters:
-  - adapter_id: simulator
-    devices:
-      - binding_key: simulated-light
-        name: Simulated light
-        kind: light
-        health: healthy
-        entities:
-          - key: power
-            name: Power
-            type: hearth.power/v1
-            support: {state: {}, operations: {set: {}}}
-            # false is the initial State; it publishes once at startup.
-            initial: false
-            commands: {set: {behavior: accept-and-publish}}
+  - kind: simulator
+    adapter_id: simulator
+    settings:
+      devices:
+        - binding_key: simulated-light
+          name: Simulated light
+          kind: light
+          health: healthy
+          entities:
+            - key: power
+              name: Power
+              type: hearth.power/v1
+              support: {state: {}, operations: {set: {}}}
+              # false is the initial State; it publishes once at startup.
+              initial: false
+              commands: {set: {behavior: accept-and-publish}}

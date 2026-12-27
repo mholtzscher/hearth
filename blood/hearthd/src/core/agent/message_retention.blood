@@ -1,0 +1,26 @@
+namespace hearthd.core.agent
+
+/// One atomic batch per writer turn. Schedule another only after deleting 50.
+pub fn prune_history(mut db: hearthd.storage.Database, now: std.time.Timestamp, retention_ns: u64, protected: Vec<str>) -> u64
+needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    if db.transaction_open() { fail .InvalidInput }
+    if retention_ns < 86_400_000_000_000 || retention_ns > std.i64.MAX.to_u64() { fail .InvalidInput }
+    let age = retention_ns.to_i64()
+    if now.ns < std.i64.MIN + age { return 0 }
+    let cutoff = hearthd.core.storage_time(std.time.Timestamp { ns: now.ns - age })
+    let count: u64 = 0
+    db.query("""
+        DELETE FROM agent_conversations WHERE id IN (
+            SELECT c.id FROM agent_conversations c WHERE c.created_at < ?
+            AND NOT EXISTS (SELECT 1 FROM agent_messages m
+                WHERE m.conversation_id=c.id AND m.created_at >= ?)
+            AND c.id NOT IN (SELECT value FROM json_each(?))
+            ORDER BY c.created_at,c.id LIMIT 50
+        ) RETURNING id
+        """, [.Text(cutoff.clone()), .Text(move cutoff), .Text(std.json.encode(protected))]) { _ =>
+        count += 1
+        .Ok(())
+    }?
+    count
+}
+

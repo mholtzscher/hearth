@@ -1,0 +1,146 @@
+namespace hearthd.core.automations
+
+pub fn decode_steps(json: str) -> Vec<Step> fails { DefinitionError } {
+    check_steps_document(json)?
+    let budget = StepBudget { ids: Set.new(), effects: 0, conditions: 0 }
+    step_sequence(std.json.Cursor.new(json), 1, mut budget)?
+}
+
+priv fn step_sequence(items: std.json.Cursor, depth: u64, mut budget: StepBudget) -> Vec<Step> fails { DefinitionError } {
+    if depth > 8 { fail .Invalid }
+    let cursor = items
+    let steps: Vec<Step> = []
+    loop {
+        let .Some(doc) = cursor.next_elem() ?? fail .Invalid else { break }
+        if steps.len() == 32 || budget.ids.len() == 64 { fail .Invalid }
+        let id = step_slug(doc, "id")?
+        if !budget.ids.insert(id.clone()) { fail .Invalid }
+        let kind = payload_text(doc, "kind") ?? fail .Invalid
+        let body = match kind {
+            "if" => step_if(doc, depth, mut budget)?,
+            "choose" => step_choose(doc, depth, mut budget)?,
+            "delay" => {
+                let _ = payload_fields(doc, ["id", "kind", "duration_ms"]) ?? fail .Invalid
+                StepBody.Delay(step_number(doc, "duration_ms", 86400000)?)
+            },
+            _ => {
+                budget.effects += 1
+                if budget.effects > 32 { fail .Invalid }
+                step_effect(doc, kind)?
+            },
+        }
+        steps.push(Step { id: move id, body: move body })
+    }
+    if steps.is_empty() { fail .Invalid }
+    move steps
+}
+
+priv fn step_raw(doc: std.json.Cursor) -> str fails { DefinitionError } {
+    raw_value(doc) ?? fail .Invalid
+}
+
+priv fn step_number(doc: std.json.Cursor, key: str, limit: u64) -> u64 fails { DefinitionError } {
+    let value = doc.field(key) ?? fail .Invalid
+    let n = std.json.decode<u64>(step_raw(value)?) ?? fail .Invalid
+    if n == 0 || n > limit { fail .Invalid }
+    n
+}
+
+priv fn step_entity(doc: std.json.Cursor) -> sdk.EntityId fails { DefinitionError } {
+    let id = payload_text(doc, "entity_id") ?? fail .Invalid
+    sdk.EntityId.parse(id) ?? fail .Invalid
+}
+
+priv fn step_map(doc: std.json.Cursor, keys: Vec<str>, key: str) -> Option<str> fails { DefinitionError } {
+    if !keys.contains(key) { return .None }
+    let value = doc.field(key) ?? fail .Invalid
+    .Some(step_raw(value)?)
+}
+
+priv fn step_effect(doc: std.json.Cursor, kind: str) -> StepBody fails { DefinitionError } {
+    match kind {
+        "command" => {
+            let _ = payload_fields(doc, ["id", "kind", "entity_id", "operation", "parameters", "parameters_expr"]) ?? fail .Invalid
+            let parameters = decode_binding_field(step_raw(doc)?, .Parameters) ?? fail .Invalid
+            .Command { entity_id: step_entity(doc)?, operation: step_slug(doc, "operation")?, parameters: move parameters }
+        },
+        "function" => {
+            let _ = payload_fields(doc, ["id", "kind", "adapter_id", "function_key", "contract_fingerprint", "arguments", "arguments_expr"]) ?? fail .Invalid
+            let key = sdk.FunctionKey.parse(step_slug(doc, "function_key")?) ?? fail .Invalid
+            let fingerprint = payload_text(doc, "contract_fingerprint") ?? fail .Invalid
+            if !step_fingerprint(fingerprint) { fail .Invalid }
+            let arguments = decode_binding_field(step_raw(doc)?, .Arguments) ?? fail .Invalid
+            .Function { adapter_id: step_slug(doc, "adapter_id")?, function_key: move key,
+                contract_fingerprint: move fingerprint, arguments: move arguments }
+        },
+        "notification" => {
+            let _ = payload_fields(doc, ["id", "kind", "destination_id", "title", "title_expr", "message", "message_expr"]) ?? fail .Invalid
+            let id = payload_text(doc, "destination_id") ?? fail .Invalid
+            let json = step_raw(doc)?
+            .Notification { destination_id: sdk.DestinationId.parse(id) ?? fail .Invalid,
+                title: step_content(json, .Title)?, message: step_content(json, .Message)? }
+        },
+        "sub_automation" => {
+            let _ = payload_fields(doc, ["id", "kind", "automation_id"]) ?? fail .Invalid
+            let id = payload_text(doc, "automation_id") ?? fail .Invalid
+            if !automation_id_valid(id) { fail .Invalid }
+            .SubAutomation(move id)
+        },
+        "set_variables" => {
+            let keys = payload_fields(doc, ["id", "kind", "assignments", "assignments_expr"]) ?? fail .Invalid
+            let literals = step_map(doc, keys, "assignments")?
+            let expressions = step_map(doc, keys, "assignments_expr")?
+            .SetVariables(decode_variable_bindings(literals, expressions, false) ?? fail .Invalid)
+        },
+        "read_state" => {
+            let keys = payload_fields(doc, ["id", "kind", "entity_id", "value_pointer", "max_age_seconds", "on_unusable"]) ?? fail .Invalid
+            let pointer = payload_text(doc, "value_pointer") ?? fail .Invalid
+            if !valid_pointer(pointer) { fail .Invalid }
+            let age: Option<u64> = .None
+            if keys.contains("max_age_seconds") { age = .Some(step_number(doc, "max_age_seconds", 2592000)?) }
+            let policy: UnusablePolicy = .Fail
+            if keys.contains("on_unusable") {
+                let value = payload_text(doc, "on_unusable") ?? fail .Invalid
+                policy = match value { "null" => .Null, "fail" => .Fail, _ => fail .Invalid }
+            }
+            .ReadState { entity_id: step_entity(doc)?, value_pointer: move pointer, max_age_seconds: age, on_unusable: policy }
+        },
+        _ => fail .Invalid,
+    }
+}
+
+pub fn encode_steps(steps: [Step]) -> str {
+    let items: Vec<str> = []
+    for step in steps {
+        items.push("{\"id\":\"${step.id}\",\"kind\":${step_fields(step.body)}}")
+    }
+    "[${std.text.join(items, ",")}]"
+}
+
+priv fn step_fields(body: StepBody) -> str {
+    match body {
+        .Delay(ms) => "\"delay\",\"duration_ms\":$ms",
+        .SubAutomation(id) => "\"sub_automation\",\"automation_id\":\"$id\"",
+        .SetVariables(batch) => "\"set_variables\",${encode_variable_bindings(batch, false)}",
+        .Command { entity_id, operation, parameters } =>
+            "\"command\",\"entity_id\":\"${entity_id.as_str()}\",\"operation\":\"$operation\",${encode_binding_field(.Parameters, parameters)}",
+        .Function { adapter_id, function_key, contract_fingerprint, arguments } =>
+            "\"function\",\"adapter_id\":\"$adapter_id\",\"function_key\":\"${function_key.as_str()}\",\"contract_fingerprint\":\"$contract_fingerprint\",${encode_binding_field(.Arguments, arguments)}",
+        .Notification { destination_id, title, message } =>
+            "\"notification\",\"destination_id\":\"${destination_id.as_str()}\",${encode_binding_field(.Title, title)},${encode_binding_field(.Message, message)}",
+        .ReadState { entity_id, value_pointer, max_age_seconds, on_unusable } => {
+            let age = if max_age_seconds is .Some(n) { ",\"max_age_seconds\":$n" } else { "" }
+            let policy = match on_unusable { .Fail => "fail", .Null => "null" }
+            "\"read_state\",\"entity_id\":\"${entity_id.as_str()}\",\"value_pointer\":${go_json(std.json.encode(value_pointer))}$age,\"on_unusable\":\"$policy\""
+        },
+        .If { conditions, then_steps, otherwise } =>
+            "\"if\",\"conditions\":${branch_json(conditions)},\"then\":${encode_steps(then_steps)}${arm_json("else", otherwise)}",
+        .Choose { branches, fallback } => {
+            let items: Vec<str> = []
+            for branch in branches {
+                items.push("{\"id\":\"${branch.id}\",\"conditions\":${branch_json(branch.conditions)},\"steps\":${encode_steps(branch.steps)}}")
+            }
+            "\"choose\",\"branches\":[${std.text.join(items, ",")}]${arm_json("default", fallback)}"
+        },
+    }
+}

@@ -1,0 +1,120 @@
+namespace hap;
+
+@derive(Copy)
+pub enum Format { Bool, UInt8, UInt16, UInt32, UInt64, Int32, Float, String, Data, Tlv8 }
+
+priv fn format_code(v: Format) -> u64 {
+    match v {
+        .Bool => 0,
+        .UInt8 => 1,
+        .UInt16 => 2,
+        .UInt32 => 3,
+        .UInt64 => 4,
+        .Int32 => 5,
+        .Float => 6,
+        .String => 7,
+        .Data => 8,
+        .Tlv8 => 9,
+    }
+}
+
+@derive(Copy)
+pub enum Unit { None, Celsius, Fahrenheit, Percentage, ArcDegrees, Lux, Seconds, PartsPerMillion, MicrogramsPerCubicMeter }
+
+priv fn unit_code(v: Unit) -> u64 {
+    match v {
+        .None => 0,
+        .Celsius => 1,
+        .Fahrenheit => 2,
+        .Percentage => 3,
+        .ArcDegrees => 4,
+        .Lux => 5,
+        .Seconds => 6,
+        .PartsPerMillion => 7,
+        .MicrogramsPerCubicMeter => 8,
+    }
+}
+
+@derive(Copy)
+pub struct Permissions {
+    pub read: bool = false,
+    pub write: bool = false,
+    pub events: bool = false,
+    pub authorization: bool = false,
+    pub timed: bool = false,
+    pub hidden: bool = false,
+    pub response: bool = false,
+}
+
+priv fn mask(p: Permissions) -> u64 {
+    let bits: u64 = 0
+    if p.read { bits += 1 }
+    if p.write { bits += 2 }
+    if p.events { bits += 4 }
+    if p.authorization { bits += 8 }
+    if p.timed { bits += 16 }
+    if p.hidden { bits += 32 }
+    if p.response { bits += 64 }
+    bits
+}
+
+pub struct Property {
+    pub iid: u64,
+    pub code: str,
+    pub format: Format,
+    pub permissions: Permissions,
+    pub unit: Unit = .None,
+    pub max_len: Option<u16> = .None,
+    pub description: Option<str> = .None,
+    pub initial: Value = .Null,
+    pub min: Value = .Null,
+    pub max: Value = .Null,
+    pub step: Value = .Null,
+    pub valid: Vec<Value> = [],
+}
+
+pub struct Service {
+    pub iid: u64,
+    pub code: str,
+    pub primary: bool = false,
+    pub hidden: bool = false,
+    pub linked: Vec<u64> = [],
+    pub properties: Vec<Property>,
+}
+
+pub struct Accessory {
+    pub aid: u64,
+    pub services: Vec<Service>,
+}
+
+priv fn attribute(h: u64, field: u64, value: Value) needs { Raw } fails { Error } {
+    if value is .Null {
+        if field == 4 { fail .Argument }
+        return
+    }
+    let s = encode(value, false)?
+    expect(Raw.hap_attribute(h, field, s.tag, s.bits, s.number, s.data), 0)?
+}
+
+priv fn property(h: u64, p: Property) needs { Raw } fails { Error } {
+    let len: i64 = if p.max_len is .Some(n) { n.to_i64() } else { -1 }
+    expect(Raw.hap_property(h, p.iid, bytes(p.code)?, format_code(p.format),
+        mask(p.permissions), unit_code(p.unit), len), 0)?
+    if p.description is .Some(text) { expect(Raw.hap_description(h, bytes(text)?), 0)? }
+    attribute(h, 0, p.initial)?
+    attribute(h, 1, p.min)?
+    attribute(h, 2, p.max)?
+    attribute(h, 3, p.step)?
+    for v in p.valid { attribute(h, 4, v)? }
+}
+
+priv fn append(h: u64, a: Accessory) needs { Raw } fails { Error } {
+    expect(Raw.hap_accessory(h, a.aid), 0)?
+    for svc in a.services {
+        let flags: u64 = if svc.primary { 1 } else { 0 }
+        if svc.hidden { flags += 2 }
+        expect(Raw.hap_service(h, svc.iid, bytes(svc.code)?, flags), 0)?
+        for iid in svc.linked { expect(Raw.hap_link(h, iid), 0)? }
+        for p in svc.properties { property(h, p)? }
+    }
+}

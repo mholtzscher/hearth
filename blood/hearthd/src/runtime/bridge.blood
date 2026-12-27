@@ -1,0 +1,405 @@
+namespace hearthd.runtime
+
+priv const BRIDGE_COMMAND_LIMIT: u64 = 32
+priv const BRIDGE_CHANGE_LIMIT: u64 = 64
+
+priv enum BridgeSlot<T> {
+    Pending { until: sdk.Deadline }
+    Ready { answer: T }
+}
+
+priv struct SnapshotSlot {
+    priv id: u64
+    priv slot: BridgeSlot<Result<sdk.BridgeInventory, sdk.BridgeSnapshotError>>
+}
+
+priv struct BridgeState {
+    priv closed: bool
+    priv sequence: u64
+    priv snapshot: Option<SnapshotSlot>
+    priv commands: Map<u64, BridgeSlot<sdk.BridgeOutcome>>
+    priv changes: Map<u64, sdk.BridgeChange>
+    priv change_id: u64
+    priv refresh: bool
+}
+
+priv linear struct Bridge { priv state: Shared<Mutex<BridgeState>> }
+
+pub linear struct SnapshotReply { priv bridge: Bridge, priv id: u64 }
+pub linear struct BridgeReply { priv bridge: Bridge, priv id: u64 }
+
+priv fn new_bridge() -> Bridge {
+    let changes: Map<u64, sdk.BridgeChange> = Map.new()
+    changes.insert(0, .Gap)
+    Bridge { state: Shared.new_mutex(BridgeState {
+        closed: false, sequence: 0, snapshot: .None, commands: Map.new(),
+        changes: move changes, change_id: 0, refresh: true,
+    }) }
+}
+
+priv fn share_bridge(b: Bridge) -> Bridge { Bridge { state: b.state.share() } }
+
+priv fn drop_bridge(move b: Bridge) {
+    let Bridge { state } = move b
+    Shared.release_mutex(move state)
+}
+
+priv fn fence_state(b: Bridge) {
+    b.state.with { lock => lock.with { s =>
+        s.closed = true
+        s.commands = Map.new()
+        s.snapshot = .None
+        s.changes = Map.new()
+    } }
+}
+
+priv fn release_bridge(move bridge: Option<Bridge>) {
+    match move bridge {
+        .Some(b) => {
+            fence_state(b)
+            drop_bridge(move b)
+        }
+        .None => {}
+    }
+}
+
+/// Only the reservation's owner can finish it. Transfer the inventory by
+/// ownership; no storage, waiting for capacity or external calls under lock.
+pub fn SnapshotReply.answer(move reply: SnapshotReply,
+    move result: Result<sdk.BridgeInventory, sdk.BridgeSnapshotError>) -> bool needs { std.sys.Clock } {
+    let SnapshotReply { bridge, id } = move reply
+    defer drop_bridge(move bridge)
+    let now = std.sys.Clock.now()
+    let pending: Option<Result<sdk.BridgeInventory, sdk.BridgeSnapshotError>> = .Some(move result)
+    bridge.state.with { lock => lock.with { s =>
+        if s.closed { return false }
+        let current = std.mem.replace(mut s.snapshot, .None)
+        match move current {
+            .None => false,
+            .Some(entry) => {
+                let SnapshotSlot { id: current_id, slot } = move entry
+                if current_id != id {
+                    s.snapshot = .Some(SnapshotSlot { id: current_id, slot: move slot })
+                    return false
+                }
+                match move slot {
+                    .Ready { answer } => {
+                        s.snapshot = .Some(SnapshotSlot { id: current_id, slot: .Ready { answer: move answer } })
+                        false
+                    }
+                    .Pending { until } => {
+                        let timely = !until.expired_at(now)
+                        let value = std.mem.replace(mut pending, .None)
+                        let answer: Result<sdk.BridgeInventory, sdk.BridgeSnapshotError> = match move value {
+                            .Some(.Ok(inventory)) => if timely { .Ok(move inventory) } else { .Err(.Deadline) },
+                            .Some(.Err(reason)) => .Err(reason),
+                            .None => .Err(.Deadline),
+                        }
+                        s.snapshot = .Some(SnapshotSlot { id: current_id, slot: .Ready { answer: move answer } })
+                        timely
+                    }
+                }
+            }
+        }
+    } }
+}
+
+pub fn SnapshotReply.discard(move reply: SnapshotReply) {
+    let SnapshotReply { bridge, id } = move reply
+    bridge.state.with { lock => lock.with { s =>
+        if s.closed { return }
+        let current = std.mem.replace(mut s.snapshot, .None)
+        match move current {
+            .None => {}
+            .Some(entry) => {
+                let SnapshotSlot { id: current_id, slot } = move entry
+                if current_id != id {
+                    s.snapshot = .Some(SnapshotSlot { id: current_id, slot: move slot })
+                    return
+                }
+                match move slot {
+                    .Pending { until: _ } => {
+                        let answer: Result<sdk.BridgeInventory, sdk.BridgeSnapshotError> = .Err(.Closed)
+                        s.snapshot = .Some(SnapshotSlot { id: current_id, slot: .Ready { answer: move answer } })
+                    }
+                    .Ready { answer } => {
+                        s.snapshot = .Some(SnapshotSlot { id: current_id, slot: .Ready { answer: move answer } })
+                    }
+                }
+            }
+        }
+    } }
+    drop_bridge(move bridge)
+}
+
+priv fn settle_outcome(move outcome: sdk.BridgeOutcome, timely: bool) -> sdk.BridgeOutcome {
+    match move outcome {
+        .Refused(reason) => .Refused(reason),
+        .Dispatched(command) => if timely { .Dispatched(move command) } else { .Indeterminate(.None) },
+        .Satisfied { command, observation } => if timely {
+            .Satisfied { command: move command, observation: move observation }
+        } else { .Indeterminate(.None) },
+        .Failed { command, reason } => if timely {
+            .Failed { command: move command, reason }
+        } else { .Indeterminate(.None) },
+        .Indeterminate(command) => if timely { .Indeterminate(move command) } else { .Indeterminate(.None) },
+    }
+}
+
+priv fn settle_bridge(move reply: BridgeReply, move outcome: sdk.BridgeOutcome, now: Option<u64>) -> bool {
+    let BridgeReply { bridge, id } = move reply
+    defer drop_bridge(move bridge)
+    let pending: Option<sdk.BridgeOutcome> = .Some(move outcome)
+    bridge.state.with { lock => lock.with { s =>
+        if s.closed { return false }
+        let current = s.commands.remove(id)
+        match move current {
+            .None => false,
+            .Some(slot) => {
+                match move slot {
+                    .Ready { answer } => {
+                        s.commands.insert(id, .Ready { answer: move answer })
+                        false
+                    }
+                    .Pending { until } => {
+                        let timely = match now {
+                            .Some(instant) => !until.expired_at(instant),
+                            .None => true,
+                        }
+                        let value = std.mem.replace(mut pending, .None)
+                        let outcome: sdk.BridgeOutcome = match move value {
+                            .Some(item) => move item,
+                            .None => .Indeterminate(.None),
+                        }
+                        let settled = settle_outcome(move outcome, timely)
+                        s.commands.insert(id, .Ready { answer: move settled })
+                        timely
+                    }
+                }
+            }
+        }
+    } }
+}
+
+pub fn BridgeReply.answer(move reply: BridgeReply, move outcome: sdk.BridgeOutcome) -> bool needs { std.sys.Clock } {
+    settle_bridge(move reply, move outcome, .Some(std.sys.Clock.now()))
+}
+
+pub fn BridgeReply.discard(move reply: BridgeReply) {
+    let _ = settle_bridge(move reply, .Indeterminate(.None), .None)
+}
+
+/// The capability comes only from the privately bound sender. Reserve the
+/// slot before publishing; a failed handoff removes the reservation locally.
+priv fn reserve_snapshot(b: Bridge, until: sdk.Deadline) -> Result<u64, sdk.BridgeAdmissionError> {
+    b.state.with { lock => lock.with { s =>
+        if s.closed { return .Err(.StaleGeneration) }
+        if s.snapshot.is_some() { return .Err(.Busy) }
+        s.sequence += 1
+        let id = s.sequence
+        s.snapshot = .Some(SnapshotSlot { id, slot: .Pending { until } })
+        .Ok(id)
+    } }
+}
+
+priv fn reserve_command(b: Bridge, until: sdk.Deadline) -> Result<u64, sdk.BridgeAdmissionError> {
+    b.state.with { lock => lock.with { s =>
+        if s.closed { return .Err(.StaleGeneration) }
+        if s.commands.len() >= BRIDGE_COMMAND_LIMIT { return .Err(.Busy) }
+        s.sequence += 1
+        let id = s.sequence
+        s.commands.insert(id, .Pending { until })
+        .Ok(id)
+    } }
+}
+
+priv fn bridge_handoff(sender: CoreSender, b: Bridge, id: u64, until: sdk.Deadline, move kind: CoreWorkKind)
+needs { std.sys.Clock } fails { sdk.BridgeAdmissionError } {
+    let result = handoff(sender, until, move kind)
+    if result is .Sent { return }
+    b.state.with { lock => lock.with { s =>
+        let matches = match s.snapshot {
+            .Some(entry) => entry.id == id,
+            .None => false,
+        }
+        if matches {
+            s.snapshot = .None
+        } else {
+            let _ = s.commands.remove(id)
+        }
+    } }
+    match result {
+        .Full => fail .Busy
+        .Expired => fail .Deadline
+        .Closed => fail .Closed
+        .Sent => {}
+    }
+}
+
+priv fn take_snapshot(b: Bridge, now: u64) -> Result<Option<sdk.BridgeInventory>, sdk.BridgeSnapshotError> {
+    b.state.with { lock => lock.with { s =>
+        if s.closed { return .Err(.Closed) }
+        let current = std.mem.replace(mut s.snapshot, .None)
+        match move current {
+            .None => .Ok(.None),
+            .Some(entry) => {
+                let SnapshotSlot { id, slot } = move entry
+                match move slot {
+                    .Pending { until } => {
+                        if until.expired_at(now) { return .Err(.Deadline) }
+                        s.snapshot = .Some(SnapshotSlot { id, slot: .Pending { until } })
+                        .Ok(.None)
+                    }
+                    .Ready { answer } => {
+                        let _ = id
+                        match move answer {
+                            .Ok(inventory) => .Ok(.Some(move inventory)),
+                            .Err(reason) => .Err(reason),
+                        }
+                    }
+                }
+            }
+        }
+    } }
+}
+
+priv fn take_completion(b: Bridge, now: u64) -> Result<Option<sdk.BridgeCompletion>, sdk.BridgeClosed> {
+    b.state.with { lock => lock.with { s =>
+        if s.closed { return .Err(.Closed) }
+        let ready: Option<u64> = .None
+        for id in s.commands.keys_view() {
+            if s.commands.get_view(id) is .Some(slot) {
+                if slot is .Ready { .. } {
+                    ready = .Some(id)
+                    break
+                }
+                if slot is .Pending { until } {
+                    if until.expired_at(now) {
+                        ready = .Some(id)
+                        break
+                    }
+                }
+            }
+        }
+        let .Some(id) = ready else { return .Ok(.None) }
+        let .Some(slot) = s.commands.shift_remove(id) else { return .Ok(.None) }
+        match move slot {
+            .Ready { answer } => .Ok(.Some(sdk.BridgeCompletion {
+                ticket: sdk.BridgeTicket { sequence: id }, outcome: move answer,
+            })),
+            .Pending { until: _ } => .Ok(.Some(sdk.BridgeCompletion {
+                ticket: sdk.BridgeTicket { sequence: id }, outcome: .Indeterminate(.None),
+            })),
+        }
+    } }
+}
+
+/// One producer, one generation. A pending Gap already requests a full read.
+priv fn publish_change(b: Bridge, move change: sdk.BridgeChange) -> bool {
+    let pending: Option<sdk.BridgeChange> = match move change {
+        .Gap => .Some(.Gap),
+        .Refresh => .Some(.Refresh),
+        .Occurrence(occurrence) => .Some(.Occurrence(move occurrence)),
+    }
+    b.state.with { lock => lock.with { s =>
+        if s.closed { return false }
+        let .Some(item) = std.mem.replace(mut pending, .None) else { return true }
+        match move item {
+            .Refresh => {
+                if s.refresh { return true }
+                s.change_id += 1
+                let id = s.change_id
+                if s.changes.len() >= BRIDGE_CHANGE_LIMIT {
+                    let changes: Map<u64, sdk.BridgeChange> = Map.new()
+                    changes.insert(id, .Gap)
+                    s.changes = move changes
+                    s.refresh = true
+                } else {
+                    s.refresh = true
+                    s.changes.insert(id, .Refresh)
+                }
+            }
+            .Gap => {
+                s.change_id += 1
+                let id = s.change_id
+                let changes: Map<u64, sdk.BridgeChange> = Map.new()
+                changes.insert(id, .Gap)
+                s.changes = move changes
+                s.refresh = true
+            }
+            .Occurrence(occurrence) => {
+                s.change_id += 1
+                let id = s.change_id
+                if s.changes.len() >= BRIDGE_CHANGE_LIMIT {
+                    let changes: Map<u64, sdk.BridgeChange> = Map.new()
+                    changes.insert(id, .Gap)
+                    s.changes = move changes
+                    s.refresh = true
+                } else {
+                    s.changes.insert(id, .Occurrence(move occurrence))
+                }
+            }
+        }
+        true
+    } }
+}
+
+priv fn take_change(b: Bridge) -> Result<Option<sdk.BridgeChange>, sdk.BridgeClosed> {
+    b.state.with { lock => lock.with { s =>
+        if s.closed { return .Err(.Closed) }
+        if s.changes.len() == 0 { return .Ok(.None) }
+        let key = s.changes.keys_view()[0]
+        let item = s.changes.shift_remove(key)
+        if item is .Some(.Refresh) || item is .Some(.Gap) { s.refresh = false }
+        .Ok(move item)
+    } }
+}
+
+pub fn Worker.bridge_enabled(worker: Worker) -> bool {
+    if !worker.routes(worker.generation) { return false }
+    match worker.channel {
+        .Bridge(_) => true,
+        .Adapter | .Simulator { .. } => false,
+    }
+}
+
+pub fn Worker.publish_bridge(worker: Worker, generation: sdk.Generation, move change: sdk.BridgeChange) -> bool {
+    if !worker.routes(generation) { return false }
+    match worker.channel {
+        .Bridge(b) => publish_change(b, move change),
+        .Adapter | .Simulator { .. } => false,
+    }
+}
+
+pub layer CoreSender.BridgeBound(sender: view CoreSender): sdk.BridgePort needs { std.sys.Clock } {
+    fn next_change() -> Option<sdk.BridgeChange> fails { sdk.BridgeClosed } {
+        let .Some(b) = sender.bridge else { fail .Closed }
+        take_change(b)?
+    }
+
+    fn snapshot(until: sdk.Deadline) fails { sdk.BridgeAdmissionError } {
+        let .Some(b) = sender.bridge else { fail .Closed }
+        let id = reserve_snapshot(b, until)?
+        bridge_handoff(sender, b, id, until, .BridgeSnapshot { reply: SnapshotReply { bridge: share_bridge(b), id } })?
+    }
+
+    fn next_snapshot() -> Option<sdk.BridgeInventory> fails { sdk.BridgeSnapshotError } {
+        let .Some(b) = sender.bridge else { fail .Closed }
+        take_snapshot(b, std.sys.Clock.now())?
+    }
+
+    fn execute(move entity: sdk.EntityId, move operation: sdk.Operation, until: sdk.Deadline)
+    -> sdk.BridgeTicket fails { sdk.BridgeAdmissionError } {
+        let .Some(b) = sender.bridge else { fail .Closed }
+        let id = reserve_command(b, until)?
+        bridge_handoff(sender, b, id, until, .BridgeCommand {
+            entity: move entity, operation: move operation, reply: BridgeReply { bridge: share_bridge(b), id },
+        })?
+        sdk.BridgeTicket { sequence: id }
+    }
+
+    fn next_completion() -> Option<sdk.BridgeCompletion> fails { sdk.BridgeClosed } {
+        let .Some(b) = sender.bridge else { fail .Closed }
+        take_completion(b, std.sys.Clock.now())?
+    }
+}

@@ -1,0 +1,96 @@
+namespace hearthd
+
+priv fn tool_assets() -> api.AgentAssets {
+    api.AgentAssets {
+        system_prompt: "Hearth",
+        automation_skill: "---\nname: hearth-automations\ndescription: Workflow\n---\n# Instructions",
+        compose_schema: r#"{"type":"object","$defs":{},"properties":{"mode":{},"title":{},"layout":{}}}"#,
+        proposal_schema: "{}",
+    }
+}
+
+priv fn agent_catalog() -> str {
+    let rows: Vec<str> = []
+    for tool in tools.catalog() {
+        rows.push("{\"name\":\"${tool.name()}\",\"description\":\"Read\",\"inputSchema\":{}}")
+    }
+    "[${std.text.join(rows, ",")}]"
+}
+
+priv fn model_call(name: str, arguments: str) -> core.agent.ToolCall {
+    core.agent.ToolCall { id: "call-1", name: name.clone(), arguments: arguments.clone() }
+}
+
+test "only committed discovery permits dispatch; all 39 bridged names and no direct writes" {
+    provide { std.sys.Host, storage.SQLite, core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("tools.db")?, .Create)?
+        defer db.close()?
+        let user = core.agent.user_message("Read", .None, .None, .OpenAI)?
+        let catalog = agent_catalog()
+        let agent = AgentTools.new(tool_assets(), catalog, user, [])?
+        assert agent.visible().len() == 8
+        assert agent.guidance().contains("compose_view") && !agent.guidance().contains("# Instructions")
+        let names: Vec<str> = []
+        for tool in tools.catalog() { names.push(tool.name()) }
+        let args = "{\"query\":\"select:${std.text.join(names, ",")}\"}"
+        let .Immediate(search) = agent.decide(mut db, model_call("tool_search", args), "us") else { fail NotFound {} }
+        assert agent.visible().len() == 8
+        let hidden = model_call("delete_label", "{}")
+        assert agent.decide(mut db, hidden, "us") is .Immediate(_)
+        agent.adopt(search)
+        let restored = AgentTools.new(tool_assets(), catalog, user, [search.message.clone()])?
+        assert agent.visible().len() == 42 && restored.visible().len() == 42
+        for tool in tools.bridged() {
+            let call = model_call(tool.name(), "{}")
+            let .Bridged(parsed) = restored.decide(mut db, call, "us") else { fail NotFound {} }
+            assert parsed.tool == tool
+        }
+        let forbidden: Vec<str> = ["create_automation", "replace_automation", "present_view", "propose_automation_changes", "x\"\nsecret"]
+        for name in forbidden {
+            let .Immediate(result) = restored.decide(mut db, model_call(name, "{}"), "us") else { fail NotFound {} }
+            assert result.message is .Tool { modeled_failure, content, .. } && modeled_failure && !content.contains("secret")
+            let encoded = core.agent.encode_message(result.message)?
+            assert std.json.Cursor.new(encoded).field("tool_name")?.as_str()? == name
+        }
+    }
+}
+
+test "disabled prompt fails construction and retained failures keep exact public content" {
+    let assets = tool_assets()
+    assets.system_prompt = ""
+    let user = core.agent.user_message("Read", .None, .None, .OpenAI)?
+    assert (try AgentTools.new(assets, agent_catalog(), user, [])) is .Err(.InvalidTool)
+    let call = model_call("get_device", "{}")
+    let result = tools.failure("example_disabled", "disabled", "{}")
+    let modeled = agent_tool_result(call, result)
+    assert modeled.message is .Tool { content, modeled_failure, .. } && modeled_failure && content == result.text()
+    let lost = agent_tool_failure(call)
+    assert lost.transient && !lost.halt
+    assert lost.message is .Tool { content, modeled_failure, .. } && !modeled_failure && content == core.agent.FAILED_TOOL_OUTCOME
+}
+
+test "escaped catalog and search names select only advertised actions without exposing metadata" {
+    provide { std.sys.Host, storage.SQLite, core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("actions.db")?, .Create)?
+        defer db.close()?
+        let user = core.agent.user_message("Notify", .None, .None, .OpenAI)?
+        let catalog = r#"[{"name":"send\u005fnotification","description":"Send","inputSchema":{},"_meta":"private"}]"#
+        let agent = AgentTools.new(tool_assets(), catalog, user, [])?
+        assert !agent.guidance().contains("private")
+        let send = model_call("send_notification", r#"{"title":"Test"}"#)
+        assert agent.decide(mut db, send, "us") is .Immediate(_)
+        let query = model_call("tool_search", r#"{"query":"select:send\u005fnotification,execute_entity_command"}"#)
+        let .Immediate(found) = agent.decide(mut db, query, "us") else { fail NotFound {} }
+        assert found.message is .Tool { content, .. } && content == r#"{"matches":["send_notification"]}"#
+        agent.adopt(found)
+        assert agent.decide(mut db, send, "us") is .Bridged(parsed) && parsed.tool == .SendNotification
+        let absent = model_call("execute_entity_command", "{}")
+        assert agent.decide(mut db, absent, "us") is .Immediate(_)
+        let result = agent_tool_result(send, tools.success_json(r#"{"message":"quoted \"value\""}"#))
+        assert result.message is .Tool { content, modeled_failure: false, .. } && content == r#"{"message":"quoted \"value\""}"#
+    }
+}

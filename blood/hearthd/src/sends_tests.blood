@@ -1,0 +1,149 @@
+namespace hearthd
+
+priv fn deferred(result: SendStart) -> str {
+    if result is .Deferred(id) { return id.clone() }
+    assert false
+    ""
+}
+
+priv fn immediate(result: SendStart, status: i32) {
+    if result is .Immediate(response) {
+        assert response.status == status
+        assert response.content_type == "application/problem+json"
+        assert !response.body.contains("private")
+    } else { assert false }
+}
+
+test "malformed missing closed and failed public admissions leave no attempts or waiters" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("errors.db")?, .Create)?
+        defer db.close()?
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let owner = Deliveries.new()
+        defer finish_deliveries(move owner)
+        let sends = Sends.new()
+        let key = "ndst_01912345-6789-7abc-8def-0123456789ab"
+        let bad = hearthd.api.send_fixture(1, key, "{\"private\":true}")
+        immediate(sends.start(bad, true, mut owner, mut db, mut s), 422)
+        let missing = hearthd.api.send_fixture(2, key, "{\"message\":\"private\"}")
+        immediate(sends.start(missing, true, mut owner, mut db, mut s), 404)
+        let run = hearthd.core.adapters.activate(mut db, "one", "discord", "1", std.sys.Clock.wall())?
+        let dest = delivery_destination(mut db, "one", run)?
+        let req = hearthd.api.send_fixture(3, dest.as_str(), "{\"message\":\"private\"}")
+        immediate(sends.start(req, false, mut owner, mut db, mut s), 503)
+        db.batch("""
+            CREATE TEMP TRIGGER deny_send BEFORE INSERT ON notification_attempts
+            BEGIN SELECT RAISE(ABORT, 'private'); END;
+            """)?
+        immediate(sends.start(req, true, mut owner, mut db, mut s), 500)
+        assert sends.waiters.len() == 0 && owner.is_empty()
+        assert hearthd.core.notifications.list_attempts(mut db, .None, .None, 10)?.is_empty()
+    }
+}
+
+test "each completed attempt detaches its original responder exactly once" {
+    provide { telemetry.Completion.Discard, std.sys.Host, std.sys.Threads.Live, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("send.db")?, .Create)?
+        defer db.close()?
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let owner = Deliveries.new()
+        defer finish_deliveries(move owner)
+        let sends = Sends.new()
+        let at = std.sys.Clock.wall()
+        let generation = s.start(mut db, settings("two"), "discord", "1", at) { move ctx =>
+            provide { std.sys.Clock.Live } { delivery_worker(move ctx) }
+        }?
+        let dest = delivery_destination(mut db, "two", s.active_run("two", generation) ?? "")?
+        let a = hearthd.api.send_fixture(10, dest.as_str(), "{\"title\":\"Title\",\"message\":\"accept\"}")
+        let b = hearthd.api.send_fixture(11, dest.as_str(), "{\"title\":\"Title\",\"message\":\"reject\"}")
+        let c = hearthd.api.send_fixture(12, dest.as_str(), "{\"title\":\"Title\",\"message\":\"drop\"}")
+        let first = deferred(sends.start(a, true, mut owner, mut db, mut s))
+        let rejected = deferred(sends.start(b, true, mut owner, mut db, mut s))
+        let last = deferred(sends.start(c, true, mut owner, mut db, mut s))
+        assert first != rejected && first != last && rejected != last
+        assert hearthd.core.notifications.get_attempt(mut db, first)?.state is .Running
+        let limit = until_limit()
+        let seen: Set<str> = Set.new()
+        while !owner.is_empty() {
+            assert std.sys.Clock.now() < limit.monotonic_ns
+            let results = owner.advance(mut db, s)
+            for result in results {
+                let token = sends.detach(result)
+                assert sends.detach(result).is_none()
+                if result is .Committed(item) {
+                    assert seen.insert(item.id.clone())
+                    if item.id == first {
+                        assert token == .Some(a.token)
+                        assert item.state is .Terminal { completed_at: _, evidence: .Accepted(.None) }
+                    } else if item.id == rejected {
+                        assert token == .Some(b.token)
+                        assert item.state is .Terminal { completed_at: _, evidence: .Rejected(.ProviderForbidden) }
+                    } else {
+                        assert item.id == last && token == .Some(c.token)
+                    }
+                } else { assert false }
+            }
+        }
+        assert seen.len() == 3 && sends.waiters.len() == 0
+        assert hearthd.core.notifications.list_attempts(mut db, .None, .None, 10)?.len() == 3
+        s.stop(mut db, at)?
+        while !s.reap() { assert std.sys.Clock.now() < limit.monotonic_ns }
+    }
+}
+
+test "busy is committed evidence and a failed terminal write detaches only its peer" {
+    provide { telemetry.Completion.Discard, std.sys.Host, std.sys.Threads.Live, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("full.db")?, .Create)?
+        defer db.close()?
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let owner = Deliveries.new()
+        defer finish_deliveries(move owner)
+        let sends = Sends.new()
+        let at = std.sys.Clock.wall()
+        let generation = s.start(mut db, settings("one"), "discord", "1", at) { move ctx =>
+            provide { std.sys.Clock.Live } { parked_delivery_worker(move ctx) }
+        }?
+        let dest = delivery_destination(mut db, "one", s.active_run("one", generation) ?? "")?
+        for _ in 0..16 { let _ = owner.send(mut db, mut s, dest, "", "held")? }
+        let a = hearthd.api.send_fixture(20, dest.as_str(), "{\"message\":\"busy\"}")
+        let b = hearthd.api.send_fixture(21, dest.as_str(), "{\"message\":\"private\"}")
+        let busy = deferred(sends.start(a, true, mut owner, mut db, mut s))
+        let failed = deferred(sends.start(b, true, mut owner, mut db, mut s))
+        db.batch("""
+            CREATE TEMP TRIGGER deny_private BEFORE UPDATE ON notification_attempts
+            WHEN OLD.message='private' BEGIN SELECT RAISE(ABORT, 'private'); END;
+            """)?
+        let results = owner.advance(mut db, s)
+        assert results.len() == 2
+        for result in results {
+            let token = sends.detach(result)
+            match result {
+                .Committed(item) => {
+                    assert item.id == busy && token == .Some(a.token)
+                    assert item.state is .Terminal { completed_at: _, evidence: .NotSent(.AdapterBusy) }
+                }
+                .PersistenceFailed { id, cause: _ } => {
+                    assert id == failed && token == .Some(b.token)
+                    immediate(.Immediate(hearthd.api.send_problem(.Persistence)), 500)
+                }
+            }
+            assert sends.detach(result).is_none()
+        }
+        assert hearthd.core.notifications.get_attempt(mut db, failed)?.state is .Running
+        s.stop(mut db, at)?
+        let held = owner.advance(mut db, s)
+        assert held.len() == 16
+        for result in held { assert sends.detach(result).is_none() }
+        let limit = until_limit()
+        while !s.reap() { assert std.sys.Clock.now() < limit.monotonic_ns }
+    }
+}

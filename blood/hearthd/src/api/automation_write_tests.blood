@@ -1,0 +1,118 @@
+namespace hearthd.api
+
+priv fn put_rule(path: str, body: str) -> Request {
+    Request { token: Token { id: 1 }, method: .Put, target: path.clone(), body: std.bytes.of_str(body) }
+}
+
+priv fn assert_write_problem(response: Response, status: i32, title: str, detail: str, message: str, location: str)
+    fails { std.json.Bad, NotFound } {
+    assert response.status == status && response.content_type == "application/problem+json"
+    let doc = std.json.Cursor.new(response.body)
+    assert doc.field("title")?.as_str()? == title
+    assert doc.field("status")?.as_i64()? == status.to_i64()
+    assert doc.field("detail")?.as_str()? == detail
+    let errors = doc.field("errors")?
+    let error = errors.next_elem()? ?? fail NotFound {}
+    assert error.field("message")?.as_str()? == message
+    assert error.field("location")?.as_str()? == location
+    assert errors.next_elem()?.is_none()
+}
+
+test "PUT preserves exact integers and DELETE requires the current revision" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("rules.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let root = Target.parse("/v1/automations")?
+        let raw = r#"{"variables":{"n":9007199254740993},"name":"Reusable","enabled":false,"triggers":[],"steps":[{"id":"wait","kind":"delay","duration_ms":1}]}"#
+        let saved = create_automation(mut db, root, raw, at)
+        let .Some(path) = saved.location else { fail RequestError.InvalidTarget }
+        let target = Target.parse(path)?
+        let next = raw.replace("false", "true")
+        let request = put_rule(path, "{\"expected_revision\":1,\"definition\":$next}")
+        let updated = replace_automation(mut db, request, at)
+        assert updated.status == 200 && updated.body.contains(next) && updated.body.contains("\"revision\":2")
+        let stale = replace_automation(mut db, request, at)
+        assert stale.status == 409 && stale.body.contains("revision_conflict")
+        assert delete_automation(mut db, target).status == 422
+        let conflict = delete_automation(mut db, Target.parse("$path?expected_revision=1")?)
+        assert conflict.status == 409 && conflict.body.contains("revision_conflict")
+        assert get_automation(mut db, target, at).body == updated.body
+        let removed = delete_automation(mut db, Target.parse("$path?expected_revision=2")?)
+        assert removed.status == 204 && removed.body.is_empty()
+        let missing = get_automation(mut db, target, at)
+        assert missing.status == 404 && missing.body.contains("not_found")
+    }
+}
+
+test "write bodies and delete query restore v0.46 safe request validation" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("rules.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let root = Target.parse("/v1/automations")?
+        let raw = r#"{"variables":{"n":9007199254740993},"name":"Reusable","enabled":false,"triggers":[],"steps":[{"id":"wait","kind":"delay","duration_ms":1}]}"#
+        let saved = create_automation(mut db, root, raw, at)
+        let .Some(path) = saved.location else { fail RequestError.InvalidTarget }
+        let target = Target.parse(path)?
+
+        for empty in [create_automation(mut db, Target.parse("/v1/automations")?, "", at), replace_automation(mut db, put_rule(path, ""), at)] {
+            assert empty.status == 400 && empty.content_type == "application/problem+json"
+            let doc = std.json.Cursor.new(empty.body)
+            assert doc.field("title")?.as_str()? == "Bad Request"
+            assert doc.field("status")?.as_i64()? == 400
+            assert doc.field("detail")?.as_str()? == "request body is required"
+            assert !empty.body.contains("\"code\"") && !empty.body.contains("\"errors\"") && !empty.body.contains("\"value\"")
+        }
+        let oversize = "{}"
+        while oversize.len() < 196609 { oversize.push(" ") }
+        for large in [create_automation(mut db, Target.parse("/v1/automations")?, oversize, at), replace_automation(mut db, put_rule(path, oversize), at)] {
+            assert large.status == 413 && large.content_type == "application/problem+json"
+            let doc = std.json.Cursor.new(large.body)
+            assert doc.field("title")?.as_str()? == "Request Entity Too Large"
+            assert doc.field("status")?.as_i64()? == 413
+            assert doc.field("detail")?.as_str()? == "request body is too large limit=196608 bytes"
+            assert !large.body.contains("\"errors\"") && !large.body.contains("\"value\"")
+        }
+
+        let malformed = replace_automation(mut db, put_rule("/v1/automations/not-an-id", "{"), at)
+        assert_write_problem(malformed, 422, "Unprocessable Entity", "validation failed",
+            "unexpected end of JSON input", "body")?
+        assert !malformed.body.contains("invalid_automation_id") && !malformed.body.contains("\"value\"")
+        let invalid_id = replace_automation(mut db, put_rule("/v1/automations/not-an-id", "{}"), at)
+        assert invalid_id.status == 400 && invalid_id.body.contains("invalid_automation_id")
+
+        let missing = delete_automation(mut db, target)
+        assert_write_problem(missing, 422, "Unprocessable Entity", "validation failed",
+            "required query parameter is missing", "query.expected_revision")?
+        let missing_errors = std.json.Cursor.new(missing.body).field("errors")?
+        let missing_error = missing_errors.next_elem()? ?? fail NotFound {}
+        assert missing_error.field("value")?.as_str()? == ""
+
+        let empty_query = delete_automation(mut db, Target.parse("$path?expected_revision=")?)
+        assert_write_problem(empty_query, 422, "Unprocessable Entity", "validation failed",
+            "required query parameter is missing", "query.expected_revision")?
+        assert empty_query.body.contains("\"value\":\"\"")
+
+        for bad in ["bad", "3.0", "9223372036854775808"] {
+            let response = delete_automation(mut db, Target.parse("$path?expected_revision=$bad")?)
+            assert_write_problem(response, 422, "Unprocessable Entity", "validation failed",
+                "invalid integer", "query.expected_revision")?
+            assert response.body.contains("\"value\":\"$bad\"")
+        }
+        for value in ["0", "-1"] {
+            let response = delete_automation(mut db, Target.parse("$path?expected_revision=$value")?)
+            assert_write_problem(response, 422, "Unprocessable Entity", "validation failed",
+                "expected number >= 1", "query.expected_revision")?
+            let errors = std.json.Cursor.new(response.body).field("errors")?
+            let error = errors.next_elem()? ?? fail NotFound {}
+            assert error.field("value")?.as_i64()? == std.num.parse_i64(value)?
+        }
+        assert delete_automation(mut db, Target.parse("$path?expected_revision=2")?).status == 409
+        assert delete_automation(mut db, Target.parse("$path?expected_revision=1")?).status == 204
+    }
+}

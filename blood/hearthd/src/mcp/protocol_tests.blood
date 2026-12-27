@@ -1,0 +1,47 @@
+namespace hearthd.mcp
+
+priv fn legacy() -> Headers {
+    Headers { local_loopback: true, host: "127.0.0.1:8080", accept: "application/json, text/event-stream", content_type: "application/json" }
+}
+
+priv const TOOLS: str = r#"[{"description":"test","name":"get_entity","inputSchema":{"type":"object"}}]"#
+
+priv fn response(h: Headers, body: str) -> Reply {
+    let .Immediate(reply) = receive("POST", h, body, TOOLS) else { return plain(500, "unexpected call") }
+    move reply
+}
+
+test "legacy discovery needs no session and preserves opaque IDs" {
+    let id = "client"
+    for i in 0..11 { id = "$id$id" }
+    let reply = response(legacy(), "{\"jsonrpc\":\"2.0\",\"id\":\"$id\",\"method\":\"tools/list\"}")
+    assert reply.status == 200 && reply.content_type == "text/event-stream"
+    assert reply.cache_control == "no-cache, no-transform" && reply.accel_buffering == "no"
+    assert reply.body == "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":\"$id\",\"result\":{\"ttlMs\":0,\"cacheScope\":\"public\",\"tools\":$TOOLS}}\n\n"
+}
+
+test "initialize echoes legacy versions and caps unknown versions" {
+    for v in ["2024-11-05", "2025-06-18", "2099-01-01"] {
+        let reply = response(legacy(), "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"$v\",\"capabilities\":{},\"clientInfo\":{\"name\":\"oracle\",\"version\":\"1\"}}}")
+        let version = if v == "2099-01-01" { "2025-11-25" } else { v }
+        assert reply.body.contains("\"protocolVersion\":\"$version\"")
+        assert reply.body.contains(r#""serverInfo":{"name":"hearth","version":"1.0.0"}"#)
+    }
+}
+
+test "notifications are stateless and ping returns one event" {
+    for name in ["initialized", "cancelled"] {
+        let r = response(legacy(), "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/$name\",\"params\":{\"requestId\":3}}")
+        assert r.status == 202 && r.body.is_empty()
+    }
+    let ping = response(legacy(), r#"{"jsonrpc":"2.0","id":3,"method":"ping"}"#)
+    assert ping.body == "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{}}\n\n"
+}
+
+test "unknown method is HTTP failure while unknown tool is correlated RPC error" {
+    let method = response(legacy(), r#"{"jsonrpc":"2.0","id":4,"method":"oracle/unknown"}"#)
+    assert method.status == 400 && method.body == "JSON RPC not handled: \"oracle/unknown\" unsupported\n"
+    let tool = response(legacy(), r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"oracle_missing","arguments":{}}}"#)
+    assert tool.status == 200
+    assert tool.body == "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":5,\"error\":{\"code\":-32602,\"message\":\"unknown tool \\\"oracle_missing\\\"\"}}\n\n"
+}

@@ -1,0 +1,124 @@
+namespace musicassistant
+
+@derive(std.Json)
+priv struct Media {
+    uri: Option<str>, title: Option<str>, artist: Option<str>, album: Option<str>,
+    image_url: Option<str>, duration: Option<f64>, elapsed_time: Option<f64>,
+    elapsed_time_last_updated: Option<f64>,
+}
+
+@derive(std.Json)
+priv struct Player {
+    player_id: Option<str>, name: Option<str>, r#type: Option<str>,
+    available: Option<bool>, volume_level: Option<i64>, volume_muted: Option<bool>,
+    playback_state: Option<str>, active_source: Option<str>, supported_features: Option<Vec<str>>,
+    current_media: Option<Media>, group_members: Option<Vec<str>>,
+    active_group: Option<str>, synced_to: Option<str>,
+}
+
+priv fn bounded(text: str, limit: u64) -> bool {
+    let n: u64 = 0
+    for _ in text.chars() {
+        n += 1
+        if n > limit { return false }
+    }
+    !text.trim().is_empty()
+}
+
+priv fn grouping(p: Player) -> sdk.MediaGrouping {
+    if p.active_group is .Some(g) && !g.is_empty() { return .Grouped }
+    if p.synced_to is .Some(g) && !g.is_empty() { return .Grouped }
+    let .Some(members) = p.group_members else { return .Unknown }
+    if members.is_empty() { .Standalone } else { .Grouped }
+}
+
+priv fn volume(p: Player) -> Option<sdk.MediaVolume> {
+    let .Some(v) = p.volume_level else { return .None }
+    sdk.MediaVolume.check(v)
+}
+
+priv fn feature(p: Player, key: str) -> bool {
+    p.supported_features is .Some(features) && features.contains(key)
+}
+
+priv fn support(p: Player) -> sdk.MediaSupport fails { sdk.MediaError } {
+    let actions: Vec<sdk.MediaAction> = [.SetPlayback, .NextTrack, .PreviousTrack, .Seek]
+    let targets: Vec<sdk.PlaybackTarget> = [.Idle, .Playing]
+    if feature(p, "pause") { targets.push(.Paused) }
+    if feature(p, "volume_set") { actions.push(.SetVolume) }
+    if feature(p, "volume_mute") { actions.push(.SetMuted) }
+    sdk.MediaSupport.new(move actions, move targets)?
+}
+
+priv fn length(m: Media) -> Option<sdk.MediaDuration> {
+    let .Some(n) = m.duration else { return .None }
+    if n < 0.5 || n >= 86400.5 { return .None }
+    sdk.MediaDuration.check((n + 0.5).to_i64())
+}
+
+priv struct Anchor {
+    uri: str, playing: bool, seconds: i64, position: sdk.MediaPosition,
+}
+
+priv fn position(mut heads: Map<str, Anchor>, id: str, playback: sdk.MediaPlayback, media: Media,
+    received: std.time.Timestamp) -> Option<sdk.MediaPosition> {
+    let old = heads.remove(id)
+    let playing = playback == .Known(.Playing)
+    if !playing && playback != .Known(.Paused) { return .None }
+    let .Some(uri) = media.uri else { return .None }
+    if uri.is_empty() { return .None }
+    let .Some(elapsed) = media.elapsed_time else { return .None }
+    let seconds = received.ns / 1_000_000_000
+    let value = elapsed
+    if playing && media.elapsed_time_last_updated is .Some(updated) {
+        value += seconds.to_f64() - updated
+    }
+    let upper = if length(media) is .Some(n) { n.to_f64() } else { 86400.0 }
+    value = std.num.clamp(value, 0.0, upper)
+    if old is .Some(a) && a.uri == uri && a.playing == playing && a.position.seconds().to_f64() <= upper {
+        let predicted = a.position.seconds().to_f64() + (if playing { (seconds - a.seconds).to_f64() } else { 0.0 })
+        let delta = value - std.num.clamp(predicted, 0.0, upper)
+        if delta >= -2.0 && delta <= 2.0 {
+            heads.insert(id.clone(), a.clone())
+            return .Some(a.position.clone())
+        }
+    }
+    let .Some(n) = sdk.MediaSeconds.check((value + 0.5).to_i64()) else { return .None }
+    let at = std.time.format_rfc3339(std.time.Timestamp { ns: seconds * 1_000_000_000 })
+    let pos = sdk.MediaPosition.new(n, at) ?? return .None
+    heads.insert(id.clone(), Anchor { uri: uri.clone(), playing, seconds, position: pos.clone() })
+    .Some(move pos)
+}
+
+priv fn metadata(text: Option<str>) -> Option<str> {
+    if text is .Some(t) && bounded(t, 200) { return .Some(t.clone()) }
+    .None
+}
+
+priv fn playback_state(p: Player) -> sdk.MediaPlayback {
+    match p.playback_state {
+        .Some("idle") => .Known(.Idle)
+        .Some("paused") => .Known(.Paused)
+        .Some("playing") => .Known(.Playing)
+        _ => .Unknown
+    }
+}
+
+// These are the only fields that can satisfy an observed operation. A
+// non-match must never change a published playhead anchor.
+priv fn basic_state(p: Player) -> sdk.MediaState fails { sdk.MediaError } {
+    sdk.MediaState.new(playback_state(p), grouping(p), volume(p), p.volume_muted, .None, .None, .None, .None, .None, .None)?
+}
+
+priv fn state(mut heads: Map<str, Anchor>, origin: str, id: str, p: Player, received: std.time.Timestamp)
+    -> sdk.MediaState fails { sdk.MediaError } {
+    let playback = playback_state(p)
+    if playback != .Known(.Idle) && p.current_media is .Some(m) {
+        let pos = position(mut heads, id, playback, m, received)
+        let art: Option<str> = if m.image_url is .Some(url) { artwork(origin, url.trim()) } else { .None }
+        return sdk.MediaState.new(playback, grouping(p), volume(p), p.volume_muted, metadata(m.title),
+            metadata(m.artist), metadata(m.album), length(m), move pos, move art)?
+    }
+    let _ = heads.remove(id)
+    basic_state(p)?
+}

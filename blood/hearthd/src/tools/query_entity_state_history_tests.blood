@@ -1,0 +1,59 @@
+namespace hearthd.core.devices
+
+test "MCP summary converts household metrics and keeps canonical bucket values" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("history.db")?, .Create)?
+        defer db.close()?
+        let at = std.sys.Clock.wall()
+        let _ = hearthd.core.adapters.activate(mut db, "one", "weather", "1", at)?
+        let entity = seed_entity(mut db, at)?
+        assert entity.as_str() == "ent_01950000-0000-7000-8000-000000000001"
+        db.batch("INSERT INTO observation_rollups SELECT id,'',1609459200,1,0,0,'20',20,20 FROM entities;")?
+        let request = r#"{"entity_id":"ent_01950000-0000-7000-8000-000000000001","range":{"from":"2021-01-01T00:00:00Z","to":"2021-01-01T01:00:00Z"},"select_field":"","result":{"kind":"summary","metrics":{"low":{"operation":"min"}}}}"#
+        let result = hearthd.tools.query_entity_state_history(mut db, hearthd.tools.Parameters.parse(request)?, "us")
+        assert result.text().contains(r#""unit":"[degF]""#) && result.text().contains(r#""low":68"#)
+        let spaces = std.text.from_utf8(Vec.filled<u8>(1048576 - request.len(), ' '))?
+        let exact = request.replace("\"from\"", "$spaces\"from\"")
+        let at_limit = hearthd.tools.Parameters.parse(exact)?
+        assert !hearthd.tools.query_entity_state_history(mut db, at_limit, "us").is_error()
+        let oversized = hearthd.tools.Parameters.parse(exact.replace("\"kind\"", " \"kind\""))?
+        assert hearthd.tools.query_entity_state_history(mut db, oversized, "us").is_error()
+        let canonical = request.replace("\"range\"", r#""units":"canonical","range""#)
+        let empty = hearthd.tools.Parameters.parse(canonical.replace("canonical", ""))?
+        assert hearthd.tools.query_entity_state_history(mut db, empty, "us").text() == result.text()
+        let invalid = hearthd.tools.Parameters.parse(canonical.replace("canonical", "us"))?
+        assert hearthd.tools.query_entity_state_history(mut db, invalid, "us").text() ==
+            r#"{"diagnostics":[{"code":"constraint_violation","path":"/units"}],"failure_code":"invalid_arguments","message":"invalid tool arguments"}"#
+        let bucket = canonical.replace("\"metrics\"", r#""bucket":{"alignment":"range_start","duration":"1h"},"metrics""#)
+        let page = hearthd.tools.query_entity_state_history(mut db, hearthd.tools.Parameters.parse(bucket)?, "us")
+        assert page.text().contains("1h0m0s") && page.text().contains(r#""low":20"#) && page.text().contains("Cel")
+        for bad in [request.replace("operation", "Operation"), request.replace("min", "avg"), request.replace("summary", "raw")] {
+            assert hearthd.tools.query_entity_state_history(mut db, hearthd.tools.Parameters.parse(bad)?, "us").is_error()
+        }
+    }
+}
+
+test "MCP history checks shape before metric constraints and parses times last" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("history.db")?, .Create)?
+        defer db.close()?
+        let raw = r#"{"entity_id":"ent_01890f47-7a6b-7c4d-8e9f-0123456789ab","range":{"from":"bad","to":"bad"},"select_field":"/x","result":{"kind":"summary","metrics":{"min":{"operation":"invalid"}}}}"#
+        let invalid = r#"{"failure_code":"invalid_request","message":"invalid history query"}"#
+        for body in [raw.replace(r#"{"from":"bad","to":"bad"}"#, "false"), raw.replace("invalid", "min"),
+            raw.replace("\"metrics\"", "\"bucket\":false,\"metrics\""),
+            raw.replace("\"min\":", "\"PRIVATE\":false,\"min\":")] {
+            let args = hearthd.tools.Parameters.parse(body)?
+            assert hearthd.tools.query_entity_state_history(mut db, args, "us").text() == invalid
+        }
+        for body in [raw.clone(), raw.replace("min", "PRIVATE/~").replace("invalid", "SECRET")] {
+            let args = hearthd.tools.Parameters.parse(body)?
+            let result = hearthd.tools.query_entity_state_history(mut db, args, "us")
+            assert result.is_error()
+            assert result.text() == r#"{"diagnostics":[{"code":"constraint_violation","path":"/result/metrics"}],"failure_code":"invalid_arguments","message":"invalid tool arguments"}"#
+        }
+    }
+}

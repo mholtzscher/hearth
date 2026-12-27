@@ -1,0 +1,27 @@
+namespace pirateweather
+
+priv fn sample_client() -> Client {
+    let client = new_client(0.0, -75.69, std.time.seconds(900), "synthetic")
+    assert client.is_some()
+    client ?? Client { coordinates: "", interval: std.time.seconds(0), key: "", until: std.time.Timestamp { ns: 0 } }
+}
+
+test "periodic and Function URLs select only their allowed blocks" {
+    let client = sample_client()
+    let base = "https://api.pirateweather.net/forecast/KeyInHeader/0,-75.69?exclude="
+    assert endpoint(client, .Periodic) == "${base}minutely%2Calerts&lang=en&units=si&version=2"
+    assert endpoint(client, .Hourly) == "${base}currently%2Cminutely%2Cdaily%2Calerts&lang=en&units=si&version=2"
+    assert endpoint(client, .Daily) == "${base}currently%2Cminutely%2Chourly%2Calerts&lang=en&units=si&version=2"
+    assert decimal(-0.0) == "-0"
+    assert decimal(-0.00000000012345) == "-0.00000000012345"
+    assert decimal(45.12345678901234) == "45.12345678901234"
+}
+
+test "invalid coordinates and unsafe header values cannot start" {
+    let interval = std.time.seconds(900)
+    assert new_client(-90.0, 180.0, interval, "ok").is_some()
+    assert new_client(90.01, 0.0, interval, "ok").is_none()
+    assert new_client(0.0, -181.0, interval, "ok").is_none()
+    let keys: Vec<str> = ["", " key", "key ", "a\nb", "a\rb"]
+    for key in keys { assert new_client(0.0, 0.0, interval, key).is_none() }
+}

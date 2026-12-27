@@ -1,0 +1,122 @@
+namespace hap;
+
+test "preserve signed callback bits including the minimum" {
+    for n in [std.i64.MIN, -1, 0, std.i64.MAX] {
+        assert signed(encode(.Int(n), true)?.bits) == n
+    }
+}
+
+test "unstarted handles own separate state" {
+    provide { Live } {
+        let server = Server.new()
+        let browser = Browser.new()
+        defer { assert (try Hap.close(move server)).is_ok() }
+        defer { assert (try Dns.close(move browser)).is_ok() }
+        Hap.prepare(mut server, ["test"], [])?
+        Dns.prepare(mut browser, ["test"])?
+        assert (try Dns.read(mut browser)).err() is .Some(.State)
+        assert (try Hap.take(mut server)).err() is .Some(.State)
+    }
+}
+
+test "descriptor attributes preserve the ABI tags and permission order" {
+    assert mask(Permissions { read: true, events: true, timed: true, response: true }) == 85
+    assert format_code(.Tlv8) == 9 && unit_code(.Lux) == 5
+    assert encode(.Null, false)?.tag == 0
+    assert encode(.Bool(true), false)?.bits == 1
+    assert encode(.UInt(std.u64.MAX), false)?.bits == std.u64.MAX
+    assert encode(.Int(-1), false)?.bits == std.u64.MAX
+    assert encode(.Float(0.5), false)?.number == 0.5
+    assert encode(.Text("°"), false)?.data == [194, 176]
+}
+
+test "reject malformed scalars, statuses and response lengths" {
+    assert (try encode(.Int(-2147483649), false)).err() is .Some(.Argument)
+    assert (try encode(.Int(2147483648), false)).err() is .Some(.Argument)
+    assert (try encode(.UInt(std.u64.MAX), true)).err() is .Some(.Argument)
+    assert (try checked(-70408)).err() is .Some(.Timeout)
+    assert (try checked(-70403)).err() is .Some(.Busy)
+    assert (try checked(-70405)).err() is .Some(.WriteOnly)
+    assert (try checked(-100)).err() is .Some(.Malformed)
+    assert (try flag(2)).err() is .Some(.Malformed)
+    assert (try expect(5, 6)).err() is .Some(.Malformed)
+    assert (try utf8([255])).err() is .Some(.Malformed)
+}
+
+priv fn partial() needs { Hap } fails { Error } {
+    let p = Property {
+        iid: 3, code: "25", format: .UInt8, permissions: Permissions { read: true },
+        description: .Some("level"), initial: .UInt(1), min: .UInt(0),
+        max: .UInt(2), step: .UInt(1), valid: [.UInt(1), .Null],
+    }
+    let svc = Service { iid: 2, code: "49", primary: true, linked: [4], properties: [p] }
+    let a = Accessory { aid: 1, services: [svc] }
+    let config = Config { directory: "", listen: "", name: "", pin: "", setup_id: "" }
+    let server = start(config, [], [a])?
+    Hap.close(move server)?
+}
+
+test "null in valid values aborts after partial descriptor assembly" {
+    provide { Live } {
+        assert (try partial()).err() is .Some(.Argument)
+    }
+}
+
+test "unstarted server rejects runtime queries, publications and replies" {
+    provide { Live } {
+        let server = Server.new()
+        defer { assert (try Hap.close(move server)).is_ok() }
+        Hap.prepare(mut server, [], [])?
+        assert (try Hap.active(mut server)).err() is .Some(.State)
+        assert (try Hap.controllers(mut server)).err() is .Some(.State)
+        assert (try Hap.configuration(mut server)).err() is .Some(.State)
+        assert (try Hap.device_id(mut server)).err() is .Some(.State)
+        assert (try Hap.address(mut server)).err() is .Some(.State)
+        assert (try Hap.cached(mut server, 1, 2)).err() is .Some(.State)
+        assert (try Hap.publish(mut server, 1, 2, .Float(0.25))).err() is .Some(.State)
+        assert (try Hap.button(mut server, 1, 2, .Long)).err() is .Some(.State)
+        assert (try Hap.live(mut server, 1)).err() is .Some(.State)
+        assert (try Hap.answer(mut server, 1, .Read(.Null))).err() is .Some(.State)
+        assert (try Hap.answer(mut server, 1, .Written)).err() is .Some(.State)
+        assert (try Hap.answer(mut server, 1, .Failed(.Busy))).err() is .Some(.State)
+    }
+}
+
+priv layer BrokenDns: Dns needs { std.sys.Stdio, Dns } {
+    fn prepare(mut browser: Browser, interfaces: Vec<str>) fails { Error } {
+        Dns.prepare(mut browser, interfaces)?
+    }
+
+    fn open(mut browser: Browser) fails { Error } { fail .Discovery }
+
+    fn read(mut browser: Browser) -> Event fails { Error } { fail .State }
+
+    fn close(move browser: Browser) fails { Error } {
+        Dns.close(move browser)?
+        std.sys.Stdio.eprintln("closed")
+    }
+}
+
+priv fn failed_browse() needs { Dns } fails { Error } {
+    let browser = browse(["loop"])?
+    Dns.close(move browser)?
+}
+
+test "discovery setup closes exactly once when open fails" {
+    provide { std.sys.Stdio.Capture, Live } {
+        provide { BrokenDns } {
+            assert (try failed_browse()).err() is .Some(.Discovery)
+        }
+        assert std.sys.Stdio.Capture.stderr_bytes() == std.bytes.of_str("closed\n")
+    }
+}
+
+test "restore validates publication values and propagates native state errors" {
+    provide { Live } {
+        let server = Server.new()
+        defer { assert (try Hap.close(move server)).is_ok() }
+        Hap.prepare(mut server, [], [])?
+        assert (try Hap.restore(mut server, 1, 2, .Int(2147483648))).err() is .Some(.Argument)
+        assert (try Hap.restore(mut server, 1, 2, .Float(0.25))).err() is .Some(.State)
+    }
+}

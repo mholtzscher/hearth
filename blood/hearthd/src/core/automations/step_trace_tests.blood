@@ -1,0 +1,29 @@
+namespace hearthd.core.automations
+
+test "selection permits a prefix but success requires every selected child and sibling" {
+    let d = path_fixture(true)?
+    let first = StepControl { sequence: 0, id: "outer", kind: .If, transition: .Selected(.Else) }
+    let child = StepControl { sequence: 1, id: "other", kind: .Delay, transition: .Succeeded }
+    let last = StepControl { sequence: 2, id: "tail", kind: .Delay, transition: .Succeeded }
+    verify_step_trace(d, [], .Running)?
+    assert (try verify_step_trace(d, [], .Succeeded)).is_err()
+    verify_step_trace(d, [first.clone()], .Interrupted)?
+    assert (try verify_step_trace(d, [first.clone()], .Succeeded)).is_err()
+    assert (try verify_step_trace(d, [first.clone(), last.clone()], .Running)).is_err()
+    verify_step_trace(d, [move first, move child, move last], .Succeeded)?
+}
+
+test "running and terminal evidence constrain the parent and prohibit later reaches" {
+    let d = path_fixture(true)?
+    let first = StepControl { sequence: 0, id: "outer", kind: .If, transition: .Selected(.Else) }
+    let child = StepControl { sequence: 1, id: "other", kind: .Delay, transition: .Running }
+    verify_step_trace(d, [first.clone(), child.clone()], .Running)?
+    assert (try verify_step_trace(d, [first.clone(), child.clone()], .Interrupted)).is_err()
+    assert (try verify_step_trace(d, [first.clone(), child.clone(), child.clone()], .Running)).is_err()
+    child.transition = .Interrupted
+    verify_step_trace(d, [first.clone(), child.clone()], .Interrupted)?
+    assert (try verify_step_trace(d, [first.clone(), child.clone()], .Failed)).is_err()
+    child.transition = .Failed
+    verify_step_trace(d, [first.clone(), child.clone()], .Failed)?
+    assert (try verify_step_trace(d, [first.clone(), child.clone()], .Running)).is_err()
+}

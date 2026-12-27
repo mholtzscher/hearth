@@ -4,9 +4,9 @@
 State field from retained accepted reports. It reads one-minute rollup cells,
 updated atomically when Core records each applied or unchanged Observation.
 The operation is read-only. The existing GET on the same path remains the
-receive-ordered audit view. It returns state updates by default; pass
-`disposition=all` or `disposition=rejected` to include rejected reports. Yes/no and text fields
-use [State changes](state-changes.md).
+receive-ordered audit view. It returns state updates by default and accepts
+`disposition=state-updates|all|applied|unchanged|rejected`; its values are
+canonical. Yes/no and text fields use [State changes](state-changes.md).
 
 ```json
 {
@@ -57,17 +57,17 @@ including unchanged reports. `sample_mean` is an arithmetic sample mean, not a
 time-weighted or circular mean. Empty buckets render every metric as JSON null.
 No current State or prior report fills a bucket without samples.
 
-Canonical integer extrema retain integer JSON encoding. A shared Go accumulator keeps
-exact rational sums for decoded integers and finite floating-point samples,
-including sums beyond int64 and cancellation between large values. It rounds
-only when returning the mean. Migration, ingest, and query merging use the same
-accumulator; SQLite stores the sum as text and performs no numeric aggregation.
-Household projection happens after these reductions. It uses positive-affine
-float64 conversion without rounding to display precision. Gaps remain gaps.
+Canonical integer extrema retain integer JSON encoding. Rollup writes and query
+merges keep exact rational sums for integers and finite floating-point samples,
+including sums beyond int64 and cancellation between large values. The mean
+rounds to binary64 only when returned. SQLite stores the sum as text and performs
+no numeric aggregation. Household projection happens after these reductions. It
+uses positive-affine float64 conversion without rounding to display precision.
+Gaps remain gaps.
 
 Omit `bucket` for overall `canonical.metrics` and `display.metrics`.
-With `bucket`, its `duration` is a positive
-Go duration and a whole number of minutes, and `alignment` is `range_start`.
+With `bucket`, its `duration` is a positive duration string (for example
+`5m` or `1h`) for a whole number of minutes, and `alignment` is `range_start`.
 All buckets are emitted, including empty buckets. Durations are normalized in
 the response (`5m` becomes `5m0s`); the response contains `bucket` and `buckets`
 instead of overall metric groups. Each bucket shares one `range` and carries
@@ -95,34 +95,37 @@ For an unbucketed summary, the policy applies to the entire range. Failure
 never returns partial aggregates. For an optional numeric-setting field, use
 `"select_field":"/value"` and `"nulls":"gap"`.
 
-## Retention and migration
+## Retention and conversion
 
-Migration 30 backfills cells from existing retained reports. New reports update
-cells in the same transaction as the Observation and pending Device Fact.
-Duplicate and rejected reports never change a cell. No asynchronous projector
-or catch-up process is involved.
-
-The history prune pass uses the existing `observation_retention` window. It
-deletes a cell only when the cell ends at or before the Observation cutoff.
-The cell containing the cutoff stays whole, so it can include up to one minute
-of samples already removed from raw history. Cells do not preserve old
-current-State anchors beyond their cell's retention cutoff. Pruning does not
+`hearthd` writes minute cells in the same transaction as each accepted
+Observation and its Device Fact handoff. Duplicate and rejected reports never
+change a cell, and no asynchronous projector or catch-up process is involved.
+The observation-retention prune pass removes raw Observations and Entity Events
+only; it does not delete `observation_rollups` cells. A summary can therefore
+include samples whose raw Observations have been pruned, and pruning does not
 reconstruct missing evidence or promise a durable snapshot.
+
+Fresh stores create the rollup table with the current schema. Offline conversion
+of a stopped Goose 36 original with `hearthd migrate --from SOURCE --to TARGET`
+copies retained `observation_rollups` unchanged; it does not replay Observations
+or recompute cells.
 
 ## Limits and errors
 
 Queries enforce metric, bucket, and encoded-output bounds. Request bodies require
-`Content-Type: application/json` and have a body-read deadline. Current bounds
-are in [history query types](../../internal/modules/devices/history_query_types.go)
-and the [HTTP handler](../../internal/modules/devices/httpapi/query_entity_state_history.go).
-There are no expression evaluations,
-raw row reads, cursors, or expression/source limits on this endpoint.
+`Content-Type: application/json`; the HTTP layer limits request bodies to 1 MiB.
+Current validation and bounds are in
+[history query validation](../../blood/hearthd/src/core/devices/history_query_validation.blood)
+and the [HTTP handler](../../blood/hearthd/src/api/query_entity_state_history.blood).
+There are no expression evaluations, raw row reads, cursors, or expression/source
+limits on this endpoint.
 
-Problems use Huma's format and a machine-readable `code`:
+Problem responses use standard `title`, `status`, and `detail` fields and a
+machine-readable `code`:
 
 | Status | Code | Condition |
 | --- | --- | --- |
-| 400 | `invalid_query` | Malformed JSON, request shape, duration text, or Entity ID |
+| 400 | `invalid_query` | Malformed JSON, request shape, metric operation, duration text, field selector, or Entity ID |
 | 404 | `entity_not_found` | Unknown Entity |
 | 415 | `invalid_query` | Unsupported media type |
 | 422 | `invalid_query` | Invalid domain range, bucket, metric name, or numeric field |
@@ -132,24 +135,29 @@ Problems use Huma's format and a machine-readable `code`:
 | 503 | `query_canceled` | Caller-owned cancellation |
 | 500 | `internal_error` | Unexpected service, persistence, or encoding failure |
 
-Framework errors, such as `408` for slow bodies and `413` for oversized bodies,
-may omit a code. Error details never echo State or request contents.
+Oversized request bodies may be rejected as `413` without a problem code.
+Error details never echo State or request contents.
 
 ## MCP aggregate queries
 
 `query_entity_state_history` exposes the same canonical aggregation, range,
 metric, bucket, and null semantics to agents. Supply `entity_id` alongside the
 HTTP request's `range`, `select_field`, and `result` fields. Unlike the paired HTTP
-response, MCP retains a single representation. Omit `units` for
-household units or pass `"units":"canonical"`. The tool returns the same
-summary/bucket structure and single `quantity` object, not raw audit observations.
+response, MCP retains a single representation: the result has `kind`, `range`,
+`time_axis`, `coverage`, a single `quantity` metadata object, and either
+top-level `metrics` or `bucket` with `buckets` whose entries carry `range` and
+`metrics` only. Omit `units` for household units or pass `"units":"canonical"`;
+an unknown value returns `invalid_arguments`. The tool returns summaries and
+aggregates, not raw audit observations.
 
-MCP also bounds arguments and the final encoded aggregate result; see the
-[MCP query handler](../../internal/modules/devices/mcpapi/query_entity_state_history.go).
-Invalid arguments are rejected before aggregation. Tool failures use
-MCP's structured error codes instead of HTTP statuses; cancellation, missing
-Entity, invalid query, unsupported source, value type, and query limit remain
-distinct. `list_entity_state_history` remains the separate canonical audit tool.
+MCP bounds raw arguments to 1 MiB and the final encoded aggregate result to 4 MiB
+in the [MCP query handler](../../blood/hearthd/src/tools/query_entity_state_history.blood).
+Malformed query shape or options return `invalid_request`; a malformed or missing
+`entity_id` returns `invalid_entity_id` or `invalid_arguments`, and a malformed
+metric operation or `units` value returns `invalid_arguments`. Domain failures
+keep distinct structured codes: `entity_not_found`, `invalid_query`,
+`unsupported_source`, `value_type`, `query_limit`, and `query_canceled`.
+`list_entity_state_history` remains the separate canonical audit tool.
 
 ## Compatibility
 

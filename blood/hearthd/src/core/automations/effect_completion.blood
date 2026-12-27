@@ -1,0 +1,87 @@
+namespace hearthd.core.automations
+
+@derive(Copy, Eq)
+pub enum CommandDecline { Stopping, InvalidCommand, EntityNotFound, InternalError }
+@derive(Copy, Eq)
+pub enum NotificationDecline { DestinationNotFound, AdmissionClosed }
+@derive(Copy, Eq)
+pub enum FunctionDecline {
+    AdapterNotFound, FunctionNotFound, ContractChanged, CatalogChanged,
+    AdapterUnavailable, InvalidArguments, AdmissionClosed,
+}
+
+// Conflicting identities and ambiguous admissions confer no ownership.
+pub enum EffectReceipt {
+    Command, Notification, Function(sdk.Revision),
+    NoCommand(CommandDecline), NoAttempt(NotificationDecline), NoInvocation(FunctionDecline),
+    Unverified,
+}
+
+@derive(Copy, Eq)
+pub enum OutputFailure { RunDataLimit, ExpressionLimit, InvalidValue }
+
+priv enum Proof {
+    Command(hearthd.core.devices.CommandState),
+    Notification(hearthd.core.notifications.Evidence),
+    Function(sdk.Revision, sdk.CallOutcome),
+    OutputFailed(sdk.Revision, OutputFailure),
+    NoCommand(CommandDecline), NoAttempt(NotificationDecline), NoInvocation(FunctionDecline),
+}
+
+pub struct EffectCompletion {
+    priv effect: StepEffect
+    priv proof: Proof
+    priv at: std.time.Timestamp
+}
+
+pub fn EffectCompletion.completed_at(c: EffectCompletion) -> std.time.Timestamp { c.at }
+
+pub fn EffectCompletion.output(c: EffectCompletion) -> Option<sdk.Object> {
+    if c.proof is .Function(_, .Succeeded(result)) { return .Some(result.object().to_owned()) }
+    .None
+}
+
+pub fn EffectCompletion.reject_output(mut c: EffectCompletion, failure: OutputFailure) fails { ExecutionError } {
+    let .Function(revision, .Succeeded(_)) = c.proof else { fail .Conflict }
+    c.proof = .OutputFailed(revision.clone(), failure)
+}
+
+pub fn EffectCompletion.advances(c: EffectCompletion) -> bool {
+    match c.proof {
+        .Command(.Dispatched) => true,
+        .Command(.Satisfied(_)) => true,
+        .Notification(.Accepted(_)) => true,
+        .Function(_, .Succeeded(_)) => true,
+        _ => false,
+    }
+}
+
+pub fn EffectCompletion.reason(c: EffectCompletion) -> Option<str> {
+    match c.proof {
+        .Command(state) => hearthd.core.devices.command_failure_code(state),
+        .Notification(e) => try failure_reason(e),
+        .Function(_, outcome) => match outcome {
+            .Succeeded(_) => .None,
+            .Failed(e) => .Some(e.as_str().to_owned()),
+            .NotExecuted(e) => .Some(e.as_str().to_owned()),
+            .Unknown(e) => .Some(e.as_str().to_owned()),
+        },
+        .OutputFailed(_, failure) => .Some(match failure {
+            .RunDataLimit => "run_data_limit", .ExpressionLimit => "expression_limit",
+            .InvalidValue => "expression_value_invalid",
+        }),
+        .NoCommand(reason) => .Some(match reason {
+            .Stopping => "core_stopping", .InvalidCommand => "invalid_command",
+            .EntityNotFound => "entity_not_found", .InternalError => "internal_error",
+        }),
+        .NoAttempt(reason) => .Some(match reason {
+            .DestinationNotFound => "destination_not_found", .AdmissionClosed => "notification_admission_closed",
+        }),
+        .NoInvocation(reason) => .Some(match reason {
+            .AdapterNotFound => "adapter_not_found", .FunctionNotFound => "function_not_found",
+            .ContractChanged => "function_contract_changed", .CatalogChanged => "catalog_changed",
+            .AdapterUnavailable => "adapter_unavailable", .InvalidArguments => "invalid_function_arguments",
+            .AdmissionClosed => "function_admission_closed",
+        }),
+    }
+}

@@ -1,0 +1,39 @@
+namespace pirateweather
+
+priv struct Evidence {
+    availability: sdk.AvailabilityEntry
+    value: Option<sdk.StateValue>
+    source: Option<std.time.Timestamp>
+}
+
+priv fn evidence_observation(e: Evidence, move id: sdk.ObservationId) -> Option<sdk.Observation> {
+    let .Some(value) = e.value else { return .None }
+    .Some(sdk.Observation.new(move id, e.availability.entity.clone(), value.clone(), e.availability.source_observed_at, e.source))
+}
+
+priv fn routes_entry(r: Routes, key: str, received: std.time.Timestamp, source: Option<std.time.Timestamp>,
+    move value: Option<sdk.StateValue>) -> Evidence fails { WeatherError } {
+    let .Some(entity) = r.ids.get_view(key) else { fail .InvalidMapping }
+    let status: sdk.AvailabilityStatus = if value.is_some() {
+        .Available
+    } else {
+        let code = if source.is_some() { "measurement_unavailable" } else { "forecast_unavailable" }
+        let reason = sdk.HealthReason.parse("adapter.hearth-adapter-pirateweather.$code") ?? fail .InvalidEvidence
+        .Unavailable(move reason)
+    }
+    let availability = sdk.AvailabilityEntry { entity: entity.to_owned(), status: move status, source_observed_at: received }
+    Evidence { availability: move availability, value: move value, source }
+}
+
+priv fn routes_evidence(r: Routes, current: Current, move hourly: Option<sdk.HourlyForecast>,
+    move daily: Option<sdk.DailyForecast>) -> Vec<Evidence> fails { WeatherError } {
+    let entries: Vec<Evidence> = []
+    for f in fields() {
+        entries.push(routes_entry(r, f.key, current.received, .Some(current.source), current.values.lookup(f.key))?)
+    }
+    let h: Option<sdk.StateValue> = hourly.map { move v => .Forecast(.Hourly(move v)) }
+    let d: Option<sdk.StateValue> = daily.map { move v => .Forecast(.Daily(move v)) }
+    entries.push(routes_entry(r, "hourly-forecast", current.received, .None, move h)?)
+    entries.push(routes_entry(r, "daily-forecast", current.received, .None, move d)?)
+    entries
+}

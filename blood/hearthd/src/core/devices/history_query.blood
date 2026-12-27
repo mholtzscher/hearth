@@ -1,0 +1,85 @@
+namespace hearthd.core.devices
+
+@derive(Copy)
+pub enum HistoryMetric { Minimum, Maximum, SampleMean }
+@derive(Copy, Eq)
+pub enum HistoryNullPolicy { Reject, Gap }
+@derive(Copy, Eq)
+pub enum HistoryNumber { Null, Integer(i64), Real(f64) }
+
+@derive(Eq)
+pub enum HistoryQueryError {
+    EntityNotFound,
+    UnsupportedSource,
+    InvalidQuery(str),
+    QueryLimit(str),
+    ValueType(str),
+}
+
+@derive(Copy)
+pub struct HistoryRange {
+    pub start: std.time.Timestamp
+    pub end: std.time.Timestamp
+}
+
+/// UTC observation times. A supplied bucket width is aligned to range start.
+pub struct HistoryQuery {
+    pub entity: sdk.EntityId
+    pub range: HistoryRange
+    pub field: str
+    pub metrics: Map<str, HistoryMetric>
+    pub bucket_ns: Option<i64> = .None
+    pub nulls: HistoryNullPolicy = .Reject
+}
+
+pub struct HistorySummaryBucket {
+    pub range: HistoryRange
+    pub metrics: Map<str, HistoryNumber>
+}
+
+pub enum HistorySummary {
+    Overall(Map<str, HistoryNumber>),
+    Bucketed { width_ns: i64, buckets: Vec<HistorySummaryBucket> },
+}
+
+pub struct HistoryQueryResult {
+    pub entity: sdk.EntityId
+    pub range: HistoryRange
+    pub unit: str
+    pub kind: Option<sdk.QuantityKind>
+    priv integer: bool
+    pub data: HistorySummary
+}
+
+/// Retained evidence only. Never infer coverage from current State or enablement.
+pub fn query_history(mut db: hearthd.storage.Database, query: HistoryQuery, now: std.time.Timestamp)
+    -> HistoryQueryResult needs { hearthd.storage.SQLite } fails { HistoryQueryError, hearthd.storage.StorageError } {
+    let plan = history_plan(query, now)?
+    let totals: Vec<HistoryTotals> = []
+    for _ in plan.ranges { totals.push(HistoryTotals {}) }
+    let support = history_cells(mut db, query, plan, mut totals)?
+    let .Some(source) = support else { fail HistoryQueryError.EntityNotFound }
+    if source is .EnumEvent { fail HistoryQueryError.UnsupportedSource }
+    let fields = numeric_fields(source)
+    let .Some(field) = select_quantity(fields, query.field) else { fail HistoryQueryError.InvalidQuery("select_field") }
+    for item in totals {
+        if item.invalid || (item.gap && query.nulls == .Reject) {
+            fail HistoryQueryError.ValueType("result.metrics.${plan.labels[0]}")
+        }
+    }
+    let bytes: u64 = 0
+    let buckets: Vec<HistorySummaryBucket> = []
+    for i in 0..totals.len() {
+        let values = history_values(query, plan.labels, totals[i], mut bytes)?
+        buckets.push(HistorySummaryBucket { range: plan.ranges[i], metrics: move values })
+    }
+    let data: HistorySummary = if query.bucket_ns is .Some(width) {
+        .Bucketed { width_ns: width, buckets: move buckets }
+    } else {
+        .Overall(buckets[0].metrics.clone())
+    }
+    HistoryQueryResult {
+        entity: query.entity.clone(), range: query.range, unit: field.unit.clone() ?? "1",
+        kind: field.kind, integer: history_integer(source, query.field), data: move data,
+    }
+}

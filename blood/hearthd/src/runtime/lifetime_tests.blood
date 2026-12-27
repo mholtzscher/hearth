@@ -1,0 +1,135 @@
+namespace hearthd.runtime
+
+test "arrivals cannot postpone the first unserviced turn" {
+    let w = Lifetime.start(gen(1))
+    assert w.observe(gen(1), 10, .Queued).is_none()
+    assert w.observe(gen(1), 15_000_000_009, .Queued).is_none()
+    assert w.routes(gen(1))
+    assert w.observe(gen(1), 15_000_000_010, .Check) is .Some(.Stalled)
+    assert !w.routes(gen(1))
+    assert !replace_after_join(mut w, gen(2))
+}
+
+test "idle and asynchronous transfer time do not require turns" {
+    let w = Lifetime.start(gen(1))
+    assert w.observe(gen(1), 90_000_000_000, .Check).is_none()
+    assert w.observe(gen(1), 90_000_000_001, .Queued).is_none()
+    dequeued(mut w, 91_000_000_000, false)
+    assert w.observe(gen(1), 600_000_000_000, .Check).is_none()
+    assert w.routes(gen(1))
+}
+
+test "service with remaining work starts a fresh interval" {
+    let w = Lifetime.start(gen(1))
+    assert w.observe(gen(1), 0, .Queued).is_none()
+    dequeued(mut w, 10_000_000_000, true)
+    assert w.observe(gen(1), 24_999_999_999, .Check).is_none()
+    dequeued(mut w, 25_000_000_000, true)
+    assert w.observe(gen(1), 25_000_000_000, .Check) is .Some(.Stalled)
+    dequeued(mut w, 25_000_000_000, false)
+    assert !w.routes(gen(1))
+}
+
+test "progress sampled before the stall cutoff resets the interval" {
+    let w = Lifetime.start(gen(1))
+    assert w.observe(gen(1), 14_900_000_000, .Queued).is_none()
+    dequeued(mut w, 14_950_000_000, true)
+    assert w.observe(gen(1), 15_000_000_000, .Check).is_none()
+    assert w.observe(gen(1), 29_949_999_999, .Check).is_none()
+    assert w.observe(gen(1), 29_950_000_000, .Check) is .Some(.Stalled)
+}
+
+test "dequeued while idle changes nothing" {
+    let w = Lifetime.start(gen(1))
+    dequeued(mut w, 1_000_000_000, true)
+    dequeued(mut w, 30_000_000_000, false)
+    assert w.routes(gen(1))
+    assert w.observe(gen(1), 30_000_000_001, .Check).is_none()
+}
+
+test "overdue timer counts from expiration even with a newer arrival" {
+    let w = Lifetime.start(gen(1))
+    assert w.observe(gen(1), 0, .TimerDue(100)).is_none()
+    assert w.observe(gen(1), 15_000_000_099, .Queued).is_none()
+    assert w.observe(gen(1), 15_000_000_100, .TimerDue(100)) is .Some(.Stalled)
+}
+
+test "non-overdue timer sample is not retained across later checks" {
+    let w = Lifetime.start(gen(1))
+    assert w.observe(gen(1), 100, .TimerDue(50)).is_none()
+    assert w.observe(gen(1), 15_000_000_050, .Check).is_none()
+    assert w.routes(gen(1))
+}
+
+test "exit fences replies and replacement requires the right join" {
+    let w = Lifetime.start(gen(7))
+    assert w.observe(gen(7), 0, .Exit) is .Some(.Exited)
+    assert !w.routes(gen(7))
+    w.joined(gen(6))
+    assert !replace_after_join(mut w, gen(8))
+    w.joined(gen(7))
+    assert !w.routes(gen(7))
+    assert !replace_after_join(mut w, gen(7))
+    assert replace_after_join(mut w, gen(8))
+    assert !w.routes(gen(7))
+    assert w.observe(gen(7), 1, .Exit).is_none()
+    assert w.routes(gen(8))
+}
+
+test "joined is ignored while idle or due" {
+    let w = Lifetime.start(gen(1))
+    w.joined(gen(1))
+    assert w.routes(gen(1))
+    assert w.observe(gen(1), 0, .Queued).is_none()
+    w.joined(gen(1))
+    assert w.routes(gen(1))
+    assert !replace_after_join(mut w, gen(2))
+    assert w.observe(gen(1), 1, .Exit) is .Some(.Exited)
+    w.joined(gen(1))
+    assert !w.routes(gen(1))
+    assert replace_after_join(mut w, gen(2))
+}
+
+test "queued event cannot revive a stalled shutdown or joined generation" {
+    let stalled = Lifetime.start(gen(1))
+    assert stalled.observe(gen(1), 0, .Queued).is_none()
+    assert stalled.observe(gen(1), 15_000_000_000, .Check) is .Some(.Stalled)
+    assert stalled.observe(gen(1), 15_000_000_001, .Queued).is_none()
+    assert !stalled.routes(gen(1))
+
+    let stopped = Lifetime.start(gen(2))
+    assert stopped.observe(gen(2), 0, .Shutdown) is .Some(.Stopped)
+    assert stopped.observe(gen(2), 1, .Queued).is_none()
+    assert !stopped.routes(gen(2))
+
+    let joined = Lifetime.start(gen(3))
+    assert joined.observe(gen(3), 0, .Exit) is .Some(.Exited)
+    joined.joined(gen(3))
+    assert joined.observe(gen(3), 1, .Queued).is_none()
+    assert !joined.routes(gen(3))
+}
+
+test "shutdown immediately fences a live route and preserves orderly stop" {
+    let w = Lifetime.start(gen(4))
+    assert w.observe(gen(4), 0, .Queued).is_none()
+    assert w.observe(gen(4), 1, .Shutdown) is .Some(.Stopped)
+    assert !w.routes(gen(4))
+    assert w.observe(gen(4), 2, .Exit).is_none()
+    assert !replace_after_join(mut w, gen(5))
+}
+
+test "dequeued never moves a later due interval backwards" {
+    let w = Lifetime.start(gen(1))
+    let high = 4_000_000_000_000_000_000
+    assert w.observe(gen(1), high, .Queued).is_none()
+    dequeued(mut w, 50_000_000_000_000, true)
+    assert w.observe(gen(1), high + 14_999_999_999, .Check).is_none()
+    assert w.observe(gen(1), high + 15_000_000_000, .Check) is .Some(.Stalled)
+}
+
+test "runtime history uses the storage end reason codes" {
+    assert EndReason.code(.Stalled) == "hearth.worker_stalled"
+    assert EndReason.code(.Exited) == "hearth.worker_exited"
+    assert EndReason.code(.Stopped) == "stopped"
+    assert EndReason.code(.CoreRestarted) == "hearth.core_restarted"
+}

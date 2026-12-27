@@ -1,0 +1,23 @@
+namespace hearthd.core.automations
+
+test "reached command and function retain typed inputs and independent reservations" {
+    provide { std.sys.Host } {
+        let vars = sdk.Object.parse(r#"{"args":{"value":true},"text":"   "}"#)?
+        let env = BindingSnapshot.new(sdk.Object.parse("{}")?, sdk.Object.parse("{}")?, move vars, sdk.Object.parse("{}")?)?
+        let uuid = "01950000-0000-7000-8000-000000000001"
+        let digest = std.text.join(Vec.filled<str>(64, "a"), "")
+        let steps = decode_steps("""
+            [{"id":"c","kind":"command","entity_id":"ent_$uuid","operation":"set","parameters_expr":"vars.args"},
+             {"id":"f","kind":"function","adapter_id":"bridge","function_key":"inspect","contract_fingerprint":"sha256-v1:$digest","arguments_expr":"vars.args"},
+             {"id":"n","kind":"notification","destination_id":"ndst_$uuid","title":"","message_expr":"vars.text"}]
+            """)?
+        let .Command(cmd) = reserve_effect(steps[0], env)? else { assert false; return }
+        let .Function(f) = reserve_effect(steps[1], env)? else { assert false; return }
+        assert cmd.parameters.equivalent(f.arguments) && cmd.operation == "set"
+        assert f.fingerprint.as_str() == "sha256-v1:$digest"
+        assert reserve_effect(steps[0], env)? is .Command(other) && other.identity.id != cmd.identity.id
+        let blank: Option<StepEffect> = try reserve_effect(steps[2], env)
+        assert blank.is_none()
+    }
+}
+

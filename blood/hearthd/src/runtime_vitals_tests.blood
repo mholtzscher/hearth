@@ -1,0 +1,243 @@
+namespace hearthd.telemetry
+
+priv fn vitals_test_enable(counts: Shared<Mutex<Counts>>) {
+    enable(counts, Sampler { mode: .Always, parent_based: false, ratio: 1.0 })
+}
+
+priv fn vitals_test_ready(counts: Shared<Mutex<Counts>>, want: bool) -> bool {
+    let reason = if want { "ready" } else { "not_ready" }
+    let value: u64 = if want { 1 } else { 0 }
+    let batch = take_batch(counts, true)
+    for item in batch.points {
+        if item.name != "hearth.core.ready" { continue }
+        if item.kind != .Gauge || item.unit != "1" || item.value != value { return false }
+        if item.attributes.len() != 1 || item.attributes[0].key != "hearth.readiness.reason" { return false }
+        match item.attributes[0].value {
+            .Text(text) => return text == reason,
+            _ => return false,
+        }
+    }
+    false
+}
+
+priv fn vitals_test_health(counts: Shared<Mutex<Counts>>, adapter_id: str, status: str) -> Option<u64> {
+    let batch = take_batch(counts, true)
+    for item in batch.points {
+        if item.name != "hearth.adapter.health" { continue }
+        if item.kind != .Gauge || item.unit != "1" || item.attributes.len() != 2 { return .None }
+        let id_match = false
+        let status_match = false
+        for attribute in item.attributes {
+            match attribute.value {
+                .Text(text) => {
+                    if attribute.key == "hearth.adapter.id" && text == adapter_id { id_match = true }
+                    if attribute.key == "hearth.adapter.health.status" && text == status { status_match = true }
+                },
+                _ => return .None,
+            }
+        }
+        if id_match && status_match { return .Some(item.value) }
+    }
+    .None
+}
+
+priv fn vitals_test_point_count(counts: Shared<Mutex<Counts>>, name: str) -> u64 {
+    let count: u64 = 0
+    let batch = take_batch(counts, true)
+    for item in batch.points {
+        if item.name == name { count += 1 }
+    }
+    count
+}
+
+namespace hearthd
+
+priv layer RefuseVitals: telemetry.Vitals {
+    fn enabled() -> bool { false }
+    fn update(_ready: bool, _adapters: [telemetry.HealthSample]) { assert false }
+}
+
+priv layer RefuseClock: std.sys.Clock {
+    fn now() -> u64 { assert false; 0 }
+    fn wall() -> std.time.Timestamp { assert false; std.time.Timestamp { ns: 0 } }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 { assert false; 0 }
+    fn sleep(_d: std.time.Duration) { assert false }
+}
+
+priv fn gauge_adapter(mut db: storage.Database, id: str, status: str, reason: Option<str>, retired: bool)
+    needs { storage.SQLite } fails { storage.StorageError } {
+    let reason_value: storage.Value = .Null
+    if reason is .Some(code) { reason_value = .Text(code.clone()) }
+    let retired_value: storage.Value = .Null
+    if retired { retired_value = .Text("2026-01-02T00:00:00Z") }
+    db.execute("""
+        INSERT INTO adapter_instances(adapter_id,health_status,health_reason_code,health_source,
+            health_since,health_evidence_at,health_revision,retired_at)
+        VALUES (?1,?2,?3,'core',?4,?4,1,?5)
+        """, [.Text(id.clone()), .Text(status.clone()), reason_value,
+            .Text("2026-01-01T00:00:00Z"), retired_value])?
+}
+
+test "gauge clock publishes one-hot health for active offline adapters and throttles at 250ms" {
+    provide { std.sys.Host, storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("gauges.db")?, .Create)?
+        defer db.close()?
+        gauge_adapter(mut db, "alpha", "healthy", .None, false)?
+        gauge_adapter(mut db, "beta", "unhealthy", .Some("hearth.offline"), false)?
+        gauge_adapter(mut db, "gamma", "unknown", .Some("hearth.awaiting_health"), false)?
+        gauge_adapter(mut db, "old", "healthy", .None, true)?
+        let counts = telemetry.counters()
+        defer { Shared.release_mutex(move counts) }
+        telemetry.vitals_test_enable(counts)
+        provide { telemetry.Vitals.Live(counts, true), std.sys.Clock.Test } {
+            let gauge = new_gauge_clock()
+            refresh_gauge_clock(mut gauge, mut db, true)
+            assert telemetry.vitals_test_ready(counts, true)
+            assert telemetry.vitals_test_point_count(counts, "hearth.core.ready") == 1
+            assert telemetry.vitals_test_point_count(counts, "hearth.adapter.health") == 9
+            assert telemetry.vitals_test_health(counts, "alpha", "healthy") == .Some(1)
+            assert telemetry.vitals_test_health(counts, "alpha", "unhealthy") == .Some(0)
+            assert telemetry.vitals_test_health(counts, "alpha", "unknown") == .Some(0)
+            assert telemetry.vitals_test_health(counts, "beta", "healthy") == .Some(0)
+            assert telemetry.vitals_test_health(counts, "beta", "unhealthy") == .Some(1)
+            assert telemetry.vitals_test_health(counts, "beta", "unknown") == .Some(0)
+            assert telemetry.vitals_test_health(counts, "gamma", "healthy") == .Some(0)
+            assert telemetry.vitals_test_health(counts, "gamma", "unhealthy") == .Some(0)
+            assert telemetry.vitals_test_health(counts, "gamma", "unknown") == .Some(1)
+            assert telemetry.vitals_test_health(counts, "old", "healthy").is_none()
+
+            gauge_adapter(mut db, "delta", "healthy", .None, false)?
+            std.sys.Clock.Test.advance(std.time.nanos(249_999_999))
+            refresh_gauge_clock(mut gauge, mut db, true)
+            assert telemetry.vitals_test_health(counts, "delta", "healthy").is_none()
+            assert telemetry.vitals_test_point_count(counts, "hearth.adapter.health") == 9
+
+            std.sys.Clock.Test.advance(std.time.nanos(1))
+            refresh_gauge_clock(mut gauge, mut db, true)
+            assert telemetry.vitals_test_point_count(counts, "hearth.adapter.health") == 12
+            assert telemetry.vitals_test_health(counts, "delta", "healthy") == .Some(1)
+        }
+    }
+}
+
+test "readiness flips publish immediately while disabled measurements do no work" {
+    provide { std.sys.Host, storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("ready.db")?, .Create)?
+        defer db.close()?
+        gauge_adapter(mut db, "alpha", "healthy", .None, false)?
+        let counts = telemetry.counters()
+        defer { Shared.release_mutex(move counts) }
+        telemetry.vitals_test_enable(counts)
+        let gauge = new_gauge_clock()
+        provide { RefuseVitals, RefuseClock } {
+            refresh_gauge_clock(mut gauge, mut db, true)
+            assert telemetry.vitals_test_point_count(counts, "hearth.core.ready") == 0
+            assert telemetry.vitals_test_point_count(counts, "hearth.adapter.health") == 0
+        }
+        provide { telemetry.Vitals.Live(counts, true), std.sys.Clock.Test } {
+            refresh_gauge_clock(mut gauge, mut db, true)
+            assert telemetry.vitals_test_ready(counts, true)
+            assert telemetry.vitals_test_health(counts, "alpha", "healthy") == .Some(1)
+            std.sys.Clock.Test.advance(std.time.nanos(1))
+            refresh_gauge_clock(mut gauge, mut db, false)
+            assert telemetry.vitals_test_ready(counts, false)
+            assert telemetry.vitals_test_point_count(counts, "hearth.core.ready") == 1
+            std.sys.Clock.Test.advance(std.time.nanos(1))
+            refresh_gauge_clock(mut gauge, mut db, true)
+            assert telemetry.vitals_test_ready(counts, true)
+        }
+    }
+}
+
+test "an open writer transaction skips the read and reports not-ready without interference" {
+    provide { std.sys.Host, storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("transaction.db")?, .Create)?
+        defer db.close()?
+        gauge_adapter(mut db, "alpha", "healthy", .None, false)?
+        let counts = telemetry.counters()
+        defer { Shared.release_mutex(move counts) }
+        telemetry.vitals_test_enable(counts)
+        provide { telemetry.Vitals.Live(counts, true), std.sys.Clock.Test } {
+            let gauge = new_gauge_clock()
+            refresh_gauge_clock(mut gauge, mut db, true)
+            assert telemetry.vitals_test_ready(counts, true)
+            assert telemetry.vitals_test_point_count(counts, "hearth.adapter.health") == 3
+
+            db.begin()?
+            db.execute("UPDATE adapter_instances SET health_status='unhealthy', health_reason_code='hearth.offline'", [])?
+            refresh_gauge_clock(mut gauge, mut db, true)
+            assert db.transaction_open()
+            assert telemetry.vitals_test_ready(counts, false)
+            assert telemetry.vitals_test_point_count(counts, "hearth.adapter.health") == 0
+            db.rollback()?
+            assert !db.transaction_open()
+            refresh_gauge_clock(mut gauge, mut db, true)
+            assert telemetry.vitals_test_ready(counts, true)
+            assert telemetry.vitals_test_health(counts, "alpha", "healthy") == .Some(1)
+        }
+    }
+}
+
+test "a database decode failure omits a partially decoded adapter list but keeps readiness" {
+    provide { std.sys.Host, storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("read-error.db")?, .Create)?
+        defer db.close()?
+        gauge_adapter(mut db, "alpha", "healthy", .None, false)?
+        let counts = telemetry.counters()
+        defer { Shared.release_mutex(move counts) }
+        telemetry.vitals_test_enable(counts)
+        provide { telemetry.Vitals.Live(counts, true), std.sys.Clock.Test } {
+            let gauge = new_gauge_clock()
+            refresh_gauge_clock(mut gauge, mut db, true)
+            assert telemetry.vitals_test_ready(counts, true)
+            assert telemetry.vitals_test_point_count(counts, "hearth.adapter.health") == 3
+            gauge_adapter(mut db, "zeta", "healthy", .None, false)?
+            db.execute("UPDATE adapter_instances SET health_evidence_at='bad' WHERE adapter_id='zeta'", [])?
+            std.sys.Clock.Test.advance(std.time.nanos(250_000_000))
+            refresh_gauge_clock(mut gauge, mut db, true)
+            assert telemetry.vitals_test_ready(counts, true)
+            assert telemetry.vitals_test_point_count(counts, "hearth.core.ready") == 1
+            telemetry.vitals_test_point_count(counts, "hearth.adapter.health") == 0
+            assert telemetry.vitals_test_health(counts, "alpha", "healthy").is_none()
+        }
+    }
+}
+
+test "finish publishes final health despite throttle and avoids reads on an open transaction" {
+    provide { std.sys.Host, storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("final.db")?, .Create)?
+        defer db.close()?
+        gauge_adapter(mut db, "alpha", "healthy", .None, false)?
+        let counts = telemetry.counters()
+        defer { Shared.release_mutex(move counts) }
+        telemetry.vitals_test_enable(counts)
+        provide { telemetry.Vitals.Live(counts, true), std.sys.Clock.Test } {
+            let gauge = new_gauge_clock()
+            refresh_gauge_clock(mut gauge, mut db, true)
+            assert telemetry.vitals_test_ready(counts, true)
+            assert telemetry.vitals_test_health(counts, "alpha", "healthy") == .Some(1)
+            db.execute("UPDATE adapter_instances SET health_status='unhealthy', health_reason_code='hearth.stopped' WHERE adapter_id='alpha'", [])?
+            finish_gauge_clock(mut gauge, mut db)
+            assert telemetry.vitals_test_ready(counts, false)
+            assert telemetry.vitals_test_health(counts, "alpha", "unhealthy") == .Some(1)
+            assert telemetry.vitals_test_health(counts, "alpha", "healthy") == .Some(0)
+            db.begin()?
+            db.execute("UPDATE adapter_instances SET health_status='healthy', health_reason_code=NULL WHERE adapter_id='alpha'", [])?
+            finish_gauge_clock(mut gauge, mut db)
+            assert db.transaction_open()
+            assert telemetry.vitals_test_ready(counts, false)
+            assert telemetry.vitals_test_point_count(counts, "hearth.adapter.health") == 0
+            db.rollback()?
+        }
+    }
+}

@@ -1,0 +1,14 @@
+namespace hearthd.core.agent
+
+test "required keywords activate once and only retained successful selections restore" {
+    let inv = fixture_inventory(false)?
+    assert inv.search("select:create_automation,replace_automation,unknown", 0)? == r#"{"matches":null}"#
+    let result = inv.search("+HISTORY dashboard", 1)?
+    assert result == r#"{"matches":["list_commands"]}"#
+    assert inv.search("select:list_commands", 0)? == result && inv.visible().len() == 5
+    let next = fixture_inventory(false)?
+    next.restore([.Tool { name: "tool_search", call_id: "x", content: result.clone(), modeled_failure: true }])
+    assert next.visible().len() == 4
+    next.restore([.Tool { name: "tool_search", call_id: "y", content: result, modeled_failure: false }])
+    assert next.visible().len() == 5 && next.visible()[4].name == "list_commands"
+}

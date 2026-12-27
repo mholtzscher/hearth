@@ -2,10 +2,12 @@
 
 Definition/history v1 adds calculations without making Core a script runner.
 Entity IDs, Operations, Adapter/Function identities and notification destinations
-remain static. Expr evaluates owned JSON data without I/O or secrets; the pinned
-dependency is in [go.mod](../../go.mod).
-Hearth exposes no host functions and disables `now()`, `date()` and `timezone()`
-(which can load host zoneinfo); use immutable Run timestamps instead of a live clock.
+remain static. The [Blood expression engine](../../blood/hearthd/src/core/expr/program.blood)
+evaluates owned JSON data without I/O or secrets. It is a native Blood
+implementation with its own documented rules, not a drop-in equivalence promise
+for another expression library.
+Hearth exposes no host functions and the engine rejects `now()`, `date()` and
+`timezone()`; use immutable Run timestamps instead of a live clock.
 
 ## Authoring
 
@@ -22,7 +24,7 @@ between the maps, and their combined count is bounded. A branch expression Condi
 is `{"id":"cold","kind":"expression","expr":"vars.temperature < 20"}` and must
 produce a bool. It is not allowed in admission Conditions.
 Delay remains literal-only: `"duration_ms":1000`. Wrappers and `duration_ms_expr`
-are rejected; native elapsed waiting is unchanged.
+are rejected; elapsed waiting is unchanged.
 
 ```json
 {
@@ -52,8 +54,8 @@ policy. Initial expressions can read immutable `run` and `trigger`, not `vars`
 or `steps`. Every assignment batch sees the pre-batch context: `a=vars.b` and
 `b=vars.a` swap values. Batches apply atomically after evidence commits, survive
 selected branches, and are isolated between Runs. There are no global variables,
-deletion, or assignment operators that mutate Run context. Native `let` introduces
-only an expression-local value.
+deletion, or assignment operators that mutate Run context. `let` introduces only
+an expression-local value.
 
 Invoked child Runs have `trigger.kind == "invocation"`, an empty
 `trigger.matched_trigger_ids`, and `trigger.evidence` containing
@@ -76,15 +78,17 @@ never become fallback null. Retained State is not a live reachability check.
 
 ## Missing values and numbers
 
-The language is native Expr, not a Hearth dialect. A missing map key returns
+The expression language is Blood's own engine, not a Hearth script dialect.
+A missing map key returns
 `nil`: `vars.occupied != true` is true when absent, and `vars.target ?? 20` supplies
 a default for missing or nil. Use membership (`"occupied" in vars`) to distinguish
 absence from a present nil. Access through nil may fail; guard a possibly unreached
 output with `steps.forecast?.output ?? []`. Step references are runtime lookups,
-not a static dependency graph. There are no Hearth `get` or `has` helpers.
+not a static dependency graph. The engine provides generic builtins such as
+`get`, but there are no Hearth-specific helper functions.
 
-Native operators, conversions, builtins, optional access, predicates and `let`
-are supported. For example:
+The engine supports operators, conversions, builtins, optional access,
+predicates and `let`. For example:
 `let hours = steps.forecast?.output?.hours ?? []; map(filter(hours, {.rain}), {.temperature})`.
 Condition groups evaluate every leaf; laziness
 applies inside expressions, not across a Condition tree. Expression failure is
@@ -99,12 +103,13 @@ JSON history cannot preserve every int/float distinction and is never a resumed
 expression environment. Opaque literal effect payloads preserve vendor numbers,
 but unsupported numbers cannot later enter an expression through State/output.
 
-Native integer arithmetic can **wrap at 64 bits**: `9223372036854775807 + 1` becomes
+Integer arithmetic can **wrap at 64 bits**: `9223372036854775807 + 1` becomes
 `-9223372036854775808`. Bound values before overflow; destination validation is
 not an overflow detector. Division/mixed arithmetic use float64 and may lose
-integer precision. Conversions such as `int("2")` follow Expr, not strict JSON
-ingress rules. Nonfinite or unsupported final results cannot enter context/history;
-intermediate arithmetic is native and is not guarded at each operation. Avoid
+integer precision. Conversions such as `int("2")` use the engine's conversion
+rules, not strict JSON ingress rules. Nonfinite or unsupported final results
+cannot enter context/history;
+intermediate arithmetic is performed by the engine and is not guarded at each operation. Avoid
 round-tripping exact integers through `fromJSON`, float conversions or strings
 when precision matters.
 
@@ -126,20 +131,23 @@ that live context. History is inspection evidence, never a source for resumed st
 
 `run` and `trigger` never change. A failed or uncertain gate stops downstream work.
 
-The [definition schema](../../internal/modules/automations/automation-definition.schema.json),
-[definition validation](../../internal/modules/automations/definition_validation.go),
-[value bindings](../../internal/modules/automations/value_binding.go),
-[Automation expression policy](../../internal/modules/automations/internal/exprvalue/policy.go),
-and [shared expression policy](../../internal/platform/exprvalue/policy.go)
+The [definition schema](../../contracts/automations/v1/automation-definition.schema.json),
+[definition validation](../../blood/hearthd/src/core/automations/definition.blood),
+[value bindings](../../blood/hearthd/src/core/automations/bindings.blood),
+[expression compiler](../../blood/hearthd/src/core/expr/program.blood),
+[expression limits](../../blood/hearthd/src/core/expr/limits.blood), and
+[expression evaluation](../../blood/hearthd/src/core/expr/evaluate.blood)
 own the current source, tree, value, container, and context bounds. HTTP request
-envelope limits are owned by [Automation HTTP create](../../internal/modules/automations/httpapi/create_automation.go).
+envelope limits are owned by
+[Automation HTTP create](../../blood/hearthd/src/api/create_automation.blood) and
+[Automation replacement](../../blood/hearthd/src/api/replace_automation.blood).
 Data Steps share the effect/data leaf bound with effect Steps. Each evaluation
-uses a fresh VM with a limited allocation budget.
+uses a fresh evaluator with a limited allocation and work budget.
 Container allocations and intermediate string construction (concatenation and
 string-producing builtins) are charged against that shared budget. This is not an
 exact byte budget or a full memory sandbox: not every allocation is charged.
 Input, candidate context and final output checks remain separate. Constant
-folding is disabled so constructions occur in the VM rather than during
+folding is disabled so constructions occur in the evaluator rather than during
 compilation.
 
 Copying bounds traversal, container sizes and aggregate raw string bytes before
@@ -148,8 +156,8 @@ context limit. Escaping can temporarily allocate more than the final accepted li
 There is no aggregate Run-history byte or record quota. Intermediate values and
 complete Condition evaluations remain available under ordinary history retention.
 
-There is **no hard execution timeout or VM preemption**. Cancellation is checked
-before/after evaluation. Native workloads may occupy a Run worker for several
+There is **no hard execution timeout or preemption**. Cancellation is checked
+before and after evaluation. Heavy expressions may occupy a Run worker for several
 seconds or more; source/node and allocation limits are not a CPU or responsiveness
 guarantee. Keep household expressions small.
 
@@ -187,42 +195,32 @@ within which the Condition ID is resolved. Definition-time syntax diagnostics
 retain source locations. See [definition diagnostics](automation-definition-diagnostics.md)
 for request-relative pointers and UTF-8 byte spans; these are not persisted runtime targets.
 
-Before upgrade, stop Core cleanly and take a consistent SQLite backup, accounting
-for WAL state. Retain its matching binary. Migrations 21/22 on main retain their
-documented earlier development resets. Migration 23 itself is preserving: it
-keeps v2 literal definitions byte-for-byte in every retained immutable revision,
-including non-head revisions referenced by history. It preserves metadata, existing executions,
-holds, receipts and schedule progress. Old Runs are `legacy_unavailable`; no
-historical values are manufactured. Active old Runs are interrupted, not resumed.
+Blood stores Automation definitions and history in the current marked schema
+([automations_schema.blood](../../blood/hearthd/src/storage/automations_schema.blood)).
+Only an explicit `--create` initializes a fresh path; normal startup rejects
+legacy Goose36, unmarked, unknown, or incomplete files before mutation. Convert a
+stopped synthetic Goose36 original only with
+`hearthd migrate --from SOURCE --to TARGET` into a new path. Migration validates
+every retained definition and copies definition revisions byte-for-byte,
+preserving retained history, metadata, schedule progress, and existing
+`data_evidence` labels. Old runs whose values were unavailable remain
+`legacy_unavailable`; no historical values are manufactured. Active old Runs are
+not resumed. There is no numbered in-place migration, automatic reset, or
+adoption of older development databases.
 
-Core's migration provider validates stored v2 documents against a frozen schema
-inside the upgrade transaction before changing data. Use Core's normal startup
-upgrade path; do not execute the SQL files for migrations 23 or 24 with a
-standalone runner, which would bypass their data conversion.
+The definition JSON Schema in
+[contracts/automations/v1/automation-definition.schema.json](../../contracts/automations/v1/automation-definition.schema.json)
+declares `$id: urn:hearth:schema:automation-definition:v1`. Public definition
+and history payloads follow the v1 fields documented in this guide and require
+no body version member; history responses do not carry a separate history schema
+identifier. An oversized opaque literal may migrate losslessly and fail
+explicitly only if reached under the current payload cap; it is never truncated.
+Retained value number tokens stay unchanged; historical reads check shape,
+variable names, and execution consistency without recalculating old literal
+results under today's numeric rules, while new writes still enforce literal
+equality. `run_data_limit` remains readable in old history but is no longer
+emitted.
 
-Migration 24 preserves existing revisions and value history. It converts failure
-pointers to logical fields or Condition IDs using the retained revision, removes
-runtime spans, and drops aggregate counters. Retained value number tokens stay
-unchanged. Historical reads check shape, variable names and execution consistency
-without recalculating old literal results under today's numeric rules; new writes
-still enforce literal equality. `run_data_limit` remains readable in old history
-but is no longer emitted.
-
-Public definition and history schemas use
-`urn:hearth:schema:automation-definition:v1` and
-`urn:hearth:schema:automation-history:v1`; response bundles also use v1.
-The unreleased schema identifiers were reset to v1. There is no mandatory body
-version, so this metadata reset does not rewrite stored documents. The frozen v2
-schema used by migration 23 describes the earlier pre-expression storage shape.
-An oversized opaque literal may migrate losslessly and fail explicitly only if
-reached under the new payload cap; it is never truncated.
-
-The closed #222 branch used an **unmerged migration 20** that differs from main's
-migration 20. Its development databases are a separate lineage: keep them intact,
-use fresh storage or restore a suitable pre-feature backup, and do not assume
-renumbering a migration makes those schemas interchangeable. The application does
-not automatically reset or adopt such worktree databases.
-
-Rollback requires stopping Core and restoring the matching pre-upgrade backup
-with the previous binary. Goose Down refuses lossy conversion. An older binary
-must not open the upgraded database.
+Rollback uses the stopped original source or a matching pre-upgrade backup with
+its matching older binary. An older binary must not open the migrated target;
+there are no lossy Down conversions or automatic downgrade.

@@ -1,0 +1,38 @@
+#!/bin/sh
+set -eu
+
+if [ "$#" -lt 1 ] || [ "$#" -gt 2 ] || [ -z "$1" ]; then
+    echo "usage: $0 PREFIX [ARCHIVE]" >&2
+    exit 2
+fi
+
+# llhttp release/v9.5.0, generated C sources.
+commit=ef74aca5c673d6f682214a63ec9f5d23aff977f4
+sha=00f3865dca2eefc444a0ba8fa030bc91a0b314e1de79b0463429261f41252822
+work=$(mktemp -d "${TMPDIR:-/tmp}/blood-llhttp.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+
+if [ "$#" -eq 2 ]; then
+    cp "$2" "$work/source.tar.gz"
+else
+    curl -q -fsSL --proto '=https' --proto-redir '=https' \
+        "https://codeload.github.com/nodejs/llhttp/tar.gz/$commit" -o "$work/source.tar.gz"
+fi
+
+(
+    cd "$work"
+    echo "$sha  source.tar.gz" > checksum
+    if command -v sha256sum >/dev/null; then
+        sha256sum -c checksum
+    else
+        shasum -a 256 -c checksum
+    fi
+    tar -xzf source.tar.gz --strip-components=1
+    "${CC:-cc}" -std=c11 -O2 -fPIC -Iinclude -c src/api.c src/http.c src/llhttp.c
+    ar rcs libllhttp.a api.o http.o llhttp.o
+)
+
+mkdir -p "$1/include" "$1/lib" "$1/share/licenses/llhttp"
+cp "$work/include/llhttp.h" "$1/include/"
+cp "$work/libllhttp.a" "$1/lib/"
+cp "$work/LICENSE" "$work/LICENSE-MIT" "$1/share/licenses/llhttp/"

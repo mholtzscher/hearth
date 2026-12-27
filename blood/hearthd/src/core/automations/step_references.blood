@@ -1,0 +1,92 @@
+namespace hearthd.core.automations
+
+priv fn validate_branch_references(mut db: hearthd.storage.Database, node: BranchCondition, path: str, step: Option<str>)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, DefinitionFailure } {
+    match node {
+        .State(payload) => check_conditions(mut db, payload.tree(), path, step)?,
+        .All(_, children) => { for i in 0..children.len() { validate_branch_references(mut db, children[i], "$path/children/$i", step)? } },
+        .Any(_, children) => { for i in 0..children.len() { validate_branch_references(mut db, children[i], "$path/children/$i", step)? } },
+        .Not(_, child) => validate_branch_references(mut db, child, "$path/child", step)?,
+        .Expression(_, _) => (),
+        .Trigger(_, _) => (),
+    }
+}
+
+priv fn validate_command_reference(mut db: hearthd.storage.Database, entity: sdk.EntityId, operation: str, parameters: ValueBinding)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, DefinitionError } {
+    let target = hearthd.core.devices.command_target(mut db, entity) catch {
+        hearthd.core.devices.CommandError.EntityNotFound | hearthd.core.devices.CommandError.UnsupportedOperation |
+        hearthd.core.devices.CommandError.CommandIdConflict | hearthd.core.devices.CommandError.CommandNotFound |
+        hearthd.core.devices.CommandError.InvalidTransition => fail DefinitionError.Entity,
+        _ => ?,
+    }
+    match parameters.body {
+        .Literal(value) => {
+            let .Object(args) = value else { fail .Invalid }
+            let _ = hearthd.core.devices.bound_operation(target.support, operation, args) ?? fail .Invalid
+        },
+        .Expression { .. } => {
+            if !hearthd.core.devices.operation_supported(target.support, operation) { fail .Invalid }
+        },
+    }
+}
+
+priv fn validate_step_references(mut db: hearthd.storage.Database, steps: [Step], parent: str)
+    needs { hearthd.storage.SQLite, hearthd.core.Digest } fails { hearthd.storage.StorageError, DefinitionFailure } {
+    for i in 0..steps.len() {
+        let step = steps[i]
+        let path = "$parent/$i"
+        let owner: Option<str> = .Some(step.id().to_owned())
+        match step.body() {
+            .Command { entity_id, operation, parameters } => validate_command_reference(mut db, entity_id, operation, parameters) catch {
+                DefinitionError.Entity => {
+                    let issue = definition_issue("$path/entity_id", owner)
+                    issue.error = .Entity
+                    fail issue_failure(move issue)
+                },
+                DefinitionError.Invalid | DefinitionError.Missing | DefinitionError.Destination => fail issue_failure(definition_issue(path, owner)),
+                _ => ?,
+            },
+            .ReadState { entity_id, .. } => check_state(mut db, entity_id, [], path, owner)?,
+            .Notification { destination_id, .. } => {
+                let found = false
+                db.query("SELECT id FROM notification_destinations WHERE id=?", [.Text(destination_id.as_str().to_owned())]) { row =>
+                    found = row.len() == 1
+                    .Ok(())
+                }?
+                if !found { fail issue_failure(reference_issue("$path/destination_id", owner, .MissingDestination(destination_id.clone()))) }
+            },
+            .SubAutomation(id) => {
+                let found = false
+                db.query("""
+                    SELECT a.id,a.revision,r.definition_json FROM automations a
+                    LEFT JOIN automation_definition_revisions r ON r.automation_id=a.id AND r.revision=a.revision
+                    WHERE a.id=?
+                    """, [.Text(id.clone())]) { row =>
+                    match try definition_from_row(row) {
+                        .Ok(_) => { found = true; .Ok(()) },
+                        .Err(e) => .Err(e),
+                    }
+                }?
+                if !found { fail issue_failure(reference_issue("$path/automation_id", owner, .MissingAutomation(id.clone()))) }
+            },
+            .If { conditions, then_steps, otherwise } => {
+                validate_branch_references(mut db, conditions, "$path/conditions", owner)?
+                validate_step_references(mut db, then_steps, "$path/then")?
+                if otherwise is .Some(arm) { validate_step_references(mut db, arm, "$path/else")? }
+            },
+            .Choose { branches, fallback } => {
+                for j in 0..branches.len() {
+                    let branch = branches[j]
+                    validate_branch_references(mut db, branch.conditions, "$path/branches/$j/conditions", owner)?
+                    validate_step_references(mut db, branch.steps, "$path/branches/$j/steps")?
+                }
+                if fallback is .Some(arm) { validate_step_references(mut db, arm, "$path/default")? }
+            },
+            .Function { adapter_id, function_key, contract_fingerprint, arguments } =>
+                validate_function_reference(mut db, adapter_id, function_key, contract_fingerprint, arguments, path, owner)?,
+            .Delay(_) => (),
+            .SetVariables(_) => (),
+        }
+    }
+}

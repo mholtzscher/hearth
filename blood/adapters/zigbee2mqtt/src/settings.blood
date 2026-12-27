@@ -1,0 +1,10 @@
+namespace zigbee2mqtt
+
+pub struct Settings { priv host: str, priv port: u16, priv topic: str }
+
+/// The shell splits the broker URL before constructing a subscription.
+pub fn Settings.new(move host: str, port: u16, move topic: str) -> Option<Settings> {
+    if host.is_empty() || port == 0 { return .None }
+    let _ = sdk.BindingKey.parse(topic) ?? return .None
+    .Some(Settings { host, port, topic })
+}

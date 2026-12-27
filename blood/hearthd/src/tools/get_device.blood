@@ -1,0 +1,49 @@
+namespace hearthd.tools
+
+pub fn get_device(mut db: hearthd.storage.Database, p: Parameters, household: str) -> ToolResult needs { hearthd.storage.SQLite } {
+    match try read_device(mut db, p, household) {
+        .Ok(result) => move result,
+        .Err(reason) => device_parameter_error(reason),
+    }
+}
+
+priv fn read_device(mut db: hearthd.storage.Database, p: Parameters, household: str) -> ToolResult
+    needs { hearthd.storage.SQLite } fails { ParameterError } {
+    p.only(["device_id", "entity_cursor", "entity_limit", "units"])?
+    let page = p.entity_page()?
+    let raw = p.text("device_id")?
+    let .Ok(id) = try sdk.DeviceId.parse(raw) else { return bad_device_id() }
+    let system = read_system(p, household)?
+    let after: Option<sdk.EntityId> = .None
+    if page.cursor is .Some(token) {
+        let .Ok(key) = try device_position(token, .Some(id.clone())) else {
+            return failure("invalid_request", "invalid entity cursor", "{}")
+        }
+        let .Ok(entity) = try sdk.EntityId.parse(key) else {
+            return failure("invalid_request", "invalid entity cursor", "{}")
+        }
+        after = .Some(move entity)
+    }
+    let aggregate = match try hearthd.core.devices.get_device(mut db, id, after, page.limit) {
+        .Ok(.Some(result)) => move result,
+        .Ok(.None) => return failure("device_not_found", "device not found", "{}"),
+        .Err(.InvalidInput) => return failure("invalid_request", "invalid page", "{}"),
+        .Err(_) => return internal_error(),
+    }
+    let w = std.json.Writer.new()
+    w.begin_object()
+    device_fields(mut w, aggregate.device, false)
+    w.key("entities")
+    w.begin_array()
+    for item in aggregate.entities.items {
+        if (try write_entity(mut w, item, system, false)).is_err() { return internal_error() }
+    }
+    w.end_array()
+    if aggregate.entities.has_more {
+        let last = aggregate.entities.items[aggregate.entities.items.len()-1].id
+        let .Ok(next) = try device_cursor(last.as_str(), .Some(move id)) else { return internal_error() }
+        w.field_str("next_entity_cursor", next)
+    }
+    w.end_object()
+    success_json(w.finish())
+}

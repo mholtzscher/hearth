@@ -1,0 +1,176 @@
+namespace hearthd
+
+test "fragmented chunked request preserves spans and resets framing for a pipelined HEAD" {
+    provide { std.sys.Host, std.sys.Threads.Live, api.Http } {
+        let s = api.Server.open("127.0.0.1", 0)?
+        defer s.close()
+        let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(s.bound_port()), .None)?
+        defer std.sys.Net.close_quiet(move fd)
+        for fragment in ["POST /m", "cp?q=1 HTTP/1.1\r\nHo", "st: local", "host\r\nMcp-Na", "me: ex", "ample\r\nTransfer-Enc", "oding: chunked\r\n\r\n3\r", "\na\0", "b\r\n0\r\n"] {
+            std.sys.Net.send(fd, fragment)?
+            s.idle()?
+            s.idle()?
+            assert s.next()?.is_none()
+        }
+        std.sys.Net.send(fd, "\r\nHEAD /second HTTP/1.1\r\nHost: localhost\r\n\r\n")?
+        let first = request(mut s)?
+        assert first.chunked && first.target == "/mcp?q=1" && first.body == std.bytes.of_str("a\0b")
+        assert s.request_header(first.token, .McpName)? == .Some("example")
+        assert s.local_loopback(first.token)?
+        s.header(first.token, "Connection", "keep-alive")?
+        s.reply(first.token, 200, "text/plain", "first")?
+        let second = request(mut s)?
+        assert !second.chunked && second.method == .Head && second.target == "/second"
+        assert s.request_header(second.token, .McpName)?.is_none()
+        s.reply(second.token, 200, "text/plain", "second")?
+        let text = response(mut s, fd)?
+        assert text.contains("\r\n\r\nfirstHTTP/1.1 200") && text.contains("Content-Length: 6\r\n")
+        assert text.ends_with("\r\n\r\n")
+    }
+}
+
+test "agent rejects declared and cumulative chunk sizes before payload or application handoff" {
+    provide { std.sys.Host, std.sys.Threads.Live, api.Http } {
+        let s = api.Server.open("127.0.0.1", 0)?
+        defer s.close()
+        let head = "POST /v1/agent/conversations/a/messages/stream?q=1 HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json; charset=utf-8\r\n"
+        for framing in ["Expect: 100-continue\r\nContent-Length: 1048577\r\n\r\n", "Transfer-Encoding: chunked\r\n\r\n1\r\na\r\n100000\r\n"] {
+            let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(s.bound_port()), .None)?
+            defer std.sys.Net.close_quiet(move fd)
+            std.sys.Net.send(fd, "$head$framing")?
+            let text = response(mut s, fd)?
+            assert text.starts_with("HTTP/1.1 413 ") && text.contains("Content-Type: application/json\r\n")
+            assert text.ends_with("\r\n\r\n{\"error\":\"request body is too large\"}\n")
+            assert s.next()?.is_none()
+        }
+    }
+}
+
+test "MCP query refuses declarations over four MiB with plain text" {
+    provide { std.sys.Host, std.sys.Threads.Live, api.Http } {
+        let s = api.Server.open("127.0.0.1", 0)?
+        defer s.close()
+        let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(s.bound_port()), .None)?
+        defer std.sys.Net.close_quiet(move fd)
+        std.sys.Net.send(fd, "POST /mcp?q HTTP/1.1\r\nHost: localhost\r\nContent-Length: 4194305\r\n\r\n")?
+        let text = response(mut s, fd)?
+        assert text.starts_with("HTTP/1.1 413 ") && text.contains("Content-Type: text/plain; charset=utf-8")
+        assert text.ends_with("\r\n\r\nrequest body exceeds 4194304 bytes\n")
+        assert s.next()?.is_none()
+    }
+}
+
+test "invalid framing rejects the entire connection before pipelined dispatch" {
+    provide { std.sys.Host, std.sys.Threads.Live, api.Http } {
+        let s = api.Server.open("127.0.0.1", 0)?
+        defer s.close()
+        for invalid in ["HTTP/1.0\r\nHost: localhost", "HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nTransfer-Encoding: chunked", "HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nContent-Length: 0"] {
+            let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(s.bound_port()), .None)?
+            defer std.sys.Net.close_quiet(move fd)
+            std.sys.Net.send(fd, "POST / $invalid\r\n\r\nGET / HTTP/1.1\r\nHost: localhost\r\n\r\n")?
+            assert response(mut s, fd)?.starts_with("HTTP/1.1 400 ")
+            assert s.next()?.is_none()
+        }
+    }
+}
+
+test "32 held requests leave room for an overload reply and recover on disconnect" {
+    provide { std.sys.Host, std.sys.Threads.Live, api.Http } {
+        let s = api.Server.open("127.0.0.1", 0)?
+        defer s.close()
+        let addr = std.sys.SocketAddr.localhost(s.bound_port())
+        let held = Vec.new_linear<std.os.Fd>()
+        defer Vec.drain_with(move held) { move fd => std.sys.Net.close_quiet(move fd) }
+        for _ in 0..32 {
+            let fd = std.sys.Net.connect(addr, .None)?
+            held.push_linear(move fd)
+            std.sys.Net.send(held[held.len_linear() - 1], "GET /held HTTP/1.1\r\nHost: localhost\r\n\r\n")?
+            assert request(mut s)?.target == "/held"
+        }
+        let extra = std.sys.Net.connect(addr, .None)?
+        defer std.sys.Net.close_quiet(move extra)
+        std.sys.Net.send(extra, "GET /extra HTTP/1.1\r\nHost: localhost\r\n\r\n")?
+        assert response(mut s, extra)?.starts_with("HTTP/1.1 503 ")
+        assert s.next()?.is_none()
+        std.sys.Net.close_quiet(held.pop_linear()?)
+        s.idle()?
+        let token = complete(mut s, .None)?
+        assert (try s.drained(token)) is .Err(.Gone)
+    }
+}
+
+test "sequential keep-alive resets body limits and suppresses 204 and 304 payloads" {
+    provide { std.sys.Host, std.sys.Threads.Live, api.Http } {
+        let s = api.Server.open("127.0.0.1", 0)?
+        defer s.close()
+        let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(s.bound_port()), .None)?
+        defer std.sys.Net.close_quiet(move fd)
+        let statuses: Vec<i32> = [204, 304]
+        for status in statuses {
+            std.sys.Net.send(fd, "POST /mcp HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1\r\n\r\nx")?
+            let r = request(mut s)?
+            assert r.body == std.bytes.of_str("x")
+            s.header(r.token, "Connection", "keep-alive")?
+            s.reply(r.token, status, "", "forbidden")?
+            s.idle()?
+        }
+        std.sys.Net.send(fd, "POST /other HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1048577\r\n\r\n")?
+        let text = response(mut s, fd)?
+        assert text.starts_with("HTTP/1.1 204 ") && text.contains("\r\n\r\nHTTP/1.1 304 ")
+        assert text.contains("\r\n\r\nHTTP/1.1 413 ") && !text.contains("forbidden")
+        assert s.next()?.is_none()
+    }
+}
+
+test "16 KiB head budget includes the request line and terminating CRLF" {
+    provide { std.sys.Host, std.sys.Threads.Live, api.Http } {
+        let s = api.Server.open("127.0.0.1", 0)?
+        defer s.close()
+        let prefix = "GET / HTTP/1.1\r\nHost: localhost\r\nX-Pad: "
+        for extra in 0..2 {
+            let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(s.bound_port()), .None)?
+            defer std.sys.Net.close_quiet(move fd)
+            std.sys.Net.send(fd, prefix)?
+            std.sys.Net.send(fd, Vec.filled<u8>(16384 + extra - prefix.len() - 4, 97))?
+            std.sys.Net.send(fd, "\r\n\r\n")?
+            if extra == 0 {
+                let r = request(mut s)?
+                s.reply(r.token, 200, "", "ok")?
+                assert response(mut s, fd)?.ends_with("ok")
+            } else {
+                assert response(mut s, fd)?.starts_with("HTTP/1.1 431 ")
+                assert s.next()?.is_none()
+            }
+        }
+    }
+}
+
+test "split mixed-case traceparent is isolated to its request" {
+    provide { std.sys.Host, std.sys.Threads.Live, api.Http } {
+        let s = api.Server.open("127.0.0.1", 0)?
+        defer s.close()
+        let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(s.bound_port()), .None)?
+        defer std.sys.Net.close_quiet(move fd)
+        let valid = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+        std.sys.Net.send(fd, "GET /trace HTTP/1.1\r\nHost: localhost\r\nTrAcEpAr")?
+        s.idle()?
+        s.idle()?
+        assert s.next()?.is_none()
+        std.sys.Net.send(fd, "EnT: 00-4bf92f3577b34")?
+        s.idle()?
+        s.idle()?
+        assert s.next()?.is_none()
+        std.sys.Net.send(fd, "da6a3ce929d0e0e4736-00f067aa0ba902b7-01\r\n\r\nGET /plain HTTP/1.1\r\nHost: localhost\r\n\r\n")?
+        let first = request(mut s)?
+        assert first.target == "/trace"
+        assert s.request_header(first.token, .Traceparent)? == .Some(valid)
+        s.header(first.token, "Connection", "keep-alive")?
+        s.reply(first.token, 200, "text/plain", "one")?
+        let second = request(mut s)?
+        assert second.target == "/plain"
+        assert s.request_header(second.token, .Traceparent)?.is_none()
+        s.reply(second.token, 200, "text/plain", "two")?
+        let text = response(mut s, fd)?
+        assert text.contains("\r\n\r\noneHTTP/1.1 200") && text.ends_with("two")
+    }
+}

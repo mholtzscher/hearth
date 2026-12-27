@@ -1,0 +1,21 @@
+namespace hearthd.api
+
+priv fn history_status(status: hearthd.core.automations.RunStatus) -> str {
+    match status {
+        .Running => "running", .Succeeded => "succeeded", .Failed => "failed", .Interrupted => "interrupted",
+    }
+}
+
+priv fn skip_reason(reason: hearthd.core.automations.SkipReason) -> str {
+    match reason {
+        .Busy => "automation_busy", .Stale => "stale_fact",
+        .ConditionsFalse => "conditions_false", .ConditionsUnknown => "conditions_unknown",
+    }
+}
+
+priv fn lifecycle_times(start: Option<std.time.Timestamp>, end: Option<std.time.Timestamp>) -> str {
+    let text = ""
+    if start is .Some(at) { text.push(",\"started_at\":\"${std.time.format_rfc3339(at)}\"") }
+    if end is .Some(at) { text.push(",\"completed_at\":\"${std.time.format_rfc3339(at)}\"") }
+    move text
+}

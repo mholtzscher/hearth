@@ -1,0 +1,31 @@
+namespace hearthd.presentation
+
+// v0.46 devices.Presenter.field and httpapi.wrapStateQuantities expose a resolved
+// scale on metadata and display readings, leaving the canonical pair unadorned.
+test "singleton UV keeps WHO bands without a drawable range" {
+    let raw = r#"{"state":{"maximum":3,"minimum":3,"quantity_kind":"uv_index","scale":{"standard":"who_uv"},"unit":"index"},"operations":{}}"#
+    let support = hearthd.core.devices.decode_support("hearth.numericsensor/v1", raw)?
+    if support is .Numeric(sensor) {
+        let w = std.json.Writer.new()
+        w.begin_object()
+        reading(mut w, "", 3.0, sensor.quantity(), sensor.scale(), "canonical", .Metadata)
+        reading(mut w, "canonical", 3.0, sensor.quantity(), sensor.scale(), "canonical", .Paired)
+        reading(mut w, "display", 3.0, sensor.quantity(), sensor.scale(), "us", .Paired)
+        w.end_object()
+        let scale = r#"{"kind":"continuous","standard":"who_uv","bands":[{"from":0,"words":"Low","concern":"normal"},{"from":3,"words":"Moderate","concern":"elevated"},{"from":6,"words":"High","concern":"elevated"},{"from":8,"words":"Very high","concern":"high"},{"from":11,"words":"Extreme","concern":"high"}]}"#
+        let expected = r#"{"":{"unit":"index","label":"index","fraction_digits":1,"scale":SCALE},"canonical":{"value":3,"unit":"index"},"display":{"value":3,"unit":"index","label":"index","fraction_digits":1,"scale":SCALE}}"#
+        assert w.finish() == expected.replace("SCALE", scale)
+    } else { assert false }
+}
+
+test "custom scale projects its thresholds in the same unit as the display value" {
+    let raw = r#"{"state":{"maximum":30,"minimum":0,"quantity_kind":"temperature","scale":{"kind":"continuous","bands":[{"from":0,"words":"Cool","concern":"neutral"},{"from":20,"words":"Warm","concern":"normal"}]},"unit":"Cel"},"operations":{}}"#
+    let support = hearthd.core.devices.decode_support("hearth.numericsensor/v1", raw)?
+    if support is .Numeric(sensor) {
+        let w = std.json.Writer.new()
+        w.begin_object()
+        reading(mut w, "display", 20.0, sensor.quantity(), sensor.scale(), "us", .Paired)
+        w.end_object()
+        assert w.finish() == r#"{"display":{"value":68,"unit":"[degF]","label":"°F","fraction_digits":1,"range":{"minimum":32,"maximum":86},"scale":{"kind":"continuous","bands":[{"from":32,"words":"Cool","concern":"neutral"},{"from":68,"words":"Warm","concern":"normal"}]}}}"#
+    } else { assert false }
+}

@@ -1,7 +1,42 @@
-adapter_id: whatsapp-main
-nats_url: nats://127.0.0.1:4222
-recipient_id: user:example-creator
-token_file: /run/secrets/whatsapp-agent-token
-destination:
-  key: household
-  name: Household alerts
+# WhatsApp notification destination for one agent and one creator recipient.
+# Copy this file to a private configuration file, or copy the `adapters` entry
+# below into an existing household configuration. See docs/guides/whatsapp.md.
+# Use --create only when sqlite_path does not exist yet.
+# These chats are not end-to-end encrypted; use them only for non-sensitive
+# household notifications that the recipient has opted into.
+http_addr: 127.0.0.1:8080
+sqlite_path: .data/hearthd.db
+household_timezone: UTC
+household_unit_system: metric
+observation_retention: 720h
+automation_history_retention: 720h
+agent:
+  provider: openai
+  model: gpt-5.6-luna
+  base_url: ""
+  reasoning_effort: none
+  service_tier: ""
+  max_iterations: 10
+  history_retention: 720h
+  starter_questions:
+    enabled: true
+    refresh_interval: 1h
+  turn_timeout: 5m
+# Core always constructs the household agent; set HEARTH_OPENAI_API_KEY in the
+# process environment for the selected openai provider. Keep keys out of YAML.
+
+adapters:
+  - kind: whatsapp
+    adapter_id: whatsapp-main
+    settings:
+      # Complete opaque user:<id> from the one-time setup lookup, not a phone number.
+      recipient_id: 'user:example-creator'
+      # Store the agent API key in this private regular file (optional trailing
+      # newline). Alternatively remove token_file and set token_env to the name of
+      # an environment variable holding the key. Never put the key in YAML.
+      token_file: /run/secrets/whatsapp-agent-token
+      # Keep adapter_id and destination.key stable; together they determine the
+      # destination identity.
+      destination:
+        key: household
+        name: Household alerts

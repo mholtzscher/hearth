@@ -1,0 +1,160 @@
+namespace hearthd.core.automations
+
+priv fn paused_definition() -> Definition fails { DefinitionError } {
+    parse_create(r#"{"name":"Pause","enabled":false,"triggers":[{"id":"clock","kind":"cron","expression":"0 7 * * *"}],"steps":[{"id":"wait","kind":"delay","duration_ms":1}]}"#)?
+}
+
+test "guarded replacement reopens without sequence progress and deletion preserves pinned Run evidence" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let path = dir.join("heads.db")?
+        let at = std.time.parse_rfc3339("2026-01-01T00:01:00Z")?
+        let id = "aut_01950000-0000-7000-8000-000000000010"
+        {
+            let db = hearthd.storage.Database.boot(path, .Create)?
+            defer db.close()?
+            let _ = execution_fixture(mut db, "10", household())?
+            db.batch("INSERT INTO automation_sequences(automation_id,revision,trigger_id,activated_at,completed_json) SELECT id,revision,'old',updated_at,'[]' FROM automations")?
+            let saved = replace(mut db, id, 1, paused_definition()?, at)?
+            assert saved.automation.revision == 2 && saved.updated_at == at && saved.created_at < at
+            assert try {
+                let _ = replace(mut db, id, 1, paused_definition()?, at)?
+                false
+            } catch { ManagementError.RevisionConflict => true, _ => ? }
+            assert try {
+                delete(mut db, id, 1)?
+                false
+            } catch { ManagementError.RevisionConflict => true, _ => ? }
+            assert !db.transaction_open()
+        }
+        let db = hearthd.storage.Database.boot(path, .Existing)?
+        defer db.close()?
+        let restored = get(mut db, id, at)?
+        assert restored.automation.definition.name() == "Pause"
+        assert enabled(mut db)?.is_empty()
+        expect_count(mut db, "SELECT count(*) FROM automation_sequences", 0)?
+        expect_count(mut db, "SELECT count(*) FROM automation_definition_revisions", 2)?
+        delete(mut db, id, 2)?
+        assert try {
+            let _ = get(mut db, id, at)?
+            false
+        } catch { ManagementError.NotFound => true, _ => ? }
+        assert prune_batch(mut db, at, 10)? == Pruned { history: 0, revisions: 1 }
+        expect_count(mut db, """
+            SELECT count(*) FROM automation_history h JOIN automation_definition_revisions r
+            ON r.automation_id=h.automation_id AND r.revision=h.definition_revision
+            WHERE h.run_status='running' AND r.revision=1 AND json_extract(r.definition_json,'$.name')='High tree pollen'
+            """, 1)?
+    }
+}
+
+test "saved cycles allow child deletion while stale parent submission fails" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("children.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:01:00Z")?
+        let child = create(mut db, paused_definition()?, at)?
+        let raw = "{\"name\":\"Call\",\"enabled\":true,\"triggers\":[{\"id\":\"clock\",\"kind\":\"cron\",\"expression\":\"0 7 * * *\"}],\"steps\":[{\"id\":\"call\",\"kind\":\"sub_automation\",\"automation_id\":\"${child.id}\"}]}"
+        let parent = create(mut db, parse_create(raw)?, at)?
+        let _ = replace(mut db, child.id, 1, parse_create(raw.replace(child.id, parent.id))?, at)?
+        let first = list(mut db, .None, 1)?
+        assert first.more && first.items.len() == 1
+        let second = list(mut db, .Some(first.items[0].automation.id.clone()), 1)?
+        assert !second.more && second.items.len() == 1
+        assert first.items[0].automation.id < second.items[0].automation.id
+        delete(mut db, child.id, 2)?
+        assert try {
+            let _ = replace(mut db, parent.id, 1, parse_create(raw)?, at)?
+            false
+        } catch { DefinitionFailure.Invalid(group) => group.first.error is .Invalid, _ => ? }
+        assert get(mut db, parent.id, at)?.automation.revision == 1
+        assert enabled(mut db)?.len() == 1
+        expect_count(mut db, "SELECT count(*) FROM automation_history", 0)?
+    }
+}
+
+test "malformed current definition fails closed on reads and mutation" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("broken.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:01:00Z")?
+        let saved = create(mut db, paused_definition()?, at)?
+        db.batch("""
+            INSERT INTO automation_definition_revisions SELECT id,2,'{}' FROM automations;
+            UPDATE automations SET revision=2;
+            """)?
+        assert (try enabled(mut db)) is .Err(.InvalidColumn)
+        assert try {
+            let _ = list(mut db, .None, 0)?
+            false
+        } catch { hearthd.storage.StorageError.InvalidColumn => true, _ => ? }
+        assert try {
+            let _ = replace(mut db, saved.id, 2, paused_definition()?, at)?
+            false
+        } catch { hearthd.storage.StorageError.InvalidColumn => true, _ => ? }
+        assert !db.transaction_open()
+        expect_count(mut db, "SELECT count(*) FROM automation_definition_revisions", 2)?
+    }
+}
+
+test "ignored guarded writes roll back the tentative revision and preserve the head" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("ignored.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:01:00Z")?
+        let saved = create(mut db, paused_definition()?, at)?
+        db.batch("""
+            CREATE TRIGGER skip_update BEFORE UPDATE ON automations BEGIN SELECT RAISE(IGNORE); END;
+            CREATE TRIGGER skip_delete BEFORE DELETE ON automations BEGIN SELECT RAISE(IGNORE); END;
+            """)?
+        assert try {
+            let _ = replace(mut db, saved.id, 1, paused_definition()?, at)?
+            false
+        } catch { ManagementError.RevisionConflict => true, _ => ? }
+        assert try {
+            delete(mut db, saved.id, 1)?
+            false
+        } catch { ManagementError.RevisionConflict => true, _ => ? }
+        assert get(mut db, saved.id, at)?.automation.revision == 1
+        expect_count(mut db, "SELECT count(*) FROM automation_definition_revisions", 1)?
+        db.batch("DROP TRIGGER skip_update; UPDATE automations SET updated_at='broken'")?
+        assert try {
+            let _ = get(mut db, saved.id, at)?
+            false
+        } catch { hearthd.storage.StorageError.InvalidColumn => true, _ => ? }
+    }
+}
+
+test "get restores current sequence timing and never advances due work" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("progress.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let site = hearthd.core.devices.garden(mut db, at)?
+        let raw = household().replace(HOME_TREE, site.entity.as_str())
+            .replace("\"kind\":\"observation\",", "\"kind\":\"sequence\",\"stages\":[{\"for_seconds\":2,")
+            .replace("\"dispositions\":[\"applied\"],", "")
+            .replace("4}]}]", "4}]}]}]")
+        let saved = create(mut db, parse_create(raw)?, at)?
+        db.batch("""
+            INSERT INTO automation_sequences(automation_id,revision,trigger_id,activated_at,completed_json,started_at,due_at,last_receive_order)
+            SELECT id,revision,'tree-high',updated_at,'[]','2026-01-01T00:00:01.000000000Z','2026-01-01T00:00:03.000000000Z',1
+            FROM automations
+            """)?
+        let due = std.time.parse_rfc3339("2026-01-01T00:00:03Z")?
+        let restored = get(mut db, saved.id, due)?
+        assert restored.sequence_statuses.len() == 1
+        assert restored.sequence_statuses[0].due_at is .Some(t) && t == due
+        expect_count(mut db, "SELECT count(*) FROM automation_sequences WHERE due_at IS NOT NULL", 1)?
+        expect_count(mut db, "SELECT count(*) FROM automation_history", 0)?
+    }
+}

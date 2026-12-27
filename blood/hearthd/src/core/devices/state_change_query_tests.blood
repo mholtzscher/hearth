@@ -1,0 +1,34 @@
+namespace hearthd.core.devices
+
+test "state changes preserve null seed, receive order, clipped buckets and exclusive end" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("changes.db")?, .Create)?
+        defer db.close()?
+        seed_history(mut db)?
+        db.batch("""
+            UPDATE entities SET type_id='hearth.power/v1';
+            INSERT INTO state_changes SELECT id,'','1970-01-01T00:00:00.000000000Z',1,'false' FROM entities;
+            INSERT INTO state_changes SELECT id,'','1970-01-01T00:00:00.000000000Z',2,'null' FROM entities;
+            INSERT INTO state_changes SELECT id,'','1970-01-01T00:01:01.000000000Z',5,'true' FROM entities;
+            INSERT INTO state_changes SELECT id,'','1970-01-01T00:01:01.000000000Z',4,'false' FROM entities;
+            INSERT INTO state_changes SELECT id,'','1970-01-01T00:01:01.000000000Z',3,'true' FROM entities;
+            INSERT INTO state_changes SELECT id,'','1970-01-01T00:01:02.000000000Z',6,'false' FROM entities;
+            """)?
+        let now = std.time.Timestamp { ns: 62000000000 }
+        let q = ChangeQuery { entity: sdk.EntityId.parse("ent_01890f47-7a6b-7c4d-8e9f-0123456789ab")?,
+            field: "", start: std.time.Timestamp { ns: 1000000000 }, end: now }
+        let answer = query_state_changes(mut db, q, now)?
+        assert answer.seeded
+        if answer.data is .Timeline(items) {
+            assert items.len() == 2 && items[0].value is .Null && items[1].value is .Boolean(true)
+        } else { assert false }
+        q.bucket_ns = .Some(60000000000)
+        let summary = query_state_changes(mut db, q, now)?
+        if summary.data is .Summary(items) {
+            assert items.len() == 2 && items[0].known_ns == 60000000000 && items[0].true_ns == 0
+            assert items[1].transitions == 2 && items[1].true_ns == 1000000000
+        } else { assert false }
+    }
+}

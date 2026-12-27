@@ -1,0 +1,15 @@
+namespace hearthd.simulator
+
+// No media operation supplies a value member. Keep the script's report,
+// including track metadata and its original playback position anchor.
+priv fn apply_media(op: sdk.MediaOperation, move state: sdk.StateValue) -> sdk.StateValue {
+    match op {
+        .SetPlayback(_) => (),
+        .SetVolume(_) => (),
+        .SetMuted(_) => (),
+        .NextTrack => (),
+        .PreviousTrack => (),
+        .Seek(_) => (),
+    }
+    move state
+}

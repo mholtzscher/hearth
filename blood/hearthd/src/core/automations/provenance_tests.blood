@@ -1,0 +1,41 @@
+namespace hearthd.core.automations
+
+priv fn check_history_columns(reading: hearthd.core.devices.Reading, variant: str, previous: Option<str>) {
+    let row = fact_columns(reading)
+    assert row.fact_id == reading.fact_id().as_str()
+    assert row.fact_family == "observation"
+    assert row.fact_entity_id == "ent_01950000-0000-7000-8000-000000000001"
+    assert row.fact_variant == variant
+    assert row.fact_causation_id == "obs_01912345-6789-7abc-8def-0123456789ab"
+    assert row.fact_value_json == "5"
+    assert row.fact_previous_value_json == previous
+    assert row.fact_emitted_at == "1970-01-01T00:00:00.000000400Z"
+}
+
+test "history columns distinguish SQL NULL, JSON null and prior numbers for applied and unchanged readings" {
+    provide { std.sys.Host } {
+        let first = hearthd.core.devices.matching_reading(HOME_TREE, pollen(5.0)?, .Absent, .Applied)?
+        check_history_columns(first, "applied", .None)
+        let known_null = hearthd.core.devices.matching_reading(HOME_TREE, pollen(5.0)?, .Present(.Null), .Applied)?
+        check_history_columns(known_null, "applied", .Some("null"))
+        let changed = hearthd.core.devices.matching_reading(HOME_TREE, pollen(5.0)?, .Present(.Numeric(4.0)), .Applied)?
+        check_history_columns(changed, "applied", .Some("4"))
+        let equal = hearthd.core.devices.matching_reading(HOME_TREE, pollen(5.0)?, .Present(.Numeric(5.0)), .Unchanged)?
+        check_history_columns(equal, "unchanged", .Some("5"))
+    }
+}
+
+test "Fact columns retain canonical control predecessors and retired outlook evidence" {
+    provide { std.sys.Host } {
+        let power = hearthd.core.devices.matching_reading(HOME_TREE, .Power(true), .Present(.Control(.Power(false))), .Applied)?
+        assert fact_columns(power).fact_previous_value_json == .Some("false")
+        let cover = sdk.CoverState { position: sdk.CoverPosition(25), motion: .Closing }
+        let same = hearthd.core.devices.matching_reading(HOME_TREE, .Cover(cover), .Present(.Control(.Cover(cover))), .Unchanged)?
+        let row = fact_columns(same)
+        assert row.fact_value_json == r#"{"motion":"closing","position":25}"#
+        assert row.fact_previous_value_json == .Some(row.fact_value_json.clone())
+        let outlook = hearthd.core.devices.replaced_outlook(HOME_TREE)?
+        let .Some(old) = fact_columns(outlook).fact_previous_value_json else { fail NotFound {} }
+        assert old.contains(r#""details":{"retired":120},"values":{"retired":4}"#)
+    }
+}

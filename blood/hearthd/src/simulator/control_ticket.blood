@@ -1,0 +1,30 @@
+namespace hearthd.simulator
+
+@derive(Copy)
+pub enum AdmissionError { Busy, Closed, Expired }
+
+pub fn Port.submit(port: Port, move input: Input, until: sdk.Deadline) -> ControlPending
+needs { std.sys.Clock } fails { AdmissionError } {
+    if std.sys.Clock.now() >= until.monotonic_ns { fail .Expired }
+    let cell = std.sync.Channel.new<Output>(1)
+    let cancelled = Shared.new_atomic(false)
+    let request = Request {
+        input: move input, until, sink: cell.sink(),
+        cancelled: cancelled.share(), stopped: port.stopped.share(),
+    }
+    let pending = ControlPending { cell: move cell, until, cancelled: move cancelled, stopped: port.stopped.share() }
+    let result = port.queue.try_send(move request)
+    match move result {
+        .Ok(_) => move pending
+        .Err(.Full { item }) => {
+            Request.discard(move item)
+            ControlPending.cancel(move pending)
+            fail .Busy
+        }
+        .Err(.Closed { item }) => {
+            Request.discard(move item)
+            ControlPending.cancel(move pending)
+            fail .Closed
+        }
+    }
+}

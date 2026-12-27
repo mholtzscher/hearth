@@ -1,0 +1,37 @@
+namespace hearthd.presentation
+
+priv fn forecast_periods(mut w: std.json.Writer, forecast: sdk.ForecastState, support: sdk.Support,
+    fields: Vec<hearthd.core.devices.QuantityLeaf>, system: str, mode: ReadingMode) {
+    w.key("periods")
+    w.begin_array()
+    let count = match forecast {
+        .Daily(days) => days.periods().len(),
+        .Hourly(hours) => hours.periods().len(),
+    }
+    // quantities emits present cells in period order.
+    let next: u64 = 0
+    for i in 0..count {
+        w.begin_object()
+        match forecast {
+            .Daily(days) => {
+                let day = days.periods()[i]
+                w.field_str("date", day.date().as_str())
+                weather_context(mut w, day.weather())
+            },
+            .Hourly(hours) => weather_context(mut w, hours.periods()[i].weather()),
+        }
+        let prefix = "/periods/$i/"
+        while next < fields.len() && fields[next].path.starts_with(prefix) {
+            group_reading(mut w, fields[next].path[prefix.len()..], support, fields[next], system, mode)
+            next += 1
+        }
+        w.end_object()
+    }
+    w.end_array()
+}
+
+priv fn weather_context(mut w: std.json.Writer, weather: sdk.ForecastWeather) {
+    w.field_str("starts_at", weather.starts_at().as_str())
+    if weather.condition() is .Some(c) { w.field_str("condition", c.as_str()) }
+    if weather.summary() is .Some(summary) { w.field_str("summary", summary) }
+}

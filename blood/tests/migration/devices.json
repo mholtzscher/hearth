@@ -1,0 +1,511 @@
+{
+  "adapter": "legacy-orchard",
+  "at": "2026-11-25T12:00:20.123456789Z",
+  "bindings": [
+    {
+      "BindingKey": "office-light",
+      "DeviceID": "dev_01a2b07e-61f9-7ed0-8d1f-1ea407db3c85",
+      "Entities": [
+        {
+          "Key": "power",
+          "EntityID": "ent_01a2b07e-61f9-7ed4-bd55-865b9084ae60",
+          "Enabled": true
+        },
+        {
+          "Key": "brightness",
+          "EntityID": "ent_01a2b07e-61f9-7ed8-877b-11c6b147751d",
+          "Enabled": true
+        },
+        {
+          "Key": "limit",
+          "EntityID": "ent_01a2b07e-61f9-7ed9-975e-81a4c5be932e",
+          "Enabled": true
+        }
+      ]
+    },
+    {
+      "BindingKey": "office-buttons",
+      "DeviceID": "dev_01a2b07e-61fa-7bdb-873d-179ef53182da",
+      "Entities": [
+        {
+          "Key": "buttons",
+          "EntityID": "ent_01a2b07e-61fa-7bdf-8a22-cd30c317437f",
+          "Enabled": true
+        }
+      ]
+    }
+  ],
+  "boundary": 20,
+  "command": {
+    "ID": "cmd_01a2b07e-61fd-7b42-a51d-6e15e0f7e956",
+    "EntityID": "ent_01a2b07e-61f9-7ed4-bd55-865b9084ae60",
+    "AdapterID": "legacy-orchard",
+    "RuntimeID": "run_019a0347-7a6b-7c4d-8e9f-0123456789ac",
+    "OperationName": "set",
+    "Parameters": "eyJ2YWx1ZSI6dHJ1ZX0=",
+    "CorrelationID": "cor_01a2b07e-61fd-7b46-976b-2eca01a64a00",
+    "Status": "satisfied",
+    "RequestedAt": "2026-11-25T12:00:09.123456789Z",
+    "DeadlineAt": "2026-11-25T12:00:19.123456789Z",
+    "AcceptedAt": null,
+    "CompletedAt": "2026-11-25T12:00:10.123456789Z",
+    "OutcomeObservationID": "obs_01a2b07e-61fd-7e0d-b634-800e7f5f2cb7",
+    "FailureCode": null
+  },
+  "entities": {
+    "ent_01a2b07e-61f9-7ed4-bd55-865b9084ae60": {
+      "availability": [
+        {
+          "ReceiveOrder": 20,
+          "Status": "available",
+          "Source": "entity_report",
+          "Reason": null,
+          "SourceObservedAt": "2026-11-25T12:00:20.123456789Z",
+          "ObservedAt": "2026-11-25T12:00:20.123456789Z"
+        },
+        {
+          "ReceiveOrder": 16,
+          "Status": "unknown",
+          "Source": "core",
+          "Reason": {
+            "Code": "hearth.awaiting_entity_report"
+          },
+          "SourceObservedAt": null,
+          "ObservedAt": "2026-11-25T12:00:08.123456789Z"
+        },
+        {
+          "ReceiveOrder": 11,
+          "Status": "unavailable",
+          "Source": "adapter_health",
+          "Reason": {
+            "Code": "adapter.orchard.offline"
+          },
+          "SourceObservedAt": "2026-11-25T12:00:07.123456789Z",
+          "ObservedAt": "2026-11-25T12:00:07.123456789Z"
+        },
+        {
+          "ReceiveOrder": 9,
+          "Status": "available",
+          "Source": "entity_report",
+          "Reason": null,
+          "SourceObservedAt": "2026-11-25T12:00:05.123456789Z",
+          "ObservedAt": "2026-11-25T12:00:05.123456789Z"
+        },
+        {
+          "ReceiveOrder": 5,
+          "Status": "unknown",
+          "Source": "core",
+          "Reason": {
+            "Code": "hearth.awaiting_entity_report"
+          },
+          "SourceObservedAt": null,
+          "ObservedAt": "2026-11-25T12:00:04.123456789Z"
+        }
+      ],
+      "state": [
+        {
+          "ObservationID": "obs_01a2b07e-61ff-7000-852a-654b6422a9fe",
+          "Value": "ZmFsc2U=",
+          "Disposition": "unchanged",
+          "Rejection": null,
+          "AdapterReceivedAt": "2026-11-25T12:00:14.123456789Z",
+          "SourceUpdatedAt": "2026-11-25T11:59:14.123456789Z",
+          "ObservedAt": "2026-11-25T12:00:14.123456789Z",
+          "ReceiveOrder": 5
+        },
+        {
+          "ObservationID": "obs_01a2b07e-61fe-7c8a-9b69-0d01afe17507",
+          "Value": null,
+          "Disposition": "rejected",
+          "Rejection": "invalid_value",
+          "AdapterReceivedAt": "2026-11-25T12:00:13.123456789Z",
+          "SourceUpdatedAt": null,
+          "ObservedAt": "2026-11-25T12:00:13.123456789Z",
+          "ReceiveOrder": 4
+        },
+        {
+          "ObservationID": "obs_01a2b07e-61fe-7870-b254-3de8839abebe",
+          "Value": "ZmFsc2U=",
+          "Disposition": "applied",
+          "Rejection": null,
+          "AdapterReceivedAt": "2026-11-25T12:00:12.123456789Z",
+          "SourceUpdatedAt": "2026-11-25T11:59:12.123456789Z",
+          "ObservedAt": "2026-11-25T12:00:12.123456789Z",
+          "ReceiveOrder": 3
+        },
+        {
+          "ObservationID": "obs_01a2b07e-61fe-7497-bf40-ddce3b21f837",
+          "Value": "dHJ1ZQ==",
+          "Disposition": "unchanged",
+          "Rejection": null,
+          "AdapterReceivedAt": "2026-11-25T12:00:11.123456789Z",
+          "SourceUpdatedAt": null,
+          "ObservedAt": "2026-11-25T12:00:11.123456789Z",
+          "ReceiveOrder": 2
+        },
+        {
+          "ObservationID": "obs_01a2b07e-61fd-7e0d-b634-800e7f5f2cb7",
+          "Value": "dHJ1ZQ==",
+          "Disposition": "applied",
+          "Rejection": null,
+          "AdapterReceivedAt": "2026-11-25T12:00:10.123456789Z",
+          "SourceUpdatedAt": "2026-11-25T11:59:10.123456789Z",
+          "ObservedAt": "2026-11-25T12:00:10.123456789Z",
+          "ReceiveOrder": 1
+        }
+      ],
+      "view": {
+        "Entity": {
+          "ID": "ent_01a2b07e-61f9-7ed4-bd55-865b9084ae60",
+          "DeviceID": "dev_01a2b07e-61f9-7ed0-8d1f-1ea407db3c85",
+          "AdapterID": "legacy-orchard",
+          "Name": "Power",
+          "AdapterName": "Power",
+          "NameOverride": null,
+          "TypeID": "hearth.power/v1",
+          "Support": "eyJzdGF0ZSI6e30sIm9wZXJhdGlvbnMiOnsic2V0Ijp7fX19",
+          "Enabled": true
+        },
+        "Labels": {
+          "Area": {
+            "Label": {
+              "ID": "lbl_01a2b07e-61fb-724d-9d8c-3e15c7187c20",
+              "Name": "Orchard loft"
+            },
+            "Source": "device"
+          },
+          "Tags": []
+        },
+        "State": {
+          "EntityID": "ent_01a2b07e-61f9-7ed4-bd55-865b9084ae60",
+          "Value": "ZmFsc2U=",
+          "ObservationID": "obs_01a2b07e-61ff-7000-852a-654b6422a9fe",
+          "AdapterReceivedAt": "2026-11-25T12:00:14.123456789Z",
+          "SourceUpdatedAt": "2026-11-25T11:59:14.123456789Z",
+          "ObservedAt": "2026-11-25T12:00:14.123456789Z",
+          "ReceiveOrder": 5
+        },
+        "Availability": {
+          "Status": "available",
+          "Source": "entity_report",
+          "Since": "2026-11-25T12:00:20.123456789Z",
+          "EvidenceAt": "2026-11-25T12:00:20.123456789Z",
+          "SourceObservedAt": "2026-11-25T12:00:20.123456789Z",
+          "Reason": null
+        }
+      }
+    },
+    "ent_01a2b07e-61f9-7ed8-877b-11c6b147751d": {
+      "availability": [
+        {
+          "ReceiveOrder": 17,
+          "Status": "unknown",
+          "Source": "core",
+          "Reason": {
+            "Code": "hearth.awaiting_entity_report"
+          },
+          "SourceObservedAt": null,
+          "ObservedAt": "2026-11-25T12:00:08.123456789Z"
+        },
+        {
+          "ReceiveOrder": 12,
+          "Status": "unavailable",
+          "Source": "adapter_health",
+          "Reason": {
+            "Code": "adapter.orchard.offline"
+          },
+          "SourceObservedAt": "2026-11-25T12:00:07.123456789Z",
+          "ObservedAt": "2026-11-25T12:00:07.123456789Z"
+        },
+        {
+          "ReceiveOrder": 6,
+          "Status": "unknown",
+          "Source": "core",
+          "Reason": {
+            "Code": "hearth.awaiting_entity_report"
+          },
+          "SourceObservedAt": null,
+          "ObservedAt": "2026-11-25T12:00:04.123456789Z"
+        }
+      ],
+      "state": [],
+      "view": {
+        "Entity": {
+          "ID": "ent_01a2b07e-61f9-7ed8-877b-11c6b147751d",
+          "DeviceID": "dev_01a2b07e-61f9-7ed0-8d1f-1ea407db3c85",
+          "AdapterID": "legacy-orchard",
+          "Name": "Brightness",
+          "AdapterName": "Brightness",
+          "NameOverride": null,
+          "TypeID": "hearth.brightness/v1",
+          "Support": "eyJzdGF0ZSI6e30sIm9wZXJhdGlvbnMiOnsic2V0Ijp7fX19",
+          "Enabled": false
+        },
+        "Labels": {
+          "Area": {
+            "Label": {
+              "ID": "lbl_01a2b07e-61fb-724d-9d8c-3e15c7187c20",
+              "Name": "Orchard loft"
+            },
+            "Source": "device"
+          },
+          "Tags": [
+            {
+              "ID": "lbl_01a2b07e-61fb-73eb-b048-f1cf99cbfffd",
+              "Name": "Orchard trial"
+            }
+          ]
+        },
+        "State": null,
+        "Availability": {
+          "Status": "unknown",
+          "Source": "core",
+          "Since": "2026-11-25T12:00:08.123456789Z",
+          "EvidenceAt": "2026-11-25T12:00:08.123456789Z",
+          "SourceObservedAt": null,
+          "Reason": {
+            "Code": "hearth.awaiting_entity_report"
+          }
+        }
+      }
+    },
+    "ent_01a2b07e-61f9-7ed9-975e-81a4c5be932e": {
+      "availability": [
+        {
+          "ReceiveOrder": 18,
+          "Status": "unknown",
+          "Source": "core",
+          "Reason": {
+            "Code": "hearth.awaiting_entity_report"
+          },
+          "SourceObservedAt": null,
+          "ObservedAt": "2026-11-25T12:00:08.123456789Z"
+        },
+        {
+          "ReceiveOrder": 13,
+          "Status": "unavailable",
+          "Source": "adapter_health",
+          "Reason": {
+            "Code": "adapter.orchard.offline"
+          },
+          "SourceObservedAt": "2026-11-25T12:00:07.123456789Z",
+          "ObservedAt": "2026-11-25T12:00:07.123456789Z"
+        },
+        {
+          "ReceiveOrder": 7,
+          "Status": "unknown",
+          "Source": "core",
+          "Reason": {
+            "Code": "hearth.awaiting_entity_report"
+          },
+          "SourceObservedAt": null,
+          "ObservedAt": "2026-11-25T12:00:04.123456789Z"
+        }
+      ],
+      "state": [
+        {
+          "ObservationID": "obs_01a2b07e-61ff-7e34-b5ae-5fc997c97359",
+          "Value": "eyJtb2RlIjoidmFsdWUiLCJ2YWx1ZSI6MzV9",
+          "Disposition": "unchanged",
+          "Rejection": null,
+          "AdapterReceivedAt": "2026-11-25T12:00:17.123456789Z",
+          "SourceUpdatedAt": null,
+          "ObservedAt": "2026-11-25T12:00:17.123456789Z",
+          "ReceiveOrder": 8
+        },
+        {
+          "ObservationID": "obs_01a2b07e-61ff-7937-b329-33c19a805aad",
+          "Value": "eyJtb2RlIjoidmFsdWUiLCJ2YWx1ZSI6MzV9",
+          "Disposition": "applied",
+          "Rejection": null,
+          "AdapterReceivedAt": "2026-11-25T12:00:16.123456789Z",
+          "SourceUpdatedAt": null,
+          "ObservedAt": "2026-11-25T12:00:16.123456789Z",
+          "ReceiveOrder": 7
+        },
+        {
+          "ObservationID": "obs_01a2b07e-61ff-73b1-82f5-d0d05d208004",
+          "Value": "eyJtb2RlIjoidmFsdWUiLCJ2YWx1ZSI6MjV9",
+          "Disposition": "applied",
+          "Rejection": null,
+          "AdapterReceivedAt": "2026-11-25T12:00:15.123456789Z",
+          "SourceUpdatedAt": null,
+          "ObservedAt": "2026-11-25T12:00:15.123456789Z",
+          "ReceiveOrder": 6
+        }
+      ],
+      "view": {
+        "Entity": {
+          "ID": "ent_01a2b07e-61f9-7ed9-975e-81a4c5be932e",
+          "DeviceID": "dev_01a2b07e-61f9-7ed0-8d1f-1ea407db3c85",
+          "AdapterID": "legacy-orchard",
+          "Name": "Limit",
+          "AdapterName": "Limit",
+          "NameOverride": null,
+          "TypeID": "hearth.numericsetting/v1",
+          "Support": "eyJzdGF0ZSI6eyJjaG9pY2VzIjpbInByZXZpb3VzIl0sIm1heGltdW0iOjEwMCwibWluaW11bSI6MCwidW5pdCI6IjEifSwib3BlcmF0aW9ucyI6eyJzZXQiOnt9fX0=",
+          "Enabled": true
+        },
+        "Labels": {
+          "Area": {
+            "Label": {
+              "ID": "lbl_01a2b07e-61fb-724d-9d8c-3e15c7187c20",
+              "Name": "Orchard loft"
+            },
+            "Source": "device"
+          },
+          "Tags": []
+        },
+        "State": {
+          "EntityID": "ent_01a2b07e-61f9-7ed9-975e-81a4c5be932e",
+          "Value": "eyJtb2RlIjoidmFsdWUiLCJ2YWx1ZSI6MzV9",
+          "ObservationID": "obs_01a2b07e-61ff-7e34-b5ae-5fc997c97359",
+          "AdapterReceivedAt": "2026-11-25T12:00:17.123456789Z",
+          "SourceUpdatedAt": null,
+          "ObservedAt": "2026-11-25T12:00:17.123456789Z",
+          "ReceiveOrder": 8
+        },
+        "Availability": {
+          "Status": "unknown",
+          "Source": "core",
+          "Since": "2026-11-25T12:00:08.123456789Z",
+          "EvidenceAt": "2026-11-25T12:00:08.123456789Z",
+          "SourceObservedAt": null,
+          "Reason": {
+            "Code": "hearth.awaiting_entity_report"
+          }
+        }
+      }
+    },
+    "ent_01a2b07e-61fa-7bdf-8a22-cd30c317437f": {
+      "availability": [
+        {
+          "ReceiveOrder": 19,
+          "Status": "unknown",
+          "Source": "core",
+          "Reason": {
+            "Code": "hearth.awaiting_entity_report"
+          },
+          "SourceObservedAt": null,
+          "ObservedAt": "2026-11-25T12:00:08.123456789Z"
+        },
+        {
+          "ReceiveOrder": 14,
+          "Status": "unavailable",
+          "Source": "adapter_health",
+          "Reason": {
+            "Code": "adapter.orchard.offline"
+          },
+          "SourceObservedAt": "2026-11-25T12:00:07.123456789Z",
+          "ObservedAt": "2026-11-25T12:00:07.123456789Z"
+        },
+        {
+          "ReceiveOrder": 8,
+          "Status": "unknown",
+          "Source": "core",
+          "Reason": {
+            "Code": "hearth.awaiting_entity_report"
+          },
+          "SourceObservedAt": null,
+          "ObservedAt": "2026-11-25T12:00:04.123456789Z"
+        }
+      ],
+      "state": [],
+      "view": {
+        "Entity": {
+          "ID": "ent_01a2b07e-61fa-7bdf-8a22-cd30c317437f",
+          "DeviceID": "dev_01a2b07e-61fa-7bdb-873d-179ef53182da",
+          "AdapterID": "legacy-orchard",
+          "Name": "Buttons",
+          "AdapterName": "Buttons",
+          "NameOverride": null,
+          "TypeID": "hearth.enumevent/v1",
+          "Support": "eyJzdGF0ZSI6e30sIm9wZXJhdGlvbnMiOnt9LCJldmVudHMiOnsibmFtZXMiOlsic2luZ2xlX3ByZXNzIiwiZG91YmxlX3ByZXNzIl19fQ==",
+          "Enabled": true
+        },
+        "Labels": {
+          "Area": null,
+          "Tags": []
+        },
+        "State": null,
+        "Availability": {
+          "Status": "unknown",
+          "Source": "core",
+          "Since": "2026-11-25T12:00:08.123456789Z",
+          "EvidenceAt": "2026-11-25T12:00:08.123456789Z",
+          "SourceObservedAt": null,
+          "Reason": {
+            "Code": "hearth.awaiting_entity_report"
+          }
+        }
+      }
+    }
+  },
+  "event": {
+    "Outcome": "accepted",
+    "Rejection": null,
+    "RecordedAt": "2026-11-25T12:00:18.123456789Z",
+    "PendingFactID": "fct_01a2b07e-6200-7599-9f5f-7e3eed7ebd11"
+  },
+  "health": [
+    {
+      "ReceiveOrder": 15,
+      "Status": "healthy",
+      "Source": "adapter",
+      "Reason": null,
+      "SourceObservedAt": "2026-11-25T12:00:08.123456789Z",
+      "ObservedAt": "2026-11-25T12:00:08.123456789Z"
+    },
+    {
+      "ReceiveOrder": 10,
+      "Status": "unhealthy",
+      "Source": "adapter",
+      "Reason": {
+        "Code": "adapter.orchard.offline"
+      },
+      "SourceObservedAt": "2026-11-25T12:00:07.123456789Z",
+      "ObservedAt": "2026-11-25T12:00:07.123456789Z"
+    },
+    {
+      "ReceiveOrder": 4,
+      "Status": "healthy",
+      "Source": "adapter",
+      "Reason": null,
+      "SourceObservedAt": "2026-11-25T12:00:04.123456789Z",
+      "ObservedAt": "2026-11-25T12:00:04.123456789Z"
+    },
+    {
+      "ReceiveOrder": 3,
+      "Status": "unknown",
+      "Source": "core",
+      "Reason": {
+        "Code": "hearth.awaiting_health"
+      },
+      "SourceObservedAt": null,
+      "ObservedAt": "2026-11-25T12:00:02.123456789Z"
+    },
+    {
+      "ReceiveOrder": 2,
+      "Status": "unhealthy",
+      "Source": "core",
+      "Reason": {
+        "Code": "hearth.stopped"
+      },
+      "SourceObservedAt": null,
+      "ObservedAt": "2026-11-25T12:00:01.123456789Z"
+    },
+    {
+      "ReceiveOrder": 1,
+      "Status": "unknown",
+      "Source": "core",
+      "Reason": {
+        "Code": "hearth.awaiting_health"
+      },
+      "SourceObservedAt": null,
+      "ObservedAt": "2026-11-25T12:00:00.123456789Z"
+    }
+  ],
+  "pageSize": 1,
+  "runtime": "run_019a0347-7a6b-7c4d-8e9f-0123456789ac",
+  "version": 36
+}

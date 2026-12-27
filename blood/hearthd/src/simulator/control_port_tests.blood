@@ -1,0 +1,148 @@
+namespace hearthd.simulator
+
+priv fn take_control(rx: Receiver) -> Request needs { std.sys.Clock } {
+    loop {
+        let next = rx.try_recv()
+        match move next {
+            .Some(request) => break move request
+            .None => { assert false }
+        }
+    }
+}
+
+priv fn empty_control(rx: Receiver) needs { std.sys.Clock } {
+    let next = rx.try_recv()
+    match move next {
+        .Some(request) => { Request.discard(move request); assert false }
+        .None => {}
+    }
+}
+
+priv enum Terminal { Answer(Output), Closed, Expired }
+
+priv fn terminal(move pending: ControlPending) -> Terminal needs { std.sys.Clock } {
+    let poll = ControlPending.poll(move pending)
+    match move poll {
+        .Waiting(item) => { ControlPending.cancel(move item); assert false; .Closed }
+        .Answer(output) => .Answer(move output)
+        .Expired => .Expired
+        .Closed => .Closed
+    }
+}
+
+priv fn rejected(port: Port, until: sdk.Deadline) -> AdmissionError needs { std.sys.Clock } {
+    let sent = try port.submit(.Entities, until)
+    match move sent {
+        .Ok(item) => { ControlPending.cancel(move item); assert false; .Closed }
+        .Err(reason) => reason
+    }
+}
+
+test "sixteen abandoned controls saturate until dequeued; close refuses admission" {
+    provide { std.sys.Clock.Test } {
+        let port = Port.new()
+        defer Port.drain(move port)
+        let rx = port.receiver()
+        defer Receiver.release(move rx)
+        for _ in 0..16 {
+            let item = port.submit(.Entities, limit())?
+            ControlPending.cancel(move item)
+        }
+        assert rejected(port, limit()) is .Busy
+        empty_control(rx)
+        let item = port.submit(.Entities, limit())?
+        port.close()
+        assert rejected(port, limit()) is .Closed
+        assert terminal(move item) is .Closed
+    }
+}
+
+test "expiry before admission and after dequeue prevents a late answer" {
+    provide { std.sys.Clock.Test } {
+        let port = Port.new()
+        defer Port.drain(move port)
+        let rx = port.receiver()
+        defer Receiver.release(move rx)
+        let until = limit()
+        let item = port.submit(.Entities, until)?
+        let request = take_control(rx)
+        std.sys.Clock.Test.advance(std.time.nanos(5_000_000_000))
+        assert request.cancelled()
+        assert !Request.answer(move request, .Entities([]))
+        assert terminal(move item) is .Expired
+        assert rejected(port, until) is .Expired
+    }
+}
+
+test "writer polls without blocking and keeps the first timely answer" {
+    provide { std.sys.Clock.Test } {
+        let port = Port.new()
+        defer Port.drain(move port)
+        let rx = port.receiver()
+        defer Receiver.release(move rx)
+        let item = port.submit(.Invocations, limit())?
+        let first = ControlPending.poll(move item)
+        match move first {
+            .Waiting(p) => {
+                let request = take_control(rx)
+                assert request.input is .Invocations
+                assert Request.answer(move request, .Invocations([]))
+                std.sys.Clock.Test.advance(std.time.nanos(5_000_000_000))
+                assert terminal(move p) is .Answer(.Invocations(_))
+            }
+            .Closed | .Expired | .Answer(_) => { assert false }
+        }
+    }
+}
+
+test "stopping a worker cancels a dequeued request" {
+    provide { std.sys.Clock.Test } {
+        let port = Port.new()
+        let rx = port.receiver()
+        let pending = port.submit(.Destinations, limit()) ?? {
+            Receiver.release(move rx)
+            Port.drain(move port)
+            assert false
+            return
+        }
+        let request = take_control(rx)
+        port.close()
+        assert request.cancelled()
+        Request.discard(move request)
+        Receiver.release(move rx)
+        Port.drain(move port)
+        assert terminal(move pending) is .Closed
+    }
+}
+
+test "writer cancellation reaches a claimed publish and discard closes a separate cell" {
+    provide { std.sys.Clock.Test } {
+        let port = Port.new()
+        defer Port.drain(move port)
+        let rx = port.receiver()
+        defer Receiver.release(move rx)
+        let id = sdk.EntityId.parse("ent_01950000-0000-7000-8000-000000000001")?
+        let pending = port.submit(.Publish { entity: id.clone(), value: .Some(.State(.Power(true))) }, limit())?
+        let request = take_control(rx)
+        assert !request.cancelled()
+        ControlPending.cancel(move pending)
+        assert request.cancelled()
+        assert !Request.answer(move request, .Unavailable)
+        let other = port.submit(.Pause(move id), limit())?
+        Request.discard(take_control(rx))
+        assert terminal(move other) is .Closed
+    }
+}
+
+test "a stopped generation fences even a timely uncollected answer" {
+    provide { std.sys.Clock.Test } {
+        let port = Port.new()
+        defer Port.drain(move port)
+        let rx = port.receiver()
+        defer Receiver.release(move rx)
+        let item = port.submit(.Entities, limit())?
+        assert Request.answer(take_control(rx), .Entities([]))
+        port.close()
+        assert terminal(move item) is .Closed
+    }
+}

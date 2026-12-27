@@ -1,0 +1,88 @@
+namespace hearthd
+
+test "PATCH exposes first request headers until reply" {
+    provide { std.sys.Host, std.sys.Threads.Live, hearthd.api.Http } {
+        let s = hearthd.api.Server.open("127.0.0.1", 0)?
+        defer s.close()
+        let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(s.bound_port()), .None)?
+        defer std.sys.Net.close_quiet(move fd)
+        let target = "/v1/labels/lbl_01950000-0000-7000-8000-000000000001"
+        let wire = "PATCH $target HTTP/1.1\r\nHost: localhost:9876\r\nContent-Type: application/json\r\n"
+        wire.push("aCcEpT: application/json\r\nAccept: text/plain\r\nAccept-Encoding: gzip\r\n")
+        wire.push("MCP-Protocol-Version: 2025-06-18\r\nMcp-Session-Id: synthetic\r\n")
+        wire.push("Mcp-Method: tools/call\r\nMcp-Name: get_adapter\r\n")
+        wire.push("Origin: http://localhost\r\nIf-None-Match: \"a\"\r\nLast-Event-ID: 42\r\n")
+        wire.push("Content-Length: 14\r\n\r\n{\"name\":\"Lab\"}")
+        std.sys.Net.send(fd, wire)?
+        let r = request(mut s)?
+        assert r.method == .Patch && r.target == target
+        assert r.body == std.bytes.of_str("{\"name\":\"Lab\"}")
+        assert s.request_header(r.token, .Host)? == .Some("localhost:9876")
+        assert s.request_header(r.token, .ContentType)? == .Some("application/json")
+        assert s.content_type(r.token)? == .Some("application/json")
+        assert s.request_header(r.token, .Accept)? == .Some("application/json")
+        assert s.request_header(r.token, .AcceptEncoding)? == .Some("gzip")
+        assert s.request_header(r.token, .McpProtocolVersion)? == .Some("2025-06-18")
+        assert s.request_header(r.token, .McpSessionId)? == .Some("synthetic")
+        assert s.request_header(r.token, .McpMethod)? == .Some("tools/call")
+        assert s.request_header(r.token, .McpName)? == .Some("get_adapter")
+        assert s.local_loopback(r.token)?
+        assert s.request_header(r.token, .Origin)? == .Some("http://localhost")
+        assert s.request_header(r.token, .IfNoneMatch)? == .Some("\"a\"")
+        assert s.request_header(r.token, .LastEventId)? == .Some("42")
+        s.reply(r.token, 200, "application/json", "{}")?
+        assert (try s.request_header(r.token, .Host)) is .Err(.Gone)
+        assert response(mut s, fd)?.ends_with("{}")
+    }
+}
+
+test "DELETE distinguishes missing request headers from a disconnected peer" {
+    provide { std.sys.Host, std.sys.Threads.Live, hearthd.api.Http } {
+        let s = hearthd.api.Server.open("127.0.0.1", 0)?
+        defer s.close()
+        let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(s.bound_port()), .None)?
+        let r = {
+            defer std.sys.Net.close_quiet(move fd)
+            std.sys.Net.send(fd, "DELETE /mcp HTTP/1.1\r\nHost: localhost\r\nMcp-Session-Id: synthetic\r\n\r\n")?
+            request(mut s)?
+        }
+        assert r.method == .Delete && r.target == "/mcp"
+        assert s.request_header(r.token, .Accept)?.is_none()
+        assert s.content_type(r.token)?.is_none()
+        let until = std.sys.Clock.now() + 2000000000
+        while (try s.request_header(r.token, .Host)).is_ok() {
+            assert std.sys.Clock.now() < until
+            s.step()?
+        }
+        assert (try s.request_header(r.token, .Host)) is .Err(.Gone)
+    }
+}
+
+test "traceparent ignores malformed and overlong values and keeps first duplicate" {
+    provide { std.sys.Host, std.sys.Threads.Live, hearthd.api.Http } {
+        let s = hearthd.api.Server.open("127.0.0.1", 0)?
+        defer s.close()
+        let valid = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+        for field in [
+            "Traceparent: 00-short",
+            "Traceparent: 01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+            "Traceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-extra"
+        ] {
+            let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(s.bound_port()), .None)?
+            defer std.sys.Net.close_quiet(move fd)
+            std.sys.Net.send(fd, "GET /ignored HTTP/1.1\r\nHost: localhost\r\n$field\r\n\r\n")?
+            let r = request(mut s)?
+            assert r.target == "/ignored"
+            assert s.request_header(r.token, .Traceparent)?.is_none()
+            s.reply(r.token, 200, "text/plain", "ok")?
+            assert response(mut s, fd)?.ends_with("ok")
+        }
+        let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(s.bound_port()), .None)?
+        defer std.sys.Net.close_quiet(move fd)
+        std.sys.Net.send(fd, "GET /duplicate HTTP/1.1\r\nHost: localhost\r\ntRaCePaReNt: $valid\r\nTRACEPARENT: 00-ffffffffffffffffffffffffffffffff-ffffffffffffffff-01\r\n\r\n")?
+        let duplicate = request(mut s)?
+        assert s.request_header(duplicate.token, .Traceparent)? == .Some(valid)
+        s.reply(duplicate.token, 200, "text/plain", "ok")?
+        assert response(mut s, fd)?.ends_with("ok")
+    }
+}

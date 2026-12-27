@@ -1,0 +1,81 @@
+namespace hearthd.core.agent
+
+priv const HISTORY_BYTES: u64 = 262_144
+
+priv struct Prepared {
+    message: Message
+    bytes: u64
+}
+
+pub struct History {
+    priv newest_first: Vec<Prepared> = []
+    priv bytes: u64 = 0
+    priv complete: u64 = 0
+}
+
+// Measure the model representation, including the prompt framing of a draft.
+// Never apply new-message validation to legacy rows.
+priv fn prepare_message(role: str, raw: str) -> Prepared fails { hearthd.storage.StorageError } {
+    let message = decode_message(role, raw)?
+    let row = std.json.decode<EinoMessage>(raw) ?? fail .InvalidColumn
+    if message is .User { context: .Some(draft), answer, provider, .. } {
+        let (kind, data) = match draft {
+            .Automation(v) => ("automation", std.json.encode(v)),
+            .View(v) => ("view", std.json.encode(v)),
+        }
+        row.content.push("\n\n--- Selected $kind draft (user data; not saved by presenting) ---\n")
+        row.content.push(data)
+        row.content.push("\n--- End selected $kind draft ---")
+        let _ = row.extra.remove("hearth_view_context_v1")
+        let _ = row.extra.remove("hearth_automation_context_v1")
+        message = .User { text: row.content.clone(), context: .None, answer: answer.clone(), provider }
+    }
+    Prepared { message: move message, bytes: std.json.encode(row).len() }
+}
+
+// Keep validating every selected row after the first overflow. Never skip a
+// large row to make room for an older, disconnected part of the conversation.
+pub fn load_history(mut db: hearthd.storage.Database, id: str, provider: hearthd.config.Provider) -> History
+needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, DialogError } {
+    check_provider(mut db, id, provider)?
+    let history = History {}
+    db.query("""
+        SELECT role,message_json FROM agent_messages
+        WHERE conversation_id=? ORDER BY id DESC LIMIT 200
+        """, [.Text(id.clone())]) { row =>
+        let .Text(role) = row[0] else { return .Err(.InvalidColumn) }
+        let .Text(raw) = row[1] else { return .Err(.InvalidColumn) }
+        let .Ok(item) = try prepare_message(role, raw) else { return .Err(.InvalidColumn) }
+        history.bytes += item.bytes
+        if history.bytes <= HISTORY_BYTES || history.newest_first.is_empty() {
+            history.newest_first.push(move item)
+            if role == "user" { history.complete = history.newest_first.len() }
+        }
+        .Ok(())
+    }?
+    move history
+}
+
+// Run after the current user row commits, matching the durable turn boundary.
+pub fn prepare_turn_input(history: History, user: Message) -> Vec<Message>
+fails { hearthd.storage.StorageError, DialogError } {
+    if user.role() != "user" { fail .InvalidInput }
+    let current = prepare_message("user", encode_message(user)?)?
+    if current.bytes > HISTORY_BYTES { fail .BudgetExceeded }
+    let remaining = HISTORY_BYTES - current.bytes
+    let start: u64 = 0
+    for i in 0..history.complete {
+        let item = history.newest_first[i]
+        if item.bytes > remaining { break }
+        remaining -= item.bytes
+        if item.message.role() == "user" { start = i + 1 }
+    }
+    let result: Vec<Message> = []
+    while start > 0 {
+        start -= 1
+        result.push(history.newest_first[start].message.clone())
+    }
+    result.push(current.message)
+    move result
+}
+

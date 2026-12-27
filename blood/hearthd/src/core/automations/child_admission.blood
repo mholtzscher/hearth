@@ -1,0 +1,79 @@
+namespace hearthd.core.automations
+
+priv struct ChildPosition { parent: AdmissionParent, target: str, last: bool }
+
+priv fn child_position(mut db: hearthd.storage.Database, run: RunId, index: u64, id: str, linked: bool)
+    -> ChildPosition needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, ExecutionError } {
+    if index >= 64 { fail .Conflict }
+    let saved: Option<Automation> = .None
+    db.query("""
+        SELECT h.automation_id,h.definition_revision,r.definition_json FROM automation_history h
+        JOIN automation_definition_revisions r ON r.automation_id=h.automation_id AND r.revision=h.definition_revision
+        WHERE h.id=?1 AND h.kind='run' AND h.run_status='running' AND h.revision=h.definition_revision
+          AND h.data_evidence='recorded' AND json_extract(h.value_initialization_json,'$.kind')='initialized'
+          AND (SELECT count(*) FROM automation_step_executions WHERE run_id=?1)=?2
+        """, [.Text(run.text.clone()), .Integer(index.to_i64() + if linked { 1 } else { 0 })]) { row =>
+        let .Ok(record) = try definition_from_row(row) else { return .Err(.InvalidColumn) }
+        saved = .Some(move record)
+        .Ok(())
+    }?
+    let .Some(record) = saved else { fail .Conflict }
+    let path = RunPath.new(record.definition)
+    db.query("""
+        SELECT sequence,step_id,kind,json_extract(evidence_json,'$.outcome'),
+            json_extract(evidence_json,'$.selected_branch_id') FROM automation_step_executions
+        WHERE run_id=? AND sequence<? AND phase='succeeded' AND completed_at IS NOT NULL ORDER BY sequence
+        """, [.Text(run.text.clone()), .Integer(index.to_i64())]) { row =>
+        try prior_step(mut path, row)
+    }?
+    let .Some(step) = path.current() else { fail .Conflict }
+    let .SubAutomation(target) = step.body() else { fail .Conflict }
+    let child = target.clone()
+    path.advance(index, id, .SubAutomation, .Succeeded) ?? fail .Conflict
+    ChildPosition { parent: AdmissionParent { automation_id: record.id.clone(), run: run.clone(), step_id: id.clone() },
+        target: move child, last: path.status() == .Succeeded }
+}
+
+priv fn close_parent(mut db: hearthd.storage.Database, mut reports: RunReports, run: RunId, reason: Option<str>, now: str)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, ExecutionError } {
+    let code: hearthd.storage.Value = if reason is .Some(text) { .Text(text.clone()) } else { .Null }
+    let changed = update_terminal_runs(mut reports, mut db, """
+        UPDATE automation_history SET run_status=CASE WHEN ?1 IS NULL THEN 'succeeded' ELSE 'failed' END,
+            run_failure_code=?1,run_completed_at=?2 WHERE id=?3 AND kind='run' AND run_status='running'
+        """, [move code, .Text(now.clone()), .Text(run.text.clone())])?
+    if !changed { fail .Conflict }
+}
+
+pub fn admit_child(mut db: hearthd.storage.Database, run: RunId, index: u64, id: str, at: std.time.Timestamp)
+    -> ManualAdmission needs { hearthd.telemetry.Completion, hearthd.storage.SQLite, hearthd.storage.AdmissionCommit, std.sys.Clock, std.sys.Random }
+    fails { hearthd.storage.StorageError, std.os.Errno, AdmissionError, ExecutionError } {
+    let reports = RunReports.new()
+    db.begin()?
+    let finishing = false
+    defer { if !finishing && db.transaction_open() { db.rollback()? } }
+    let pos = child_position(mut db, run, index, id, false)?
+    let result = invoke_target(mut db, pos.target, .Invocation(pos.parent.clone()), false, at)?
+    let reason: Option<str> = .None
+    let json = match result {
+        .Launch(item) => child_json(item.run),
+        .Skip { id: skip, reason: why } => {
+            reason = .Some(why.clone())
+            rejection_json(why, .Some(skip.clone()))
+        },
+        .Busy | .Missing => {
+            let why = if result is .Busy { "automation_busy" } else { "automation_not_found" }
+            reason = .Some(why.clone())
+            rejection_json(why, .None)
+        },
+    }
+    let now = hearthd.core.storage_time(at)
+    let done: hearthd.storage.Value = if reason.is_some() { .Text(now.clone()) } else { .Null }
+    db.execute("""
+        INSERT INTO automation_step_executions(run_id,step_id,sequence,kind,started_at,completed_at,evidence_json,phase)
+        VALUES(?1,?2,?3,'sub_automation',?4,?5,?6,CASE WHEN ?5 IS NULL THEN 'running' ELSE 'failed' END)
+        """, [.Text(run.text.clone()), .Text(id.clone()), .Integer(index.to_i64()), .Text(now.clone()), move done, .Text(json)])?
+    if reason.is_some() { close_parent(mut db, mut reports, run, reason, now)? }
+    finishing = true
+    finish_invocation(mut db, reports, move result, at)?
+}
+

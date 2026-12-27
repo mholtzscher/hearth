@@ -1,0 +1,64 @@
+namespace musicassistant
+
+priv fn digits(text: str) -> bool {
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c < '0' || c > '9' { return false }
+    }
+    !text.is_empty()
+}
+
+priv fn image_format(text: str) -> bool {
+    if text.is_empty() || text.len() > 8 { return false }
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c < 'a' || c > 'z' { return false }
+    }
+    true
+}
+
+priv fn artwork(origin: str, raw: str) -> Option<str> {
+    let parts = std.text.splitn(raw, "://", 2)
+    if parts.len() != 2 { return .None }
+    let scheme = std.text.ascii_lower_str(parts[0])
+    if scheme != "https" && scheme != "http" { return .None }
+    let path = std.text.splitn(parts[1], "#", 2)
+    let url = std.text.splitn(path[0], "?", 2)
+    let slash = url[0].find("/") ?? return .None
+    let host = url[0][0..slash]
+    if host.contains("@") || host.is_empty() || host.contains("\\") { return .None }
+    let parsed = std.url.parse("$scheme://$host") ?? return .None
+    if parsed.host.is_empty() { return .None }
+    let decoded = std.enc.percent_decode_bytes(url[0][slash..url[0].len()]) ?? return .None
+    let image = std.text.from_utf8(decoded) ?? return .None
+    let fields = image.split("/")
+    if fields.len() != 3 && !(fields.len() == 4 && fields[3].is_empty()) { return .None }
+    if fields[1] != "imageproxy" || fields[2].len() != 64 { return .None }
+    for i in 0..64 {
+        let c = fields[2].byte(i)
+        if !(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'f') { return .None }
+    }
+    let rebuilt = "$origin/imageproxy/${fields[2]}"
+    if url.len() == 2 {
+        let separator = "?"
+        for key in ["fmt", "size"] {
+            for pair in url[1].split("&") {
+                let kv = std.text.splitn(pair, "=", 2)
+                if pair.contains(";") { continue }
+                let name = std.enc.percent_decode_form_bytes(kv[0]) ?? continue
+                if (std.text.from_utf8(name) ?? "") != key { continue }
+                if kv.len() < 2 { break }
+                let bytes = std.enc.percent_decode_form_bytes(kv[1]) ?? continue
+                let value = std.text.from_utf8(bytes) ?? break
+                if ((key == "fmt" && image_format(value)) ||
+                    (key == "size" && value.len() <= 4 && digits(value))) {
+                    rebuilt.push("$separator$key=$value")
+                    separator = "&"
+                }
+                break
+            }
+        }
+    }
+    if rebuilt.len() > 2048 { return .None }
+    .Some(move rebuilt)
+}

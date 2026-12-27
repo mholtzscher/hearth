@@ -1,0 +1,29 @@
+namespace hearthd.api
+
+priv fn agent_gateway(timeout: bool, detail: str) -> Response {
+    let status: i32 = if timeout { 504 } else { 502 }
+    let title = if timeout { "Gateway Timeout" } else { "Bad Gateway" }
+    Response { status, content_type: "application/problem+json",
+        body: std.json.encode(Problem { title, status, detail: detail.clone() }) }
+}
+
+@derive(Copy)
+pub enum AgentTurnError {
+    Dialog(hearthd.core.agent.DialogError), Answer(hearthd.core.agent.AnswerError),
+    Unavailable, Canceled, Continues, Deadline, Model, Internal,
+}
+
+pub fn agent_turn_error(error: AgentTurnError) -> Response {
+    match error {
+        .Dialog(.Missing) => problem(404, "agent conversation not found"),
+        .Dialog(.ProviderChanged) => problem(400, "agent provider changed; start a new conversation"),
+        .Dialog(.BudgetExceeded) => problem(400, "agent model input exceeds history budget"),
+        .Answer(reason) => problem(400, reason.detail()),
+        .Unavailable => problem(503, "agent admission is unavailable"),
+        .Canceled => problem(503, "agent turn canceled"),
+        .Continues => problem(503, "agent turn continues in the background"),
+        .Deadline => agent_gateway(true, "agent turn timed out"),
+        .Model => agent_gateway(false, "agent model call failed"),
+        .Dialog(.Indeterminate(_)) | .Internal => problem(500, "internal error"),
+    }
+}

@@ -1,0 +1,51 @@
+namespace hearthd.api
+
+test "household and Entity history bind cursors to filters and expose only public record fields" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.telemetry.Completion.Discard } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("pages.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-02-01T00:00:00.123Z")?
+        let _ = command_fixture(mut db, at)?
+        let entity = sdk.EntityId.parse(FIRST_ENTITY)?
+        for value in [true, false] {
+            let _ = hearthd.core.devices.start_command(mut db, hearthd.core.devices.reserve_command_identity()?,
+                entity, .PowerSet(value), .None, at)?
+        }
+        let base = "/v1/commands?entity_id=$FIRST_ENTITY&status=entity_disabled"
+        let scoped = "/v1/entities/$FIRST_ENTITY/commands"
+        let first = list_commands(mut db, Target.parse("$base&limit=1")?)
+        assert first.status == 200 && first.body.contains(r#""failure_code":"entity_disabled""#)
+        assert first.body.contains(r#""requested_at":"2026-02-01T00:00:00.123Z""#)
+        assert first.body.contains(r#""deadline_at":"2026-02-01T00:00:10.123Z""#)
+        assert !first.body.contains("accepted_at") && !first.body.contains("correlation_id")
+        let token = std.json.Cursor.new(first.body).field("next_cursor")?.as_str()?
+        let id = std.json.Cursor.new(decode_cursor(token)?).field("id")?.as_str()?
+        let detail = get_command(mut db, Target.parse("/v1/commands/$id")?)
+        assert detail.status == 200 && first.body.contains(detail.body)
+        let last = list_commands(mut db, Target.parse("$base&cursor=$token")?)
+        assert last.status == 200 && last.body.contains(FIRST_ENTITY) && !last.body.contains(id) && !last.body.contains("next_cursor")
+        assert list_entity_commands(mut db, Target.parse("$scoped?cursor=$token")?).status == 400
+        assert list_commands(mut db, Target.parse("/v1/commands?cursor=$token")?).status == 400
+        let local = list_entity_commands(mut db, Target.parse("$scoped?limit=1")?)
+        let next = std.json.Cursor.new(local.body).field("next_cursor")?.as_str()?
+        assert list_entity_commands(mut db, Target.parse("$scoped?cursor=$next")?).body == last.body
+        assert list_commands(mut db, Target.parse("/v1/commands?status=bogus")?).status == 400
+        let invalid_limit = list_commands(mut db, Target.parse("/v1/commands?limit=0")?)
+        assert invalid_limit.status == 422
+        assert invalid_limit.body == r#"{"title":"Unprocessable Entity","status":422,"detail":"validation failed","errors":[{"message":"expected number >= 1","location":"query.limit","value":0}]}"#
+        let scoped_invalid = list_entity_commands(mut db, Target.parse("/v1/entities/bad/commands?limit=abc")?)
+        assert scoped_invalid.status == 422
+        assert scoped_invalid.body == r#"{"title":"Unprocessable Entity","status":422,"detail":"validation failed","errors":[{"message":"invalid integer","location":"query.limit","value":"abc"}]}"#
+        assert list_commands(mut db, Target.parse("/v1/commands?limit=")?).status == 200
+        assert list_commands(mut db, Target.parse("/v1/commands?limit=1&limit=0")?).status == 200
+        assert list_commands(mut db, Target.parse("/v1/commands?limit=1&%6cimit=201")?).status == 200
+        assert list_commands(mut db, Target.parse("/v1/commands?limit=%2B1")?).status == 200
+        assert get_command(mut db, Target.parse("/v1/commands/bad")?).status == 400
+        assert get_command(mut db, Target.parse("/v1/commands/cmd_01950000-0000-7000-8000-000000000003")?).status == 404
+        let missing = "ent_01950000-0000-7000-8000-000000000003"
+        assert list_entity_commands(mut db, Target.parse("/v1/entities/$missing/commands")?).status == 404
+        assert list_commands(mut db, Target.parse("/v1/commands?entity_id=$missing")?).body == r#"{"items":[]}"#
+    }
+}

@@ -1,0 +1,24 @@
+{
+  "adapter_id": "sim-sequences",
+  "confirmed_at": "2026-12-26T04:01:59Z",
+  "deadline": "2026-12-26T08:01:59Z",
+  "due_at": "2026-12-26T04:03:00Z",
+  "entity_id": "ent_01a2b083-47da-7eff-bed2-a48f0efa0dbc",
+  "fact_ids": [
+    "fct_01a2b083-47db-7aae-ac6e-82668380bada",
+    "fct_01a2b083-47df-7367-99a6-f24853631f82",
+    "fct_01a2b083-47e1-7693-b755-573eb437f314"
+  ],
+  "goose": 36,
+  "history_automation_id": "aut_01a2b083-47de-7d00-99ce-32d308f47533",
+  "last_receive_order": 3,
+  "run_id": "arn_01a2b083-47df-79eb-86f5-7e9968b89fba",
+  "runtime_id": "run_01890f47-7a6b-7c4d-8e9f-0123456789ab",
+  "schedule_highwater_at": "2026-12-26T04:01:00Z",
+  "sequence_automation_id": "aut_01a2b083-47dc-7203-ae9f-0e584099ffe6",
+  "skip_id": "ask_01a2b083-47e1-7abe-8795-503265f194a4",
+  "source": "synthetic v0.46.0",
+  "started_at": "2026-12-26T04:02:00Z",
+  "stopped_at": "2026-12-26T04:02:03Z",
+  "trigger_id": "dryer"
+}

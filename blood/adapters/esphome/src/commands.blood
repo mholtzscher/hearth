@@ -1,0 +1,62 @@
+namespace esphome
+
+priv struct Dispatch { priv key: u32, priv command: NativeCommand }
+@derive(Copy)
+priv enum CommandError { UnknownEntity, Unsupported, Precision }
+
+priv fn prepare_command(plan: DevicePlan, key: sdk.EntityKey, op: sdk.Operation)
+    -> Dispatch fails { CommandError } {
+    let entities = plan.binding.entities()
+    for i in 0..entities.len() {
+        if entities[i].key() != key { continue }
+        if !entities[i].support().supports(op) { fail .Unsupported }
+        let target = plan.targets[i]
+        return Dispatch { key: target.key, command: translate(target, op)? }
+    }
+    fail .UnknownEntity
+}
+
+priv fn exact_number(value: f64) -> f64 fails { CommandError } {
+    if !value.is_finite() || std.f64.abs(value) > std.f32.MAX.to_f64() ||
+        decimal(value.to_f32()) != value { fail .Precision }
+    value
+}
+
+priv fn translate(target: Target, op: sdk.Operation) -> NativeCommand fails { CommandError } {
+    match op {
+        .PowerSet(on) if target.platform == .Switch => .Switch(on),
+        .PowerSet(on) => .Light(LightCommand { on: .Some(on) }),
+        .CoverSet(n) => .CoverPosition(n.to_f64() / 100.0),
+        .CoverStop => .CoverStop,
+        .Setting(.Lock(value)) => .Lock(value == .Locked),
+        .Setting(.Value(number)) => .Number(exact_number(number.value())?),
+        .Setting(.Enumeration(label)) => {
+            if target.platform == .Light { return .Light(LightCommand { effect: .Some(label.value().to_owned()) }) }
+            .Select(label.value().to_owned())
+        },
+        .Light(.Brightness(n)) => {
+            if n == 0 { return .Light(LightCommand { on: .Some(false) }) }
+            .Light(LightCommand { on: .Some(true), brightness: .Some(n.to_f64() / 100.0) })
+        },
+        .Light(.Rgb(color)) => {
+            let rgb = RGB { red: color.red().to_f64() / 255.0, green: color.green().to_f64() / 255.0,
+                blue: color.blue().to_f64() / 255.0 }
+            let peak = std.num.max(rgb.red, std.num.max(rgb.green, rgb.blue))
+            .Light(LightCommand { rgb: .Some(rgb), color_brightness: .Some(peak) })
+        },
+        .Climate(action) => .Climate(climate_command(target.climate ?? fail .Unsupported, action)?),
+        _ => fail .Unsupported,
+    }
+}
+
+priv fn climate_command(info: ClimateInfo, action: sdk.ClimateOperation) -> ClimateCommand fails { CommandError } {
+    match action {
+        .Mode(mode) => .Mode(mode.as_str()),
+        .Target(t) => .Temperature(native_temperature(t, info.temperature_unit)),
+        .Range(pair) => .Range { low: native_temperature(pair.low(), info.temperature_unit),
+            high: native_temperature(pair.high(), info.temperature_unit) },
+        .Humidity(h) => .Humidity(exact_number(h)?),
+        .FanMode(fan) if info.custom_fan_modes.contains(fan.as_str()) => .CustomFan(fan.as_str().to_owned()),
+        .FanMode(fan) => .StandardFan(fan.as_str().to_owned()),
+    }
+}

@@ -1,0 +1,40 @@
+namespace hearthd.core.devices
+
+pub fn seed_history(mut db: hearthd.storage.Database) needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    db.batch("""
+        INSERT INTO devices(id,kind,name,created_at,updated_at)
+        VALUES ('dev_01890f47-7a6b-7c4d-8e9f-0123456789ab','weather','Weather','2026-08-25T09:00:00Z','2026-08-25T09:00:00Z');
+        INSERT INTO entities(id,device_id,name,type_id,support_json,created_at,updated_at)
+        SELECT 'ent_01890f47-7a6b-7c4d-8e9f-0123456789ab',id,'Tree Pollen Level','hearth.numericsensor/v1',
+               '{"state":{"unit":"1","minimum":1,"maximum":5},"operations":{}}',created_at,updated_at FROM devices;
+        INSERT INTO observations(receive_order,observation_id,adapter_id,entity_id,disposition,rejection_code,
+            state_value_json,adapter_received_at,source_updated_at,observed_at) VALUES
+        (3,'obs_01890f47-7a6b-7c4d-8e9f-0123456789ab','weather','ent_01890f47-7a6b-7c4d-8e9f-0123456789ab',
+          'applied',NULL,'4','2026-08-25T10:00:00.123456789Z','2026-08-25T09:59:00.123456789Z','2026-08-25T10:00:01.123456789Z'),
+        (9,'obs_01890f47-7a6b-7c4d-8e9f-0123456789ac','weather','ent_01890f47-7a6b-7c4d-8e9f-0123456789ab',
+          'unchanged',NULL,'null','2026-08-25T09:00:00Z',NULL,'2026-08-25T09:00:01.000000000Z'),
+        (11,'obs_01890f47-7a6b-7c4d-8e9f-0123456789ad','weather','ent_01890f47-7a6b-7c4d-8e9f-0123456789ab',
+          'rejected','invalid_value',NULL,'2026-08-25T11:00:00Z',NULL,'2026-08-25T11:00:01.100000000Z');
+        """)?
+}
+
+test "history filters before limiting and uses exclusive receive order" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("history.db")?, .Create)?
+        defer db.close()?
+        seed_history(mut db)?
+        let id = sdk.EntityId.parse("ent_01890f47-7a6b-7c4d-8e9f-0123456789ab")?
+        let first = state_history(mut db, id, .Updates, .None, 1)?
+        assert first.items.len() == 1 && first.next == .Some(9)
+        assert first.items[0].evidence is .Unchanged(.Null)
+        let last = state_history(mut db, id, .Updates, first.next, 1)?
+        assert last.items.len() == 1 && last.next.is_none()
+        assert last.items[0].order == 3
+        assert state_history(mut db, id, .All, .Some(3), 200)?.items.is_empty()
+        assert state_history(mut db, id, .Rejected, .None, 1)?.items[0].evidence is .Rejected(.UnsupportedValue)
+        assert state_history(mut db, id, .Applied, .None, 1)?.items[0].order == 3
+        assert state_history(mut db, id, .Unchanged, .None, 1)?.items[0].order == 9
+    }
+}

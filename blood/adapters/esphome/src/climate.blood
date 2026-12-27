@@ -1,0 +1,89 @@
+namespace esphome
+
+priv fn mode_names() -> Vec<str> {
+    ["off", "heat_cool", "cool", "heat", "fan_only", "dry", "auto"]
+}
+
+priv fn fan_names() -> Vec<str> {
+    ["on", "off", "auto", "low", "medium", "high", "middle", "focus", "diffuse", "quiet"]
+}
+
+pub fn is_standard_climate_fan_mode(name: str) -> bool {
+    fan_names().contains(std.text.ascii_lower_str(name))
+}
+
+priv fn enum_name(names: Vec<str>, index: i32) -> str {
+    if index < 0 { return "" }
+    names.get_cloned(index.to_u64()) ?? ""
+}
+
+priv fn nonempty(move name: str) -> Option<str> {
+    if name.is_empty() { .None } else { .Some(name) }
+}
+
+// ESPHome climate_mode.h flags supplement legacy booleans regardless of field order.
+priv fn apply_features(mut info: ClimateInfo, flags: u32) {
+    info.current_temperature = info.current_temperature || (flags & 1) != 0
+    info.two_point_target = info.two_point_target || (flags & 6) != 0
+    info.requires_two_point = (flags & 4) != 0
+    info.current_humidity = info.current_humidity || (flags & 8) != 0
+    info.target_humidity = info.target_humidity || (flags & 16) != 0
+    info.activity = info.activity || (flags & 32) != 0
+}
+
+priv fn climate_field(mut info: ClimateInfo, r: proto.Reader, data: [u8], f: proto.Field) fails { proto.Error } {
+    match f.number() {
+        5 => { info.current_temperature = r.bool(data, f)? },
+        6 => { info.two_point_target = r.bool(data, f)? },
+        7 => {
+            let modes: Vec<i32> = []
+            r.read_repeated_enum_i32(data, f, mut modes)?
+            let names = mode_names()
+            for mode in modes { info.modes.push(enum_name(names, mode)) }
+        },
+        8 => { info.minimum_temperature = decimal(r.float(data, f)?) },
+        9 => { info.maximum_temperature = decimal(r.float(data, f)?) },
+        10 => { info.target_temperature_step = decimal(r.float(data, f)?) },
+        12 => { info.activity = r.bool(data, f)? },
+        13 => {
+            let fans: Vec<i32> = []
+            r.read_repeated_enum_i32(data, f, mut fans)?
+            let names = fan_names()
+            for fan in fans { info.standard_fan_modes.push(enum_name(names, fan)) }
+        },
+        15 => { info.custom_fan_modes.push(r.string(data, f)?) },
+        22 => { info.current_humidity = r.bool(data, f)? },
+        23 => { info.target_humidity = r.bool(data, f)? },
+        24 => { info.minimum_humidity = decimal(r.float(data, f)?) },
+        25 => { info.maximum_humidity = decimal(r.float(data, f)?) },
+        28 => { info.temperature_unit = enum_name(["Cel", "[degF]", "K"], r.enum_i32(data, f)?) },
+        _ => (),
+    }
+}
+
+priv fn reading(value: f32) -> Option<f64> {
+    if value.is_finite() { .Some(decimal(value)) } else { .None }
+}
+
+priv fn snapshot_field(mut s: ClimateState, r: proto.Reader, data: [u8], f: proto.Field) fails { proto.Error } {
+    match f.number() {
+        2 => { s.mode = enum_name(mode_names(), r.enum_i32(data, f)?) },
+        3 => { s.current_temperature = reading(r.float(data, f)?) },
+        4 => { s.target_temperature = reading(r.float(data, f)?) },
+        5 => { s.target_temperature_low = reading(r.float(data, f)?) },
+        6 => { s.target_temperature_high = reading(r.float(data, f)?) },
+        8 => {
+            let actions: Vec<str> = ["off", "", "cooling", "heating", "idle", "drying", "fan", "defrosting"]
+            s.activity = nonempty(enum_name(actions, r.enum_i32(data, f)?))
+        },
+        9 => {
+            // Proto3 zero cannot establish the optional ON fan state.
+            let fan = r.enum_i32(data, f)?
+            s.standard_fan_mode = if fan == 0 { .None } else { nonempty(enum_name(fan_names(), fan)) }
+        },
+        11 => { s.custom_fan_mode = nonempty(r.string(data, f)?) },
+        14 => { s.current_humidity = reading(r.float(data, f)?) },
+        15 => { s.target_humidity = reading(r.float(data, f)?) },
+        _ => (),
+    }
+}

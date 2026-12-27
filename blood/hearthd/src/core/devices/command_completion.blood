@@ -1,0 +1,96 @@
+namespace hearthd.core.devices
+
+pub enum CommandCompletion {
+    Accepted(CommandRecord),
+    Terminal(CommandRecord),
+    AlreadyRecorded(CommandRecord),
+    RolledBack(hearthd.storage.StorageError),
+    Indeterminate(hearthd.storage.StorageError),
+}
+
+// A linked observation can win before the acceptance is persisted. Return
+// the winner unchanged, including the absence of an acceptance timestamp.
+pub fn complete_command(mut db: hearthd.storage.Database, id: sdk.CommandId,
+    failure: Option<CommandFailure>, at: std.time.Timestamp) -> CommandCompletion
+    needs { hearthd.storage.SQLite, hearthd.storage.AdmissionCommit, hearthd.telemetry.Completion }
+    fails { hearthd.storage.StorageError, CommandError } {
+    db.begin()?
+    let committing = false
+    defer { if !committing && db.transaction_open() { db.rollback()? } }
+    let item = get_command(mut db, id)?
+    if item.completed_at.is_some() || (failure.is_none() && item.state is .Accepted) {
+        return .AlreadyRecorded(move item)
+    }
+    let time = hearthd.core.storage_time(at)
+    let reason = failure
+    if at.ns > item.deadline.ns {
+        reason = if item.state is .Accepted { .Some(.OutcomeTimeout) } else { .Some(.AdapterUnhealthy) }
+    }
+    if reason is .Some(value) {
+        if value == .OutcomeTimeout && at.ns < item.deadline.ns { fail .InvalidTransition }
+        if item.state is .Accepted && value != .OutcomeTimeout && value != .InternalFailure { fail .InvalidTransition }
+        let columns = failure_columns(value)
+        db.execute("""
+            UPDATE commands SET status=?,failure_code=?,completed_at=?
+            WHERE id=? AND status IN ('requested','accepted')
+            """, [.Text(columns.status), .Text(columns.code), .Text(time), .Text(id.as_str().to_owned())])?
+    } else {
+        let dispatched = item.operation.policy().outcome == .Dispatched
+        let status = if dispatched { "dispatched" } else { "accepted" }
+        db.execute("""
+            UPDATE commands SET status=?1,accepted_at=?2,completed_at=CASE WHEN ?1='dispatched' THEN ?2 END
+            WHERE id=?3 AND status='requested'
+            """, [.Text(status), .Text(time), .Text(id.as_str().to_owned())])?
+    }
+    let result = get_command(mut db, id)?
+    if result.state is .Requested || (reason.is_some() && result.state is .Accepted) { fail .InvalidTransition }
+    committing = true
+    match hearthd.storage.AdmissionCommit.finish(mut db) {
+        .Committed => if result.completed_at.is_some() {
+            publish_command(command_report(result))
+            .Terminal(move result)
+        } else { .Accepted(move result) }
+        .RolledBack(error) => .RolledBack(error)
+        .Indeterminate(error) => .Indeterminate(error)
+    }
+}
+
+/// Projection owns the transaction, live generation, post-dispatch timing
+/// and comparison with the pinned operation. Never commit independently.
+priv fn satisfy_pinned(mut db: hearthd.storage.Database, identity: CommandIdentity, entity: sdk.EntityId,
+    adapter_id: str, runtime_id: str, observation: sdk.ObservationId, at: std.time.Timestamp, operation: sdk.Operation)
+    -> bool needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    if operation.policy().outcome != .Observed { return false }
+    let changed = false
+    db.query("""
+        UPDATE commands SET status='satisfied',completed_at=?1,outcome_observation_id=?2
+        WHERE id=?3 AND correlation_id=?4 AND entity_id=?5 AND adapter_id=?6 AND runtime_id=?7
+          AND status IN ('requested','accepted') AND requested_at<=?1 AND deadline_at>=?1
+          AND operation=?8 AND parameters_json=?9
+        RETURNING id
+        """, [.Text(hearthd.core.storage_time(at)), .Text(observation.as_str().to_owned()),
+            .Text(identity.id.as_str().to_owned()), .Text(identity.correlation.as_str().to_owned()),
+            .Text(entity.as_str().to_owned()), .Text(adapter_id.clone()), .Text(runtime_id.clone()),
+            .Text(operation_name(operation)), .Text(encode_parameters(operation))]) { row =>
+        changed = row.len() == 1
+        .Ok(())
+    }?
+    changed
+}
+
+pub fn recover_commands(mut db: hearthd.storage.Database, at: std.time.Timestamp)
+    needs { hearthd.storage.SQLite, hearthd.telemetry.Completion } fails { hearthd.storage.StorageError } {
+    db.begin()?
+    defer { if db.transaction_open() { db.rollback()? } }
+    let reports: Vec<PendingCommand> = []
+    db.query("""
+        UPDATE commands SET status='interrupted',failure_code='core_restarted',completed_at=?
+        WHERE status IN ('requested','accepted')
+        RETURNING id,entity_id,status,failure_code,requested_at,completed_at
+        """, [.Text(hearthd.core.storage_time(at))]) { row =>
+        reports.push(recovered_command_from_row(row))
+        .Ok(())
+    }?
+    db.commit()?
+    for report in reports { publish_command(report) }
+}

@@ -1,0 +1,58 @@
+namespace hearthd
+
+priv fn release_empty(move supervisor: Supervisor, move deliveries: Deliveries) {
+    loop (owner: Deliveries = move deliveries) {
+        assert owner.is_empty()
+        match move Deliveries.finish(move owner) {
+            .None => break
+            .Some(left) => continue(move left)
+        }
+    }
+    loop (s: Supervisor = move supervisor) {
+        assert s.slots.is_empty_linear()
+        match move Supervisor.finish(move s) {
+            .None => break
+            .Some(left) => continue(move left)
+        }
+    }
+}
+
+// An unresolved transaction rules out even shutdown writes. Fence in memory;
+// startup recovery owns the durable rows. Release pending replies after join.
+priv fn abandon_writer(mut s: Supervisor) needs { std.sys.Clock } {
+    s.stopping = true
+    s.ingress.close()
+    defer discard_bridge_replies(std.mem.replace(mut s.bridge_replies, Vec.new_linear<BridgeWaiter>()))
+    for i in 0..s.slots.len_linear() {
+        let _ = s.slots[i].worker.shutdown(std.sys.Clock.now())
+    }
+    loop {
+        let next = s.try_recv()
+        match move next {
+            .None => break
+            .Some(work) => runtime.CoreWork.discard(move work)
+        }
+    }
+}
+
+priv fn discard_collection<T: std.Portable>(move result: hearthd.runtime.Collection<T>) {
+    match move result {
+        .Waiting(pending) => discard_pending(move pending),
+        .Answer { value: _, .. } => {}
+        .Discarded | .Stopped | .Expired | .Fenced | .Unavailable | .UnstartedExpired => {}
+    }
+}
+
+priv fn discard_pending<T: std.Portable>(move pending: hearthd.runtime.Pending<T>) {
+    discard_collection(hearthd.runtime.Pending.fence(move pending))
+}
+
+priv fn discard_deliveries(_supervisor: Supervisor, mut deliveries: Deliveries) {
+    let old = std.mem.replace(mut deliveries.work, Vec.new_linear<DeliveryWork>())
+    Vec.drain_with(move old) { move item =>
+        match move item {
+            .Writing { .. } => {}
+            .Waiting { id: _, adapter: _, generation: _, pending } => discard_pending(move pending)
+        }
+    }
+}

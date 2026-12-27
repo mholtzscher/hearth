@@ -1,0 +1,29 @@
+namespace hearthd.core.automations
+
+@derive(Eq)
+pub struct RunId { priv text: str }
+
+pub fn RunId.parse(text: str) -> RunId fails { ExecutionError } {
+    if text.len() != 40 || !text.starts_with("arn_") ||
+        (try sdk.EntityId.parse("ent_${text[4..40]}")).is_err() { fail .InvalidRun }
+    RunId { text: text.clone() }
+}
+
+pub fn RunId.as_str(id: RunId) -> view str { id.text }
+
+@derive(Copy)
+pub enum ExecutionError {
+    InvalidRun, Conflict, Pending, Unresolved, Indeterminate(hearthd.storage.StorageError),
+}
+
+@derive(Copy, Eq)
+pub enum Decision { Next(u64), Succeeded, Failed }
+
+priv fn commit_execution(mut db: hearthd.storage.Database, move reports: RunReports)
+    needs { hearthd.telemetry.Completion, hearthd.storage.SQLite } fails { hearthd.storage.StorageError, ExecutionError } {
+    match db.commit_write() {
+        .Committed => publish_runs(reports),
+        .RolledBack(error) => fail error,
+        .Indeterminate(error) => fail .Indeterminate(error),
+    }
+}

@@ -1,0 +1,75 @@
+namespace hearthd.api
+
+// Huma checks the untrimmed string and closed object schemas before
+// applying the same semantic validation as the streaming handler.
+priv fn message_length(value: str, maximum: u64) -> bool {
+    let n: u64 = 0
+    for c in value.chars() {
+        n += 1
+        if n > maximum { return false }
+    }
+    n > 0
+}
+
+priv fn answer_schema(cursor: std.json.Cursor) -> bool {
+    let fields = cursor
+    loop {
+        let .Some(field) = fields.next_field() ?? return false else { break }
+        let key = field.key_str() ?? return false
+        if key != "call_id" && key != "selected" { return false }
+    }
+    let id = cursor.field("call_id") ?? return false
+    if !message_length(id.as_str() ?? return false, 200) { return false }
+    let ids = cursor.field("selected") ?? return false
+    let count: u64 = 0
+    loop {
+        let .Some(item) = ids.next_elem() ?? return false else { break }
+        let _ = item.as_str() ?? return false
+        count += 1
+        if count > 6 { return false }
+    }
+    count > 0
+}
+
+priv fn message_schema(body: [u8]) -> bool {
+    let fields = std.json.Cursor.new(body)
+    let found = false
+    loop {
+        let .Some(field) = fields.next_field() ?? return false else { break }
+        let key = field.key_str() ?? return false
+        match key {
+            "text" => {
+                if !message_length(field.value.as_str() ?? return false, 4000) { return false }
+                found = true
+            },
+            "answer" => {
+                if !answer_schema(field.value) { return false }
+            },
+            "view_context" | "automation_context" => {
+                let raw = field.value.raw() ?? return false
+                if raw.len() == 0 || raw[0] != '{' { return false }
+            },
+            _ => return false,
+        }
+    }
+    found
+}
+
+pub fn check_agent_message(content_type: Option<str>, body: [u8])
+    -> Result<hearthd.core.agent.TurnInput, Response> {
+    if body.len() > 1048576 { return .Err(problem(413, "request body is too large limit=1048576 bytes")) }
+    if content_type is .Some(header) && !header.is_empty() {
+        let media = std.text.ascii_lower_str(std.text.splitn(header, ";", 2)[0].trim())
+        if media != "application/json" && media != "json" && !media.ends_with("+json") {
+            return .Err(problem(415, "unsupported media type"))
+        }
+    }
+    let text = std.text.from_utf8_slice(body) ?? return .Err(problem(400, "invalid JSON"))
+    let _ = std.json.Value.parse(text) ?? return .Err(problem(400, "invalid JSON"))
+    if !message_schema(body) { return .Err(problem(422, "validation failed")) }
+    let input = hearthd.core.agent.parse_turn_input(body) catch {
+        hearthd.core.agent.SubmissionError.InvalidJson => return .Err(problem(422, "validation failed")),
+        reason => return .Err(problem(400, reason.detail())),
+    }
+    .Ok(move input)
+}

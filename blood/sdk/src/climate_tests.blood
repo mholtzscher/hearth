@@ -1,0 +1,146 @@
+namespace sdk
+
+test "thermostat settings can narrow without changing retained report units" {
+    let bounds = ClimateRange.new(MilliCelsius(-10000), MilliCelsius(32000))?
+    let s = ClimateSupport.new([.Off, .Heat], [ClimateFanMode.new("Auto")?], bounds, .Some(HumidityRange.new(ClimateHumidity(10.0), ClimateHumidity(80.0))?), climate_controls())?
+    let next = ClimateSupport.new([.Off], [], ClimateRange.new(MilliCelsius(0), MilliCelsius(0))?, .Some(HumidityRange.new(ClimateHumidity(50.0), ClimateHumidity(50.0))?), [])?
+    assert s.type_id() == "hearth.thermostat/v1"
+    assert next.type_id() == "hearth.thermostat/v1"
+    assert s.compatible(next)
+    assert next.compatible(s)
+    assert s.modes().len() == 2 && s.fan_modes().len() == 1 && s.operations().len() == 5
+    assert s.humidity_range() is .Some(range) && range.low() == ClimateHumidity(10.0) && range.high() == ClimateHumidity(80.0)
+    assert s.temperatures().low() == MilliCelsius(-10000) && s.temperatures().high() == MilliCelsius(32000)
+    let report = ClimateState { mode: .Heat, target_temperature: .Some(MilliCelsius(1000000)), current_humidity: .Some(ClimateHumidity(0.0)) }
+    assert s.accepts(report)
+    assert !next.accepts(report)
+    assert !s.accepts(ClimateState { mode: .Off, fan_mode: .Some(ClimateFanMode.new("auto")?) })
+    assert !next.supports(.Mode(.Off))
+    assert s.supports(.Mode(.Heat))
+    assert s.supports(.FanMode(ClimateFanMode.new("Auto")?))
+    assert s.supports(.Humidity(ClimateHumidity(50.0)))
+    assert s.supports(.Target(MilliCelsius(-10000)))
+    assert !s.supports(.Target(MilliCelsius(-10001)))
+    assert s.supports(.Range(bounds))
+    assert !s.supports(.Range(ClimateRange.new(MilliCelsius(0), MilliCelsius(32001))?))
+    assert !s.supports(.Humidity(ClimateHumidity(80.1)))
+    assert !s.supports(.Mode(.Dry))
+    assert !s.supports(.FanMode(ClimateFanMode.new("auto")?))
+    assert (try ClimateRange.new(MilliCelsius(1), MilliCelsius(0))) is .Err(.InvalidRange)
+    assert (try ClimateSupport.new([.Off, .Off], [], bounds, .Some(HumidityRange.new(ClimateHumidity(10.0), ClimateHumidity(80.0))?), [])) is .Err(.InvalidSupport)
+}
+
+test "observed thermostat controls require exact targets and both range endpoints" {
+    let ops: Vec<ClimateOperation> = [.Mode(.Off), .FanMode(ClimateFanMode.new("Auto")?),
+        .Target(MilliCelsius(-5000)), .Range(ClimateRange.new(MilliCelsius(-5000), MilliCelsius(20000))?), .Humidity(ClimateHumidity(55.5))]
+    let names: Vec<str> = ["set_mode", "set_fan_mode", "set_target", "set_range", "set_humidity"]
+    let report = ClimateState { mode: .Off, fan_mode: .Some(ClimateFanMode.new("Auto")?),
+        target_temperature: .Some(MilliCelsius(-5000)), target_temperature_low: .Some(MilliCelsius(-5000)),
+        target_temperature_high: .Some(MilliCelsius(20000)), target_humidity: .Some(ClimateHumidity(55.5)) }
+    let partial = ClimateState { mode: .Heat, current_humidity: .Some(ClimateHumidity(55.5)),
+        current_temperature: .Some(MilliCelsius(-5000)), target_temperature_low: .Some(MilliCelsius(-5000)) }
+    for i in 0..ops.len() {
+        let op = ops[i]
+        assert op.policy().outcome == .Observed
+        assert op.policy().deadline_ms == 10000
+        assert op.name() == names[i]
+        assert op.satisfies(report)
+        assert !op.satisfies(partial)
+    }
+    report.target_humidity = .Some(ClimateHumidity(55.500001))
+    report.target_temperature_high = .Some(MilliCelsius(20001))
+    report.target_temperature = .Some(MilliCelsius(-4999))
+    assert !ops[2].satisfies(report)
+    assert !ops[3].satisfies(report)
+    assert !ops[4].satisfies(report)
+}
+
+test "climate modes, activities and fan modes parse canonical names" {
+    let modes: Vec<ClimateMode> = [.Off, .Heat, .Cool, .HeatCool, .Auto, .Dry, .FanOnly]
+    let mode_names: Vec<str> = ["off", "heat", "cool", "heat_cool", "auto", "dry", "fan_only"]
+    for i in 0..modes.len() {
+        assert modes[i].as_str() == mode_names[i]
+        assert ClimateMode.parse(mode_names[i])? == modes[i]
+    }
+    assert (try ClimateMode.parse("HEAT")) is .Err(.InvalidValue)
+    assert (try ClimateMode.parse("")) is .Err(.InvalidValue)
+    let activities: Vec<ClimateActivity> = [.Off, .Idle, .Heating, .Cooling, .Drying, .Fan, .Preheating, .Defrosting]
+    let activity_names: Vec<str> = ["off", "idle", "heating", "cooling", "drying", "fan", "preheating", "defrosting"]
+    for i in 0..activities.len() {
+        assert activities[i].as_str() == activity_names[i]
+        assert ClimateActivity.parse(activity_names[i])? == activities[i]
+    }
+    assert (try ClimateActivity.parse("heating ")) is .Err(.InvalidValue)
+    let label = ""
+    for _ in 0..128 { label.push("é") }
+    let mode = ClimateFanMode.new(label)?
+    assert mode.as_str() == label
+    label.push("x")
+    assert (try ClimateFanMode.new(label)) is .Err(.InvalidValue)
+}
+
+test "climate support validates bounds and duplicates" {
+    let bounds = ClimateRange.new(MilliCelsius(0), MilliCelsius(30000))?
+    assert (try ClimateSupport.new([], [], bounds, .None, [])) is .Err(.InvalidSupport)
+    assert (try ClimateSupport.new([.Off, .Off], [], bounds, .None, [])) is .Err(.InvalidSupport)
+    assert (try HumidityRange.new(ClimateHumidity(80.0), ClimateHumidity(20.0))) is .Err(.InvalidRange)
+    assert (try ClimateSupport.new([.Off], [], bounds, .None, [.Mode, .Mode])) is .Err(.InvalidSupport)
+    assert (try ClimateSupport.new([.Off], [ClimateFanMode.new("Auto")?, ClimateFanMode.new("Auto")?], bounds, .None, [])) is .Err(.InvalidSupport)
+    assert (try ClimateSupport.new([.Off], [], bounds, .None, [.FanMode])) is .Err(.InvalidSupport)
+    let fans: Vec<ClimateFanMode> = []
+    for i in 0..65 { fans.push(ClimateFanMode.new("fan-${i}")?) }
+    assert (try ClimateSupport.new([.Off], move fans, bounds, .None, [])) is .Err(.InvalidSupport)
+    let accepted = ClimateSupport.new([.Off], [], bounds, .Some(HumidityRange.new(ClimateHumidity(50.0), ClimateHumidity(50.0))?), [])?
+    assert accepted.modes().len() == 1
+    let invalid_range = try ClimateRange.new(MilliCelsius(100), MilliCelsius(0))
+    assert invalid_range is .Err(.InvalidRange)
+}
+
+test "climate state equality distinguishes every optional and scalar field" {
+    let base = ClimateState { mode: .Heat, activity: .Some(.Heating), fan_mode: .Some(ClimateFanMode.new("Auto")?),
+        current_temperature: .Some(MilliCelsius(21000)), target_temperature: .Some(MilliCelsius(22000)),
+        target_temperature_low: .Some(MilliCelsius(18000)), target_temperature_high: .Some(MilliCelsius(25000)),
+        current_humidity: .Some(ClimateHumidity(40.0)), target_humidity: .Some(ClimateHumidity(50.0)) }
+    assert base == base.clone()
+    let same = ClimateState { mode: .Heat, activity: .Some(.Heating), fan_mode: .Some(ClimateFanMode.new("Auto")?),
+        current_temperature: .Some(MilliCelsius(21000)), target_temperature: .Some(MilliCelsius(22000)),
+        target_temperature_low: .Some(MilliCelsius(18000)), target_temperature_high: .Some(MilliCelsius(25000)),
+        current_humidity: .Some(ClimateHumidity(40.0)), target_humidity: .Some(ClimateHumidity(50.0)) }
+    assert base == same
+    assert base != ClimateState { mode: .Cool, activity: .Some(.Heating), fan_mode: .Some(ClimateFanMode.new("Auto")?),
+        current_temperature: .Some(MilliCelsius(21000)), target_temperature: .Some(MilliCelsius(22000)),
+        target_temperature_low: .Some(MilliCelsius(18000)), target_temperature_high: .Some(MilliCelsius(25000)),
+        current_humidity: .Some(ClimateHumidity(40.0)), target_humidity: .Some(ClimateHumidity(50.0)) }
+    assert base != ClimateState { mode: .Heat, activity: .None, fan_mode: .Some(ClimateFanMode.new("Auto")?),
+        current_temperature: .Some(MilliCelsius(21000)), target_temperature: .Some(MilliCelsius(22000)),
+        target_temperature_low: .Some(MilliCelsius(18000)), target_temperature_high: .Some(MilliCelsius(25000)),
+        current_humidity: .Some(ClimateHumidity(40.0)), target_humidity: .Some(ClimateHumidity(50.0)) }
+    assert base != ClimateState { mode: .Heat, activity: .Some(.Heating), fan_mode: .None,
+        current_temperature: .Some(MilliCelsius(21000)), target_temperature: .Some(MilliCelsius(22000)),
+        target_temperature_low: .Some(MilliCelsius(18000)), target_temperature_high: .Some(MilliCelsius(25000)),
+        current_humidity: .Some(ClimateHumidity(40.0)), target_humidity: .Some(ClimateHumidity(50.0)) }
+    assert base != ClimateState { mode: .Heat, activity: .Some(.Heating), fan_mode: .Some(ClimateFanMode.new("Auto")?),
+        current_temperature: .None, target_temperature: .Some(MilliCelsius(22000)),
+        target_temperature_low: .Some(MilliCelsius(18000)), target_temperature_high: .Some(MilliCelsius(25000)),
+        current_humidity: .Some(ClimateHumidity(40.0)), target_humidity: .Some(ClimateHumidity(50.0)) }
+    assert base != ClimateState { mode: .Heat, activity: .Some(.Heating), fan_mode: .Some(ClimateFanMode.new("Auto")?),
+        current_temperature: .Some(MilliCelsius(21000)), target_temperature: .None,
+        target_temperature_low: .Some(MilliCelsius(18000)), target_temperature_high: .Some(MilliCelsius(25000)),
+        current_humidity: .Some(ClimateHumidity(40.0)), target_humidity: .Some(ClimateHumidity(50.0)) }
+    assert base != ClimateState { mode: .Heat, activity: .Some(.Heating), fan_mode: .Some(ClimateFanMode.new("Auto")?),
+        current_temperature: .Some(MilliCelsius(21000)), target_temperature: .Some(MilliCelsius(22000)),
+        target_temperature_low: .None, target_temperature_high: .Some(MilliCelsius(25000)),
+        current_humidity: .Some(ClimateHumidity(40.0)), target_humidity: .Some(ClimateHumidity(50.0)) }
+    assert base != ClimateState { mode: .Heat, activity: .Some(.Heating), fan_mode: .Some(ClimateFanMode.new("Auto")?),
+        current_temperature: .Some(MilliCelsius(21000)), target_temperature: .Some(MilliCelsius(22000)),
+        target_temperature_low: .Some(MilliCelsius(18000)), target_temperature_high: .None,
+        current_humidity: .Some(ClimateHumidity(40.0)), target_humidity: .Some(ClimateHumidity(50.0)) }
+    assert base != ClimateState { mode: .Heat, activity: .Some(.Heating), fan_mode: .Some(ClimateFanMode.new("Auto")?),
+        current_temperature: .Some(MilliCelsius(21000)), target_temperature: .Some(MilliCelsius(22000)),
+        target_temperature_low: .Some(MilliCelsius(18000)), target_temperature_high: .Some(MilliCelsius(25000)),
+        current_humidity: .Some(ClimateHumidity(41.0)), target_humidity: .Some(ClimateHumidity(50.0)) }
+    assert base != ClimateState { mode: .Heat, activity: .Some(.Heating), fan_mode: .Some(ClimateFanMode.new("Auto")?),
+        current_temperature: .Some(MilliCelsius(21000)), target_temperature: .Some(MilliCelsius(22000)),
+        target_temperature_low: .Some(MilliCelsius(18000)), target_temperature_high: .Some(MilliCelsius(25000)),
+        current_humidity: .Some(ClimateHumidity(40.0)), target_humidity: .Some(ClimateHumidity(51.0)) }
+}

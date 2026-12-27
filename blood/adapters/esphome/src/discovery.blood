@@ -1,0 +1,65 @@
+namespace esphome
+
+priv fn refresh(settings: Settings, mut desired: Vec<Endpoint>, mut account: Account, move event: hap.Event)
+    needs { sdk.CorePort, sdk.Turn, std.sys.Clock, std.sys.Random } fails { RuntimeError } {
+    match move event {
+        .Idle => (),
+        .Removed(name) => {
+            if name.is_empty() { return }
+            for previous in desired {
+                if previous.fullname == name { presence(mut account, previous.mac, .Pending, .None)? }
+            }
+            desired = desired.filter { e => e.fullname != name }
+        },
+        .Resolved(ad) => {
+            if ad.mac.len() != 6 || ad.fullname.is_empty() { return }
+            let mac = normalize_mac(std.enc.hex_str(ad.mac)) ?? return
+            for d in settings.devices { if d.mac == mac && !d.address.is_empty() { return } }
+            let result = try resolved_device(settings, mac, ad)
+            for previous in desired {
+                if previous.fullname == ad.fullname && previous.mac != mac {
+                    presence(mut account, previous.mac, .Pending, .None)?
+                }
+            }
+            desired = desired.filter { e => e.fullname != ad.fullname || e.mac == mac }
+            match move result {
+                .Err(reason) => {
+                    desired = desired.filter { e => e.mac != mac }
+                    presence(mut account, mac, reason, .None)?
+                },
+                .Ok(next) => {
+                    for previous in mut desired {
+                        if previous.mac != mac { continue }
+                        if previous.host != next.host || previous.port != next.port {
+                            presence(mut account, mac, .Unreachable, .None)?
+                        }
+                        previous = move next
+                        return
+                    }
+                    if desired.len() < 128 { desired.push(move next) }
+                },
+            }
+        },
+    }
+}
+
+// Preserve incumbents and static priority. Keep up to 64 waiting discoveries.
+priv fn reconcile(mut workers: Vec<Worker>, desired: Vec<Endpoint>) needs { NativeApi, std.sys.Clock } {
+    let batch = std.mem.replace(mut workers, Vec.new_linear<Worker>())
+    let retained = Set.new<str>()
+    Vec.drain_with(move batch) { move item =>
+        for endpoint in desired {
+            if endpoint.mac == item.endpoint.mac && endpoint.host == item.endpoint.host &&
+                endpoint.port == item.endpoint.port {
+                let _ = retained.insert(endpoint.mac.clone())
+                workers.push_linear(move item)
+                return
+            }
+        }
+        close_worker(move item)
+    }
+    for endpoint in desired {
+        if retained.len() >= 64 { break }
+        if retained.insert(endpoint.mac.clone()) { workers.push_linear(worker(endpoint)) }
+    }
+}

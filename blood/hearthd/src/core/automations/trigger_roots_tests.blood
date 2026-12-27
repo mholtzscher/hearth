@@ -1,0 +1,42 @@
+namespace hearthd.core.automations
+
+priv fn retained_row() -> Vec<hearthd.storage.Value> {
+    let row = root_row("device_fact", r#"["door"]"#)
+    row[11] = .Text("fct_01912345-6789-7abc-8def-0123456789ab")
+    row[12] = .Text("observation")
+    row[13] = .Text("ent_01912345-6789-7abc-8def-0123456789ac")
+    row[14] = .Text("unchanged")
+    row[15] = .Text("obs_01912345-6789-7abc-8def-0123456789ad")
+    row[16] = .Text("9007199254740993")
+    row[17] = .Text("9007199254740993")
+    row[18] = .Text("2025-10-11T02:03:04.000000001Z")
+    row
+}
+
+test "observations preserve exact predecessor and distinguish absent from explicit null" {
+    let row = retained_row()
+    assert roots_from_row(row)?.trigger.normalized() == r#"{"fact":{"disposition":"unchanged","emitted_at":"2025-10-11T02:03:04.000000001Z","entity_id":"ent_01912345-6789-7abc-8def-0123456789ac","fact_id":"fct_01912345-6789-7abc-8def-0123456789ab","family":"observation","observation_id":"obs_01912345-6789-7abc-8def-0123456789ad","previous_value":9007199254740993,"value":9007199254740993},"kind":"device_fact","matched_trigger_ids":["door"]}"#
+    row[14] = .Text("applied")
+    row[17] = .Null
+    assert !roots_from_row(row)?.trigger.normalized().contains("previous_value")
+    row[17] = .Text("null")
+    assert roots_from_row(row)?.trigger.normalized().contains(r#""previous_value":null"#)
+}
+
+test "event exposes only event and common identity fields" {
+    let row = retained_row()
+    row[12] = .Text("entity_event")
+    row[14] = .Text("press")
+    row[15] = .Text("evt_01912345-6789-7abc-8def-0123456789ae")
+    row[16] = .Null
+    row[17] = .Null
+    assert roots_from_row(row)?.trigger.normalized() == r#"{"fact":{"emitted_at":"2025-10-11T02:03:04.000000001Z","entity_id":"ent_01912345-6789-7abc-8def-0123456789ac","event_id":"evt_01912345-6789-7abc-8def-0123456789ae","fact_id":"fct_01912345-6789-7abc-8def-0123456789ab","family":"entity_event","name":"press"},"kind":"device_fact","matched_trigger_ids":["door"]}"#
+}
+
+test "sequence exposes historical stages in order with optional deadline" {
+    let row = root_row("sequence", r#"["door"]"#)
+    row[10] = .Text(r#"{"trigger_id":"door","stages":[{"started_at":"2025-10-11T02:03:00Z","due_at":"2025-10-11T02:03:01Z","confirmed_at":"2025-10-11T02:03:01.1Z"},{"started_at":"2025-10-11T02:03:02Z","due_at":"2025-10-11T02:03:03Z","confirmed_at":"2025-10-11T02:03:04Z"}],"deadline":"2025-10-11T02:03:05Z"}"#)
+    assert roots_from_row(row)?.trigger.normalized() == r#"{"evidence":{"deadline":"2025-10-11T02:03:05Z","stages":[{"confirmed_at":"2025-10-11T02:03:01.1Z","due_at":"2025-10-11T02:03:01Z","started_at":"2025-10-11T02:03:00Z"},{"confirmed_at":"2025-10-11T02:03:04Z","due_at":"2025-10-11T02:03:03Z","started_at":"2025-10-11T02:03:02Z"}],"trigger_id":"door"},"kind":"sequence","matched_trigger_ids":["door"]}"#
+    row[10] = .Text(r#"{"trigger_id":"door","stages":[{"started_at":"2025-10-11T02:03:00Z","due_at":"2025-10-11T02:03:01Z","confirmed_at":"2025-10-11T02:03:01Z"}]}"#)
+    assert !roots_from_row(row)?.trigger.normalized().contains("deadline")
+}

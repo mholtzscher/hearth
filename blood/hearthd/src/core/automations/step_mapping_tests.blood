@@ -1,0 +1,41 @@
+namespace hearthd.core.automations
+
+test "durable effects keep bindings, operation, fingerprint and exact numbers" {
+    let uuid = "01950000-0000-7000-8000-000000000001"
+    let digest = std.text.join(Vec.filled<str>(64, "a"), "")
+    let command = "{\"id\":\"c\",\"kind\":\"command\",\"entity_id\":\"ent_$uuid\",\"operation\":\"turn_on\",\"parameters\":{\"x\":9007199254740993}}"
+    let function = "{\"id\":\"f\",\"kind\":\"function\",\"adapter_id\":\"discord\",\"function_key\":\"send\",\"contract_fingerprint\":\"sha256-v1:$digest\",\"arguments_expr\":\"vars.args\"}"
+    let notification = "{\"id\":\"n\",\"kind\":\"notification\",\"destination_id\":\"ndst_$uuid\",\"title\":\"\",\"message_expr\":\"vars.text\"}"
+    let sub = "{\"id\":\"s\",\"kind\":\"sub_automation\",\"automation_id\":\"aut_$uuid\"}"
+    let json = "[$command,$function,$notification,$sub]"
+    assert encode_steps(decode_steps(json)?) == json
+    for bad in [json.replace("turn_on", "turn.on"), json.replace("sha256-v1:", "sha256:"), json.replace(digest, "A$digest"),
+        json.replace("aut_", "ent_"), json.replace("\"message_expr\":\"vars.text\"", "\"message\":\"  \""),
+        json.replace("\"parameters\"", "\"parameters_expr\":\"vars.obj\",\"parameters\"")] {
+        assert (try decode_steps(bad)).is_err()
+    }
+}
+
+test "state policy defaults to fail and variable maps stay disjoint" {
+    let read = "{\"id\":\"r\",\"kind\":\"read_state\",\"entity_id\":\"ent_01950000-0000-7000-8000-000000000001\",\"value_pointer\":\"/a~1b\",\"max_age_seconds\":2592000}"
+    let set = "{\"id\":\"set\",\"kind\":\"set_variables\",\"assignments\":{\"a\":null},\"assignments_expr\":{\"b\":\"vars.x\"}}"
+    let json = "[$read,$set]"
+    assert encode_steps(decode_steps(json)?) == json.replace("2592000}", "2592000,\"on_unusable\":\"fail\"}")
+    for bad in [json.replace("~1", "~2"), json.replace("2592000", "null"), json.replace("\"b\"", "\"a\""),
+        json.replace("\"r\"", "\"r\",\"id\":\"z\""), json.replace("\"r\"", "\"r\",\"unknown\":0"), "$json true", "[]", "null"] {
+        assert (try decode_steps(bad)).is_err()
+    }
+}
+
+test "malformed fields and oversized documents fail before persistence" {
+    let step = "{\"id\":\"set\",\"kind\":\"set_variables\",\"assignments\":{\"x\":1}}"
+    let json = "[$step]"
+    let nested = std.text.join(Vec.filled<str>(4096, "["), "")
+    let padding = std.text.join(Vec.filled<str>(131424, " "), "")
+    for bad in [json.replace("{\"x\":1}", "null"), json.replace("{\"x\":1}", "{}"),
+        json.replace("\"x\":1", "\"x\":1,\"x\":2"), json.replace("\"set\"", "\"set\",\"\\u0069d\":\"dupe\""),
+        json.replace("1}", "1,}"), "[$step,]", "$nested$json", "$padding$json"] {
+        assert (try decode_steps(bad)).is_err()
+    }
+    assert encode_steps(decode_steps(json.replace("\"assignments\"", "\"assignments_expr\":{},\"assignments\""))?) == json
+}

@@ -1,0 +1,108 @@
+namespace levoit
+
+priv struct Session { token: str, account: str }
+priv struct Client {
+    settings: Settings, terminal: str, digest: str,
+    trace: u64 = 0, cooldown: u64 = 0, next_login: u64 = 0,
+    blocked: Option<Fault> = .None, session: Option<Session> = .None,
+}
+
+priv fn ready(c: Client) needs { std.sys.Clock } fails { Fault } {
+    if c.blocked is .Some(f) { fail f }
+    if std.sys.Clock.now() < c.cooldown { fail .Throttled }
+}
+
+priv fn delay(value: str, fallback: u64) -> u64 needs { std.sys.Clock } {
+    let delta: Option<i64> = try std.num.parse_i64(value)
+    if delta is .Some(n) {
+        if n > 0 && n <= 3600 { return n.to_u64() * 1000000000 }
+    } else if transport.http_date(value) is .Some(at) {
+        let wait = std.time.between(std.sys.Clock.wall(), at)
+        if wait.ns > 0 && wait.ns <= 3600000000000 { return wait.ns.to_u64() }
+    }
+    fallback
+}
+
+priv fn response(mut c: Client, r: transport.Response, kind: Payload, token: str) -> Vec<u8>
+needs { std.sys.Clock } fails { Fault } {
+    decode(r, kind) catch {
+        Fault.Throttled => {
+            let until = std.sys.Clock.now() + delay(r.retry_after, c.settings.poll_interval_ns)
+            c.cooldown = std.num.max(c.cooldown, until)
+            fail .Throttled
+        }
+        Fault.Expired => {
+            if c.session is .Some(s) && s.token == token { c.session = .None }
+            fail .Expired
+        }
+        f => fail f
+    }
+}
+
+priv struct Request { path: str, body: str, kind: Payload, token: str = "" }
+
+priv fn quote(value: str) -> str { std.json.encode(value) }
+
+priv fn auth(mut c: Client, code: str) -> Request needs { std.sys.Clock } {
+    c.trace += 1
+    let suffix = "${c.trace}"
+    while suffix.len() < 5 { suffix = "0$suffix" }
+    let trace = "APP${c.terminal[28..32]}${std.sys.Clock.wall().ns / 1000000000}-$suffix"
+    let method = if code.is_empty() { "authByPWDOrOTM" } else { "loginByAuthorizeCode4Vesync" }
+    let path = if code.is_empty() { "/globalPlatform/api/accountAuth/v1/$method" } else { "/user/api/accountManage/v1/$method" }
+    let body = "{\"method\":\"$method\",\"acceptLanguage\":\"en\",\"accountID\":\"\",\"token\":\"\",\"clientInfo\":\"pyvesync\",\"clientType\":\"vesyncApp\",\"clientVersion\":\"VeSync 5.6.60\",\"debugMode\":false,\"osInfo\":\"Android\",\"terminalId\":\"${c.terminal}\",\"timeZone\":${quote(c.settings.time_zone)},\"userCountryCode\":\"US\",\"traceId\":\"$trace\","
+    if code.is_empty() {
+        body.push("\"email\":${quote(c.settings.email)},\"password\":\"${c.digest}\",\"authProtocolType\":\"generic\",\"appID\":\"eldodkfj\",\"sourceAppID\":\"eldodkfj\"}")
+    } else {
+        body.push("\"authorizeCode\":${quote(code)},\"emailSubscriptions\":false}")
+    }
+    Request { path, body, kind: .Outer }
+}
+
+priv fn authorization(doc: std.json.Cursor) -> str fails { Fault } {
+    let code = optional_text(doc, "authorizeCode")?
+    let account = optional_text(doc, "accountID")?
+    if (try doc.field("mfaMethodList")) is .Ok(list) && !absent(list) {
+        let items = list
+        let found = false
+        loop {
+            let .Some(item) = items.next_elem() ?? fail .Invalid else { break }
+            let _ = item.as_str() ?? fail .Invalid
+            found = true
+        }
+        if found && code.is_empty() { fail .Unsupported }
+    }
+    if account.is_empty() || code.is_empty() { fail .Invalid }
+    code
+}
+
+priv fn login(doc: std.json.Cursor) -> Session fails { Fault } {
+    let account = required(doc, "accountID")?
+    let token = required(doc, "token")?
+    let area = optional_text(doc, "currentRegion")?
+    if optional_text(doc, "countryCode")? != "US" || (!area.is_empty() && area != "US") { fail .Unsupported }
+    Session { account, token }
+}
+
+priv fn common(c: Client, s: Session) -> str needs { std.sys.Clock } {
+    "{\"acceptLanguage\":\"en\",\"accountID\":${quote(s.account)},\"token\":${quote(s.token)},\"appVersion\":\"5.6.60\",\"phoneBrand\":\"pyvesync\",\"phoneOS\":\"Android\",\"timeZone\":${quote(c.settings.time_zone)},\"traceId\":\"${std.sys.Clock.wall().ns / 1000000000}\","
+}
+
+priv fn inventory_request(c: Client, s: Session, index: i64) -> Request needs { std.sys.Clock } {
+    let body = "${common(c, s)}\"method\":\"devices\",\"pageNo\":$index,\"pageSize\":100}"
+    Request { path: "/cloud/v1/deviceManaged/devices", body, kind: .Outer, token: s.token.clone() }
+}
+
+priv fn bypass(c: Client, s: Session, d: Device, method: str, data: str) -> Request needs { std.sys.Clock } {
+    let cid = quote(d.cid)
+    let module = quote(d.module)
+    let body = "${common(c, s)}\"method\":\"bypassV2\",\"cid\":$cid,\"deviceId\":$cid,\"configModule\":$module,\"configModel\":$module,\"debugMode\":false,\"userCountryCode\":\"US\",\"payload\":{\"method\":\"$method\",\"source\":\"APP\",\"data\":$data}}"
+    let kind: Payload = if method == "getPurifierStatus" { .Status } else { .Ack }
+    Request { path: "/cloud/v2/deviceManaged/bypassV2", body, kind, token: s.token.clone() }
+}
+
+priv fn start(mut h: transport.Handle, req: Request, timeout: u64) needs { transport.ProviderHttp } fails { Fault } {
+    let user_agent = if req.token.is_empty() { "" } else { "okhttp/3.12.1" }
+    transport.ProviderHttp.start(mut h, .VeSyncPost { user_agent }, "https://smartapi.vesync.com${req.path}",
+        std.bytes.of_str(req.body), 1048576, timeout) ?? fail .Unavailable
+}

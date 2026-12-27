@@ -1,0 +1,103 @@
+namespace hearthd.api
+
+@derive(std.Json)
+priv struct HistoryCursor { v: i64, resource: str, parent_id: str, receive_order: i64, filter: str }
+
+priv fn history_before(token: str, id: str, filter: str) -> Option<i64> fails { RequestError } {
+    if token.is_empty() { return .None }
+    let document = decode_cursor(token)?
+    let fields = std.json.Cursor.new(document)
+    let seen: Vec<str> = []
+    loop {
+        let .Some(field) = fields.next_field() ?? fail .InvalidCursor else { break }
+        let name = field.key_str() ?? fail .InvalidCursor
+        if seen.contains(name) { fail .InvalidCursor }
+        seen.push(move name)
+    }
+    if seen.len() != 5 { fail .InvalidCursor }
+    let cursor = std.json.decode<HistoryCursor>(document) ?? fail .InvalidCursor
+    if cursor.v != 1 || cursor.resource != "entity_state_history" || cursor.parent_id != id ||
+        cursor.filter != filter || cursor.receive_order < 1 { fail .InvalidCursor }
+    .Some(cursor.receive_order)
+}
+
+priv fn history_rejection(code: sdk.RejectionCode) -> str {
+    match code {
+        .UnknownEntity => "unknown_entity",
+        .WrongAdapter => "wrong_adapter",
+        .Disabled => "entity_disabled",
+        .UnsupportedValue => "invalid_value",
+        .StaleRuntime => "stale_runtime",
+    }
+}
+
+priv fn history_body(page: hearthd.core.devices.HistoryPage, id: str, filter: str) -> str fails { RequestError, std.json.Bad } {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.key("items")
+    w.begin_array()
+    for item in page.items {
+        w.begin_object()
+        w.field_str("observation_id", item.id.as_str())
+        match item.evidence {
+            .Applied(value) => {
+                hearthd.presentation.retained_field(mut w, "value", value)?
+                w.field_str("disposition", "applied")
+            },
+            .Unchanged(value) => {
+                hearthd.presentation.retained_field(mut w, "value", value)?
+                w.field_str("disposition", "unchanged")
+            },
+            .Rejected(code) => {
+                w.field_str("disposition", "rejected")
+                w.field_str("rejection_code", history_rejection(code))
+            },
+        }
+        w.field_str("adapter_received_at", std.time.format_rfc3339(item.received))
+        if item.updated is .Some(at) { w.field_str("source_updated_at", std.time.format_rfc3339(at)) }
+        w.field_str("observed_at", std.time.format_rfc3339(item.observed))
+        w.end_object()
+    }
+    w.end_array()
+    if page.next is .Some(order) {
+        let cursor = HistoryCursor { v: 1, resource: "entity_state_history", parent_id: id.clone(), receive_order: order, filter: filter.clone() }
+        w.field_str("next_cursor", encode_cursor(std.json.encode(cursor))?)
+    }
+    w.end_object()
+    w.finish()
+}
+
+/// GET /v1/entities/{entity_id}/state/history, after method and path dispatch.
+pub fn list_entity_state_history(mut db: hearthd.storage.Database, target: Target) -> Response needs { hearthd.storage.SQLite } {
+    if target.segments.len() != 5 { return problem(404, "not found") }
+    let limit = page_limit_or_problem(target) catch { error => return error }
+    let id = target.segments[2]
+    let .Ok(entity) = try sdk.EntityId.parse(id) else { return problem(400, "entity_id must be a canonical Hearth Entity ID") }
+    let units = target.query("units") ?? return problem(400, "invalid units")
+    if (units ?? "canonical") != "canonical" { return problem(400, "invalid units") }
+    let disposition = target.query("disposition") ?? return problem(400, "invalid page")
+    let raw = disposition ?? ""
+    let name = if raw.is_empty() { "state-updates" } else { raw.clone() }
+    let filter: hearthd.core.devices.HistoryFilter = match name {
+        "state-updates" => .Updates,
+        "all" => .All,
+        "applied" => .Applied,
+        "unchanged" => .Unchanged,
+        "rejected" => .Rejected,
+        _ => return problem(400, "invalid page"),
+    }
+    let cursor = target.query("cursor") ?? return problem(400, "invalid cursor")
+    let before = history_before(cursor ?? "", id, name) ?? return problem(400, "invalid cursor")
+    let page = hearthd.core.devices.state_history(mut db, entity, filter, before, limit) catch {
+        hearthd.core.devices.HistoryError.EntityNotFound => return problem(404, "entity not found"),
+        hearthd.core.devices.HistoryError.InvalidPage => return problem(400, "invalid page"),
+        hearthd.storage.StorageError.Create(_) => return problem(500, "Internal Server Error"),
+        hearthd.storage.StorageError.InvalidInput => return problem(500, "Internal Server Error"),
+        hearthd.storage.StorageError.SQLiteCode(_) => return problem(500, "Internal Server Error"),
+        hearthd.storage.StorageError.Parameters => return problem(500, "Internal Server Error"),
+        hearthd.storage.StorageError.InvalidColumn => return problem(500, "Internal Server Error"),
+        hearthd.storage.StorageError.Configuration => return problem(500, "Internal Server Error"),
+    }
+    let body = history_body(page, id, name) ?? return problem(500, "Internal Server Error")
+    json(200, move body)
+}

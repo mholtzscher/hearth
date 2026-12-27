@@ -1,0 +1,29 @@
+namespace hearthd.api
+
+priv fn automation_path(target: Target) -> bool {
+    let parts = target.segments
+    parts.len() == 3 && parts[0] == "v1" && parts[1] == "automations"
+}
+
+priv fn automation_body(record: hearthd.core.automations.Record) -> str {
+    let head = record.automation
+    let created = std.time.format_rfc3339(record.created_at)
+    let updated = std.time.format_rfc3339(record.updated_at)
+    let definition = hearthd.core.automations.encode_definition(head.definition)
+    let body = "{\"id\":\"${head.id}\",\"revision\":${head.revision},\"created_at\":\"$created\",\"updated_at\":\"$updated\",\"definition\":$definition"
+    if !record.sequence_statuses.is_empty() {
+        body.push(",\"sequence_statuses\":[")
+        for i in 0..record.sequence_statuses.len() {
+            if i > 0 { body.push(",") }
+            let state = record.sequence_statuses[i]
+            body.push("{\"trigger_id\":${std.json.encode(state.trigger_id)},\"stage\":${state.stage}")
+            if state.rearming { body.push(",\"rearming\":true") }
+            if state.due_at is .Some(t) { body.push(",\"due_at\":\"${std.time.format_rfc3339(t)}\"") }
+            if state.deadline is .Some(t) { body.push(",\"deadline\":\"${std.time.format_rfc3339(t)}\"") }
+            body.push("}")
+        }
+        body.push("]")
+    }
+    body.push("}")
+    move body
+}

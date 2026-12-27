@@ -1,0 +1,315 @@
+namespace hearthd
+
+priv layer MigrationSequenceClock(at: std.time.Timestamp): std.sys.Clock {
+    fn now() -> u64 { 1 }
+    fn wall() -> std.time.Timestamp { at }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 { 0 }
+    fn sleep(_d: std.time.Duration) { assert false }
+}
+
+test "migrated v046 sequence recovery retains state and makes a second boot inert" {
+    provide { hearthd.telemetry.Completion.Discard, std.sys.Host, hearthd.storage.SQLite,
+        hearthd.core.Digest, hearthd.storage.AdmissionCommit.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let fixture = migration_sequence_fixture()?
+        let target = prepare_migrated_sequences(dir, fixture)?
+        let stopped = migration_sequence_time(fixture.stopped_at)?
+        let boot_at = std.time.Timestamp { ns: stopped.ns + 1_000_000_000 }
+        let confirmed = migration_sequence_time(fixture.confirmed_at)?
+        let deadline = migration_sequence_time(fixture.deadline)?
+        let minute = migration_sequence_minute(boot_at)
+        let key = migration_sequence_key(fixture)
+
+        {
+            let db = hearthd.storage.Database.boot(target, .Existing)?
+            defer db.close()?
+            let recovered = provide { MigrationSequenceClock(boot_at) } {
+                recover_application(mut db, "UTC")
+            }
+            let .Some(timers) = recovered else { fail NotFound {} }
+            let state = hearthd.core.automations.load_sequence(mut db, key)?
+            let p = state.progress()
+            assert p.phase is .Waiting
+            assert p.activated_at.ns == confirmed.ns
+            assert p.cursor == fixture.last_receive_order
+            assert p.deadline is .Some(end) && end.ns == deadline.ns
+            assert p.completed.len() == 1
+            let first = p.completed[0]
+            assert first.timer.started_at.ns == confirmed.ns - 15_000_000_000
+            assert first.timer.due_at.ns == confirmed.ns && first.confirmed_at.ns == confirmed.ns
+
+            migration_sequence_expect_row(mut db, """
+                SELECT started_at, due_at, activated_at, deadline, last_receive_order, rearming
+                FROM automation_sequences WHERE automation_id=? AND revision=1 AND trigger_id=?
+                """, [.Text(fixture.sequence_automation_id.clone()), .Text(fixture.trigger_id.clone())],
+                [.Null, .Null, .Text(hearthd.core.storage_time(confirmed)),
+                 .Text(hearthd.core.storage_time(deadline)), .Integer(fixture.last_receive_order), .Integer(0)])?
+
+            let mark = hearthd.core.automations.schedule_watermark(mut db)?
+            assert mark is .Some(current) && current.at().ns == minute.ns
+            migration_sequence_expect_row(mut db,
+                "SELECT highwater_at FROM automation_schedule_watermarks WHERE id='global'", [],
+                [.Text(hearthd.core.storage_time(minute))])?
+            assert_retained_sequence_history(mut db, fixture)?
+
+            let after_boot = std.time.Timestamp { ns: boot_at.ns + 1_000_000_000 }
+            provide { MigrationSequenceClock(after_boot) } {
+                assert schedule_turn(mut timers, mut db, true) is .Admitted(batch) && batch.launches.is_empty()
+                assert sequence_turn(mut timers, mut db, true) is .Admitted(batch) && batch.launches.is_empty()
+            }
+            migration_sequence_expect_row(mut db,
+                "SELECT highwater_at FROM automation_schedule_watermarks WHERE id='global'", [],
+                [.Text(hearthd.core.storage_time(minute))])?
+            migration_sequence_expect_count(mut db, "SELECT count(*) FROM automation_history", [], 2)?
+            migration_sequence_expect_count(mut db, "SELECT count(*) FROM observations", [], 3)?
+            migration_sequence_expect_count(mut db, "SELECT count(*) FROM health_transitions", [], 5)?
+        }
+
+        {
+            let db = hearthd.storage.Database.boot(target, .Existing)?
+            defer db.close()?
+            let recovered = provide { MigrationSequenceClock(boot_at) } {
+                recover_application(mut db, "UTC")
+            }
+            assert recovered.is_some()
+            let state = hearthd.core.automations.load_sequence(mut db, key)?
+            let p = state.progress()
+            assert p.phase is .Waiting
+            assert p.activated_at.ns == confirmed.ns
+            assert p.cursor == fixture.last_receive_order
+            assert p.deadline is .Some(end) && end.ns == deadline.ns
+            assert p.completed.len() == 1
+            let first = p.completed[0]
+            assert first.timer.started_at.ns == confirmed.ns - 15_000_000_000
+            assert first.timer.due_at.ns == confirmed.ns && first.confirmed_at.ns == confirmed.ns
+            migration_sequence_expect_row(mut db, """
+                SELECT started_at, due_at, activated_at, deadline, last_receive_order, rearming
+                FROM automation_sequences WHERE automation_id=? AND revision=1 AND trigger_id=?
+                """, [.Text(fixture.sequence_automation_id.clone()), .Text(fixture.trigger_id.clone())],
+                [.Null, .Null, .Text(hearthd.core.storage_time(confirmed)),
+                 .Text(hearthd.core.storage_time(deadline)), .Integer(fixture.last_receive_order), .Integer(0)])?
+            let mark = hearthd.core.automations.schedule_watermark(mut db)?
+            assert mark is .Some(current) && current.at().ns == minute.ns
+            migration_sequence_expect_row(mut db,
+                "SELECT highwater_at FROM automation_schedule_watermarks WHERE id='global'", [],
+                [.Text(hearthd.core.storage_time(minute))])?
+            assert_retained_sequence_history(mut db, fixture)?
+            migration_sequence_expect_count(mut db, "SELECT count(*) FROM automation_history", [], 2)?
+            migration_sequence_expect_count(mut db, "SELECT count(*) FROM automation_step_executions", [], 1)?
+            migration_sequence_expect_count(mut db, "SELECT count(*) FROM observations", [], 3)?
+            migration_sequence_expect_count(mut db, "SELECT count(*) FROM health_transitions", [], 5)?
+            migration_sequence_expect_row(mut db, """
+                SELECT health_status, health_reason_code, health_revision, health_runtime_id
+                FROM adapter_instances WHERE adapter_id=?
+                """, [.Text(fixture.adapter_id.clone())],
+                [.Text("unhealthy"), .Text("hearth.stopped"), .Integer(3), .Text(fixture.runtime_id.clone())])?
+            migration_sequence_expect_row(mut db, """
+                SELECT ended_at, end_reason FROM adapter_runtimes WHERE runtime_id=?
+                """, [.Text(fixture.runtime_id.clone())],
+                [.Text(hearthd.core.storage_time(stopped)), .Text("stopped")])?
+        }
+    }
+}
+
+test "interrupted v046 timer needs a fresh report and full duration" {
+    provide { hearthd.telemetry.Completion.Discard, std.sys.Host, hearthd.storage.SQLite,
+        hearthd.core.Digest, hearthd.storage.AdmissionCommit.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let fixture = migration_sequence_fixture()?
+        let target = prepare_migrated_sequences(dir, fixture)?
+        let db = hearthd.storage.Database.boot(target, .Existing)?
+        defer db.close()?
+        let stopped = migration_sequence_time(fixture.stopped_at)?
+        let confirmed = migration_sequence_time(fixture.confirmed_at)?
+        let due = migration_sequence_time(fixture.due_at)?
+        let deadline = migration_sequence_time(fixture.deadline)?
+        let boot_at = std.time.Timestamp { ns: stopped.ns + 1_000_000_000 }
+        let recovered = provide { MigrationSequenceClock(boot_at) } {
+            recover_application(mut db, "UTC")
+        }
+        let .Some(timers) = recovered else { fail NotFound {} }
+        let key = migration_sequence_key(fixture)
+
+        let after_due = std.time.Timestamp { ns: due.ns + 1_000_000_000 }
+        provide { MigrationSequenceClock(after_due) } {
+            let turn = sequence_turn(mut timers, mut db, true)
+            assert turn is .Admitted(batch) && batch.launches.is_empty() && !batch.backlog
+        }
+        migration_sequence_expect_count(mut db, "SELECT count(*) FROM automation_history", [], 2)?
+        let interrupted = hearthd.core.automations.load_sequence(mut db, key)?
+        let ip = interrupted.progress()
+        assert ip.phase is .Waiting && ip.completed.len() == 1
+        assert ip.cursor == fixture.last_receive_order
+        assert ip.deadline is .Some(end) && end.ns == deadline.ns
+        assert_retained_sequence_history(mut db, fixture)?
+
+        let report_at = std.time.Timestamp { ns: due.ns + 5_000_000_000 }
+        let launches = provide { MigrationSequenceClock(report_at) } {
+            let runtime = hearthd.core.adapters.activate(mut db, fixture.adapter_id,
+                "simulator", "0.46.0", report_at)?
+            let observation = sdk.Observation.new(
+                sdk.ObservationId.parse("obs_01a2b083-47e2-7cda-8000-000000000004")?,
+                sdk.EntityId.parse(fixture.entity_id)?,
+                .Sensor(.Binary(false)), report_at, .None)
+            let projection = hearthd.core.devices.project(mut db, fixture.adapter_id, runtime,
+                move observation, report_at)?
+            let fact = hearthd.core.devices.Projection.into_fact(move projection) ?? fail NotFound {}
+            hearthd.core.automations.admit_since(mut db, move fact, report_at, boot_at)?
+        }
+        assert launches.is_empty()
+        let due2 = std.time.Timestamp { ns: report_at.ns + 60_000_000_000 }
+        let fresh = hearthd.core.automations.load_sequence(mut db, key)?
+        let fp = fresh.progress()
+        assert fp.phase is .Timing(timer) && timer.started_at.ns == report_at.ns && timer.due_at.ns == due2.ns
+        assert fp.cursor == fixture.last_receive_order + 1
+        assert fp.completed.len() == 1 && fp.deadline is .Some(end) && end.ns == deadline.ns
+        migration_sequence_expect_row(mut db, """
+            SELECT last_receive_order, started_at, due_at, deadline
+            FROM automation_sequences WHERE automation_id=? AND trigger_id=?
+            """, [.Text(fixture.sequence_automation_id.clone()), .Text(fixture.trigger_id.clone())],
+            [.Integer(fixture.last_receive_order + 1), .Text(hearthd.core.storage_time(report_at)),
+             .Text(hearthd.core.storage_time(due2)), .Text(hearthd.core.storage_time(deadline))])?
+        migration_sequence_expect_count(mut db, "SELECT count(*) FROM observations", [], 4)?
+        migration_sequence_expect_count(mut db, "SELECT count(*) FROM entity_states WHERE receive_order=?",
+            [.Integer(fixture.last_receive_order + 1)], 1)?
+        migration_sequence_expect_count(mut db, "SELECT count(*) FROM automation_history", [], 2)?
+        assert_retained_sequence_history(mut db, fixture)?
+
+        let early = std.time.Timestamp { ns: due2.ns - 1_000_000_000 }
+        provide { MigrationSequenceClock(early) } {
+            let turn = sequence_turn(mut timers, mut db, true)
+            assert turn is .Admitted(batch) && batch.launches.is_empty() && !batch.backlog
+        }
+        let still = hearthd.core.automations.load_sequence(mut db, key)?
+        assert still.progress().phase is .Timing(timer) && timer.due_at.ns == due2.ns
+        migration_sequence_expect_count(mut db, "SELECT count(*) FROM automation_history", [], 2)?
+
+        provide { MigrationSequenceClock(due2) } {
+            let turn = sequence_turn(mut timers, mut db, true)
+            let .Admitted(batch) = turn else { fail NotFound {} }
+            assert batch.launches.len() == 1 && !batch.backlog
+        }
+        migration_sequence_expect_count(mut db, "SELECT count(*) FROM automation_history", [], 3)?
+        let after = hearthd.core.automations.load_sequence(mut db, key)?
+        let ap = after.progress()
+        assert ap.phase is .Rearming && ap.cursor == fixture.last_receive_order + 1
+        assert ap.activated_at.ns == due2.ns && ap.completed.is_empty() && ap.deadline.is_none()
+        let page = hearthd.core.automations.list_history(mut db,
+            fixture.sequence_automation_id, .Some(.All), .None, 10)?
+        assert page.items.len() == 1 && page.items[0].kind is .Run(.Running)
+        assert page.items[0].source is .Sequence(_)
+        let run_id = page.items[0].id.clone()
+        let entry = hearthd.core.automations.get_history(mut db,
+            fixture.sequence_automation_id, run_id)?
+        match entry.summary.source {
+            .Sequence(cause) => {
+                assert cause.trigger_id == fixture.trigger_id
+                assert cause.stages.len() == 2
+                assert cause.stages[0].timer.started_at.ns == confirmed.ns - 15_000_000_000
+                assert cause.stages[0].timer.due_at.ns == confirmed.ns
+                assert cause.stages[0].confirmed_at.ns == confirmed.ns
+                assert cause.stages[1].timer.started_at.ns == report_at.ns
+                assert cause.stages[1].timer.due_at.ns == due2.ns
+                assert cause.stages[1].confirmed_at.ns == due2.ns
+                assert cause.deadline is .Some(end) && end.ns == deadline.ns
+            },
+            _ => assert false,
+        }
+        migration_sequence_expect_count(mut db, """
+            SELECT count(*) FROM automation_history WHERE id=? AND kind='run' AND fact_id=? AND run_status='succeeded'
+            """, [.Text(fixture.run_id.clone()), .Text(fixture.fact_ids[1].clone())], 1)?
+        migration_sequence_expect_count(mut db, """
+            SELECT count(*) FROM automation_history WHERE id=? AND kind='skip' AND fact_id=?
+                AND skip_reason='automation_busy' AND skip_source='device_fact'
+            """, [.Text(fixture.skip_id.clone()), .Text(fixture.fact_ids[2].clone())], 1)?
+    }
+}
+
+test "expired v046 confirmation clears at its original deadline without replay" {
+    provide { hearthd.telemetry.Completion.Discard, std.sys.Host, hearthd.storage.SQLite,
+        hearthd.core.Digest, hearthd.storage.AdmissionCommit.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let fixture = migration_sequence_fixture()?
+        let target = prepare_migrated_sequences(dir, fixture)?
+        let db = hearthd.storage.Database.boot(target, .Existing)?
+        defer db.close()?
+        let stopped = migration_sequence_time(fixture.stopped_at)?
+        let deadline = migration_sequence_time(fixture.deadline)?
+        let boot_at = std.time.Timestamp { ns: stopped.ns + 1_000_000_000 }
+        let recovered = provide { MigrationSequenceClock(boot_at) } {
+            recover_application(mut db, "UTC")
+        }
+        let .Some(timers) = recovered else { fail NotFound {} }
+        let key = migration_sequence_key(fixture)
+        let expired_at = std.time.Timestamp { ns: deadline.ns + 1_000_000_000 }
+        provide { MigrationSequenceClock(expired_at) } {
+            let turn = sequence_turn(mut timers, mut db, true)
+            assert turn is .Admitted(batch) && batch.launches.is_empty() && !batch.backlog
+        }
+        migration_sequence_expect_count(mut db, "SELECT count(*) FROM automation_history", [], 2)?
+        let expired = hearthd.core.automations.load_sequence(mut db, key)?
+        let p = expired.progress()
+        assert p.phase is .Waiting && p.completed.is_empty() && p.cursor == 0
+        assert p.activated_at.ns == deadline.ns && p.deadline.is_none()
+        migration_sequence_expect_row(mut db, """
+            SELECT activated_at, completed_json, started_at, due_at, deadline, last_receive_order, rearming
+            FROM automation_sequences WHERE automation_id=? AND revision=1 AND trigger_id=?
+            """, [.Text(fixture.sequence_automation_id.clone()), .Text(fixture.trigger_id.clone())],
+            [.Text(hearthd.core.storage_time(deadline)), .Text("[]"), .Null, .Null,
+             .Null, .Null, .Integer(0)])?
+        assert_retained_sequence_history(mut db, fixture)?
+        let later = std.time.Timestamp { ns: expired_at.ns + 1_000_000_000 }
+        provide { MigrationSequenceClock(later) } {
+            let turn = sequence_turn(mut timers, mut db, true)
+            assert turn is .Admitted(batch) && batch.launches.is_empty() && !batch.backlog
+        }
+        migration_sequence_expect_count(mut db, "SELECT count(*) FROM automation_history", [], 2)?
+
+        let report_at = std.time.Timestamp { ns: expired_at.ns + 5_000_000_000 }
+        let launches = provide { MigrationSequenceClock(report_at) } {
+            let runtime = hearthd.core.adapters.activate(mut db, fixture.adapter_id,
+                "simulator", "0.46.0", report_at)?
+            let observation = sdk.Observation.new(
+                sdk.ObservationId.parse("obs_01a2b083-47e2-7cda-8000-000000000004")?,
+                sdk.EntityId.parse(fixture.entity_id)?,
+                .Sensor(.Binary(true)), report_at, .None)
+            let projection = hearthd.core.devices.project(mut db, fixture.adapter_id, runtime,
+                move observation, report_at)?
+            let fact = hearthd.core.devices.Projection.into_fact(move projection) ?? fail NotFound {}
+            hearthd.core.automations.admit_since(mut db, move fact, report_at, boot_at)?
+        }
+        assert launches.len() == 1
+        let due3 = std.time.Timestamp { ns: report_at.ns + 15_000_000_000 }
+        let restarted = hearthd.core.automations.load_sequence(mut db, key)?
+        let rp = restarted.progress()
+        assert rp.phase is .Timing(timer) && timer.started_at.ns == report_at.ns && timer.due_at.ns == due3.ns
+        assert rp.completed.is_empty() && rp.cursor == fixture.last_receive_order + 1
+        assert rp.deadline.is_none()
+        let early = std.time.Timestamp { ns: due3.ns - 1_000_000_000 }
+        provide { MigrationSequenceClock(early) } {
+            let turn = sequence_turn(mut timers, mut db, true)
+            assert turn is .Admitted(batch) && batch.launches.is_empty() && !batch.backlog
+        }
+        assert hearthd.core.automations.load_sequence(mut db, key)?.progress().phase is .Timing(timer) &&
+            timer.due_at.ns == due3.ns
+        provide { MigrationSequenceClock(due3) } {
+            let turn = sequence_turn(mut timers, mut db, true)
+            assert turn is .Admitted(batch) && batch.launches.is_empty() && !batch.backlog
+        }
+        let staged = hearthd.core.automations.load_sequence(mut db, key)?
+        let sp = staged.progress()
+        assert sp.phase is .Waiting && sp.completed.len() == 1
+        assert sp.completed[0].timer.started_at.ns == report_at.ns
+        assert sp.completed[0].timer.due_at.ns == due3.ns
+        assert sp.completed[0].confirmed_at.ns == due3.ns
+        assert sp.deadline is .Some(end) && end.ns == due3.ns + 14_400_000_000_000
+        let seq_page = hearthd.core.automations.list_history(mut db,
+            fixture.sequence_automation_id, .Some(.All), .None, 10)?
+        assert seq_page.items.is_empty()
+        migration_sequence_expect_count(mut db, "SELECT count(*) FROM automation_history WHERE id IN (?,?)",
+            [.Text(fixture.run_id.clone()), .Text(fixture.skip_id.clone())], 2)?
+    }
+}

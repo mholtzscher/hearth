@@ -1,0 +1,20 @@
+namespace hearthd.core.notifications
+
+/// One writer turn; retain running attempts and the exact 30-day boundary.
+pub fn prune_attempts(mut db: hearthd.storage.Database, now: std.time.Timestamp, limit: u64) -> u64 needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    if limit == 0 || limit > 500 { fail .InvalidInput }
+    let age: i64 = 2_592_000_000_000_000
+    if now.ns < std.i64.MIN + age { return 0 }
+    let cutoff = std.time.Timestamp { ns: now.ns - age }
+    let count: u64 = 0
+    db.query("""
+        DELETE FROM notification_attempts WHERE id IN (
+            SELECT id FROM notification_attempts WHERE outcome!='' AND completed_at<?
+            ORDER BY completed_at,id LIMIT ?
+        ) RETURNING id
+        """, [.Text(hearthd.core.storage_time(cutoff)), .Integer(limit.to_i64())]) { _ =>
+        count += 1
+        .Ok(())
+    }?
+    count
+}

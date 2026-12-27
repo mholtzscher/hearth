@@ -1,0 +1,138 @@
+namespace hearthd.core.views
+
+priv fn forecast(c: Card, p: sdk.Object, mut refs: Vec<Reference>) fails { DefinitionError } {
+    let outlook = c.kind == "Outlook"
+    if outlook {
+        fields(p, ["source"], ["label", "periods", "series"])?
+    } else {
+        fields(p, ["source"], ["label", "periods"])?
+    }
+    let b = row_binding(c, p, if outlook { .Outlook } else { .Forecast })?
+    if p.lookup("periods").is_some() {
+        if b.entity_type == "hearth.hourlyforecast/v1" {
+            integer(p, "periods", 6, 48)?
+        } else {
+            integer(p, "periods", 3, 8)?
+        }
+    }
+    if p.lookup("series").is_some() {
+        for v in items(p, "series", 1, 8)? {
+            let .Text(key) = v else { fail .Schema }
+            let series = sdk.SeriesKey.parse(key) ?? fail .Schema
+            if b.series.contains(series) { fail .Outlook }
+            b.series.push(move series)
+        }
+    }
+    refs.push(.Entity(move b))
+}
+
+priv fn toggle(c: Card, p: sdk.Object, mut refs: Vec<Reference>) fails { DefinitionError } {
+    fields(p, ["source"], ["label", "metric"])?
+    let power = row_binding(c, p, .Whole("power"))?
+    let id = power.id.clone()
+    refs.push(.Entity(move power))
+    if p.lookup("metric").is_none() { return }
+    let metric = obj(p, "metric")?
+    fields(metric, ["source", "window"], ["detail"])?
+    let b = row_binding(c, metric, .AnyScalar)?
+    if b.reading != .Number { fail .Metric }
+    b.same_device_as = .Some(id.clone())
+    append_read(mut refs, move b, window(metric, "window")?)
+    if metric.lookup("detail").is_some() {
+        let detail = obj(metric, "detail")?
+        fields(detail, ["source"], ["label"])?
+        labels(detail)?
+        let d = row_binding(c, detail, .AnyScalar)?
+        if d.reading != .Number { fail .Metric }
+        d.same_device_as = .Some(move id)
+        refs.push(.Entity(move d))
+    }
+}
+
+priv fn purifier(c: Card, p: sdk.Object, mut refs: Vec<Reference>) fails { DefinitionError } {
+    fields(p, ["power", "pm25", "layout"], ["label", "mode", "fan_level", "display", "child_lock", "filter_life"])?
+    let power = bind(c, obj(p, "power")?, .Whole("power"))?
+    let ids: Vec<sdk.EntityId> = [power.id.clone()]
+    refs.push(.Entity(move power))
+    for k in ["pm25", "filter_life", "mode", "fan_level", "display", "child_lock"] {
+        if p.lookup(k).is_none() { continue }
+        let name = match k {
+            "pm25" | "filter_life" => "numericsensor"
+            "mode" | "fan_level" => "enumsetting"
+            "display" | "child_lock" => "power"
+            _ => fail .Schema
+        }
+        let b = bind(c, obj(p, k)?, .Whole(move name))?
+        if ids.contains(b.id) { fail .Purifier }
+        b.same_device_as = .Some(ids[0].clone())
+        ids.push(b.id.clone())
+        match k {
+            "pm25" => { b.required_unit = "µg/m³" }
+            "filter_life" => { b.required_unit = "%" }
+            "mode" => { b.choices = .Modes }
+            "fan_level" => { b.choices = .Levels }
+            _ => ()
+        }
+        refs.push(.Entity(move b))
+    }
+}
+
+priv fn weather_slot(c: Card, p: sdk.Object, key: str, trend: str, mut refs: Vec<Reference>) fails { DefinitionError } {
+    if p.lookup(key).is_none() { return }
+    let name = match key {
+        "temperature" => "temperature"
+        "humidity" => "relativehumidity"
+        "wind" | "speed" | "gust" | "max_gust" => "speed"
+        "source" => "pressure"
+        "direction" | "wind_direction" | "rain_rate" | "rate" | "rain_today" | "storm" |
+        "day" | "week" | "month" | "year" => "numericsensor"
+        _ => fail .Schema
+    }
+    let b = bind(c, obj(p, key)?, .Whole(move name))?
+    b.required_unit = match key {
+        "direction" | "wind_direction" => "deg"
+        "rain_rate" | "rate" => "mm/h"
+        "rain_today" | "storm" | "day" | "week" | "month" | "year" => "mm"
+        _ => ""
+    }
+    append_read(mut refs, move b, trend)
+}
+
+priv fn weather(c: Card, p: sdk.Object, mut refs: Vec<Reference>) fails { DefinitionError } {
+    let trend = optional_text(p, "trend")?
+    match c.kind {
+        "Pressure" => {
+            fields(p, ["source"], ["label", "trend"])?
+            weather_slot(c, p, "source", "6h", mut refs)?
+            if !trend.is_empty() && trend != "6h" {
+                let b = row_binding(c, p, .Whole("pressure"))?
+                b.window = trend.clone()
+                refs.push(.Entity(move b))
+            }
+        }
+        "OutsideNow" => {
+            fields(p, ["temperature"], ["label", "humidity", "wind", "wind_direction", "rain_rate", "rain_today"])?
+            weather_slot(c, p, "temperature", "24h", mut refs)?
+            for k in ["humidity", "wind", "wind_direction", "rain_rate", "rain_today"] {
+                weather_slot(c, p, k, "", mut refs)?
+            }
+        }
+        "Wind" => {
+            fields(p, ["speed"], ["label", "trend", "gust", "direction", "max_gust"])?
+            weather_slot(c, p, "speed", trend, mut refs)?
+            for k in ["gust", "direction", "max_gust"] { weather_slot(c, p, k, "", mut refs)? }
+        }
+        "Rain" => {
+            fields(p, ["rate"], ["label", "trend", "storm", "totals"])?
+            weather_slot(c, p, "rate", trend, mut refs)?
+            weather_slot(c, p, "storm", "", mut refs)?
+            if p.lookup("totals").is_some() {
+                let totals = obj(p, "totals")?
+                let periods: Vec<str> = ["day", "week", "month", "year"]
+                fields(totals, [], periods)?
+                for k in periods { weather_slot(c, totals, k, "", mut refs)? }
+            }
+        }
+        _ => fail .Schema
+    }
+}

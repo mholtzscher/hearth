@@ -1,7 +1,7 @@
 # Agent skills and provider continuation
 
-The household agent uses an embedded `hearth-automations` skill through native
-ADK skill middleware. The model decides when to load it; it is guidance, not
+The household agent exposes the bundled `hearth-automations` instructions
+through its `skill` tool. The model decides when to load it; it is guidance, not
 a write-authorization gate. It describes discovery, clarification, supported
 Entity capabilities, trigger routing, validation recovery, and existing
 Automations. Use `present_automation` for a new Automation or a substantial
@@ -13,9 +13,10 @@ the next call in that turn. Failed calls leave the draft unchanged. The base
 hash identifies the definition each call started from. Optional `focus` targets identify the
 person's selection. Only the docked Hearth panel sends the Automation draft
 and focus with a message. In full-page conversations, suggestions stay in
-the conversation until the person chooses **Open**. This opens the Automation
-page with a whole proposal as an unsaved draft or suggested changes applied
-as one undoable edit per suggestion. A replacement targets the Automation ID;
+the conversation until the person chooses **Review and save** (or **Open** for
+an existing Automation). This opens the Automation page with a whole proposal
+as an unsaved draft or suggested changes applied as one undoable edit per
+suggestion. A replacement targets the Automation ID;
 the draft keeps its own saved revision for Save. If any operation fails, the
 card explains why and none of the edits apply. A saved reference opens the current Automation.
 
@@ -26,9 +27,10 @@ If the person explicitly requests automatic running, Hearth describes that
 setting instead. A replacement opens as a whole draft to save when it looks
 right. A reference shows the saved Automation.
 
-The Agent cannot call the direct `create_automation` or `replace_automation` MCP tools.
-Only an explicit browser Save persists a draft. A model turn is not permission
-to save or run an Automation. See [dashboard draft and save behavior](dashboards.md).
+The Agent cannot call `create_automation` or `replace_automation`; its tool
+inventory excludes them. Only an explicit browser Save persists a draft. A model
+turn is not permission to save a draft or run a newly drafted Automation. See
+[dashboard draft and save behavior](dashboards.md).
 
 ## Provider connection
 
@@ -36,17 +38,19 @@ The default `openai` provider uses OpenAI's Responses API. `agent.base_url`, whe
 name a compatible API root (for example, `https://api.openai.com/v1`), not a
 Chat Completions endpoint. Reasoning and function tools are sent together through
 `/responses`. Configure the model and reasoning explicitly for the intended
-provider; [Core configuration](../../internal/app/hearthd/config.go) owns defaults.
+provider; [Core agent configuration](../../blood/hearthd/src/agent_settings.blood) owns defaults.
 
 Hearth retains the full provider output items, including encrypted reasoning,
 in private conversation metadata and sends them back with tool results. This
 supports continuation after a restart without provider-side conversation storage
 or `previous_response_id`. The public history and SSE payloads expose text and
-tool activity. The SDK retries a request once after a connection failure or a
-408, 409, 429, or 5xx status, honoring `Retry-After`; this happens before any
-response streams, so no tool call is announced or run twice. Malformed,
-truncated, and other failed provider responses are never retried and fail the
-turn before any returned tool calls execute.
+tool activity. Hearth retries a request once after a connection failure or a
+408, 409, 429, or 5xx status, honoring `Retry-After` or `Retry-After-Ms` and
+`x-should-retry`; server-requested delays above 120 seconds decline retry. This
+happens before any response chunk streams, so no tool call is announced or run
+twice. Malformed, truncated, token-limited, and other
+failed provider responses are never retried and fail the turn before any
+returned tool calls execute.
 
 Start a new conversation after migrating from Chat Completions: old assistant
 messages do not contain the required Responses continuation items.
@@ -61,7 +65,7 @@ An explicit `agent.base_url` must name a compatible Chat Completions API root.
 Reasoning effort is omitted by default. Explicit supported values for the initial
 DeepSeek target are `low`, `high`, and `max`, not OpenAI's `none` or `medium`.
 
-Hearth sends `User-Agent: hearth/1.0` and a request-scoped `x-opencode-session`
+Hearth sends `User-Agent: hearth/1.0` and a request-scoped `X-Opencode-Session`
 equal to the canonical conversation ID. Concurrent conversations never share a
 mutable session header. The adapter retains `reasoning_content` alongside native
 tool calls for every assistant response, including final replies, and restores it
@@ -94,7 +98,7 @@ The default API root is `https://api.fireworks.ai/inference/v1` and the default
 model is the Ultra-fast DeepSeek V4.1 Flash route,
 `accounts/fireworks/routers/deepseek-v4p1-flash-1017-ultrafast`. Reasoning
 effort is omitted by default; explicit values are `none`, `low`, `high`, and
-`max`. Hearth sends the conversation ID as `x-session-affinity`, which routes a
+`max`. Hearth sends the conversation ID as `X-Session-Affinity`, which routes a
 conversation's requests to the replica that holds its prompt cache. Retention
 of `reasoning_content`, retries, and failure handling match OpenCode Go.
 Fireworks conversations pin the `fireworks` provider, so switching to or from
@@ -114,14 +118,14 @@ a user request. The model call has no tools. Per-section caps and a 16 KiB total
 limit bound the digest; the limit drops the last lines first. It contains:
 
 - the local time and the household unit system
-- offline Devices: Devices of any kind but `sensor` whose every Entity with
-  known availability is unavailable. A reachable Device with one unavailable
-  Entity, or a sensor, button, or remote that is quiet between uses, is not
-  listed.
+- offline Devices: Devices of any kind but `sensor` whose enabled Entities
+  with known availability are all unavailable. A reachable Device with one
+  available Entity, or a sensor, button, or remote that is quiet between uses,
+  is not listed.
 - current State in household units for locks, covers, binary sensors,
   thermostats, temperature, humidity, and media players, labeled with plain
   type words rather than type IDs and with the Entity's effective Area
-- counts of each Entity type
+- counts of each enabled Entity type with known availability
 - Automation failures, interruptions, and unknown-condition skips from the last
   24 hours
 - up to eight previews, from the most recently active conversations that have one
@@ -131,8 +135,7 @@ Tapping a starter question sends its prompt immediately, so Core guards against
 questions that request a Command. The instruction forbids device changes, and
 Core drops any question whose title or prompt starts with a command verb such as
 "turn", "unlock", or "set". A reply needs at least three valid questions, and
-Core keeps the first four. Any failure keeps the previous questions and logs
-`core.starter_questions_refresh_failed` with a fixed `stage`.
+Core keeps the first four. Any failure keeps the previous questions.
 
 `GET /v1/agent/starter-questions` serves the in-memory questions and `enabled`.
 It returns an empty list and a null `generated_at` until the first successful
@@ -141,9 +144,10 @@ pass after startup, and always when generation is off.
 `POST /v1/agent/starter-questions/refresh` runs a pass now and returns the same
 body. If a pass is already running, scheduled or manual, the request waits for
 that pass instead of starting another model call. It returns 503 when generation
-is off, admission is closed, or the caller goes away, and 502 when the model
-call fails, times out, or yields fewer than three valid questions. A refresh
-does not move the schedule.
+is off, admission is closed, or the pass is canceled; 500 for a digest or
+conversation read failure; and 502 when the model call fails, times out, or
+yields fewer than three valid questions. Completing a refresh, scheduled or
+manual, schedules the next pass one refresh interval later.
 
 The browser reads the questions when the dashboard loads and offers no questions
 until that read answers. It chooses once when an empty conversation appears and
@@ -151,8 +155,8 @@ keeps that choice until the conversation has its first message. It shows the
 fixed questions when the list is empty or the read fails. While Core generates
 questions, **Suggest other questions** under the chips calls the refresh route
 and replaces the chips with the new ones. A failure keeps the current chips.
-See [starter question generation](../../internal/modules/agent/starter_questions.go)
-and the [digest reader](../../internal/app/hearthd/household_digest.go).
+See [starter question generation](../../blood/hearthd/src/core/agent/starter_questions.blood)
+and the [digest reader](../../blood/hearthd/src/core/agent/household_digest.blood).
 
 ## Configuration compatibility
 
@@ -166,20 +170,21 @@ the former graph steps; the values are not interchangeable.
 The agent asks a Question through its always-visible `ask_user` tool, with a
 `question`, two to six `options` (`id`, `label`, optional `description`), and
 optional `multiple`. Core rejects invalid arguments as a modeled tool failure,
-and the model can call again. A valid call ends the turn: once its tool batch
-finishes, Core ends the run without another model call and without storing a
-closing assistant message. The stored turn ends with the `ask_user` call and its
-tool result, and `turn.finished` carries an empty reply. Text the model writes
-alongside the call is not shown. Other tools in the same batch still run, so the
-tool description tells the model to ask before calling Command tools.
+and the model can call again. A valid call ends the turn when its result commits, without another model call
+and without storing a closing assistant message. The stored turn ends with the
+`ask_user` call and its tool result, and `turn.finished` carries an empty reply.
+Text the model writes alongside the call is not shown. Remaining calls in the
+same batch do not run; the tool description tells the model to ask before
+calling Command tools.
 
 A pick is an ordinary message whose `text` is the chosen labels and whose
 `answer` is `{"call_id":…,"selected":[…option ids]}`. While the turn holds the
 conversation, Core accepts the answer only if `call_id` names an `ask_user` call
 Core accepted in the latest reply, and `selected` holds known ids: exactly one
-unless `multiple` is set. Otherwise the turn fails before saving the message,
-with 400 "this question is no longer open" or "invalid question answer". History
-returns `answer` on the stored user message.
+unless `multiple` is set. Otherwise the turn fails before saving the message, with "this question is no
+longer open" or "invalid question answer": a 400 reply on the blocking route or
+a `turn.failed` event on SSE. History returns `answer` on the stored user
+message.
 
 The dashboard shows each accepted call as a Question card instead of tool
 activity. The first user message after it decides the card: a pick for that call
@@ -195,7 +200,9 @@ running and only the events stop. It ends with its final reply, a failure, its
 `agent.turn_timeout` deadline (default `5m`, minimum `30s`), or Drain at
 shutdown. The deadline starts at admission, so time spent waiting behind another
 turn in the same conversation counts against it. A waiting turn keeps waiting
-after its caller leaves and runs when the conversation is free.
+after its caller leaves and runs when the conversation is free. It persists its
+message only when it starts; a waiting turn that expires or is canceled appends
+nothing.
 
 `GET /v1/agent/conversations/{id}/messages` reports the latest turn in `turn`:
 `{"state":"running","started_at":…}` while it runs, and
@@ -219,19 +226,23 @@ again even if an older turn's failure is still reported. A client error such as
 
 ## Public turn failures
 
-Blocking HTTP turns return 502 for a provider call failure or nil model response,
-503 for Drain cancellation, 503 with "agent turn continues in the background"
-when the caller leaves first, 504 when the turn outlives its deadline, and a safe
-internal 500 for tool transport, trace persistence, or other setup faults. A
-provider timeout inside the turn deadline remains a model failure.
+Blocking HTTP turns return 502 for a provider call failure, an empty model
+response, or another failure after the turn actor starts, 503 when admission is
+unavailable or for Drain cancellation, 504 when the turn outlives its deadline,
+and a safe internal 500 for an admission or setup fault. Admission accepts at
+most 128 active and queued turns in total; an otherwise valid send at capacity
+returns 503 before the message is persisted or SSE headers are sent. A provider
+timeout inside the turn deadline remains a model failure. A caller that
+disconnects stops receiving the blocking response; the turn keeps running in
+Core.
 
-The SSE message route is mounted directly on Echo and is not in OpenAPI.
-It streams the same turn as the blocking route. After headers commit,
-unexpected failure ends with opaque `turn.failed` text rather than a new HTTP
-status. A deadline ends with "agent turn timed out", and Drain cancellation with
-its cancellation message.
-Modeled MCP failures remain recoverable tool observations; transport/session
-and trace persistence faults are turn-fatal. Private infrastructure errors do
-not become public history or SSE text. See the
-[Agent HTTP boundary](../../internal/modules/agent/register.go) and
-[stream handler](../../internal/modules/agent/stream.go).
+The SSE message route is handled outside the OpenAPI operation table. It streams
+the same turn as the blocking route. After headers commit, unexpected failure
+ends with opaque `turn.failed` text rather than a new HTTP status. A deadline
+ends with "agent turn timed out", and Drain cancellation with its cancellation
+message.
+Modeled tool failures remain recoverable tool observations; trace persistence
+and other turn-fatal faults remain private and do not become public history or
+SSE text. See the
+[Agent HTTP boundary](../../blood/hearthd/src/agent_routes.blood) and
+[stream framing](../../blood/hearthd/src/api/agent_stream.blood).

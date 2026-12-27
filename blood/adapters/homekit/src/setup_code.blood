@@ -1,0 +1,40 @@
+namespace homekit
+
+priv fn valid_setup(s: Setup) -> bool {
+    if s.code.len() != 8 || s.id.len() != 4 || s.code == "12345678" || s.code == "87654321" { return false }
+    let distinct = false
+    for i in 0..8 {
+        let b = s.code.byte(i)
+        if b < 48 || b > 57 { return false }
+        if b != s.code.byte(0) { distinct = true }
+    }
+    for i in 0..4 {
+        let b = s.id.byte(i)
+        if !(b >= 48 && b <= 57) && !(b >= 65 && b <= 90) { return false }
+    }
+    distinct
+}
+
+priv fn new_setup() -> Setup needs { std.sys.Random } fails { StoreError } {
+    let alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    for _ in 0..16 {
+        let bytes = std.sys.Random.bytes(32) ?? fail .RandomUnavailable
+        let code = ""
+        let id = ""
+        for b in bytes {
+            if code.len() < 8 {
+                if b < 250 {
+                    let n = b.to_u64() % 10
+                    code.push(alphabet[n..n+1])
+                }
+            } else if b < 252 {
+                let n = b.to_u64() % 36
+                id.push(alphabet[n..n+1])
+                if id.len() == 4 { break }
+            }
+        }
+        let setup = Setup { code, id }
+        if valid_setup(setup) { return setup }
+    }
+    fail .RandomUnavailable
+}

@@ -1,0 +1,55 @@
+namespace hearthd.core.automations
+
+@derive(std.Json)
+priv struct StoredConfirmation { started_at: str, due_at: str, confirmed_at: str }
+
+priv fn timer_time(value: hearthd.storage.Value) -> std.time.Timestamp fails { hearthd.storage.StorageError } {
+    let .Text(text) = value else { fail .InvalidColumn }
+    let at = history_time(text)?
+    if hearthd.core.storage_time(at) != text { fail .InvalidColumn }
+    at
+}
+
+priv fn timer_column(at: Option<std.time.Timestamp>) -> hearthd.storage.Value {
+    if at is .Some(t) { return .Text(hearthd.core.storage_time(t)) }
+    .Null
+}
+
+// Goose uses Go time.Time JSON (RFC3339Nano), unlike fixed-width scalar TEXT.
+priv fn completed_json(stages: Vec<sequence.Confirmation>) -> str {
+    let rows: Vec<StoredConfirmation> = []
+    for c in stages {
+        rows.push(StoredConfirmation {
+            started_at: std.time.format_rfc3339(c.timer.started_at),
+            due_at: std.time.format_rfc3339(c.timer.due_at),
+            confirmed_at: std.time.format_rfc3339(c.confirmed_at),
+        })
+    }
+    std.json.encode(rows)
+}
+
+// SQL enforces paired timer columns, cursor positivity and rearming exclusions.
+// Sequence.restore checks chronology, durations, cursor and the original window.
+priv fn progress_from_row(row: Vec<hearthd.storage.Value>) -> sequence.Progress fails { hearthd.storage.StorageError } {
+    let .Text(raw) = row[1] else { fail .InvalidColumn }
+    let .Ok(stages) = try std.json.decode<Vec<StoredConfirmation>>(raw) else { fail .InvalidColumn }
+    let p = sequence.Progress.initial(timer_time(row[0])?)
+    for c in stages {
+        p.completed.push(sequence.Confirmation {
+            timer: sequence.Timer { started_at: history_time(c.started_at)?, due_at: history_time(c.due_at)? },
+            confirmed_at: history_time(c.confirmed_at)?,
+        })
+    }
+    if !(row[4] is .Null) { p.deadline = .Some(timer_time(row[4])?) }
+    if !(row[5] is .Null) { p.cursor = history_number(row, 5)? }
+    if history_number(row, 6)? == 1 {
+        p.phase = .Rearming
+    } else if !(row[2] is .Null) {
+        p.phase = .Timing(sequence.Timer { started_at: timer_time(row[2])?, due_at: timer_time(row[3])? })
+    }
+    move p
+}
+
+priv fn sequence_key_from_row(row: Vec<hearthd.storage.Value>) -> SequenceKey fails { hearthd.storage.StorageError } {
+    SequenceKey { automation_id: history_text(row, 0)?, revision: history_number(row, 1)?, trigger_id: history_text(row, 2)? }
+}

@@ -1,0 +1,14 @@
+namespace hearthd.presentation
+
+pub fn display_fields(support: sdk.Support, household: str) -> Vec<hearthd.core.views.DisplayField> {
+    let result: Vec<hearthd.core.views.DisplayField> = []
+    for field in hearthd.core.devices.numeric_fields(support) {
+        let fmt = presentation(field.unit ?? "1", field.kind, household)
+        if fmt.factor != 1.0 || fmt.offset != 0.0 {
+            result.push(hearthd.core.views.DisplayField {
+                field: field.path.clone(), scale: fmt.factor, offset: fmt.offset,
+            })
+        }
+    }
+    result
+}

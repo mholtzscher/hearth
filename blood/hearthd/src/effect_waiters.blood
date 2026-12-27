@@ -1,0 +1,35 @@
+namespace hearthd
+
+pub struct EffectReply {
+    pub run: core.automations.RunId
+    pub receipt: core.automations.EffectReceipt
+}
+
+// Command, attempt and invocation IDs have disjoint Core prefixes.
+pub struct EffectWaiters { priv pending: Map<str, EffectReply> }
+pub fn EffectWaiters.new() -> EffectWaiters { EffectWaiters { pending: Map.new() } }
+priv fn unconfirmed(mut owner: EffectWaiters, key: str) -> Option<EffectReply> {
+    let .Some(reply) = owner.pending.remove(key) else { return .None }
+    .Some(EffectReply { run: reply.run.clone(), receipt: .Unverified })
+}
+
+pub fn EffectWaiters.command(mut owner: EffectWaiters, result: CommandResult) -> Option<EffectReply> {
+    match result {
+        .Committed(row) => owner.pending.remove(row.identity.id.as_str()),
+        .PersistenceFailed { id, .. } => unconfirmed(mut owner, id.as_str()),
+    }
+}
+
+pub fn EffectWaiters.delivery(mut owner: EffectWaiters, result: DeliveryResult) -> Option<EffectReply> {
+    match result {
+        .Committed(row) => owner.pending.remove(row.id),
+        .PersistenceFailed { id, .. } => unconfirmed(mut owner, id),
+    }
+}
+
+pub fn EffectWaiters.invocation(mut owner: EffectWaiters, result: InvocationResult) -> Option<EffectReply> {
+    match result {
+        .Committed(change) => owner.pending.remove(change.invocation.id.as_str()),
+        .PersistenceFailed { id, .. } => unconfirmed(mut owner, id.as_str()),
+    }
+}

@@ -1,0 +1,90 @@
+namespace august
+
+priv fn channel_ok(name: str) -> bool {
+    if name.is_empty() || name.len() > 92 || name == "." || name == ".." { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if !(c >= 'a' && c <= 'z') && !(c >= 'A' && c <= 'Z') && !(c >= '0' && c <= '9') &&
+            c != '-' && c != '_' && c != '.' && c != '~' { return false }
+    }
+    true
+}
+
+priv fn matches(doc: std.json.Cursor, id: str) -> bool {
+    let reader = doc
+    loop {
+        let .Some(pair) = reader.next_field() ?? return false else { break }
+        let key = pair.key_str() ?? return false
+        match key {
+            "lockID" | "LockID" | "lockId" | "deviceId" | "deviceID" => {
+                if (pair.value.as_str() ?? "") != id { return false }
+            }
+            _ => {}
+        }
+    }
+    true
+}
+
+priv fn message(doc: std.json.Cursor, id: str) -> Option<Report> {
+    if !matches(doc, id) { return .None }
+    if (try doc.field("info")) is .Ok(info) {
+        if !matches(info, id) { return .None }
+    }
+    if (try doc.field("error")) is .Ok(err) {
+        let rest = if (try err.field("restCode")) is .Ok(n) { n.as_u64() ?? 0 } else { 0 }
+        if rest == 98 || text(err, "name") == "ERRNO_BRIDGE_OFFLINE" {
+            return .Some(Report { online: .Some(false) })
+        }
+    }
+    let report = status(doc, true)
+    if report.lock.is_none() && report.open.is_none() { return .None }
+    .Some(move report)
+}
+
+@derive(Eq)
+priv struct Target { priv index: u64, priv channel: str, priv id: str }
+@derive(Copy)
+priv struct Event { priv index: u64, priv report: Report }
+priv struct Batch { priv token: str, priv shard: u64, priv events: Vec<Event> }
+
+priv fn batch(body: [u8], targets: Vec<Target>) -> Batch fails { Failure } {
+    let root = document(body)?
+    let cursor = root.field("t") ?? fail .Invalid
+    let token = text(cursor, "t")
+    if token.is_empty() || token.len() > 32 { fail .Invalid }
+    for i in 0..token.len() {
+        if token.byte(i) < '0' || token.byte(i) > '9' { fail .Invalid }
+    }
+    let raw = cursor.field("r") ?? fail .Invalid
+    let shard = raw.as_u64() ?? fail .Invalid
+    let messages = root.field("m") ?? fail .Invalid
+    let events: Vec<Event> = []
+    loop {
+        let .Some(item) = messages.next_elem() ?? fail .Invalid else { break }
+        if (try item.field("e")) is .Ok(kind) {
+            if (kind.as_i64() ?? fail .Invalid) != 0 { continue }
+        }
+        let channel = text(item, "c")
+        let data = item.field("d") ?? continue
+        for target in targets {
+            if target.channel != channel { continue }
+            if message(data, target.id) is .Some(report) {
+                if events.len() >= 128 { fail .Overflow }
+                events.push(Event { index: target.index, report })
+            }
+        }
+    }
+    Batch { token, shard, events }
+}
+
+priv fn subscribe(targets: Vec<Target>, token: str, shard: Option<u64>) -> str fails { Failure } {
+    let names: Vec<str> = []
+    for t in targets {
+        if !channel_ok(t.channel) || names.contains(t.channel) { fail .Invalid }
+        names.push(t.channel.clone())
+    }
+    if names.is_empty() || names.len() > 64 { fail .Invalid }
+    let channels = std.text.join(names, ",")
+    let query = if shard is .Some(r) { "tr=$r&" } else { "" }
+    "https://ps.pndsn.com/v2/subscribe/sub-c-1030e062-0ebe-11e5-a5c2-0619f8945a4f/$channels/0?${query}tt=$token&uuid=hearth-august"
+}

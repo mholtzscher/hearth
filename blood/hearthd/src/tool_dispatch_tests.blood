@@ -1,0 +1,37 @@
+namespace hearthd
+
+test "all catalog calls return inline for empty arguments and only bridged tools reach Agent handlers" {
+    provide { storage.AdmissionCommit.Live, telemetry.Completion.Discard, std.sys.Host, std.sys.Threads.Live, storage.SQLite, core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("effects.db")?, .Create)?
+        defer db.close()?
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let commands = Commands.new()
+        defer finish_commands(move commands)
+        let deliveries = Deliveries.new()
+        defer finish_deliveries(move deliveries)
+        let invocations = Invocations.new()
+        defer finish_invocations(move invocations)
+        let sessions = ToolSessions.new()
+        assert tools.catalog().len() == 41 && tools.bridged().len() == 39
+        for tool in tools.catalog() {
+            let call = tools.Call.parse(tool, "{}")?
+            for accepting in [true, false] {
+                let target = ToolTarget.Agent { turn: 7, call_id: tool.name() }
+                let outcome = dispatch_tool(mut sessions, mut db, mut s, mut commands, mut deliveries, mut invocations,
+                    call, move target, "metric", accepting) { move _ => assert false } ?? fail NotFound {}
+                let .Agent { turn, call_id } = outcome.target else { fail NotFound {} }
+                assert turn == 7 && call_id == tool.name()
+                if !accepting { assert outcome.result.text().contains("tool admission is unavailable") }
+                else {
+                    let denied = tool == .CreateAutomation || tool == .ReplaceAutomation
+                    assert outcome.result.text().contains("unknown_tool") == denied
+                    if tool == .ListLabels { assert !outcome.result.is_error() }
+                }
+            }
+        }
+        assert sessions.next == 0 && sessions.targets.len() == 0
+    }
+}

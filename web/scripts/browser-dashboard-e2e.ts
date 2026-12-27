@@ -2,11 +2,17 @@ import assert from "node:assert/strict";
 
 import { chromium } from "playwright";
 import type { Locator, Page } from "playwright";
-import { preview } from "vite";
 
 import { resolveChromium } from "./storybook-browser";
 
 const [core, dashboardId, entityId] = process.argv.slice(2);
+const { origin: baseURL, hostname, protocol } = new URL(core);
+assert.ok(
+  (core === baseURL || core === `${baseURL}/`) &&
+    (protocol === "http:" || protocol === "https:") &&
+    (hostname === "[::1]" || /^127(?:\.\d{1,3}){3}$/u.test(hostname)),
+  "Expected a numeric loopback HTTP(S) origin"
+);
 const dashboard = `/#/dashboards/${dashboardId}`;
 const entity = `/v1/entities/${entityId}`;
 
@@ -29,7 +35,11 @@ const submit = async (
 };
 
 const read = async (page: Page, path: string) => {
-  const response = await page.request.get(path, { failOnStatusCode: true });
+  assert.equal(new URL(path, baseURL).origin, baseURL);
+  const response = await page.request.get(path, {
+    failOnStatusCode: true,
+    maxRedirects: 0,
+  });
   return response.json();
 };
 
@@ -158,6 +168,80 @@ const checkDashboard = async (page: Page) => {
   await on.waitFor();
 };
 
+const checkDraftConflict = async (page: Page) => {
+  const collection = "/v1/dashboards";
+  const source = await read(page, `${collection}/${dashboardId}`);
+  const initial = { ...source.definition, title: "Draft test" };
+  const created = await page.request.post(collection, {
+    data: { definition: initial },
+    failOnStatusCode: true,
+    maxRedirects: 0,
+  });
+  const { id, revision } = await created.json();
+  assert.equal(revision, 1);
+  assert.notEqual(id, dashboardId);
+  const path = `${collection}/${id}`;
+  await page.goto(`/#/dashboards/${id}`);
+  const view = page.getByRole("region", { name: "View canvas" });
+  await view.getByRole("heading", { name: initial.title }).waitFor();
+  const writes: string[] = [];
+  page.on("request", (request) => {
+    const method = request.method();
+    const { pathname } = new URL(request.url());
+    // ToggleTile reads the selected Entity's timeline via POST.
+    if (method === "POST" && pathname === `${entity}/state/changes`) {
+      return;
+    }
+    if (!["GET", "HEAD", "OPTIONS"].includes(method)) {
+      writes.push(`${method} ${pathname}`);
+    }
+  });
+  await view.getByRole("button", { name: "Edit", exact: true }).click();
+  const title = view.getByRole("textbox", { name: "Dashboard title" });
+  const draft = "Unsaved local title";
+  await title.fill(draft);
+  await title.blur();
+  const beforeUpdate = await read(page, path);
+  assert.deepEqual(beforeUpdate.definition, initial);
+
+  // APIRequestContext writes independently of the page's request events.
+  const definition = { ...initial, title: "Saved elsewhere" };
+  const update = await page.request.put(path, {
+    data: { expected_revision: revision, definition },
+    failOnStatusCode: true,
+    maxRedirects: 0,
+  });
+  const updated = await update.json();
+  assert.equal(updated.revision, 2);
+  assert.equal(await title.inputValue(), draft);
+  assert.deepEqual(writes, []);
+
+  const [conflict] = await Promise.all([
+    page.waitForResponse(
+      (r) =>
+        new URL(r.url()).pathname === path && r.request().method() === "PUT"
+    ),
+    view.getByRole("button", { name: "Save changes" }).click(),
+  ]);
+  assert.equal(conflict.status(), 409);
+  const attempted = conflict.request().postDataJSON();
+  assert.equal(attempted.expected_revision, revision);
+  assert.equal(attempted.definition.title, draft);
+  await view
+    .getByRole("alert")
+    .filter({ hasText: "This dashboard changed elsewhere." })
+    .waitFor();
+  assert.equal(await title.inputValue(), draft);
+  const edited = "Still editing locally";
+  await title.fill(edited);
+  await title.blur();
+  assert.equal(await title.inputValue(), edited);
+  const saved = await read(page, path);
+  assert.equal(saved.revision, 2);
+  assert.deepEqual(saved.definition, definition);
+  assert.deepEqual(writes, [`PUT ${path}`]);
+};
+
 const editAutomation = async (page: Page, value: boolean) => {
   await page.getByLabel(/^When:/u).click();
   const name = "Edit the whole Automation as JSON";
@@ -269,44 +353,31 @@ const checkHomeGestures = async (url: string) => {
   }
 };
 
-const server = await preview({
-  configFile: false,
-  preview: {
-    host: "127.0.0.1",
-    port: 0,
-    proxy: { "/v1": core, "/healthz": core, "/readyz": core },
-  },
-});
+await checkHomeGestures(new URL("/#/", baseURL).href);
+const browser = await chromium.launch({ executablePath: resolveChromium() });
 try {
-  const baseURL = server.resolvedUrls?.local[0];
-  assert.ok(baseURL);
-  await checkHomeGestures(new URL("/#/", baseURL).href);
-  const browser = await chromium.launch({ executablePath: resolveChromium() });
+  const page = await browser.newPage({
+    baseURL,
+    viewport: { width: 390, height: 844 },
+  });
+  page.setDefaultTimeout(15_000);
   try {
-    const page = await browser.newPage({
-      baseURL,
-      viewport: { width: 390, height: 844 },
-    });
-    page.setDefaultTimeout(15_000);
-    try {
-      await checkPhoneNavigation(page);
-      await checkInstall(page);
-      await checkLandscape(page);
-      await page.goto("about:blank");
-      await page.setViewportSize({ width: 1280, height: 800 });
-      await checkDashboard(page);
-      await checkAutomation(page);
-    } catch (error) {
-      const snapshot = await page
-        .locator("body")
-        .ariaSnapshot()
-        .catch(() => "Page snapshot unavailable");
-      console.error(snapshot);
-      throw error;
-    }
-  } finally {
-    await browser.close();
+    await checkPhoneNavigation(page);
+    await checkInstall(page);
+    await checkLandscape(page);
+    await page.goto("about:blank");
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await checkDashboard(page);
+    await checkAutomation(page);
+    await checkDraftConflict(page);
+  } catch (error) {
+    const snapshot = await page
+      .locator("body")
+      .ariaSnapshot()
+      .catch(() => "Page snapshot unavailable");
+    console.error(snapshot);
+    throw error;
   }
 } finally {
-  await server.close();
+  await browser.close();
 }

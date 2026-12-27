@@ -1,0 +1,36 @@
+namespace hearthd.core.expr
+
+priv fn select_value(p: Program, env: Environment, n: Node, mut f: Frame) -> Value fails { EvalError } {
+    let base = eval(p, env, n.children[0], mut f)?
+    if f.skipped || (n.optional && base is .Nil) {
+        f.skipped = true
+        return .Nil
+    }
+    if n.form is .Slice {
+        let first: Option<Value> = .None
+        let last: Option<Value> = .None
+        let end_id: u64 = if n.open_start { 1 } else { 2 }
+        if n.children.len() > end_id { last = .Some(eval(p, env, n.children[end_id], mut f)?) }
+        if !n.open_start { first = .Some(eval(p, env, n.children[1], mut f)?) }
+        return base.slice(first, last)?
+    }
+    let key = eval(p, env, n.children[1], mut f)?
+    base.fetch(key, false)?
+}
+
+priv fn operation(p: Program, env: Environment, n: Node, mut f: Frame) -> Value fails { EvalError } {
+    let left = eval(p, env, n.children[0], mut f)?
+    let op = n.token.text.clone()
+    if op == "??" && !(left is .Nil) { return left }
+    let and_op = op == "&&" || op == "and"
+    let or_op = op == "||" || op == "or"
+    if (and_op || or_op) && truth(left)? == or_op { return left }
+    let right = eval(p, env, n.children[1], mut f)?
+    if op == "??" { return right }
+    if and_op || or_op { return .Boolean(truth(right)?) }
+    if op == "matches" {
+        if left is .Nil || right is .Nil { return .Boolean(false) }
+        return .Boolean(pattern_matches(text_arg(left)?, text_arg(right)?)?)
+    }
+    binary(op, left, right, mut f.budget)?
+}

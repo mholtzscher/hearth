@@ -1,0 +1,288 @@
+namespace hearthd.config
+
+// Failures cross the startup logging boundary. Never carry source text or paths.
+@derive(Copy, Eq)
+pub enum Error {
+    InvalidFlag, FileUnavailable, InvalidYaml, InvalidHousehold, InvalidDuration,
+    InvalidAgent, InvalidAdapter, SecretUnavailable, InvalidWebhook
+}
+
+pub struct Config {
+    pub create: bool
+    pub household_timezone: str
+    pub household_unit_system: str
+    pub http_addr: str
+    pub sqlite_path: str
+    pub observation_retention_ns: u64
+    pub automation_history_retention_ns: u64
+    pub agent: Agent
+    pub adapters: Vec<Adapter>
+}
+
+priv fn plain_node(doc: yaml.Doc, node: yaml.NodeId) fails { Error } {
+    if doc.tag(node).is_some() || doc.anchor(node).is_some() || doc.alias_name(node).is_some() {
+        fail .InvalidYaml
+    }
+}
+
+priv fn scalar(doc: yaml.Doc, node: yaml.NodeId) -> str fails { Error } {
+    plain_node(doc, node)?
+    if doc.kind(node) != .Scalar { fail .InvalidYaml }
+    let text = doc.as_str(node) ?? fail .InvalidYaml
+    if text.contains("\0") { fail .InvalidYaml }
+    if doc.scalar_style(node) == .Plain && (text == "" || text == "~" || text == "null" || text == "Null" || text == "NULL") {
+        fail .InvalidYaml
+    }
+    text
+}
+
+// Empty allowlist is restricted to the dynamically keyed destination map.
+priv fn mapping(doc: yaml.Doc, node: yaml.NodeId, allowed: Vec<str>) -> Map<str, yaml.NodeId> fails { Error } {
+    plain_node(doc, node)?
+    if doc.kind(node) != .Map { fail .InvalidYaml }
+    let fields: Map<str, yaml.NodeId> = Map.new()
+    let next = doc.first_child(node)
+    while next is .Some(key) {
+        let name = scalar(doc, key)?
+        if fields.contains(name) || (!allowed.is_empty() && !allowed.contains(name)) { fail .InvalidYaml }
+        let value = doc.next_child(node, key) ?? fail .InvalidYaml
+        fields.insert(move name, value)
+        next = doc.next_child(node, value)
+    }
+    fields
+}
+
+priv fn household_keys() -> Vec<str> {
+    ["household_timezone", "household_unit_system", "http_addr", "sqlite_path",
+     "observation_retention", "automation_history_retention"]
+}
+
+priv fn agent_keys() -> Vec<str> {
+    ["provider", "model", "base_url", "reasoning_effort", "service_tier",
+     "max_iterations", "history_retention", "turn_timeout"]
+}
+
+priv fn overrides(args: Vec<str>) -> Map<str, str> needs { std.sys.Env } fails { Error } {
+    for obsolete in ["HEARTHD_NATS_URL", "HEARTHD_AGENT_MAX_STEPS"] {
+        let value = std.sys.Env.var_strict(obsolete) ?? fail .InvalidFlag
+        if value.is_some() { fail .InvalidFlag }
+    }
+    let names: Vec<str> = ["config", "agent-starter-questions", "agent-starter-question-refresh-interval"]
+    for key in household_keys() { names.push(key.replace("_", "-")) }
+    for key in agent_keys() {
+        let suffix = key.replace("_", "-")
+        names.push("agent-$suffix")
+    }
+    let values: Map<str, str> = Map.new()
+    for name in names {
+        let suffix = std.text.ascii_upper_str(name.replace("-", "_"))
+        let value = std.sys.Env.var_strict("HEARTHD_$suffix") ?? fail .InvalidFlag
+        if value is .Some(v) { values.insert(name.clone(), v.clone()) }
+    }
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i]
+        i += 1
+        if !arg.starts_with("--") { fail .InvalidFlag }
+        let split = arg.find("=") ?? arg.len()
+        let key = arg[2..split].clone()
+        if key != "create" && !names.contains(key) { fail .InvalidFlag }
+        if split < arg.len() {
+            values.insert(move key, arg[split + 1..].clone())
+        } else if key == "create" || key == "agent-starter-questions" {
+            values.insert(move key, "true")
+        } else {
+            if i == args.len() || args[i].starts_with("--") { fail .InvalidFlag }
+            values.insert(move key, args[i].clone())
+            i += 1
+        }
+    }
+    values
+}
+
+priv fn boolean(value: str) -> bool fails { Error } {
+    match value {
+        "true" => true,
+        "false" => false,
+        _ => fail .InvalidFlag,
+    }
+}
+
+priv const MAX_DURATION_NS: u64 = 9_223_372_036_854_775_807
+
+priv fn duration_ns(value: str) -> u64 fails { Error } {
+    if value == "0" || value == "+0" || value == "-0" { return 0 }
+    let i: u64 = if value.starts_with("+") || value.starts_with("-") { 1 } else { 0 }
+    if i == value.len() { fail .InvalidDuration }
+    let total: u64 = 0
+    while i < value.len() {
+        let start = i
+        while i < value.len() && std.text.is_ascii_digit(value.byte(i)) { i += 1 }
+        let integer = i > start
+        let count: u64 = if integer { std.num.parse_u64(value[start..i]) ?? fail .InvalidDuration } else { 0 }
+        if i < value.len() && value.byte(i) == '.' { i += 1 }
+        let point = i
+        while i < value.len() && std.text.is_ascii_digit(value.byte(i)) { i += 1 }
+        if !integer && point == i { fail .InvalidDuration }
+        let unit = i
+        while i < value.len() && !std.text.is_ascii_digit(value.byte(i)) && value.byte(i) != '.' { i += 1 }
+        let scale: u64 = match value[unit..i] {
+            "h" => 3_600_000_000_000,
+            "m" => 60_000_000_000,
+            "s" => 1_000_000_000,
+            "ms" => 1_000_000,
+            "us" => 1000,
+            "µs" => 1000,
+            "μs" => 1000,
+            "ns" => 1,
+            _ => fail .InvalidDuration,
+        }
+        if count > (MAX_DURATION_NS - total) / scale { fail .InvalidDuration }
+        total += count * scale
+        // Scale decimal digits right to left. The carry stays below one unit,
+        // even for long inputs. Truncate each component at nanosecond precision.
+        let fraction: u64 = 0
+        let j = unit
+        while j > point {
+            j -= 1
+            fraction = (fraction + (value.byte(j) - '0').to_u64() * scale) / 10
+        }
+        if fraction > MAX_DURATION_NS - total { fail .InvalidDuration }
+        total += fraction
+    }
+    if value.starts_with("-") && total != 0 { fail .InvalidDuration }
+    total
+}
+
+priv fn interval(values: Map<str, str>, key: str, fallback: u64, minimum: u64) -> u64 fails { Error } {
+    let ns = duration_ns(values.lookup(key) ?? "0")?
+    if ns == 0 { return fallback * 1000000000 }
+    if ns < minimum * 1000000000 { fail .InvalidDuration }
+    ns
+}
+
+priv fn leaf(doc: yaml.Doc, node: yaml.NodeId, key: str, mut values: Map<str, str>) fails { Error } {
+    let text = scalar(doc, node)?
+    // Malformed YAML types fail even when a higher-priority value exists.
+    if key.ends_with("-retention") || key.ends_with("-interval") || key == "agent-turn-timeout" {
+        let _ = duration_ns(text)?
+    } else if key == "agent-max-iterations" {
+        if doc.scalar_style(node) != .Plain { fail .InvalidYaml }
+        let _ = std.num.parse_i64(text) ?? fail .InvalidYaml
+    } else if key == "agent-starter-questions" {
+        if doc.scalar_style(node) != .Plain { fail .InvalidYaml }
+        let _ = boolean(text)?
+    }
+    if !values.contains(key) { values.insert(key.clone(), move text) }
+}
+
+priv fn parse_file(text: str, mut values: Map<str, str>) -> Vec<Adapter> needs { std.sys.Fs, std.sys.Env } fails { Error } {
+    let doc = yaml.Doc.parse_all_with(text, yaml.Options { allow_duplicate_keys: false }) ?? fail .InvalidYaml
+    if doc.doc_count() == 0 { return [] }
+    if doc.doc_count() != 1 { fail .InvalidYaml }
+    let root = doc.doc_root(0) ?? fail .InvalidYaml
+    let keys = household_keys()
+    keys.push("agent")
+    keys.push("adapters")
+    let fields = mapping(doc, root, keys)?
+    for key in household_keys() {
+        if fields.lookup(key) is .Some(node) { leaf(doc, node, key.replace("_", "-"), mut values)? }
+    }
+    if fields.lookup("agent") is .Some(agent) {
+        let allowed = agent_keys()
+        allowed.push("starter_questions")
+        let settings = mapping(doc, agent, allowed)?
+        for key in agent_keys() {
+            if settings.lookup(key) is .Some(node) {
+                let suffix = key.replace("_", "-")
+                leaf(doc, node, "agent-$suffix", mut values)?
+            }
+        }
+        if settings.lookup("starter_questions") is .Some(section) {
+            let starter = mapping(doc, section, ["enabled", "refresh_interval"])?
+            if starter.lookup("enabled") is .Some(node) { leaf(doc, node, "agent-starter-questions", mut values)? }
+            if starter.lookup("refresh_interval") is .Some(node) {
+                leaf(doc, node, "agent-starter-question-refresh-interval", mut values)?
+            }
+        }
+    }
+    let .Some(list) = fields.lookup("adapters") else { return [] }
+    adapters(doc, list)?
+}
+
+priv fn zone_count(data: [u8], offset: u64) -> u64 {
+    let count: u64 = 0
+    for i in offset..offset + 4 { count = count * 256 + data[i].to_u64() }
+    count
+}
+
+// Check the TZif header and the extent of its first data block. Counts are
+// unsigned 32-bit values; all size calculations here fit in u64.
+priv fn valid_zone_file(data: [u8]) -> bool {
+    if data.len() < 44 || data[0] != 'T' || data[1] != 'Z' || data[2] != 'i' || data[3] != 'f' { return false }
+    if data[4] != 0 && data[4] != '2' && data[4] != '3' && data[4] != '4' { return false }
+    let utc = zone_count(data, 20)
+    let standard = zone_count(data, 24)
+    let leaps = zone_count(data, 28)
+    let transitions = zone_count(data, 32)
+    let types = zone_count(data, 36)
+    let names = zone_count(data, 40)
+    if types == 0 || types > 256 || names == 0 { return false }
+    if (utc != 0 && utc != types) || (standard != 0 && standard != types) { return false }
+    data.len() >= 44 + transitions * 5 + types * 6 + names + leaps * 8 + standard + utc
+}
+
+priv fn validate_zone(zone: str) needs { std.sys.Fs } fails { Error } {
+    if zone == "UTC" { return }
+    if zone.is_empty() || zone == "Local" || zone.starts_with("/") || zone.starts_with("+") ||
+        zone.starts_with("-") || zone.contains("..") || zone.contains("\\") || zone.contains("\0") ||
+        zone.contains("//") || zone.trim() != zone { fail .InvalidHousehold }
+    let data = std.sys.Fs.read("/usr/share/zoneinfo/$zone") ?? fail .InvalidHousehold
+    if !valid_zone_file(data) { fail .InvalidHousehold }
+}
+
+// Check the literal host passed to Server.listen, without resolving names.
+priv fn numeric_loopback(addr: str) -> bool {
+    let parts = addr.split(":")
+    if parts.len() != 2 { return parts.len() == 4 && addr.starts_with("[::1]:") }
+    let host = parts[0]
+    let octets = host.split(".")
+    if octets.len() != 4 || octets[0] != "127" { return false }
+    for part in octets {
+        if !digits(part) || part.len() > 3 || (part.len() > 1 && part.starts_with("0")) { return false }
+        let n = std.num.parse_u64(part) ?? { return false }
+        if n > 255 { return false }
+    }
+    true
+}
+
+/// Pass std.os.args(), excluding the program name. Only --create opts into a fresh database.
+pub fn load(args: Vec<str>) -> Config needs { std.sys.Env, std.sys.Fs } fails { Error } {
+    let values = overrides(args)?
+    let path = values.lookup("config") ?? "configs/hearthd.yaml"
+    if path.trim().is_empty() || path.contains("://") { fail .FileUnavailable }
+    let exists = std.sys.Fs.exists(path) ?? fail .FileUnavailable
+    if !exists && values.contains("config") { fail .FileUnavailable }
+    let instances: Vec<Adapter> = if exists {
+        let text = std.sys.Fs.read_text(path) ?? fail .FileUnavailable
+        parse_file(text, mut values)?
+    } else { [] }
+    let zone = values.lookup("household-timezone") ?? fail .InvalidHousehold
+    validate_zone(zone)?
+    let units = values.lookup("household-unit-system") ?? "metric"
+    if units != "metric" && units != "us" { fail .InvalidHousehold }
+    let addr = values.lookup("http-addr") ?? "127.0.0.1:8080"
+    let db = values.lookup("sqlite-path") ?? fail .InvalidHousehold
+    if db.trim().is_empty() || !valid_address(addr) { fail .InvalidHousehold }
+    for instance in instances {
+        if instance.settings is .Simulator && !numeric_loopback(addr) { fail .InvalidHousehold }
+    }
+    Config {
+        create: boolean(values.lookup("create") ?? "false")?,
+        household_timezone: move zone, household_unit_system: move units,
+        http_addr: move addr, sqlite_path: move db,
+        observation_retention_ns: interval(values, "observation-retention", 2592000, 691200)?,
+        automation_history_retention_ns: interval(values, "automation-history-retention", 2592000, 691200)?,
+        agent: agent_settings(values)?, adapters: move instances,
+    }
+}

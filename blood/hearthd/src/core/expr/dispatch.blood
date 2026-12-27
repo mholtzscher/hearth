@@ -1,0 +1,17 @@
+namespace hearthd.core.expr
+
+priv fn invoke(p: Program, env: Environment, n: Node, mut f: Frame) -> Value fails { EvalError } {
+    if predicate_call(n.token.text) { return predicate(p, env, n, mut f)? }
+    let args: Vec<Value> = []
+    for id in n.children { args.push(eval(p, env, id, mut f)?) }
+    match n.token.text {
+        "get" | "take" | "sort" | "merge" | "concat" | "first" | "last" | "keys" | "values" |
+        "toPairs" | "fromPairs" | "reverse" | "uniq" | "flatten" =>
+            array_builtin(n.token.text, args, mut f.budget)?
+        "trim" | "trimPrefix" | "trimSuffix" | "join" | "split" | "splitAfter" | "replace" |
+        "repeat" | "indexOf" | "lastIndexOf" | "hasPrefix" | "hasSuffix" | "upper" | "lower" |
+        "duration" | "toJSON" | "fromJSON" | "toBase64" | "fromBase64" =>
+            text_builtin(n.token.text, args, mut f.budget)?
+        _ => math_builtin(n.token.text, args, mut f.budget)?
+    }
+}

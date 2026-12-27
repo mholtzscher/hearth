@@ -1,0 +1,41 @@
+namespace hearthd.tools
+
+priv enum DraftMode { Create, Replace { id: str, revision: i64 } }
+priv struct SelectedDraft { mode: DraftMode, definition_json: str }
+
+priv fn selected_draft(value: std.json.Value) -> SelectedDraft fails { ToolResult } {
+    let bad = reject_change("invalid draft definition")
+    let p = Parameters.parse(std.json.encode(value)) ?? fail bad
+    let definition_json = p.text("definition_json") ?? fail bad
+    let mode: DraftMode = match p.text("mode") ?? fail bad {
+        "create" if p.lookup("automation_id").is_none() && p.lookup("expected_revision").is_none() => .Create,
+        "replace" => .Replace { id: write_target(p)?, revision: write_revision(p)? },
+        _ => fail bad,
+    }
+    SelectedDraft { mode: move mode, definition_json: move definition_json }
+}
+
+priv fn draft_presentation(draft: SelectedDraft, text: str) -> hearthd.core.automations.Presentation {
+    match draft.mode {
+        .Create => .Create(text.clone()),
+        .Replace { id, revision } => .Replace { automation_id: id.clone(), expected_revision: revision, definition_json: text.clone() },
+    }
+}
+
+priv fn draft_base(draft: SelectedDraft, hash: str) -> str {
+    match draft.mode {
+        .Create => "{\"mode\":\"create\",\"definition_sha256\":\"$hash\"}",
+        .Replace { id, revision } => "{\"mode\":\"replace\",\"automation_id\":\"$id\",\"expected_revision\":$revision,\"definition_sha256\":\"$hash\"}",
+    }
+}
+
+priv fn next_draft(move value: std.json.Value, move text: str) -> hearthd.core.agent.Context fails { ToolResult } {
+    let .Object { keys, values } = move value else { fail internal_error() }
+    for i in 0..keys.len() {
+        if keys[i] == "definition_json" {
+            values[i] = .Str(move text)
+            return .Automation(.Object { keys: move keys, values: move values })
+        }
+    }
+    fail internal_error()
+}

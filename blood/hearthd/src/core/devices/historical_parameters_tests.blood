@@ -1,0 +1,46 @@
+namespace hearthd.core.devices
+
+test "retained type distinguishes identical set parameters and rejects mismatches" {
+    let raw = r#"{"value":"locked"}"#
+    assert stored_operation(sdk.LOCK, "set", raw)? is .Setting(.Lock(.Locked))
+    assert stored_operation(sdk.ENUM_SETTING, "set", raw)? is .Setting(.Enumeration(_))
+    assert (try stored_operation(POWER, "set", raw)).is_err()
+    assert (try stored_operation(COVER, "set", r#"{"value":true}"#)).is_err()
+    assert (try stored_operation(sdk.LOCK, "set", r#"{"value":"jammed"}"#)).is_err()
+    assert (try stored_operation(sdk.MEDIA_TYPE, "next_track", r#"{"extra":1}"#)).is_err()
+}
+
+test "withdrawn operations and old bounds remain readable without authorizing new commands" {
+    let temp = decode_light_support(sdk.COLOR_TEMPERATURE_ID,
+        r#"{"state":{"maximum":500,"minimum":153},"operations":{"set":{"step":10}}}"#)?
+    let raw = r#"{"value":152}"#
+    assert stored_operation(sdk.COLOR_TEMPERATURE_ID, "set", raw)? is .Light(.Temperature(_))
+    assert (try decode_operation(.Light(temp), "set", raw)) is .Err(.InvalidParameters)
+    let media = decode_media_support(sdk.MEDIA_TYPE, r#"{"state":{},"operations":{}}"#)?
+    assert stored_operation(sdk.MEDIA_TYPE, "next_track", "{}")? is .Media(.NextTrack)
+    assert (try decode_operation(.Media(media), "next_track", "{}")) is .Err(.UnsupportedOperation)
+}
+
+test "get command retains a previously authorized cover target after withdrawal" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.telemetry.Completion.Discard } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("commands.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.Timestamp { ns: 100 }
+        let run = hearthd.core.adapters.activate(mut db, "one", "controls", "1", at)?
+        let entity = seed_entity(mut db, at)?
+        let key = reserve_command_identity()?
+        db.batch("""
+            UPDATE entities SET enabled=1,type_id='hearth.cover/v1',support_json='{"state":{},"operations":{"set":{}}}'
+            """)?
+        let op = decode_operation(command_target(mut db, entity)?.support, "set", r#"{"position":55}"#)?
+        let item = start_command(mut db, key, entity, op, .Some(run), at)?
+        assert item.operation == op
+        db.batch("""
+            UPDATE entities SET support_json='{"state":{},"operations":{}}'
+            """)?
+        assert !command_target(mut db, entity)?.support.supports(op)
+        assert get_command(mut db, key.id)?.operation == op
+    }
+}

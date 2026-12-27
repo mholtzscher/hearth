@@ -1,0 +1,24 @@
+namespace hearthd.telemetry
+
+priv struct Fields { priv line: str, priv key: str }
+
+priv fn value_text(value: LabelValue) -> str {
+    match value {
+        .Text(text) => text.clone(),
+        .Int(number) => "${number}",
+        .Bool(flag) => if flag { "true" } else { "false" },
+    }
+}
+
+priv fn fields(record: Published) -> Fields {
+    let item = completion(record)
+    let line = "level=INFO event=${item.event}"
+    for attribute in item.attributes {
+        line.push(" ${attribute.key}=${value_text(attribute.value)}")
+    }
+    let key = "${item.metric} hearth.status=${item.status}"
+    if item.code is .Some(code) {
+        key.push(" hearth.${item.code_field}=$code")
+    }
+    Fields { line: move line, key: move key }
+}

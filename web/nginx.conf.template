@@ -1,37 +1,70 @@
 # Rendered by the nginx image's envsubst entrypoint at container start, so
-# HEARTHD_URL / NATS_MONITOR_URL are runtime configuration, not build inputs.
-# Mirrors the vite dev proxy (vite.config.ts): the bundle uses relative URLs
-# by default and hearthd serves no CORS headers, so same-origin proxying is
-# what makes the released image work.
+# HEARTHD_URL is runtime configuration, not a build input.
+# The dashboard uses relative URLs and hearthd serves no CORS headers, so
+# same-origin proxying is what makes the released image work.
 server {
     listen 80;
     root /usr/share/nginx/html;
+    index index.html;
+
+    # API, MCP, schema, documentation, and probe requests share one upstream
+    # contract. HTTP/1.1 and the original Host (including port) and Origin are
+    # preserved for loopback Host checks. Let hearthd enforce body limits and
+    # error responses; proxy failures must not replace its status or type.
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_set_header Origin $http_origin;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header Connection "";
+
+    # Stream uploads and responses without buffering, caching, retrying, or
+    # intercepting upstream errors. Zero body limit lets hearthd's MCP 4 MiB
+    # and other route limits produce their own status and body.
+    proxy_buffering off;
+    proxy_request_buffering off;
+    proxy_cache off;
+    proxy_next_upstream off;
+    proxy_redirect off;
+    proxy_intercept_errors off;
+    client_max_body_size 0;
+    proxy_connect_timeout 10s;
+    # Long-lived facts and Agent SSE, plus 65-second MCP operations.
+    proxy_read_timeout 24h;
+    proxy_send_timeout 24h;
+    send_timeout 24h;
 
     location = /index.html {
         add_header Cache-Control "no-cache" always;
     }
 
-    location /assets/ {
-        try_files $uri =404;
+    location = /assets {
+        default_type text/plain;
+        return 404 "Not Found\n";
     }
 
-    # React Router fallback for client-side routes.
-    location / {
-        try_files $uri $uri/ /index.html;
+    location = /assets/ {
+        default_type text/plain;
+        return 404 "Not Found\n";
     }
 
-    location /v1 {
-        proxy_pass ${HEARTHD_URL};
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    location ^~ /assets/ {
+        try_files $uri @not_found;
     }
 
-    location = /healthz {
-        proxy_pass ${HEARTHD_URL};
+    # Existing public files (manifest, icons, notices); missing file-like paths
+    # return a non-HTML 404 instead of the dashboard shell.
+    location ~ \.[^/]+$ {
+        try_files $uri @not_found;
     }
 
-    location = /readyz {
+    # The private MCP catalog is never served or proxied.
+    location ^~ /mcp.json {
+        default_type text/plain;
+        return 404 "Not Found\n";
+    }
+
+    location ^~ /mcp {
         proxy_pass ${HEARTHD_URL};
     }
 
@@ -39,8 +72,52 @@ server {
         proxy_pass ${HEARTHD_URL};
     }
 
-    # Stripped prefix, matching vite's `/nats-monitor` rewrite.
-    location /nats-monitor {
-        proxy_pass ${NATS_MONITOR_URL}/;
+    # Unknown OpenAPI paths preserve hearthd's response instead of the SPA.
+    location ^~ /openapi {
+        proxy_pass ${HEARTHD_URL};
+    }
+
+    location ^~ /v1 {
+        proxy_pass ${HEARTHD_URL};
+    }
+
+    location ^~ /schemas {
+        proxy_pass ${HEARTHD_URL};
+    }
+
+    location ^~ /healthz {
+        proxy_pass ${HEARTHD_URL};
+    }
+
+    location ^~ /readyz {
+        proxy_pass ${HEARTHD_URL};
+    }
+
+    location ^~ /docs {
+        proxy_pass ${HEARTHD_URL};
+    }
+
+    location ^~ /api {
+        proxy_pass ${HEARTHD_URL};
+    }
+
+    location ^~ /agent {
+        proxy_pass ${HEARTHD_URL};
+    }
+
+    # Private source contracts are never served by the static frontend.
+    location ^~ /contracts {
+        default_type text/plain;
+        return 404 "Not Found\n";
+    }
+
+    # React Router fallback for client-side routes.
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+
+    location @not_found {
+        default_type text/plain;
+        return 404 "Not Found\n";
     }
 }

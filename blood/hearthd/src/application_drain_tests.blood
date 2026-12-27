@@ -1,0 +1,37 @@
+namespace hearthd
+
+test "an Invocation alone holds ingress open until emergency disposal leaves recovery to restart" {
+    provide { std.sys.Host, std.sys.Threads.Live, storage.SQLite, core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("drain.db")?, .Create)?
+        defer db.close()?
+        let app = new_application(boot_timers(mut db, "UTC")?)
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let commands = Commands.new()
+        defer release_commands(move commands)
+        let deliveries = Deliveries.new()
+        defer finish_deliveries(move deliveries)
+        let calls = Invocations.new()
+        defer release_invocations(move calls)
+        let at = std.sys.Clock.wall()
+        let generation = s.start(mut db, settings("one"), "controls", "1", at) { move ctx =>
+            provide { std.sys.Clock.Live } { parked_delivery_worker(move ctx) }
+        }?
+        let run = s.active_run("one", generation) ?? ""
+        let catalog = core.adapters.writer_catalog("Inspect")?
+        let _ = core.adapters.register_catalog(mut db, "one", run, catalog, at)?
+        let id = calls.start(mut db, mut s, "one", sdk.FunctionKey.parse("inspect")?, sdk.Object.parse("{}")?)?
+        app.accepting = false
+        assert !close_if_drained(app, commands, deliveries, calls, mut s)
+        db.begin()?
+        abandon_writer(mut s)
+        let limit = until_limit()
+        while !s.reap() { assert std.sys.Clock.now() < limit.monotonic_ns }
+        discard_invocations(s, mut calls)
+        assert calls.empty() && db.transaction_open()
+        db.rollback()?
+        assert core.adapters.get_invocation(mut db, id)?.completion.is_none()
+    }
+}

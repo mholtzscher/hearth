@@ -1,0 +1,102 @@
+namespace hearthd
+
+priv fn mcp_dispatch(mut s: api.Server) needs { api.Http, std.sys.Clock } fails { api.HttpError } {
+    let r = request(mut s)?
+    let .Immediate(reply) = read_mcp(mut s, r, "[]")? else { fail .Invalid }
+    write_mcp(mut s, r.token, reply)?
+    write_mcp(mut s, r.token, reply)?
+}
+
+test "MCP loopback rejects foreign Host and unsupported methods before dispatch" {
+    provide { std.sys.Host, std.sys.Threads.Live, api.Http } {
+        let s = api.Server.open("127.0.0.1", 0)?
+        defer s.close()
+        for host in ["foreign.example", "localhost"] {
+            let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(s.bound_port()), .None)?
+            defer std.sys.Net.close_quiet(move fd)
+            std.sys.Net.send(fd, "GET /mcp HTTP/1.1\r\nHost: $host\r\nX-Forwarded-Host: localhost\r\n\r\n")?
+            mcp_dispatch(mut s)?
+            let wire = response(mut s, fd)?
+            assert wire.contains("X-Content-Type-Options: nosniff")
+            if host == "localhost" {
+                assert wire.contains(" 405 ") && wire.contains("Allow: POST")
+            } else {
+                assert wire.contains(" 403 ") && wire.ends_with("Forbidden: invalid Host header \"foreign.example\"\n")
+            }
+        }
+    }
+}
+
+test "MCP and adjacent paths enforce distinct limits before receiving a full body" {
+    provide { std.sys.Host, std.sys.Threads.Live, api.Http } {
+        let s = api.Server.open("127.0.0.1", 0)?
+        defer s.close()
+        for target in ["/mcp", "/mcpx"] {
+            let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(s.bound_port()), .None)?
+            defer std.sys.Net.close_quiet(move fd)
+            let size: u64 = if target == "/mcp" { 4194305 } else { 1048577 }
+            std.sys.Net.send(fd, "POST $target HTTP/1.1\r\nHost: localhost\r\nContent-Length: $size\r\n\r\nx")?
+            assert response(mut s, fd)?.contains(" 413 ")
+            assert s.next()?.is_none()
+        }
+    }
+}
+
+priv fn mcp_post(size: u64) -> str {
+    "POST /mcp HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: $size\r\n\r\n"
+}
+
+test "MCP accepts exactly four MiB and sends a terminal empty notification response" {
+    provide { std.sys.Host, std.sys.Threads.Live, api.Http } {
+        let s = api.Server.open("127.0.0.1", 0)?
+        defer s.close()
+        let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(s.bound_port()), .None)?
+        defer std.sys.Net.close_quiet(move fd)
+        let note = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#
+        std.sys.Net.send(fd, mcp_post(4194304))?
+        let spaces = Vec.filled<u8>(4096, 32)
+        for i in 0..1024 {
+            std.sys.Net.send(fd, spaces[if i == 0 { note.len() } else { 0 }..4096])?
+            s.step()?
+        }
+        std.sys.Net.send(fd, note)?
+        mcp_dispatch(mut s)?
+        let wire = response(mut s, fd)?
+        assert wire.contains(" 202 ") && wire.ends_with("\r\n\r\n")
+        assert wire.contains("Content-Length: 0") && !wire.contains("Content-Type:")
+    }
+}
+
+test "MCP legacy initialize ends a single SSE event with a framed body on keep-alive" {
+    provide { std.sys.Host, std.sys.Threads.Live, api.Http } {
+        let s = api.Server.open("127.0.0.1", 0)?
+        defer s.close()
+        let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(s.bound_port()), .None)?
+        defer std.sys.Net.close_quiet(move fd)
+        let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}"#
+        std.sys.Net.send(fd, "${mcp_post(init.len())}$init")?
+        mcp_dispatch(mut s)?
+        std.sys.Net.set_nonblocking(fd, true)?
+        let buf = std.bytes.Bytes.new()
+        let until = std.sys.Clock.now() + 2000000000
+        loop {
+            s.step()?
+            assert std.sys.Clock.now() < until
+            let n = std.sys.Net.recv_upto(fd, mut buf, 8192) catch {
+                std.sys.IoError { kind: .WouldBlock, .. } => continue
+                _ => ?
+            }
+            assert n > 0
+            let wire = buf.to_str()?
+            if !wire.ends_with("\n\n") { continue }
+            assert wire.contains(" 200 ") && wire.contains("Content-Type: text/event-stream")
+            assert wire.contains("Cache-Control: no-cache, no-transform")
+            assert wire.contains("X-Accel-Buffering: no") && wire.contains("Connection: keep-alive")
+            assert !wire.contains("Connection: close")
+            let body = wire.split("\r\n\r\n")[1]
+            assert wire.contains("Content-Length: ${body.len()}\r\n")
+            assert body.starts_with("event: message\ndata: ") && body.contains("\"protocolVersion\":\"2025-03-26\"")
+            break
+        }
+    }
+}

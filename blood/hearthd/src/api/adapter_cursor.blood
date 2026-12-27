@@ -1,0 +1,39 @@
+namespace hearthd.api
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct AdapterPosition {
+    v: i64, resource: str, id: str,
+    @std.Json(omit_empty: true) device_id: str = "",
+}
+
+priv fn adapter_after(target: Target, include_retired: bool) -> Option<hearthd.core.adapters.AdapterCursor>
+    fails { RequestError } {
+    let value = target.query("cursor")? ?? ""
+    if value.is_empty() { return .None }
+    let document = decode_cursor(value)?
+    let c = std.json.decode<AdapterPosition>(document) ?? fail .InvalidCursor
+    if c.v != 1 || c.resource != "adapters" || !c.device_id.is_empty() ||
+        (try sdk.FunctionKey.parse(c.id)).is_err() {
+        fail .InvalidCursor
+    }
+    .Some(hearthd.core.adapters.AdapterCursor { after_id: c.id.clone(), include_retired })
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct AdapterHealthPosition {
+    v: i64, resource: str, parent_id: str, receive_order: i64,
+}
+
+priv fn adapter_before(target: Target, id: str) -> Option<hearthd.core.adapters.HealthCursor>
+    fails { RequestError } {
+    let value = target.query("cursor")? ?? ""
+    if value.is_empty() { return .None }
+    let document = decode_cursor(value)?
+    let c = std.json.decode<AdapterHealthPosition>(document) ?? fail .InvalidCursor
+    if c.v != 1 || c.resource != "adapter_health" || c.parent_id != id || c.receive_order < 1 {
+        fail .InvalidCursor
+    }
+    .Some(hearthd.core.adapters.HealthCursor { adapter_id: id.clone(), before_receive_order: c.receive_order })
+}

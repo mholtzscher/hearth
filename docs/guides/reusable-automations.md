@@ -16,7 +16,8 @@ with `GET /v1/entities/{entity_id}` or `get_entity`. Check its `support.operatio
 for `set` and confirm that the Operation accepts the example's boolean `value`.
 Replace the example's Entity ID with the discovered ID. See the
 [README](../../README.md) for setup and the
-[Entity-type contracts](../../sdk/entitytypes/README.md) for operation parameter schemas.
+[operation parameter contracts](../../contracts/operation-parameters/v1/operation-parameters.json)
+for operation parameter schemas.
 
 ```json
 {
@@ -88,10 +89,12 @@ finishes.
 
 Shutdown joins nested execution before closing its resources. Restart never
 resumes the parent, even if the child succeeded just before shutdown. A
-State preparation or persistence fault stops downstream work through the
-existing Run-scoped `executor_fault` path. State preparation happens before
-transactional admission, so a preparation failure can prevent a busy-target
-decision from being recorded.
+persistence or admission fault stops downstream work through the Run-scoped
+interruption path; child Conditions and the child Run or Skip are evaluated
+inside the child admission transaction, so a failed admission writes neither
+outcome and does not advance the parent. If cleanup cannot establish
+interruption, the affected Run may stay busy until startup recovery while
+independent Runs proceed.
 
 ## Read the history
 
@@ -121,8 +124,10 @@ through HTTP or MCP, read the Run detail again.
 
 ## Upgrade and rollback
 
-Upgrade Core and its dashboard together. The migration preserves existing
-definitions, Runs, Skips, and execution evidence while adding invocation
-variants. Older binaries cannot interpret those variants. Rollback requires
-the pre-upgrade database backup and its matching binary; the migration refuses
-a lossy Down operation.
+SubAutomation definitions, Runs, Skips, and invocation links use the current
+Blood automation schema. Fresh storage is created only by explicit `--create`;
+a stopped synthetic Goose36 original converts offline with
+`hearthd migrate --from SOURCE --to TARGET` into a new path, preserving
+definitions, history, and execution evidence. Older binaries cannot open the
+migrated target; keep the stopped source or a matching backup for rollback.
+There are no numbered in-place migrations or lossy Down conversions.

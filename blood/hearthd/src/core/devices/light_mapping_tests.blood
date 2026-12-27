@@ -1,0 +1,61 @@
+namespace hearthd.core.devices
+
+priv fn check_light_example(id: str, raw: str, parameters: str, report: str) fails { MappingError } {
+    let s = decode_light_support(id, raw)?
+    assert s.type_id() == id
+    assert encode_light_support(s) == raw
+    let state = decode_light_state(s, report)?
+    assert s.accepts(state)
+    assert encode_light_state(state) == report
+    let op = decode_light_operation(s, "set", parameters)?
+    assert encode_light_parameters(op) == parameters
+    assert op.satisfies(state)
+}
+
+test "light storage and set parameters keep the catalog shapes" {
+    let raw = r#"{"state":{},"operations":{"set":{}}}"#
+    check_light_example("hearth.brightness/v1", raw, r#"{"value":75}"#, "75")?
+    check_light_example("hearth.colorhs/v1", raw, r#"{"hue":120,"saturation":80}"#,
+        r#"{"active":true,"hue":120,"saturation":80}"#)?
+    check_light_example("hearth.colorrgb/v1", raw, r#"{"blue":255,"green":128,"red":0}"#,
+        r#"{"active":true,"blue":255,"green":128,"red":0}"#)?
+    check_light_example("hearth.colorxy/v1", raw, r#"{"x":3125,"y":3291}"#,
+        r#"{"active":true,"x":3125,"y":3291}"#)?
+    let temp = r#"{"state":{"maximum":500,"minimum":153},"operations":{"set":{"step":10}}}"#
+    check_light_example("hearth.colortemp/v1", temp, r#"{"value":370}"#, r#"{"active":true,"value":370}"#)?
+    let s = decode_light_support("hearth.colortemp/v1", temp)?
+    let retained = decode_light_state(s, r#"{"active":false,"value":152}"#)?
+    assert !s.accepts(retained)
+    assert (try decode_light_operation(s, "set", r#"{"value":153}"#)) is .Err(.InvalidParameters)
+}
+
+test "color mode is closed and has no commands" {
+    let raw = r#"{"state":{},"operations":{}}"#
+    let s = decode_light_support("hearth.colormode/v1", raw)?
+    assert encode_light_support(s) == raw
+    for mode in [r#""xy""#, r#""hs""#, r#""color_temp""#] {
+        assert encode_light_state(decode_light_state(s, mode)?) == mode
+    }
+    assert (try decode_light_state(s, r#""rgb""#)) is .Err(.InvalidState)
+    assert (try decode_light_operation(s, "set", "{}")) is .Err(.UnsupportedOperation)
+    assert (try decode_light_support("hearth.colorhs/v1", raw)) is .Err(.InvalidSupport)
+    assert (try decode_light_support("unknown", "")) is .Err(.UnknownType)
+}
+
+test "light mapping rejects extra duplicate trailing and invalid input" {
+    for raw in [r#"{"state":{},"operations":{"set":{},"set":{}}}"#,
+        r#"{"state":{},"operations":{"set":{"step":1}}}"#, r#"{"state":{},"operations":{"set":{}}}0"#] {
+        assert (try decode_light_support("hearth.colorxy/v1", raw)) is .Err(.InvalidSupport)
+    }
+    for raw in ["01", "1e100000", "101", "50.5", "1 2", "18446744073709551616"] {
+        assert (try decode_light_state(.Brightness, raw)) is .Err(.InvalidState)
+    }
+    for raw in [r#"{"active":true,"x":0,"y":0}"#, r#"{"x":0,"y":0,"y":1}"#,
+        r#"{"x":0,"y":0,}"#, r#"{"x":0,"\u0078":1,"y":0}"#, r#"{"x":0}"#, r#"{"x":0,"y":10001}"#, r#"{"x":1.5,"y":0}"#, r#"{"x":0,"y":0}0"#] {
+        assert (try decode_light_operation(.Xy, "set", raw)) is .Err(.InvalidParameters)
+    }
+    for raw in [r#"{"hue":0,"saturation":50}"#, r#"{"active":true,"hue":360,"saturation":50}"#,
+        r#"{"active":1,"hue":0,"saturation":50}"#, r#"{"active":true,"hue":0,"saturation":50}0"#] {
+        assert (try decode_light_state(.Hs, raw)) is .Err(.InvalidState)
+    }
+}

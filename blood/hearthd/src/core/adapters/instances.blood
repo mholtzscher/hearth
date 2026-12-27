@@ -1,0 +1,78 @@
+namespace hearthd.core.adapters
+
+@derive(Copy)
+pub enum InstanceError { InvalidId, InvalidPage, NotFound }
+
+pub struct RuntimeEvidence {
+    pub id: str
+    pub software_name: str
+    pub software_version: str
+    pub claimed_at: std.time.Timestamp
+    pub ended_at: Option<std.time.Timestamp>
+}
+
+pub struct AdapterInstance {
+    pub id: str
+    pub health: Health
+    pub source: HealthSource
+    pub evidence_at: std.time.Timestamp
+    pub runtime: Option<RuntimeEvidence>
+    pub retired_at: Option<std.time.Timestamp>
+}
+
+pub struct AdapterCursor { pub after_id: str, pub include_retired: bool }
+pub struct AdapterPage { pub items: Vec<AdapterInstance>, pub next: Option<AdapterCursor> }
+
+priv fn valid_adapter_id(id: str) -> bool {
+    // Adapter IDs and Function keys share the registration slug grammar.
+    (try sdk.FunctionKey.parse(id)).is_ok()
+}
+
+priv fn instance_select() -> str {
+    """
+    SELECT i.health_runtime_id,i.active_runtime_id,i.health_status,i.health_reason_code,
+           i.health_since,i.health_revision,i.adapter_id,i.health_source,i.health_source_observed_at,
+           i.health_evidence_at,i.retired_at,r.software_name,r.software_version,r.claimed_at,r.ended_at
+    FROM adapter_instances i LEFT JOIN adapter_runtimes r
+      ON r.adapter_id=i.adapter_id AND r.runtime_id=i.health_runtime_id
+    """
+}
+
+pub fn get_adapter(mut db: hearthd.storage.Database, id: str) -> AdapterInstance
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, InstanceError } {
+    if !valid_adapter_id(id) { fail .InvalidId }
+    let result: Option<AdapterInstance> = .None
+    db.query("${instance_select()} WHERE i.adapter_id=?", [.Text(id.clone())]) { row =>
+        let .Ok(item) = try instance_from_row(row) else { return .Err(.InvalidColumn) }
+        result = .Some(move item)
+        .Ok(())
+    }?
+    let .Some(item) = result else { fail .NotFound }
+    move item
+}
+
+pub fn list_adapters(mut db: hearthd.storage.Database, include_retired: bool,
+    after: Option<AdapterCursor>, limit: u64) -> AdapterPage
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, InstanceError } {
+    if limit == 0 || limit > 200 { fail .InvalidPage }
+    let start = ""
+    if after is .Some(cursor) {
+        if cursor.include_retired != include_retired || !valid_adapter_id(cursor.after_id) { fail .InvalidPage }
+        start = cursor.after_id.clone()
+    }
+    let sql = "${instance_select()} WHERE i.adapter_id>?"
+    if !include_retired { sql.push(" AND i.retired_at IS NULL") }
+    sql.push(" ORDER BY i.adapter_id LIMIT ?")
+    let items: Vec<AdapterInstance> = []
+    let next: Option<AdapterCursor> = .None
+    db.query(sql, [.Text(start), .Integer(limit.to_i64() + 1)]) { row =>
+        if items.len() == limit {
+            next = .Some(AdapterCursor { after_id: items[limit - 1].id.clone(), include_retired })
+            return .Ok(())
+        }
+        let .Ok(item) = try instance_from_row(row) else { return .Err(.InvalidColumn) }
+        items.push(move item)
+        .Ok(())
+    }?
+    AdapterPage { items: move items, next: move next }
+}

@@ -1,0 +1,11 @@
+namespace hearthd.core.automations
+
+priv fn retained_branch(step: Step, matched: [str], recorded: bool, phase: RunStatus,
+    at: std.time.Timestamp, raw: str, mut reason: Option<str>) -> StepEvidence fails { hearthd.storage.StorageError } {
+    let decision = decode_branch_decision(step, matched, at, raw) ?? fail .InvalidColumn
+    if !recorded && decision.outcome() is .Error(_, .Some(_)) { fail .InvalidColumn }
+    reason = decision.failure_code()
+    let expected: RunStatus = if reason.is_some() { .Failed } else { .Succeeded }
+    if phase != expected { fail .InvalidColumn }
+    .Branch(move decision)
+}

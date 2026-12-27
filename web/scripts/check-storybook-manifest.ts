@@ -54,6 +54,7 @@ const parameterlessPages = new Set([
   "pages-commandspage",
   "pages-dashboardlibrary",
   "pages-entitiespage",
+  "pages-devicefactspage",
   "pages-devicespage",
   "pages-entitydetailpage",
 ]);

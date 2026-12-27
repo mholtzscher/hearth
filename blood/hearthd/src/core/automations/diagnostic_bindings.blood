@@ -1,0 +1,125 @@
+namespace hearthd.core.automations
+
+priv fn expression_diagnostic(source: str, initial: bool, path: str, step: Option<str>, condition_id: Option<str>)
+    -> Option<DefinitionDiagnostic> {
+    let .Err(error) = try hearthd.core.expr.Program.compile(source, initial) else { return .None }
+    let issue = definition_issue(path, step)
+    issue.code = error.code.clone()
+    issue.condition_id = condition_id.clone()
+    issue.expression = .Some(move error)
+    .Some(move issue)
+}
+
+priv fn inspect_expression_schema(mut scan: DiagnosticScan, object: DiagnosticObject, key: str, path: str) {
+    check_expression_field(mut scan, object, key, path)
+}
+
+// variables/variables_expr and assignments/assignments_expr share propertyNames
+// and maxProperties; only *_expr map values are bounded expressions.
+priv fn inspect_variable_map_schema(
+    mut scan: DiagnosticScan,
+    object: DiagnosticObject,
+    key: str,
+    path: str,
+    expressions: bool,
+) {
+    if scan.stopped { return }
+    let .Some(cursor_raw) = object_field(object, key) else { return }
+    let cursor = std.json.Cursor.new(cursor_raw)
+    if !raw_is_object(cursor) {
+        scan_push(mut scan, invalid_at(path))
+        return
+    }
+    let .Some(fields) = read_object_view(cursor) else {
+        scan_push(mut scan, invalid_at(path))
+        return
+    }
+    if fields.keys.len() > 64 {
+        scan_abort(mut scan, invalid_at(path))
+        return
+    }
+    let invalid_name = false
+    for i in 0..fields.keys.len() {
+        if scan.stopped { return }
+        let name = fields.keys[i].clone()
+        if (try VariableName.parse(name)).is_err() {
+            if !invalid_name {
+                scan_push(mut scan, invalid_at(""))
+                invalid_name = true
+            }
+            continue
+        }
+        if expressions {
+            let raw = fields.raws[i].clone()
+            let value = std.json.Cursor.new(raw)
+            let source = value.as_str() ?? {
+                scan_push(mut scan, invalid_at("$path/$name"))
+                continue
+            }
+            if !expression_schema_valid(source) {
+                scan_push(mut scan, invalid_at("$path/$name"))
+            }
+        }
+    }
+}
+
+priv fn inspect_binding_literal_schema(mut scan: DiagnosticScan, object: DiagnosticObject, key: str, path: str) {
+    if scan.stopped { return }
+    let .Some(cursor_raw) = object_field(object, key) else { return }
+    let cursor = std.json.Cursor.new(cursor_raw)
+    if !raw_is_object(cursor) { scan_push(mut scan, invalid_at(path)) }
+}
+
+priv fn inspect_literal_text_schema(mut scan: DiagnosticScan, object: DiagnosticObject, key: str, path: str) {
+    if scan.stopped { return }
+    let .Some(cursor_raw) = object_field(object, key) else { return }
+    let cursor = std.json.Cursor.new(cursor_raw)
+    let _ = cursor.as_str() ?? { scan_push(mut scan, invalid_at(path)); return }
+}
+
+priv fn inspect_one_of_variants(
+    mut scan: DiagnosticScan,
+    object: DiagnosticObject,
+    path: str,
+    left: str,
+    right: str,
+) {
+    if scan.stopped { return }
+    let has_left = object_has(object, left)
+    let has_right = object_has(object, right)
+    if !has_left && !has_right {
+        scan_push(mut scan, issue_with_code("$path/$left", "missing_property"))
+        scan_push(mut scan, issue_with_code("$path/$right", "missing_property"))
+    } else if has_left && has_right {
+        scan_push(mut scan, invalid_at(path))
+    }
+}
+
+priv fn empty_object_field(object: DiagnosticObject, key: str) -> Option<bool> {
+    let .Some(cursor_raw) = object_field(object, key) else { return .Some(false) }
+    let cursor = std.json.Cursor.new(cursor_raw)
+    if !raw_is_object(cursor) { return .Some(false) }
+    let .Some(fields) = read_object_view(cursor) else { return .None }
+    .Some(fields.keys.len() == 0)
+}
+
+priv fn inspect_variants_any_of(mut scan: DiagnosticScan, object: DiagnosticObject, path: str) {
+    if scan.stopped { return }
+    let has_left = object_has(object, "assignments")
+    let has_right = object_has(object, "assignments_expr")
+    let left_empty = empty_object_field(object, "assignments") ?? false
+    let right_empty = empty_object_field(object, "assignments_expr") ?? false
+    let left_ok = has_left && !left_empty
+    let right_ok = has_right && !right_empty
+    if left_ok || right_ok { return }
+    if !has_left {
+        scan_push(mut scan, issue_with_code("$path/assignments", "missing_property"))
+    } else if left_empty {
+        scan_push(mut scan, invalid_at("$path/assignments"))
+    }
+    if !has_right {
+        scan_push(mut scan, issue_with_code("$path/assignments_expr", "missing_property"))
+    } else if right_empty {
+        scan_push(mut scan, invalid_at("$path/assignments_expr"))
+    }
+}

@@ -29,7 +29,8 @@ Dashboards and Development while a reply runs. Returning shows its live activity
 or completed reply. Background views remain in their conversation and do not
 replace the currently displayed canvas. Unsaved-view confirmations still apply.
 Closing or reloading the tab, or changing the Core connection, cancels the
-browser's requests; turns are not detached server jobs.
+browser's requests. Core keeps an admitted turn running in the background and
+only the browser's event stream stops.
 
 If a delayed creation returns an ID that already has an open session, that
 session remains the owner. The submitted prompt waits for its current request
@@ -69,8 +70,8 @@ the base dashboard ID/revision; model output cannot redirect a save. Unsaved
 manual edits are session state. Original generated artifacts remain recoverable
 while their conversation is retained.
 
-With a selected draft, Hearth can change its title, a Forecast card's period
-count, or the window of a TimeSeries, TimeInRange, or Ranking card. A TimeSeries
+With a selected draft, Hearth can change its title, a Forecast or Outlook
+card's period count, or the window of a TimeSeries, TimeInRange, or Ranking card. A TimeSeries
 that compares with the usual range keeps its 24-hour window. Other changes use
 **Edit**. To create a
 separate view, send a turn without the selected draft. A rejected edit leaves
@@ -109,9 +110,10 @@ away. No seed or inferred interval fills a gap. Pruned observations are not
 reconstructed, and current State is never inserted into history. Sample means
 are neither time-weighted nor circular means (including hue).
 
-One chart shares a type, field, window and resolved canonical unit. Series whose
-delivered unit codes differ are not plotted together, even when
-their canonical units match; the incompatible series reports an error.
+Series in one chart share a window and a resolved canonical unit. They may
+differ in Entity type and field, and one Entity may appear twice with different
+fields. Series whose delivered unit codes differ are not plotted together, even
+when their canonical units match; the incompatible series reports an error.
 Brightness State and Commands use integer percentages from 0–100; cards display the actual
 normalized observations without device-specific scaling. Adapters round Commands
 to native levels, and Core satisfaction allows a one-percentage-point difference.
@@ -140,20 +142,26 @@ usable.
 
 ## Ownership and extension
 
-The [dashboard module](../../internal/modules/dashboards) owns saved definitions,
-validation, and bindings. The [view schemas](../../contracts/views/v1) and
-[generated State field catalog](../../contracts/state-fields/v1) define portable
-cards and selectable fields. The [browser views feature](../../web/src/features/views)
-owns rendering and interaction.
+The [Core views module](../../blood/hearthd/src/core/views) owns saved
+definitions, validation, composition, and bindings. The
+[view schema](../../contracts/views/v1/view.schema.json) and
+[generated State field catalog](../../contracts/state-fields/v1/state-fields.json)
+define portable cards and selectable fields. The
+[browser views feature](../../web/src/features/views) owns rendering and
+interaction.
 
-To add a visual form, add its schema, binding declaration, component and editor
-under `cards/`, then register it in the catalog and renderer. Add a server binding
-extractor if it declares reads. Run `mise run generate` and update shared examples.
+To add a visual form, add its schema, binding declaration, component, and editor
+under `cards/`, then register it in the catalog and renderer. Add its Core
+composition and binding validation under `blood/hearthd/src/core/views/` if it
+adds bindings. Regenerate the derived catalogs with `scripts/blood-catalog --write`
+and the view schema with `pnpm --dir web exec tsx scripts/generate-view-schema.ts`;
+update shared examples.
 
 To expose a scalar field, declare it in the State schema; numeric fields are
 automatically eligible. Add a `hearth` annotation when the field has a unit,
-then run `mise run generate`; no dashboard allowlist changes.
-See [State annotations](../../sdk/entitytypes/README.md) for supported schema forms.
+then run `scripts/blood-catalog --write`; no dashboard allowlist changes.
+See [State annotations](../../blood/sdk/entitytypes/state-field-annotations.schema.json)
+for supported schema forms.
 Boolean/string fields use State cards or ReadingList rows. State accepts optional
 `words:{true,false}` for booleans only. Without custom words power and binary
 sensors read On/Off; `/active` flags read Active/Inactive. Color modes use readable
@@ -212,11 +220,11 @@ TimeInRange binds one numeric field with a `window` and one or two ascending
 mean falls in each range and states each range's hours and share of the buckets
 that have samples. One threshold gives "Below T" and "T and above"; two add the
 range between them, which includes both ends. Range names use the household
-unit, so changing the unit system changes labels and never shares. The Agent
-writes thresholds in the household unit it reads, and `compose_view` converts
-them to the canonical unit; a definition presented or saved directly is already
-canonical. The browser editor enters thresholds in the canonical unit and names
-it.
+unit, so changing the unit system changes labels and displayed thresholds without
+changing saved values. The Agent writes thresholds in the household unit it
+reads, and `compose_view` converts them to the canonical unit; definitions
+created or saved through the dashboards HTTP API are already canonical. The
+browser editor enters thresholds in the canonical unit and names it.
 
 PeriodTotals binds one yes/no field with optional label and words, a `period`,
 and a `style`. `day` shows time true for each of the last 7 local days; `hour`
@@ -264,8 +272,8 @@ show their value or choice according to mode. A Device with exactly one power
 and one brightness Entity uses a light composite, retaining per-Entity statuses.
 Other readings become rows, at most 12; truncation is stated and Source lists
 every readable Entity, each with its Device link. View writes validate Device existence.
-The [binding validator](../../internal/modules/dashboards/view_bindings.go) owns the
-combined limit on distinct Entity and Device references per view.
+The [binding validator](../../blood/hearthd/src/core/views/bindings.blood) owns
+the combined limit on distinct Entity and Device references per view.
 
 ToggleTile binds one `source` with `kind:"entity-state"`,
 `entity_type:"hearth.power/v1"`, and its root field. It may override the label.
@@ -353,9 +361,9 @@ Forecast binds one `source` Entity of type `hearth.hourlyforecast/v1` or
 `hearth.dailyforecast/v1` and reads its whole State; there is no `field`. Its
 optional `periods` is 6–48 for hourly (default 24) and 3–8 for daily (default
 8); the JSON Schema ties the range to the source type, and Core also checks on
-present and save that the Entity exists with that type. The title defaults to
-**Next 24 hours** or **Next 8 days** from the count. The card shows modeled
-forecasts, not station readings:
+present and save that the Entity exists with that type. An optional `label`
+overrides the title, which otherwise defaults to **Next 24 hours** or **Next
+8 days** from the count. The card shows modeled forecasts, not station readings:
 
 - Daily lists one row per upcoming day: the day (**Today** first), a condition
   icon, the precipitation chance, the low, a bar spanning the shown days' range,
@@ -376,13 +384,13 @@ forecasts, not station readings:
   Entity keeps its last forecast, dimmed.
 
 Outlook binds one `source` Entity of type `hearth.dailyoutlook/v1` and reads
-its whole State; there is no `field`. Optional `series` lists series keys from
+its whole State; there is no `field`. Optional `label` overrides the title,
+which defaults to the Entity's name. Optional `series` lists series keys from
 the Entity's support to show, in order (1–8 distinct keys; every series in
 support order by default), and optional `periods` is 3–8 upcoming days (every
 upcoming day by default). Core checks on present and save that the Entity has
-that type and that support declares each key. The title defaults to the
-Entity's name. The card shows modeled outlooks, not station readings, as a day
-picker:
+that type and that support declares each key. The card shows modeled outlooks,
+not station readings, as a day picker:
 
 - A tab per upcoming day carries the day (**Today** first) and, from a 400px
   card, its date. The card opens on today. The arrow keys, Home, and End move
@@ -431,10 +439,11 @@ Entity's Device. A full card uses 7 of the view's 16 references.
   air category, filter life, a segmented Mode control, a fan-level stepper, and
   Display and Child lock switches. A control appears only when its role is bound
   and the Entity supports `set`. The air category comes from the
-  [scale](../../sdk/entitytypes/README.md#scales) the PM2.5 Entity declares; Levoit
+  [scale](../../blood/sdk/entitytypes/state-field-annotations.schema.json) the PM2.5 Entity declares; Levoit
   and ESPHome `pm25` sensors declare `epa_pm25_2024`, EPA's 2024 breakpoints
-  (Good to 9.0, then 35.4, 55.4, 125.4, and 225.4 µg/m³): Good, Moderate,
-  Unhealthy for sensitive groups, Unhealthy, Very unhealthy, and Hazardous. They
+  (Good below 9.1, then thresholds at 9.1, 35.5, 55.5, 125.5, and 225.5
+  µg/m³): Good, Moderate, Unhealthy for sensitive groups, Unhealthy, Very
+  unhealthy, and Hazardous. They
   are 24-hour outdoor bands applied to an instant indoor reading, which Source
   states. A PM2.5 Entity without a scale shows no category. When `mode` is bound, has a `manual` choice, and shows another mode,
   the stepper draws the stored manual level hollow; stepping still sends the next
@@ -625,41 +634,44 @@ unsupported. Explicit revision-checked deletion remains available.
 
 ## Agent integration
 
-Eino owns iteration, parallel dispatch, native call identities, instructions,
-skill loading and dangling-call repair. Hearth extends its existing trace hooks
-with product projections. A view event follows the successful tool-result commit,
-even if final prose later fails. Failed writes and input-only repair placeholders
-cannot create view evidence. Private Responses continuation items stay private
-and unchanged. See [agent skills](agent-skills.md) for provider migration.
+Core owns each Agent turn and its tool loop, including tool discovery, native
+call identities, bundled skill instructions, and dangling-call recovery. A view
+presentation event follows the successful tool-result commit, even if final
+prose later fails. Failed writes and input-only repair placeholders cannot
+create view evidence. Private provider continuation items stay private and
+unchanged. See [agent skills](agent-skills.md) for tool discovery and provider
+continuation.
 
 ## Persistence and deployment
 
 Entity-detail and aggregate-history reads always return paired `canonical` and
-`display` trees, without representation flags. Deploy Core and web together;
-older clients expecting `state.value` or single-history metrics must migrate.
-The units change left collections, embedded Device Entities, PATCH responses,
-and MCP results in their single representation. It does not rewrite stored observations or
-require a database reset. See [quantity metadata and read units](units.md) for
-the Core-first Adapter rollout and rollback constraints.
+`display` trees, without representation flags. Run matching `hearthd` and web
+releases together; older clients expecting `state.value` or single-history
+metrics must migrate. Collections, embedded Device Entities, PATCH responses,
+and MCP results keep their single representation. See
+[quantity metadata and read units](units.md) for conversion and stored-data
+details.
 
-The earlier State-field cutover required a fresh database and coordinated Core, SDK and
-Adapter versions. Fixed units no longer appear in support JSON, and brightness
-support contains neither native maximum nor step. Old support data
-is unsupported; there is no compatibility decoder or migration for that historical
-cutover. An operator upgrading from before that cutover must stop writers and
-reset the database before restarting the new runtime (or
-choose a separate fresh fixture path). Do not delete `.data/` wholesale: preserve
-design assets, screenshots, recordings, verification evidence and local specs.
-Recreate fixture Entities and explicitly seed saved dashboards; generated drafts
-still never save themselves. A retained old backup requires its matching old
-runtime/configuration, not the new runtime.
+Saved dashboards live in the `dashboards` table of the marked SQLite schema.
+Recreate fixture Entities and explicitly seed saved dashboards through the HTTP
+API or fixture SQL; generated drafts still never save themselves. Do not delete
+`.data/` wholesale: preserve design assets, screenshots, recordings,
+verification evidence, and local specs. A retained old backup requires its
+matching old runtime and configuration, not the new runtime. A stopped Goose 36
+original is accepted only through `hearthd migrate --from SOURCE --to TARGET`,
+which writes a new marked file and copies retained dashboards and conversations
+without rewriting definitions. Keep the source untouched as the rollback copy,
+and never run the old and new stacks against one household.
 
-Migrations 26 and 27 add the accepted-observation time index and independent
-dashboard table. They do not rewrite existing conversation or device evidence.
-Rolling back migration 27 drops saved dashboards; migration 26 drops only its
-index. Keep a database backup when rolling back a deployment.
+Fixed units do not appear in support JSON, and brightness support contains
+neither native maximum nor step. Older support data is unsupported and has no
+compatibility decoder; start a fresh path with `--create` or convert a stopped
+Goose 36 original.
 
-The checked-in schema is embedded in Go. Regeneration needs installed frontend
-dependencies and runs through the normal mise generation task. The web container
-build uses the repository root context (`mise run web-docker-build`) so shared
-contract examples are available to typechecking.
+Derived State and operation catalogs are written under `contracts/` with
+`scripts/blood-catalog --write`, and the web view schema with
+`pnpm --dir web exec tsx scripts/generate-view-schema.ts`. The SPA is a separate
+`hearth-web` nginx container built from `web/` and `contracts/` (see
+[`web/Dockerfile`](../../web/Dockerfile)); `hearthd` serves the API, MCP, SSE,
+`/docs`, OpenAPI, and schemas, not the SPA. The web image proxies those upstream
+paths to `hearthd` using `HEARTHD_URL`.

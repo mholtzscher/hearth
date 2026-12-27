@@ -1,0 +1,319 @@
+namespace hearthd.tools
+
+@derive(std.Json)
+priv struct ViewDiagnostic {
+    code: str
+    path: str
+    @std.Json(omit_empty: true) allowed: Vec<str> = []
+}
+
+@derive(std.Json)
+priv struct ViewFailure {
+    failure_code: str
+    message: str
+    @std.Json(omit_empty: true) diagnostics: Vec<ViewDiagnostic> = []
+}
+
+priv fn view_failure(code: str, message: str, move diagnostics: Vec<ViewDiagnostic>) -> ToolResult {
+    let output = ViewFailure { failure_code: code.clone(), message: message.clone(), diagnostics: move diagnostics }
+    ToolResult { failed: true, content: std.json.encode(output) }
+}
+
+priv fn invalid_view(path: str, message: str) -> ToolResult {
+    let issues: Vec<ViewDiagnostic> = []
+    if !path.is_empty() { issues.push(ViewDiagnostic { code: "invalid_value", path: path.clone() }) }
+    view_failure("invalid_definition", message, move issues)
+}
+
+priv fn reject_view(code: str, path: str) -> ToolResult {
+    view_failure("invalid_arguments", "Invalid compose_view arguments.", [ViewDiagnostic { code: code.clone(), path: path.clone() }])
+}
+
+priv fn member(v: std.json.Value, name: str) -> Option<view std.json.Value> {
+    let .Object { keys, values } = v else { return .None }
+    let i = keys.len()
+    while i > 0 {
+        i -= 1
+        if keys[i] == name { return .Some(values[i]) }
+    }
+    .None
+}
+
+priv fn view_text(v: std.json.Value, name: str) -> str {
+    if member(v, name) is .Some(.Str(s)) { return s.clone() }
+    ""
+}
+
+priv fn layout_limit(v: std.json.Value, path: str, depth: u64, mut nodes: u64) -> Option<str> {
+    if !(v is .Object { .. }) { return .None }
+    nodes += 1
+    if nodes > 32 || depth > 8 { return .Some(path.clone()) }
+    if member(v, "children") is .Some(.List(items)) {
+        for i in 0..items.len() {
+            if layout_limit(items[i], "$path/children/$i", depth + 1, mut nodes) is .Some(p) { return .Some(p) }
+        }
+    }
+    .None
+}
+
+priv struct Admission {
+    issues: Vec<ViewDiagnostic> = []
+    ids: Set<sdk.EntityId> = Set.new()
+}
+
+// Keep only the first eight unique diagnostics in path/code order.
+priv fn issue(mut a: Admission, code: str, path: str, move allowed: Vec<str>) {
+    for d in a.issues {
+        if d.code == code && d.path == path { return }
+    }
+    a.issues.push(ViewDiagnostic { code: code.clone(), path: path.clone(), allowed: move allowed })
+    a.issues.sort_by { x, y => if x.path == y.path { x.code.cmp(y.code) } else { x.path.cmp(y.path) } }
+    if a.issues.len() > 8 { let _ = a.issues.pop() catch { NotFound { .. } => return } }
+}
+
+priv fn count_rule(rule: std.json.Value, name: str, fallback: u64) -> u64 {
+    if member(rule, name) is .Some(.Number(n)) { return std.num.parse_u64(n.text) ?? fallback }
+    fallback
+}
+
+priv fn pattern_ok(pattern: str, s: str, mut a: Admission) -> bool {
+    if pattern.starts_with("^ent_") {
+        let .Ok(id) = try sdk.EntityId.parse(s) else { return false }
+        let _ = a.ids.insert(move id)
+        return true
+    }
+    if pattern.starts_with("^dev_") { return (try sdk.DeviceId.parse(s)).is_ok() }
+    if pattern.starts_with("^[A-Z") {
+        if s.is_empty() || s.len() > 64 { return false }
+        for c in s.chars() {
+            if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_' || c == '-') { return false }
+        }
+        return true
+    }
+    if pattern.starts_with("^[a-z") { return (try sdk.SeriesKey.parse(s)).is_ok() }
+    if s.is_empty() { return true }
+    if !s.starts_with("/") { return false }
+    let parts = s.split("/")
+    for i in 1..parts.len() {
+        let part = parts[i]
+        if part.is_empty() || part.byte(0) < 'a' || part.byte(0) > 'z' { return false }
+        for c in part.chars() {
+            if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_') { return false }
+        }
+    }
+    true
+}
+
+priv fn view_number(v: std.json.Value) -> Option<f64> {
+    let .Number(n) = v else { return .None }
+    .Some(std.num.parse_f64(n.text) ?? return .None)
+}
+
+priv fn view_equal(x: std.json.Value, y: std.json.Value) -> bool {
+    if x is .Number(left) {
+        let .Number(right) = y else { return false }
+        let a = sdk.NumberLiteral.parse(left.text) ?? return false
+        let b = sdk.NumberLiteral.parse(right.text) ?? return false
+        return a.compare(b) == .Equal
+    }
+    std.json.encode(x) == std.json.encode(y)
+}
+
+priv fn admit_object(mut a: Admission, defs: std.json.Value, rule: std.json.Value, v: std.json.Value, path: str) {
+    let .Object { keys, .. } = v else { return }
+    if member(rule, "oneOf") is .Some(.List(variants)) {
+        let key = if path.starts_with("/changes/") { "op" } else { "type" }
+        let tag = view_text(v, key)
+        let allowed: Vec<str> = []
+        for i in 0..variants.len() {
+            let .Some(props) = member(variants[i], "properties") else { continue }
+            let .Some(choice) = member(props, key) else { continue }
+            let name = view_text(choice, "const")
+            if name == tag {
+                admit_object(mut a, defs, variants[i], v, path)
+                return
+            }
+            allowed.push(move name)
+        }
+        issue(mut a, "invalid_variant", "$path/$key", move allowed)
+        return
+    }
+    let .Some(props) = member(rule, "properties") else { return }
+    let .Object { keys: names, values } = props else { return }
+    let required: Vec<str> = []
+    if member(rule, "required") is .Some(list) { required = std.json.decode<Vec<str>>(std.json.encode(list)) ?? [] }
+    if path.is_empty() {
+        if view_text(v, "mode") == "create" || member(v, "mode").is_none() {
+            required.push("title")
+            required.push("layout")
+            if member(v, "changes").is_some() { issue(mut a, "constraint_violation", "", []) }
+        } else {
+            required.push("changes")
+            if member(v, "layout").is_some() || member(v, "title").is_some() { issue(mut a, "constraint_violation", "", []) }
+        }
+    }
+    let allowed: Vec<str> = []
+    for i in 0..names.len() {
+        let key = names[i]
+        allowed.push(key.clone())
+        if member(v, key) is .Some(child) {
+            admit_view(mut a, defs, values[i], child, "$path/$key")
+        } else if required.contains(key) { issue(mut a, "missing_property", "$path/$key", []) }
+    }
+    for i in 0..keys.len() {
+        if !allowed.contains(keys[i]) {
+            allowed.sort()
+            issue(mut a, "unknown_property", path, move allowed)
+            return
+        }
+    }
+}
+
+// Evaluate only the vocabulary used by the built-in compact authoring schema.
+priv fn admit_view(mut a: Admission, defs: std.json.Value, rule: std.json.Value, v: std.json.Value, path: str) {
+    let ref = view_text(rule, r"$ref")
+    if !ref.is_empty() {
+        if member(defs, ref.replace(r"#/$defs/", "")) is .Some(target) {
+            admit_view(mut a, defs, target, v, path)
+        } else { issue(mut a, "constraint_violation", path, []) }
+        return
+    }
+    let kind = view_text(rule, "type")
+    let ok = match kind {
+        "object" => v is .Object { .. }
+        "array" => v is .List(_)
+        "string" => v is .Str(_)
+        "boolean" => v is .Bool(_)
+        "number" => v is .Number(_)
+        "integer" => if v is .Number(n) && (try sdk.NumberLiteral.parse(n.text)) is .Ok(literal) { literal.is_integer() } else { false }
+        _ => true
+    }
+    if !ok { issue(mut a, "type_mismatch", path, []); return }
+    if member(rule, "enum") is .Some(.List(options)) {
+        let found = false
+        for i in 0..options.len() { if view_equal(options[i], v) { found = true } }
+        ok = found
+    }
+    if member(rule, "const") is .Some(c) { ok = view_equal(c, v) }
+    if kind == "object" { admit_object(mut a, defs, rule, v, path) }
+    if kind == "integer" && view_number(v) is .Some(n) {
+        ok = n >= count_rule(rule, "minimum", 0).to_f64() && n <= count_rule(rule, "maximum", std.u64.MAX).to_f64()
+    }
+    if kind == "string" && v is .Str(s) {
+        let size: u64 = 0
+        for c in s.chars() { size += 1 }
+        ok = ok && size >= count_rule(rule, "minLength", 0) && size <= count_rule(rule, "maxLength", std.u64.MAX)
+        if member(rule, "pattern") is .Some(.Str(pattern)) { ok = ok && pattern_ok(pattern, s, mut a) }
+    }
+    if kind == "array" && v is .List(items) {
+        ok = items.len() >= count_rule(rule, "minItems", 0) && items.len() <= count_rule(rule, "maxItems", std.u64.MAX)
+        let seen: Set<str> = Set.new()
+        if member(rule, "items") is .Some(item) {
+            for i in 0..items.len() {
+                if member(rule, "uniqueItems").is_some() && !seen.insert(std.json.encode(items[i])) { ok = false }
+                admit_view(mut a, defs, item, items[i], "$path/$i")
+            }
+        }
+    }
+    if !ok { issue(mut a, "constraint_violation", path, []) }
+}
+
+pub fn compose_view_tool(schema: str) -> hearthd.core.agent.ModelTool {
+    hearthd.core.agent.ModelTool {
+        name: "compose_view",
+        description: "Present a live dashboard draft without saving or sending Commands. For create, put mode, title, and layout at the top level. Use a nested layout of cards, Stacks, or Grids and bind exact Entity or Device IDs from discovery. Use mode edit only with the current user-selected draft, to change its title, forecast or outlook days, or a chart window. Other draft edits belong in the dashboard editor. Pass native objects and arrays, not JSON strings. Follow the keys for each card type. Omit unused optional fields; never send null. For AirPurifier, entity_id is its main power Entity. Use fan_mode for named modes and fan_level for numbered speeds. Use those exact keys, not power or mode. Grid requires columns. A card bound to one Entity names it entity_id; TimeSeries lists its Entities in series, and ReadingList, StateTimeline, and ToggleList in rows. An Entity is always a bare ID string. For a numeric question, TimeSeries shows change over time, Ranking compares current readings, WeekGrid shows the usual week, and TimeInRange shows time below, between, and above thresholds in the unit you see for that reading. Gauge draws one reading against the named bands its Entity declares, such as pollen, air quality, or UV; GaugeList does the same for several such readings in one card. Use Metric for readings without a scale. Outlook shows the coming days of a daily outlook Entity, such as an allergy outlook; use it for multi-day questions and Gauge for today's reading. TimeSeries compare typical answers whether today is unusual, and PeriodTotals shows on-time of a yes/no field per hour or day. Each card type's description says when to use it and how to bind it. For a weather station, prefer OutsideNow, Rain, Wind, Pressure, and Forecast over separate Metrics. A weather slot that takes a hearth.numericsensor/v1 Entity requires its discovered unit: mm/h for a rain rate, mm for rain totals, deg for wind direction. Ask which source to use if a requested binding is ambiguous, including relative versus absolute pressure. For quick switches, use a Grid of up to 4 columns of ToggleTiles or tile layouts. A view has at most 32 nodes, 8 levels, and 16 distinct Entities and Devices.",
+        input_schema: schema.clone(),
+    }
+}
+
+// Only descend into schema-admitted layouts. Last occurrence wins, just as
+// in member(), so duplicate keys cannot change the document after validation.
+priv fn admitted_layout(v: std.json.Value) -> str {
+    let parts: Vec<str> = []
+    match v {
+        .Object { keys, values } => {
+            let seen: Set<str> = Set.new()
+            let i = keys.len()
+            while i > 0 {
+                i -= 1
+                if seen.insert(keys[i].clone()) {
+                    parts.push("${std.json.encode(keys[i])}:${admitted_layout(values[i])}")
+                }
+            }
+            let body = std.text.join(parts, ",")
+            "{$body}"
+        }
+        .List(items) => {
+            for i in 0..items.len() { parts.push(admitted_layout(items[i])) }
+            let body = std.text.join(parts, ",")
+            "[$body]"
+        }
+        _ => std.json.encode(v)
+    }
+}
+
+/// The caller owns the read snapshot. Only the current user turn supplies a draft.
+pub fn compose_view(mut db: hearthd.storage.Database, arguments: str, household: str,
+    draft: Option<std.json.Value>, schema: str) -> ToolResult
+    needs { hearthd.storage.SQLite, std.sys.Clock, std.sys.Random } fails { hearthd.storage.StorageError, std.os.Errno } {
+    if arguments.len() > 32768 { return reject_view("argument_limit", "") }
+    let v = std.json.Value.parse(arguments) ?? return reject_view("invalid_json", "")
+    if member(v, "layout") is .Some(layout) {
+        let nodes: u64 = 0
+        if layout_limit(layout, "/layout", 1, mut nodes) is .Some(path) { return reject_view("layout_limit", path) }
+    }
+    let root = std.json.Value.parse(schema) ?? return internal_error()
+    let .Some(defs) = member(root, r"$defs") else { return internal_error() }
+    let a = Admission {}
+    admit_view(mut a, defs, root, v, "")
+    if !a.issues.is_empty() { return view_failure("invalid_arguments", "Invalid compose_view arguments.", move a.issues) }
+    let editing = view_text(v, "mode") == "edit"
+    let result = if editing {
+        let .Some(selected) = draft else {
+            return view_failure("draft_required", "Select the dashboard draft and send the edit request again.", [])
+        }
+        try edit_view(selected, v)
+    } else {
+        if draft.is_some() {
+            return view_failure("draft_selected", "To create a separate view, send the request without the selected dashboard draft.", [])
+        }
+        let .Some(layout) = member(v, "layout") else { return reject_view("invalid_layout", "/layout") }
+        let admitted = std.json.Value.parse(admitted_layout(layout)) ?? return reject_view("invalid_layout", "/layout")
+        let entities = view_entities(mut db, a.ids, household)?
+        try hearthd.core.views.compose_view(view_text(v, "title"), admitted, entities)
+    }
+    let suffix = if editing { "; open the selected draft in the dashboard editor" } else { "" }
+    let d = match move result {
+        .Ok(definition) => move definition
+        .Err(.Argument { path, reason }) => return invalid_view(path, reason)
+        .Err(.Definition(e)) => return invalid_view("", "${e.reason()}$suffix")
+    }
+    hearthd.core.views.validate_bindings(mut db, d) catch {
+        hearthd.core.views.BindingError.Device => return binding_failure(.Device, suffix)
+        hearthd.core.views.BindingError.Entity => return binding_failure(.Entity, suffix)
+        hearthd.core.views.BindingError.Type => return binding_failure(.Type, suffix)
+        hearthd.core.views.BindingError.Field => return binding_failure(.Field, suffix)
+        hearthd.core.views.BindingError.Range => return binding_failure(.Range, suffix)
+        hearthd.core.views.BindingError.Scale => return binding_failure(.Scale, suffix)
+        hearthd.core.views.BindingError.Unit => return binding_failure(.Unit, suffix)
+        hearthd.core.views.BindingError.Ranking => return binding_failure(.Ranking, suffix)
+        hearthd.core.views.BindingError.Series => return binding_failure(.Series, suffix)
+        hearthd.core.views.BindingError.Purifier => return binding_failure(.Purifier, suffix)
+        hearthd.core.views.BindingError.Toggle => return binding_failure(.Toggle, suffix)
+        hearthd.core.views.BindingError.Modes => return binding_failure(.Modes, suffix)
+        hearthd.core.views.BindingError.Levels => return binding_failure(.Levels, suffix)
+        hearthd.core.views.BindingError.Filter => return binding_failure(.Filter, suffix)
+        hearthd.core.views.BindingError.Dust => return binding_failure(.Dust, suffix)
+        hearthd.core.views.BindingError.Rate => return binding_failure(.Rate, suffix)
+        hearthd.core.views.BindingError.Depth => return binding_failure(.Depth, suffix)
+        hearthd.core.views.BindingError.Direction => return binding_failure(.Direction, suffix)
+        hearthd.core.views.BindingError.Outlook(key) => return binding_failure(.Outlook(key), suffix)
+        _ => ?
+    }
+    let id = std.Uuid.v7()?
+    success_json("{\"kind\":\"hearth.view\",\"artifact_id\":\"view_$id\",\"definition\":${d.normalized()}}")
+}
+
+priv fn binding_failure(e: hearthd.core.views.BindingError, suffix: str) -> ToolResult {
+    invalid_view("", "${e.reason()}$suffix")
+}

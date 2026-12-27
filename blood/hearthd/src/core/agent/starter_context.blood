@@ -1,0 +1,20 @@
+namespace hearthd.core.automations
+
+// Use the scheduler's TZif rules, including transitions within the problem window.
+pub fn starter_local_time(zone: ScheduleZone, at: std.time.Timestamp) -> str fails { ScheduleError } {
+    let minute = ScheduleMinute.activate(.None, at)?
+    let clock = zone.local(minute)
+    let names = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+    let day: i64 = 86400000000000
+    let days = minute.at().ns / day
+    if minute.at().ns % day < 0 { days -= 1 }
+    let weekday = ((days + 4) % 7 + 7) % 7
+    let delta = clock.weekday.to_i64() - weekday
+    if delta > 3 { delta -= 7 }
+    if delta < -3 { delta += 7 }
+    if days + delta < std.i64.MIN / day || days + delta > std.i64.MAX / day { fail .InvalidMinute }
+    let date = std.time.format_rfc3339(std.time.Timestamp { ns: (days + delta) * day })
+    let hour = if clock.hour < 10 { "0${clock.hour}" } else { "${clock.hour}" }
+    let mins = if clock.minute < 10 { "0${clock.minute}" } else { "${clock.minute}" }
+    "${names[clock.weekday]} ${date[0..10]} $hour:$mins"
+}

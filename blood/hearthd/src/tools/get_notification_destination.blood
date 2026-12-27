@@ -1,0 +1,16 @@
+namespace hearthd.tools
+
+pub fn get_notification_destination(mut db: hearthd.storage.Database, p: Parameters) -> ToolResult needs { hearthd.storage.SQLite } {
+    p.only(["destination_id"]) catch { e => return invalid_parameters(e) }
+    let id = p.text("destination_id") catch { e => return invalid_parameters(e) }
+    let .Ok(destination) = try sdk.DestinationId.parse(id) else { return invalid_notification() }
+    let loaded: Option<hearthd.core.notifications.Destination> = try {
+        hearthd.core.notifications.get_destination(mut db, destination) catch {
+            hearthd.core.notifications.Error.InvalidInput => return invalid_notification(),
+            hearthd.core.notifications.Error.DestinationNotFound => return missing_notification(),
+            _ => ?,
+        }
+    }
+    let .Some(item) = loaded else { return internal_error() }
+    success(destination_body(item))
+}

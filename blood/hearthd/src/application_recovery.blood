@@ -1,0 +1,13 @@
+namespace hearthd
+
+priv fn recover_application(mut db: storage.Database, zone: str) -> Option<AutomationTimers>
+needs { telemetry.Completion, storage.SQLite, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let at = std.sys.Clock.wall()
+    core.adapters.recover(mut db, at) ?? { let _ = reject("adapter recovery failed"); return .None }
+    core.notifications.recover(mut db, at) ?? { let _ = reject("notification recovery failed"); return .None }
+    core.devices.recover_commands(mut db, at) ?? { let _ = reject("command recovery failed"); return .None }
+    let _ = core.adapters.recover_invocations(mut db, at) ?? { let _ = reject("invocation recovery failed"); return .None }
+    let timers = boot_timers(mut db, zone) ?? { let _ = reject("timer recovery failed"); return .None }
+    core.automations.recover(mut db, at) ?? { let _ = reject("automation recovery failed"); return .None }
+    .Some(move timers)
+}

@@ -1,0 +1,93 @@
+namespace hearthd.core.devices
+
+@derive(Copy, Eq)
+pub enum LabelKind { Area, Tag }
+
+pub struct Label {
+    pub id: str, pub name: str, pub kind: LabelKind,
+    pub created_at: std.time.Timestamp, pub updated_at: std.time.Timestamp,
+}
+
+@derive(Copy, Eq)
+pub enum MetadataError {
+    InvalidLabel, LabelNotFound, LabelNameConflict, LabelLimitReached,
+    InvalidPatch, DeviceNotFound, EntityNotFound, Storage, Indeterminate,
+}
+
+pub fn valid_label_id(id: str) -> bool {
+    if id.len() != 40 || !id.starts_with("lbl_") || id.byte(18) != '7' { return false }
+    let variant = id.byte(23)
+    if variant != '8' && variant != '9' && variant != 'a' && variant != 'b' { return false }
+    let .Ok(uuid) = try std.Uuid.parse(id[4..]) else { return false }
+    id == "lbl_$uuid"
+}
+
+priv fn display_name(raw: str) -> Option<str> {
+    let start = raw.len()
+    let end: u64 = 0
+    let offset: u64 = 0
+    let count: u64 = 0
+    let length: u64 = 0
+    for c in raw.chars() {
+        if c < 32 || (c >= 127 && c <= 159) { return .None }
+        let next = offset + 1
+        while !raw.is_char_boundary(next) { next += 1 }
+        if !std.text.is_whitespace(c) {
+            if start == raw.len() { start = offset }
+            end = next
+            length = count + 1
+            if length > 128 { return .None }
+        }
+        if start != raw.len() { count += 1 }
+        offset = next
+    }
+    if length == 0 { return .None }
+    .Some(raw[start..end].clone())
+}
+
+priv fn finish_metadata<T>(mut db: hearthd.storage.Database, move outcome: Result<T, MetadataError>) -> T
+    needs { hearthd.storage.SQLite } fails { MetadataError } {
+    match move outcome {
+        .Err(error) => {
+            if db.transaction_open() && (try db.rollback()).is_err() { fail .Indeterminate }
+            fail error
+        }
+        .Ok(value) => match db.commit_write() {
+            .Committed => move value
+            .RolledBack(_) => fail .Storage
+            .Indeterminate(_) => fail .Indeterminate
+        }
+    }
+}
+
+pub fn create_label(mut db: hearthd.storage.Database, kind: LabelKind, name: str, at: std.time.Timestamp) -> Label
+    needs { hearthd.storage.SQLite, std.sys.Clock, std.sys.Random } fails { MetadataError } {
+    let .Some(clean) = display_name(name) else { fail .InvalidLabel }
+    let uuid = std.Uuid.v7() ?? fail .Storage
+    let label = Label { id: "lbl_$uuid", kind: kind, name: move clean, created_at: at, updated_at: at }
+    db.begin() ?? fail .Storage
+    let outcome = try insert_label(mut db, label)
+    finish_metadata(mut db, move outcome)?
+}
+
+pub fn rename_label(mut db: hearthd.storage.Database, id: str, name: str, at: std.time.Timestamp) -> Label
+    needs { hearthd.storage.SQLite } fails { MetadataError } {
+    if !valid_label_id(id) { fail .InvalidLabel }
+    let .Some(clean) = display_name(name) else { fail .InvalidLabel }
+    db.begin() ?? fail .Storage
+    let outcome = try update_label(mut db, id, clean, at)
+    finish_metadata(mut db, move outcome)?
+}
+
+pub fn delete_label(mut db: hearthd.storage.Database, id: str)
+    needs { hearthd.storage.SQLite } fails { MetadataError } {
+    if !valid_label_id(id) { fail .InvalidLabel }
+    db.begin() ?? fail .Storage
+    let outcome = try remove_label(mut db, id)
+    finish_metadata(mut db, move outcome)?
+}
+
+pub fn list_labels(mut db: hearthd.storage.Database) -> Vec<Label>
+    needs { hearthd.storage.SQLite } fails { MetadataError } {
+    read_labels(mut db, .None) ?? fail .Storage
+}

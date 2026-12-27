@@ -1,0 +1,20 @@
+namespace hearthd.tools
+
+pub fn rename_label(mut db: hearthd.storage.Database, p: Parameters) -> ToolResult
+    needs { hearthd.storage.SQLite, std.sys.Clock } {
+    if (try p.only(["label_id", "name"])) is .Err(reason) { return invalid_parameters(reason) }
+    let id = match move (try p.text("label_id")) {
+        .Err(.TypeMismatch(_)) => return invalid_catalog_id(),
+        .Err(reason) => return invalid_parameters(reason),
+        .Ok(value) => move value,
+    }
+    if !hearthd.core.devices.valid_label_id(id) { return invalid_catalog_id() }
+    let name = match move (try p.text("name")) {
+        .Err(reason) => return invalid_parameters(reason),
+        .Ok(value) => move value,
+    }
+    match move (try hearthd.core.devices.rename_label(mut db, id, name, std.sys.Clock.wall())) {
+        .Err(error) => label_failure(error),
+        .Ok(label) => success(label_detail(move label)),
+    }
+}

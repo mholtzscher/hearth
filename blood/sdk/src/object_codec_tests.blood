@@ -1,0 +1,103 @@
+namespace sdk
+
+test "only one strict UTF-8 object with unique decoded keys" {
+    for s in ["", "[]", "null", "1", "{}{}", "{} ,", "{,}", "{\"x\":\"\n\"}", r#"{"x":1,"x":2}"#, r#"{"�":0,"\ud800":1}"#, r#"{"a":"\u0000","\u0061":true}"#, r#"{"a":"\u123"}"#, r#"{"x":[{"a":0,"\u0061":1}]}"#, r#"{"a":1,}"#, r#"{"a":[0,]}"#, r#"{"a":01}"#, r#"{"a":NaN}"#, r#"{"a":1e400}"#, r#"{"a":1e-10001}"#, r#"{"a":"\q"}"#, r#"{"a":"\u00g0"}"#] {
+        assert (try Object.parse(s)) is .Err(.InvalidValue)
+    }
+    let bytes = std.bytes.of_str(r#"{"x":"x"}"#)
+    bytes[6] = 255
+    assert (try Object.parse(bytes)) is .Err(.InvalidValue)
+}
+
+test "Go escape spelling and exact number tokens survive normalization" {
+    let raw = r#" { "z": [1.0,9007199254740993,1e-10000,-0E+2,false], "<&>":"\u2028\u2029\b\f\r\n\t\u000b\u001f\/\\\"é" } "#
+    let want = r#"{"\u003c\u0026\u003e":"\u2028\u2029\b\f\r\n\t\u000b\u001f/\\\"é","z":[1.0,9007199254740993,1e-10000,-0E+2,false]}"#
+    assert Object.parse(raw)?.normalized() == want
+    assert Object.parse(want)?.normalized() == want
+}
+
+test "Go replaces unpaired UTF-16 escapes and combines valid pairs" {
+    assert Object.parse(r#"{"a":"\ud800x\udc00\ud83d\ude00"}"#)?.normalized() == r#"{"a":"�x�😀"}"#
+}
+
+test "charge normalized bytes including HTML escapes but excluding whitespace" {
+    let s = std.text.repeat("x", 65528)
+    let exact = "{\"x\":\"${s}\"}"
+    assert exact.len() == 65536
+    assert Object.parse("${std.text.repeat(" ", 70000)}${exact}")?.normalized() == exact
+    assert (try Object.parse("{\"x\":\"${s}x\"}")) is .Err(.InvalidValue)
+    assert (try Object.parse("{\"x\":\"${std.text.repeat("<", 10922)}\"}")) is .Err(.InvalidValue)
+    assert Object.parse("{\"x\":\"${std.text.repeat(r"\u0061", 65528)}\"}")?.normalized().len() == 65536
+    let overhead = r#"{"type":"object","const":""}"#.len()
+    let exact_schema = "{\"type\":\"object\",\"const\":\"${std.text.repeat("x", 16384 - overhead)}\"}"
+    assert ObjectSchema.parse(exact_schema)?.document().normalized().len() == 16384
+    let larger_schema = "{\"type\":\"object\",\"const\":\"${std.text.repeat("x", 16385 - overhead)}\"}"
+    assert (try ObjectSchema.parse(larger_schema)) is .Err(.InvalidSchema)
+}
+
+test "depth counts containers including root but excludes leaves" {
+    for n in [15u64, 16] {
+        let doc = "{\"x\":${std.text.repeat("[", n)}0${std.text.repeat("]", n)}}"
+        if n <= 15 {
+            assert Object.parse(doc)?.normalized().len() > 0
+        } else {
+            assert (try Object.parse(doc)) is .Err(.InvalidValue)
+        }
+    }
+    for n in [47u64, 48] {
+        let doc = "{\"type\":\"object\",\"const\":${std.text.repeat("[", n)}0${std.text.repeat("]", n)}}"
+        if n == 47 {
+            assert ObjectSchema.parse(doc)?.document().normalized().len() > 0
+        } else {
+            assert (try ObjectSchema.parse(doc)) is .Err(.InvalidSchema)
+        }
+    }
+}
+
+test "each object and array permits exactly 1024 entries" {
+    for n in 1024..=1025 {
+        let fields = "{"
+        for i in 0..n {
+            if i > 0 { fields.push(",") }
+            fields.push("\"p${i}\":0")
+        }
+        fields.push("}")
+        if n == 1024 {
+            assert Object.parse(fields)?.normalized().len() > 0
+            assert Object.parse("{\"x\":[${std.text.repeat("0,", n - 1)}0]}")?.normalized().len() > 0
+        } else {
+            assert (try Object.parse(fields)) is .Err(.InvalidValue)
+            assert (try Object.parse("{\"x\":[${std.text.repeat("0,", n - 1)}0]}")) is .Err(.InvalidValue)
+        }
+    }
+}
+
+test "seeded quoted size matches normalized escaping and round trips" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    let tokens: Vec<str> = [
+        "a", "Z", "0", "<", ">", "&", "\"", "\\", "\n", "\r", "\t", "/", " ", "é", "界", "😀",
+        std.text.from_scalar(1), std.text.from_scalar(11), std.text.from_scalar(31),
+        std.text.from_scalar(8232), std.text.from_scalar(8233),
+    ]
+    for round in 0..32 {
+        let s = ""
+        let length = rng.below(33)
+        for _ in 0..length {
+            let pick = rng.below(tokens.len())
+            s.push(tokens[pick])
+        }
+        let expected = 6 + Object.quoted_size(s)
+        let fields: Map<str, Value> = Map.new()
+        fields.insert("x", .Text(move s))
+        let o = Object.from_map(move fields)?
+        let normalized = o.normalized()
+        assert normalized.len() == expected
+        assert Object.parse(normalized)?.normalized() == normalized
+    }
+    let empty_fields: Map<str, Value> = Map.new()
+    empty_fields.insert("x", .Text(""))
+    let empty = Object.from_map(move empty_fields)?
+    let empty_normalized = empty.normalized()
+    assert empty_normalized.len() == 6 + Object.quoted_size("")
+    assert Object.parse(empty_normalized)?.normalized() == empty_normalized
+}

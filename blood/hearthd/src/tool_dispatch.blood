@@ -1,0 +1,66 @@
+namespace hearthd
+
+pub fn dispatch_tool(mut sessions: ToolSessions, mut db: storage.Database, mut supervisor: Supervisor,
+    mut commands: Commands, mut deliveries: Deliveries, mut invocations: Invocations,
+    call: tools.Call, move target: ToolTarget, units: str, accepting: bool,
+    launch: (move core.automations.Launch) -> ()) -> Option<ToolOutcome>
+    needs { telemetry.Completion, storage.SQLite, storage.AdmissionCommit, core.Digest, std.sys.Clock, std.sys.Random } {
+    if !accepting {
+        return .Some(ToolOutcome { target: move target, result: tools.failure("unavailable", "tool admission is unavailable", "{}") })
+    }
+    if target is .Agent { .. } && !tools.bridged().contains(call.tool) {
+        return .Some(ToolOutcome { target: move target, result: tools.failure("unknown_tool", "unknown tool", "{}") })
+    }
+    let result = match call.tool {
+        .CreateAutomation => tools.create_automation(mut db, call.arguments),
+        .CreateLabel => tools.create_label(mut db, call.arguments),
+        .DeleteAutomation => tools.delete_automation(mut db, call.arguments),
+        .DeleteLabel => tools.delete_label(mut db, call.arguments),
+        .GetAdapter => tools.get_adapter(mut db, call.arguments),
+        .GetAdapterFunction => tools.get_adapter_function(mut db, call.arguments),
+        .GetAdapterFunctionInvocation => tools.get_adapter_function_invocation(mut db, call.arguments),
+        .GetAutomation => tools.get_automation(mut db, call.arguments),
+        .GetAutomationHistoryEntry => tools.get_automation_history_entry(mut db, call.arguments),
+        .GetCommand => tools.get_command(mut db, call.arguments),
+        .GetDevice => tools.get_device(mut db, call.arguments, units),
+        .GetEntity => tools.get_entity(mut db, call.arguments, units),
+        .GetNotification => tools.get_notification(mut db, call.arguments),
+        .GetNotificationDestination => tools.get_notification_destination(mut db, call.arguments),
+        .ListAdapterFunctionInvocations => tools.list_adapter_function_invocations(mut db, call.arguments),
+        .ListAdapterFunctions => tools.list_adapter_functions(mut db, call.arguments),
+        .ListAdapterHealthHistory => tools.list_adapter_health_history(mut db, call.arguments),
+        .ListAdapters => tools.list_adapters(mut db, call.arguments),
+        .ListAutomationHistory => tools.list_automation_history(mut db, call.arguments),
+        .ListAutomations => tools.list_automations(mut db, call.arguments),
+        .ListCommands => tools.list_commands(mut db, call.arguments),
+        .ListDevices => tools.list_devices(mut db, call.arguments),
+        .ListEntities => tools.list_entities(mut db, call.arguments, units),
+        .ListEntityAvailabilityHistory => tools.list_entity_availability_history(mut db, call.arguments),
+        .ListEntityCommands => tools.list_entity_commands(mut db, call.arguments),
+        .ListEntityEvents => tools.list_entity_events(mut db, call.arguments),
+        .ListEntityStateHistory => tools.list_entity_state_history(mut db, call.arguments),
+        .ListLabels => tools.list_labels(mut db, call.arguments),
+        .ListNotificationDestinations => tools.list_notification_destinations(mut db, call.arguments),
+        .ListNotifications => tools.list_notifications(mut db, call.arguments),
+        .PresentAutomation => tools.present_automation(mut db, call.arguments),
+        .QueryEntityStateHistory => tools.query_entity_state_history(mut db, call.arguments, units),
+        .RenameLabel => tools.rename_label(mut db, call.arguments),
+        .ReplaceAutomation => tools.replace_automation(mut db, call.arguments),
+        .RetireAdapter => tools.retire_adapter(mut db, call.arguments),
+        .StartAutomationRun => tools.start_automation_run(mut db, call.arguments, launch),
+        .UpdateDevice => tools.update_device(mut db, call.arguments),
+        .UpdateEntity => tools.update_entity(mut db, call.arguments),
+        .ExecuteEntityCommand | .InvokeAdapterFunction | .SendNotification => {
+            let slot = sessions.next
+            let immediate = start_tool_effect(mut sessions.waiters, mut db, mut supervisor,
+                mut commands, mut deliveries, mut invocations, call, slot, accepting)
+            let .Some(error) = move immediate else {
+                sessions.targets.insert(slot, move target)
+                sessions.next += 1
+                return .None
+            }
+            move error
+        },
+    }
+    .Some(ToolOutcome { target: move target, result: move result })
+}

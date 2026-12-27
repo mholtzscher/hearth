@@ -1,0 +1,258 @@
+namespace hearthd.telemetry
+
+priv const OUTCOME_CMD: str = "cmd_01950000-0000-7000-8000-000000000001"
+priv const OUTCOME_ENT: str = "ent_01950000-0000-7000-8000-000000000002"
+priv const OUTCOME_RUN: str = "arn_01950000-0000-7000-8000-000000000003"
+priv const OUTCOME_AUT: str = "aut_01950000-0000-7000-8000-000000000004"
+priv const OUTCOME_PARENT: str = "arn_01950000-0000-7000-8000-000000000005"
+priv const OUTCOME_ATTEMPT: str = "ntf_01950000-0000-7000-8000-000000000006"
+priv const OUTCOME_INVOCATION: str = "afi_01950000-0000-7000-8000-000000000007"
+priv const OUTCOME_CONVERSATION: str = "aconv_01950000000070008000000000000001"
+
+priv fn outcome_at(ns: i64) -> std.time.Timestamp { std.time.Timestamp { ns } }
+
+priv fn check_text(attribute: Label, key: str, value: str) {
+    assert attribute.key == key
+    match attribute.value {
+        .Text(text) => assert text == value,
+        _ => assert false,
+    }
+}
+
+priv fn check_int(attribute: Label, key: str, value: i64) {
+    assert attribute.key == key
+    match attribute.value {
+        .Int(number) => assert number == value,
+        _ => assert false,
+    }
+}
+
+priv fn outcome_command() -> Published fails { MappingError, sdk.IdentityError } {
+    let id = sdk.CommandId.parse(OUTCOME_CMD)?
+    let entity = sdk.EntityId.parse(OUTCOME_ENT)?
+    command(id, entity, "interrupted", .Some("core_restarted"), outcome_at(0), .Some(outcome_at(2_000_001)))?
+}
+
+priv fn outcome_run() -> Published fails { MappingError } {
+    run(OUTCOME_RUN, OUTCOME_AUT, .Some(OUTCOME_PARENT), "interrupted", .Some("core_restarted"),
+        outcome_at(0), outcome_at(3_000_001))?
+}
+
+priv fn outcome_attempt() -> Published fails { MappingError } {
+    attempt(OUTCOME_ATTEMPT, "unknown", .Some("core_restarted"), outcome_at(1), outcome_at(3_000_001))?
+}
+
+priv fn outcome_invocation() -> Published fails { MappingError, sdk.IdentityError } {
+    let id = sdk.InvocationId.parse(OUTCOME_INVOCATION)?
+    invocation(id, "failed", .Some("provider_rejected"), outcome_at(0), outcome_at(2_000_000))?
+}
+
+priv fn outcome_agent() -> Published fails { MappingError } {
+    agent(OUTCOME_CONVERSATION, "failed", .Some("deadline"), .Some("turn_deadline_exceeded"),
+        7, 2, .Some(outcome_at(0)), outcome_at(1_500_000_000))?
+}
+
+test "completion logs mirror exact documented fields for every outcome" {
+    let cmd = completion_log(outcome_command()?, 900, .None)
+    assert cmd.time_ns == 900
+    assert cmd.level == .Info && cmd.event == "command.completed" && cmd.context.is_none()
+    assert cmd.attributes.len() == 5
+    check_text(cmd.attributes[0], "command_id", OUTCOME_CMD)
+    check_text(cmd.attributes[1], "entity_id", OUTCOME_ENT)
+    check_text(cmd.attributes[2], "status", "interrupted")
+    check_text(cmd.attributes[3], "failure_code", "core_restarted")
+    check_int(cmd.attributes[4], "duration_ms", 2)
+
+    let run_log = completion_log(outcome_run()?, 901, .None)
+    assert run_log.level == .Info && run_log.event == "automation.run_completed"
+    assert run_log.attributes.len() == 6
+    check_text(run_log.attributes[0], "run_id", OUTCOME_RUN)
+    check_text(run_log.attributes[1], "automation_id", OUTCOME_AUT)
+    check_text(run_log.attributes[2], "parent_run_id", OUTCOME_PARENT)
+    check_text(run_log.attributes[3], "status", "interrupted")
+    check_text(run_log.attributes[4], "failure_code", "core_restarted")
+    check_int(run_log.attributes[5], "duration_ms", 3)
+
+    let try_log = completion_log(outcome_attempt()?, 902, .None)
+    assert try_log.level == .Info && try_log.event == "notification.attempt_completed"
+    assert try_log.attributes.len() == 4
+    check_text(try_log.attributes[0], "attempt_id", OUTCOME_ATTEMPT)
+    check_text(try_log.attributes[1], "status", "unknown")
+    check_text(try_log.attributes[2], "reason_code", "core_restarted")
+    check_int(try_log.attributes[3], "duration_ms", 3)
+
+    let call = completion_log(outcome_invocation()?, 903, .None)
+    assert call.level == .Info && call.event == "function.invocation_completed"
+    assert call.attributes.len() == 4
+    check_text(call.attributes[0], "invocation_id", OUTCOME_INVOCATION)
+    check_text(call.attributes[1], "status", "failed")
+    check_text(call.attributes[2], "reason_code", "provider_rejected")
+    check_int(call.attributes[3], "duration_ms", 2)
+
+    let turn = completion_log(outcome_agent()?, 904, .None)
+    assert turn.level == .Info && turn.event == "agent.turn_completed"
+    assert turn.attributes.len() == 7
+    check_text(turn.attributes[0], "conversation_id", OUTCOME_CONVERSATION)
+    check_text(turn.attributes[1], "status", "failed")
+    check_text(turn.attributes[2], "stage", "deadline")
+    check_text(turn.attributes[3], "failure_code", "turn_deadline_exceeded")
+    check_int(turn.attributes[4], "duration_ms", 1500)
+    check_int(turn.attributes[5], "input_tokens", 7)
+    check_int(turn.attributes[6], "output_tokens", 2)
+}
+
+test "completion logs omit absent code, stage and duration metadata" {
+    let id = sdk.CommandId.parse(OUTCOME_CMD)?
+    let entity = sdk.EntityId.parse(OUTCOME_ENT)?
+    let cmd = command(id, entity, "satisfied", .None, outcome_at(0), .None)?
+    let log = completion_log(cmd, 10, .None)
+    assert log.attributes.len() == 3
+    check_text(log.attributes[0], "command_id", OUTCOME_CMD)
+    check_text(log.attributes[1], "entity_id", OUTCOME_ENT)
+    check_text(log.attributes[2], "status", "satisfied")
+
+    let done = agent(OUTCOME_CONVERSATION, "completed", .None, .None, 300, 30, .None, outcome_at(1))?
+    let turn = completion_log(done, 11, .None)
+    assert turn.attributes.len() == 4
+    check_text(turn.attributes[0], "conversation_id", OUTCOME_CONVERSATION)
+    check_text(turn.attributes[1], "status", "completed")
+    check_int(turn.attributes[2], "input_tokens", 300)
+    check_int(turn.attributes[3], "output_tokens", 30)
+
+    let accepted = attempt(OUTCOME_ATTEMPT, "accepted", .None, outcome_at(0), outcome_at(1_000_000))?
+    let attempt_log = completion_log(accepted, 12, .None)
+    assert attempt_log.attributes.len() == 3
+    check_text(attempt_log.attributes[0], "attempt_id", OUTCOME_ATTEMPT)
+    check_text(attempt_log.attributes[1], "status", "accepted")
+    check_int(attempt_log.attributes[2], "duration_ms", 1)
+}
+
+test "completion logs retain their trace context" {
+    let .Some(context) = parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01") else {
+        assert false
+        return
+    }
+    let log = completion_log(outcome_command()?, 70, .Some(context))
+    assert log.context is .Some(seen) && seen == context
+}
+
+test "completion counters carry only domain status and code metadata" {
+    let cmd = completion_counter(outcome_command()?)
+    assert cmd.name == "hearth.commands" && cmd.unit == "{command}"
+    assert cmd.kind == .Counter && cmd.value == 1
+    assert cmd.attributes.len() == 2
+    check_text(cmd.attributes[0], "hearth.status", "interrupted")
+    check_text(cmd.attributes[1], "hearth.failure_code", "core_restarted")
+
+    let run = completion_counter(outcome_run()?)
+    assert run.name == "hearth.automation.runs" && run.unit == "{run}"
+    assert run.kind == .Counter && run.value == 1
+    assert run.attributes.len() == 2
+    check_text(run.attributes[0], "hearth.status", "interrupted")
+    check_text(run.attributes[1], "hearth.failure_code", "core_restarted")
+
+    let attempt = completion_counter(outcome_attempt()?)
+    assert attempt.name == "hearth.notification.attempts" && attempt.unit == "{attempt}"
+    assert attempt.kind == .Counter && attempt.value == 1
+    assert attempt.attributes.len() == 2
+    check_text(attempt.attributes[0], "hearth.status", "unknown")
+    check_text(attempt.attributes[1], "hearth.reason_code", "core_restarted")
+
+    let invocation = completion_counter(outcome_invocation()?)
+    assert invocation.name == "hearth.function.invocations" && invocation.unit == "{invocation}"
+    assert invocation.kind == .Counter && invocation.value == 1
+    assert invocation.attributes.len() == 2
+    check_text(invocation.attributes[0], "hearth.status", "failed")
+    check_text(invocation.attributes[1], "hearth.reason_code", "provider_rejected")
+
+    let turn = completion_counter(outcome_agent()?)
+    assert turn.name == "hearth.agent.turns" && turn.unit == "{turn}"
+    assert turn.kind == .Counter && turn.value == 1
+    assert turn.attributes.len() == 2
+    check_text(turn.attributes[0], "hearth.status", "failed")
+    check_text(turn.attributes[1], "hearth.failure_code", "turn_deadline_exceeded")
+
+    let id = sdk.CommandId.parse(OUTCOME_CMD)?
+    let entity = sdk.EntityId.parse(OUTCOME_ENT)?
+    let clean = completion_counter(command(id, entity, "satisfied", .None, outcome_at(0), .None)?)
+    assert clean.attributes.len() == 1
+    check_text(clean.attributes[0], "hearth.status", "satisfied")
+
+    let done = completion_counter(agent(OUTCOME_CONVERSATION, "completed", .None, .None, 0, 0, .None, outcome_at(0))?)
+    assert done.name == "hearth.agent.turns" && done.unit == "{turn}" && done.value == 1
+    assert done.attributes.len() == 1
+    check_text(done.attributes[0], "hearth.status", "completed")
+}
+
+test "completion identity uses the canonical prefixed ID for every outcome" {
+    assert completion_identity(outcome_command()?) == OUTCOME_CMD
+    assert completion_identity(outcome_run()?) == OUTCOME_RUN
+    assert completion_identity(outcome_attempt()?) == OUTCOME_ATTEMPT
+    assert completion_identity(outcome_invocation()?) == OUTCOME_INVOCATION
+    assert completion_identity(outcome_agent()?) == OUTCOME_CONVERSATION
+}
+
+test "completion spans carry fixed domain names, canonical IDs and elapsed time only" {
+    let .Some(parent) = parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01") else {
+        assert false
+        return
+    }
+    let .Some(child) = parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-11f067aa0ba902b8-01") else {
+        assert false
+        return
+    }
+
+    let cmd = completion_span(outcome_command()?, 10_000_000, child, .Some(parent))
+    assert cmd.name == "devices.execute_command" && cmd.kind == .Internal
+    assert cmd.context == child && cmd.parent is .Some(seen) && seen == parent
+    assert cmd.start_ns == 8_000_000 && cmd.end_ns == 10_000_000 && !cmd.failed
+    assert cmd.attributes.len() == 2
+    check_text(cmd.attributes[0], "hearth.command.id", OUTCOME_CMD)
+    check_text(cmd.attributes[1], "hearth.entity.id", OUTCOME_ENT)
+
+    let id = sdk.CommandId.parse(OUTCOME_CMD)?
+    let entity = sdk.EntityId.parse(OUTCOME_ENT)?
+    let open_cmd = completion_span(command(id, entity, "satisfied", .None, outcome_at(0), .None)?, 500, child, .None)
+    assert open_cmd.start_ns == 500 && open_cmd.end_ns == 500 && !open_cmd.failed
+    let clamped = completion_span(outcome_command()?, 1_000_000, child, .None)
+    assert clamped.start_ns == 0 && clamped.end_ns == 1_000_000 && !clamped.failed
+
+    let run_span = completion_span(outcome_run()?, 20_000_000, child, .None)
+    assert run_span.name == "automations.run" && run_span.kind == .Internal && !run_span.failed
+    assert run_span.start_ns == 17_000_000 && run_span.end_ns == 20_000_000
+    assert run_span.attributes.len() == 2
+    check_text(run_span.attributes[0], "hearth.automation.id", OUTCOME_AUT)
+    check_text(run_span.attributes[1], "hearth.automation.run.id", OUTCOME_RUN)
+
+    let try_span = completion_span(outcome_attempt()?, 10_000_000, child, .None)
+    assert try_span.name == "notifications.attempt" && try_span.kind == .Internal && !try_span.failed
+    assert try_span.start_ns == 7_000_000 && try_span.end_ns == 10_000_000
+    assert try_span.attributes.len() == 1
+    check_text(try_span.attributes[0], "hearth.notification.attempt.id", OUTCOME_ATTEMPT)
+
+    let call_span = completion_span(outcome_invocation()?, 10_000_000, child, .None)
+    assert call_span.name == "functions.invocation" && call_span.kind == .Internal && !call_span.failed
+    assert call_span.start_ns == 8_000_000 && call_span.end_ns == 10_000_000
+    assert call_span.attributes.len() == 1
+    check_text(call_span.attributes[0], "hearth.function.invocation.id", OUTCOME_INVOCATION)
+
+    let turn_span = completion_span(outcome_agent()?, 2_000_000_000, child, .None)
+    assert turn_span.name == "agent.turn" && turn_span.kind == .Internal && !turn_span.failed
+    assert turn_span.start_ns == 500_000_000
+    assert turn_span.end_ns == 2_000_000_000
+    assert turn_span.attributes.len() == 1
+    check_text(turn_span.attributes[0], "hearth.agent.conversation.id", OUTCOME_CONVERSATION)
+
+    let done = completion_span(agent(OUTCOME_CONVERSATION, "completed", .None, .None, 0, 0, .None, outcome_at(0))?, 42, child, .None)
+    assert done.name == "agent.turn" && done.start_ns == 42 && done.end_ns == 42 && !done.failed
+}
+
+test "skipped log matches the diagnostics record without an error status" {
+    let record = skipped_log(77)
+    assert record.time_ns == 77
+    assert record.level == .Warn
+    assert record.event == "completion.report_skipped"
+    assert record.context.is_none()
+    assert record.attributes.len() == 1
+    check_text(record.attributes[0], "error_code", "completion_report_skipped")
+}

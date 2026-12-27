@@ -1,0 +1,49 @@
+namespace hearthd.telemetry
+
+/// Send one external OTLP/HTTP JSON POST. True only for a complete HTTP 200
+/// response, bounded before and after the request. Never logs request data.
+pub shareable service Collector {
+    fn post(endpoint: str, headers: [(str, str)], body: str, timeout_ms: u64) -> bool;
+}
+
+priv shareable extern service Native {
+    fn post(endpoint: [u8], headers: [u8], body: [u8], timeout_ms: u64) -> i32 = "hearth_otlp_post";
+}
+
+priv const MAX_BODY: u64 = 1_048_576
+priv const MAX_TIMEOUT_MS: u64 = 1000
+
+priv fn valid_request(endpoint: str, headers: [(str, str)], body: str, timeout_ms: u64) -> bool {
+    if timeout_ms == 0 || timeout_ms > MAX_TIMEOUT_MS { return false }
+    if body.len() > MAX_BODY { return false }
+    if !valid_endpoint(endpoint) { return false }
+    if headers.len() > MAX_HEADERS { return false }
+    let total: u64 = 0
+    let has_authorization: bool = false
+    for i in 0..headers.len() {
+        let (name, value) = headers[i]
+        if !valid_header_name(name) || !valid_header_value(value) || forbidden_header(name) { return false }
+        if header_name_eq(name, "authorization") {
+            if has_authorization || value.is_empty() { return false }
+            has_authorization = true
+        }
+        total += name.len() + value.len() + 2
+        if total > MAX_HEADER_BYTES { return false }
+    }
+    true
+}
+
+pub layer Collector.Live: Collector needs { Native } {
+    fn post(endpoint: str, headers: [(str, str)], body: str, timeout_ms: u64) -> bool {
+        if !valid_request(endpoint, headers, body, timeout_ms) { return false }
+        let encoded = std.bytes.Bytes.with_capacity(MAX_HEADER_BYTES)
+        for i in 0..headers.len() {
+            let (name, value) = headers[i]
+            encoded.push_str(name)
+            encoded.push_byte(58)
+            encoded.push_str(value)
+            encoded.push_byte(10)
+        }
+        Native.post(std.bytes.of_str(endpoint), encoded.view_of(), std.bytes.of_str(body), timeout_ms) == 1
+    }
+}

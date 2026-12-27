@@ -1,0 +1,369 @@
+namespace hearthd.core.devices
+
+priv fn cutover_same(before: Vec<AvailabilityChange>, after: Vec<AvailabilityChange>) -> bool {
+    if before.len() != after.len() { return false }
+    for i in 0..before.len() {
+        if before[i].receive_order != after[i].receive_order || before[i].status != after[i].status ||
+            before[i].since != after[i].since || before[i].source != after[i].source ||
+            before[i].source_observed_at != after[i].source_observed_at {
+            return false
+        }
+    }
+    true
+}
+
+priv fn cutover_max_order(mut db: hearthd.storage.Database) -> i64
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let order: i64 = 0
+    db.query("SELECT coalesce(max(receive_order),0) FROM health_transitions", []) { row =>
+        let .Integer(value) = row[0] else { return .Err(.InvalidColumn) }
+        order = value
+        .Ok(())
+    }?
+    order
+}
+
+priv fn cutover_drop_marker(mut db: hearthd.storage.Database) needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    db.batch("DROP TABLE hearth_schema")?
+}
+
+priv fn cutover_marker(mut db: hearthd.storage.Database, cutoff: i64) needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    db.batch("""
+        CREATE TABLE hearth_schema (
+            version INTEGER NOT NULL CHECK (typeof(version) = 'integer' AND version > 0),
+            legacy_receive_order INTEGER NOT NULL CHECK (
+                typeof(legacy_receive_order) = 'integer' AND legacy_receive_order >= 0
+            )
+        );
+        CREATE UNIQUE INDEX hearth_schema_singleton ON hearth_schema((1));
+        """)?
+    db.execute("INSERT INTO hearth_schema(version,legacy_receive_order) VALUES(1,?)", [.Integer(cutoff)])?
+}
+
+priv fn cutover_apply(mut db: hearthd.storage.Database, entity: sdk.EntityId, received: std.time.Timestamp, cutoff: i64)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    db.begin()?
+    let committed = false
+    defer { if !committed { db.rollback()? } }
+    establish_cutover(mut db, entity, received, cutoff)?
+    db.commit()?
+    committed = true
+}
+
+priv fn cutover_read(mut db: hearthd.storage.Database, entity: sdk.EntityId) -> EntityRead
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let .Some(item) = get_entity(mut db, entity)? else { fail .InvalidColumn }
+    move item
+}
+
+test "cutover empty history seeds core baseline at positive boundary" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+        defer db.close()?
+        let a = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let b = std.time.parse_rfc3339("2026-01-02T00:00:00Z")?
+        let c = std.time.parse_rfc3339("2026-01-03T00:00:00Z")?
+        let d = std.time.parse_rfc3339("2026-01-04T00:00:00Z")?
+        let run = hearthd.core.adapters.activate(mut db, "one", "weather", "1", a)?
+        let _ = hearthd.core.adapters.record_health(mut db, "one", run, .Healthy, b, b)?
+        let entity = seed_entity(mut db, c)?
+        db.batch("DELETE FROM health_transitions WHERE resource_kind='entity'")?
+        let cutoff = cutover_max_order(mut db)?
+        assert cutoff == 2
+        cutover_drop_marker(mut db)?
+        cutover_apply(mut db, entity, d, cutoff)?
+        cutover_marker(mut db, cutoff)?
+        let rows = availability_history(mut db, entity, .None, 10)?
+        assert rows.len() == 1 && rows[0].source == "core" && rows[0].since == d
+        assert rows[0].status is .Unknown("hearth.awaiting_entity_report")
+        let current = cutover_read(mut db, entity)?
+        assert current.availability.status is .Unknown("hearth.awaiting_entity_report")
+        assert current.availability.since == d && current.source == "core"
+        assert cutover_same(rows, availability_history(mut db, entity, .None, 10)?)
+    }
+}
+
+test "cutover empty history seeds core baseline at zero boundary" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+        defer db.close()?
+        let a = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let b = std.time.parse_rfc3339("2026-01-02T00:00:00Z")?
+        let c = std.time.parse_rfc3339("2026-01-03T00:00:00Z")?
+        let d = std.time.parse_rfc3339("2026-01-04T00:00:00Z")?
+        let run = hearthd.core.adapters.activate(mut db, "one", "weather", "1", a)?
+        let _ = hearthd.core.adapters.record_health(mut db, "one", run, .Healthy, b, b)?
+        let entity = seed_entity(mut db, c)?
+        db.batch("DELETE FROM health_transitions")?
+        let cutoff = cutover_max_order(mut db)?
+        assert cutoff == 0
+        cutover_drop_marker(mut db)?
+        cutover_apply(mut db, entity, d, cutoff)?
+        cutover_marker(mut db, cutoff)?
+        let rows = availability_history(mut db, entity, .None, 10)?
+        assert rows.len() == 1 && rows[0].source == "core" && rows[0].since == d
+        assert rows[0].status is .Unknown("hearth.awaiting_entity_report")
+        let current = cutover_read(mut db, entity)?
+        assert current.availability.status is .Unknown("hearth.awaiting_entity_report")
+        assert current.availability.since == d
+    }
+}
+
+test "cutover restart adapter update after boundary avoids duplicate baseline" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let a = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let b = std.time.parse_rfc3339("2026-01-02T00:00:00Z")?
+        let c = std.time.parse_rfc3339("2026-01-03T00:00:00Z")?
+        let d = std.time.parse_rfc3339("2026-01-04T00:00:00Z")?
+        let e = std.time.parse_rfc3339("2026-01-05T00:00:00Z")?
+        let cutoff = {
+            let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+            defer db.close()?
+            let run = hearthd.core.adapters.activate(mut db, "one", "weather", "1", a)?
+            let _ = hearthd.core.adapters.record_health(mut db, "one", run, .Healthy, b, b)?
+            let entity = seed_entity(mut db, c)?
+            db.batch("DELETE FROM health_transitions WHERE resource_kind='entity'")?
+            let cutoff = cutover_max_order(mut db)?
+            assert cutoff == 2
+            hearthd.core.adapters.recover(mut db, d)?
+            cutover_drop_marker(mut db)?
+            cutover_apply(mut db, entity, e, cutoff)?
+            cutover_marker(mut db, cutoff)?
+            let rows = availability_history(mut db, entity, .None, 10)?
+            assert rows.len() == 1 && rows[0].source == "adapter_health" && rows[0].since == d
+            assert rows[0].status is .Unavailable("hearth.core_restarted")
+            assert rows[0].source_observed_at is .None
+            move cutoff
+        }
+        let entity = sdk.EntityId.parse("ent_01950000-0000-7000-8000-000000000001")?
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Existing)?
+        defer db.close()?
+        let rows = availability_history(mut db, entity, .None, 10)?
+        assert rows.len() == 1 && rows[0].source == "adapter_health" && rows[0].since == d
+        assert rows[0].status is .Unavailable("hearth.core_restarted")
+        let current = cutover_read(mut db, entity)?
+        assert current.availability.status is .Unavailable("hearth.core_restarted")
+        assert current.availability.since == d && current.source == "adapter_health"
+        assert cutoff == 2
+    }
+}
+
+test "cutover preserved history unchanged keeps pairs, since, paging and source" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let a = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let b = std.time.parse_rfc3339("2026-01-02T00:00:00Z")?
+        let c = std.time.parse_rfc3339("2026-01-03T00:00:00Z")?
+        let d = std.time.parse_rfc3339("2026-01-04T00:00:00Z")?
+        let e = std.time.parse_rfc3339("2026-01-05T00:00:00Z")?
+        let f = std.time.parse_rfc3339("2026-01-06T00:00:00Z")?
+        let g = std.time.parse_rfc3339("2026-01-07T00:00:00Z")?
+        let before: Vec<AvailabilityChange> = []
+        let entity = {
+            let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+            defer db.close()?
+            let run = hearthd.core.adapters.activate(mut db, "one", "weather", "1", a)?
+            let rev = sdk.HealthRevision.new(hearthd.core.adapters.record_health(mut db, "one", run, .Healthy, b, b)?)?
+            let entity = seed_entity(mut db, c)?
+            let _ = report_availability(mut db, "one", run.clone(), rev, evidence(entity, "1", d)?, d)?
+            hearthd.core.adapters.fence(mut db, "one", run, .Stopped, e)?
+            db.execute("""
+                INSERT INTO health_transitions(resource_kind,adapter_id,entity_id,runtime_id,status,source,
+                    reason_code,source_observed_at,observed_at)
+                VALUES('entity','one',?1,?2,'unavailable','adapter_health','hearth.stopped',?3,?3)
+                """, [.Text(entity.as_str().to_owned()), .Text(run), .Text(hearthd.core.storage_time(e))])?
+            let cutoff = cutover_max_order(mut db)?
+            assert cutoff == 6
+            hearthd.core.adapters.recover(mut db, f)?
+            cutover_drop_marker(mut db)?
+            cutover_apply(mut db, entity, g, cutoff)?
+            cutover_marker(mut db, cutoff)?
+            let rows = availability_history(mut db, entity, .None, 20)?
+            assert rows.len() == 3
+            assert rows[0].status is .Unavailable("hearth.stopped") && rows[0].since == e
+            assert rows[0].source == "adapter_health" && rows[0].source_observed_at == .Some(e)
+            assert rows[1].status is .Available && rows[1].since == d && rows[1].source == "entity_report"
+            assert rows[2].status is .Unknown("hearth.awaiting_entity_report")
+            assert rows[2].since == c && rows[2].source == "core"
+            let head = availability_history(mut db, entity, .None, 2)?
+            assert head.len() == 2 && head[0].receive_order == rows[0].receive_order
+            assert head[1].receive_order == rows[1].receive_order
+            let tail = availability_history(mut db, entity, .Some(head[1].receive_order), 2)?
+            assert tail.len() == 1 && tail[0].receive_order == rows[2].receive_order
+            let current = cutover_read(mut db, entity)?
+            assert current.availability.status is .Unavailable("hearth.stopped")
+            assert current.availability.since == e && current.source == "adapter_health"
+            before = rows
+            move entity
+        }
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Existing)?
+        defer db.close()?
+        let rows = availability_history(mut db, entity, .None, 20)?
+        assert cutover_same(before, rows)
+        let current = cutover_read(mut db, entity)?
+        assert current.availability.status is .Unavailable("hearth.stopped")
+        assert current.availability.since == e && current.source == "adapter_health"
+    }
+}
+
+test "cutover preserved history differing final pair seeds one baseline" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let a = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let b = std.time.parse_rfc3339("2026-01-02T00:00:00Z")?
+        let c = std.time.parse_rfc3339("2026-01-03T00:00:00Z")?
+        let d = std.time.parse_rfc3339("2026-01-04T00:00:00Z")?
+        let e = std.time.parse_rfc3339("2026-01-05T00:00:00Z")?
+        let f = std.time.parse_rfc3339("2026-01-06T00:00:00Z")?
+        let g = std.time.parse_rfc3339("2026-01-07T00:00:00Z")?
+        let before: Vec<AvailabilityChange> = []
+        let entity = {
+            let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+            defer db.close()?
+            let run = hearthd.core.adapters.activate(mut db, "one", "weather", "1", a)?
+            let rev = sdk.HealthRevision.new(hearthd.core.adapters.record_health(mut db, "one", run, .Healthy, b, b)?)?
+            let entity = seed_entity(mut db, c)?
+            let _ = report_availability(mut db, "one", run.clone(), rev, evidence(entity, "1", d)?, d)?
+            hearthd.core.adapters.fence(mut db, "one", run, .Stopped, e)?
+            let cutoff = cutover_max_order(mut db)?
+            assert cutoff == 5
+            hearthd.core.adapters.recover(mut db, f)?
+            cutover_drop_marker(mut db)?
+            cutover_apply(mut db, entity, g, cutoff)?
+            cutover_marker(mut db, cutoff)?
+            let rows = availability_history(mut db, entity, .None, 20)?
+            assert rows.len() == 3
+            assert rows[0].status is .Unavailable("hearth.stopped") && rows[0].since == g && rows[0].source == "core"
+            assert rows[1].status is .Available && rows[1].since == d && rows[1].source == "entity_report"
+            assert rows[2].status is .Unknown("hearth.awaiting_entity_report")
+            assert rows[2].since == c && rows[2].source == "core"
+            let current = cutover_read(mut db, entity)?
+            assert current.availability.status is .Unavailable("hearth.stopped")
+            assert current.availability.since == g && current.source == "adapter_health"
+            before = rows
+            move entity
+        }
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Existing)?
+        defer db.close()?
+        let rows = availability_history(mut db, entity, .None, 20)?
+        assert cutover_same(before, rows)
+        let current = cutover_read(mut db, entity)?
+        assert current.availability.status is .Unavailable("hearth.stopped")
+        assert current.availability.since == g && current.source == "adapter_health"
+    }
+}
+
+test "cutover stale healthy runtime has no phantom healthy or duplicate baseline" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let a = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let b = std.time.parse_rfc3339("2026-01-02T00:00:00Z")?
+        let c = std.time.parse_rfc3339("2026-01-03T00:00:00Z")?
+        let d = std.time.parse_rfc3339("2026-01-04T00:00:00Z")?
+        let e = std.time.parse_rfc3339("2026-01-05T00:00:00Z")?
+        let f = std.time.parse_rfc3339("2026-01-06T00:00:00Z")?
+        let before: Vec<AvailabilityChange> = []
+        let entity = {
+            let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+            defer db.close()?
+            let run = hearthd.core.adapters.activate(mut db, "one", "weather", "1", a)?
+            let rev = sdk.HealthRevision.new(hearthd.core.adapters.record_health(mut db, "one", run, .Healthy, b, b)?)?
+            let entity = seed_entity(mut db, c)?
+            let _ = report_availability(mut db, "one", run, rev, evidence(entity, "1", d)?, d)?
+            let cutoff = cutover_max_order(mut db)?
+            assert cutoff == 4
+            hearthd.core.adapters.recover(mut db, e)?
+            cutover_drop_marker(mut db)?
+            cutover_apply(mut db, entity, f, cutoff)?
+            cutover_marker(mut db, cutoff)?
+            let rows = availability_history(mut db, entity, .None, 20)?
+            assert rows.len() == 3
+            assert rows[0].status is .Unavailable("hearth.core_restarted") && rows[0].since == e
+            assert rows[0].source == "adapter_health" && rows[0].source_observed_at is .None
+            assert rows[1].status is .Available && rows[1].since == d && rows[1].source == "entity_report"
+            assert rows[2].status is .Unknown("hearth.awaiting_entity_report")
+            assert rows[2].since == c && rows[2].source == "core"
+            let current = cutover_read(mut db, entity)?
+            assert current.availability.status is .Unavailable("hearth.core_restarted")
+            assert current.availability.since == e && current.source == "adapter_health"
+            before = rows
+            move entity
+        }
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Existing)?
+        defer db.close()?
+        let rows = availability_history(mut db, entity, .None, 20)?
+        assert cutover_same(before, rows)
+        assert rows.len() == 3
+        let current = cutover_read(mut db, entity)?
+        assert current.availability.status is .Unavailable("hearth.core_restarted")
+        assert current.availability.since == e && current.source == "adapter_health"
+    }
+}
+
+test "fresh generation entity baseline stays independent from prior adapter transitions" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+        defer db.close()?
+        let a = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let b = std.time.parse_rfc3339("2026-01-02T00:00:00Z")?
+        let c = std.time.parse_rfc3339("2026-01-03T00:00:00Z")?
+        let d = std.time.parse_rfc3339("2026-01-04T00:00:00Z")?
+        let e = std.time.parse_rfc3339("2026-01-05T00:00:00Z")?
+        let f = std.time.parse_rfc3339("2026-01-06T00:00:00Z")?
+        let g = std.time.parse_rfc3339("2026-01-07T00:00:00Z")?
+        let old = hearthd.core.adapters.activate(mut db, "one", "weather", "1", a)?
+        let _ = hearthd.core.adapters.record_health(mut db, "one", old, .Healthy, b, b)?
+        let cutoff = cutover_max_order(mut db)?
+        assert cutoff == 2
+        db.execute("UPDATE hearth_schema SET legacy_receive_order=?", [.Integer(cutoff)])?
+        hearthd.core.adapters.recover(mut db, c)?
+        let fresh_run = hearthd.core.adapters.activate(mut db, "one", "weather", "2", d)?
+        let rev = sdk.HealthRevision.new(hearthd.core.adapters.record_health(mut db, "one", fresh_run, .Healthy, e, e)?)?
+        let entity = seed_entity(mut db, f)?
+        let rows = availability_history(mut db, entity, .None, 20)?
+        assert rows.len() == 1 && rows[0].source == "core" && rows[0].since == f
+        assert rows[0].status is .Unknown("hearth.awaiting_entity_report")
+        let _ = report_availability(mut db, "one", fresh_run, rev, evidence(entity, "1", g)?, g)?
+        let after = availability_history(mut db, entity, .None, 20)?
+        assert after.len() == 2
+        assert after[0].status is .Available && after[0].source == "entity_report" && after[0].since == g
+        assert after[1].status is .Unknown("hearth.awaiting_entity_report")
+        assert after[1].source == "core" && after[1].since == f
+        assert after[0].receive_order > after[1].receive_order
+    }
+}
+
+test "cutover rejects negative boundary and unmapped entity" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+        defer db.close()?
+        let a = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let b = std.time.parse_rfc3339("2026-01-02T00:00:00Z")?
+        let c = std.time.parse_rfc3339("2026-01-03T00:00:00Z")?
+        let run = hearthd.core.adapters.activate(mut db, "one", "weather", "1", a)?
+        let _ = hearthd.core.adapters.record_health(mut db, "one", run, .Healthy, b, b)?
+        let entity = seed_entity(mut db, b)?
+        let missing = sdk.EntityId.parse("ent_01950000-0000-7000-8000-000000000002")?
+        cutover_drop_marker(mut db)?
+        db.begin()?
+        assert (try establish_cutover(mut db, entity, c, -1)) is .Err(.InvalidInput)
+        assert (try establish_cutover(mut db, missing, c, 0)) is .Err(.InvalidInput)
+        db.rollback()?
+        cutover_marker(mut db, 0)?
+        let rows = availability_history(mut db, entity, .None, 10)?
+        assert rows.len() == 1 && rows[0].source == "core" && rows[0].since == b
+    }
+}

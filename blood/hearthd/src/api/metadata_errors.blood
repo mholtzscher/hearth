@@ -1,0 +1,49 @@
+namespace hearthd.api
+
+priv fn metadata_error(error: hearthd.core.devices.MetadataError) -> Response {
+    match error {
+        .InvalidLabel => problem(400, "invalid label"),
+        .LabelNotFound => problem(404, "label not found"),
+        .LabelNameConflict => label_conflict("label_name_conflict", "a label with this name already exists"),
+        .LabelLimitReached => label_conflict("label_limit_reached", "the household label limit has been reached"),
+        .InvalidPatch => problem(400, "invalid metadata patch"),
+        .DeviceNotFound => problem(404, "device not found"),
+        .EntityNotFound => problem(404, "entity not found"),
+        .Storage => problem(500, "internal error"),
+        .Indeterminate => problem(500, "internal error"),
+    }
+}
+
+priv fn metadata_patch_error(error: hearthd.core.devices.MetadataError) -> Response {
+    match error {
+        .LabelNotFound | .InvalidPatch => problem(400, "invalid metadata patch"),
+        _ => metadata_error(error),
+    }
+}
+
+priv fn label_conflict(code: str, detail: str) -> Response {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("type", "about:blank")
+    w.field_str("title", "Conflict")
+    let status: i32 = 409
+    w.field("status", status)
+    w.field_str("detail", detail)
+    w.field_str("code", code)
+    w.end_object()
+    Response { status, content_type: "application/problem+json", body: w.finish() }
+}
+
+@derive(Copy)
+priv enum MetadataInputError { Media, TooLarge, Json, Shape, Area, Tags }
+
+priv fn metadata_problem(error: MetadataInputError) -> Response {
+    match error {
+        .Media => problem(415, "Content-Type must be application/merge-patch+json"),
+        .TooLarge => problem(413, "request body is too large limit=1048576 bytes"),
+        .Json => problem(400, "invalid JSON"),
+        .Shape => problem(422, "validation failed"),
+        .Area => problem(400, "area_id must be a canonical Hearth Label ID"),
+        .Tags => problem(400, "tag_ids must contain canonical Hearth Label IDs"),
+    }
+}

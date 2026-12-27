@@ -1,0 +1,38 @@
+namespace hearthd.api
+
+priv fn history_fact(fact: hearthd.core.automations.FactSnapshot) -> str {
+    let at = std.time.format_rfc3339(fact.emitted_at)
+    let identity = "\"fact_id\":\"${fact.fact_id.as_str()}\""
+    let fields = "\"entity_id\":\"${fact.entity.as_str()}\",\"emitted_at\":\"$at\""
+    match fact.evidence {
+        .EntityEvent { id, name } =>
+            "{$identity,\"family\":\"entity_event\",$fields,\"event_id\":\"${id.as_str()}\",\"name\":${std.json.encode(name.as_str())}}",
+        .Observation { id, disposition, value, previous } => {
+            let label = match disposition { .Applied => "applied", .Unchanged => "unchanged" }
+            let prior = if previous is .Some(old) { ",\"previous_value\":${old.json()}" } else { "" }
+            "{$identity,\"family\":\"observation\",$fields,\"observation_id\":\"${id.as_str()}\",\"disposition\":\"$label\",\"value\":${value.json()}$prior}"
+        },
+    }
+}
+
+priv fn history_cause(source: hearthd.core.automations.HistorySource, detail: bool) -> str {
+    match source {
+        .Manual => r#"{"kind":"manual"}"#,
+        .Schedule => r#"{"kind":"schedule"}"#,
+        .Invocation(p) => """
+            {"kind":"invocation","parent_automation_id":"${p.automation_id}","parent_run_id":"${p.run_id.as_str()}","parent_step_id":${std.json.encode(p.step_id)}}
+            """,
+        .DeviceFact(fact) => "{\"kind\":\"device_fact\",\"fact\":${history_fact(fact)}}",
+        .Sequence(cause) => if detail {
+            "{\"kind\":\"sequence\",\"evidence\":${hearthd.core.automations.encode_sequence_evidence(cause)}}"
+        } else { r#"{"kind":"sequence"}"# },
+    }
+}
+
+priv fn history_fields(item: hearthd.core.automations.HistorySummary, detail: bool) -> str {
+    let name = std.json.encode(item.automation_name)
+    """
+    "id":"${item.id}","automation_id":"${item.automation_id}","automation_name":$name,"revision":${item.revision},
+    "cause":${history_cause(item.source, detail)}
+    """
+}

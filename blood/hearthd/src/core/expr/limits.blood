@@ -1,0 +1,62 @@
+namespace hearthd.core.expr
+
+@derive(Copy)
+pub struct Budget { priv left: u64 }
+
+pub fn Budget.new() -> Budget { Budget { left: 131072 } }
+
+pub fn Budget.charge(mut b: Budget, units: u64) fails { EvalError } {
+    if units >= b.left { fail .Limit }
+    b.left -= units
+}
+
+priv fn quoted_size(s: str) -> u64 fails { EvalError } {
+    if s.len() > 262144 { fail .Limit }
+    sdk.Object.quoted_size(s)
+}
+
+priv fn punctuation(count: u64) -> u64 fails { EvalError } {
+    if count > 128 { fail .Limit }
+    if count == 0 { 2 } else { count + 1 }
+}
+
+priv fn measure(v: Value, depth: u64, mut nodes: u64) -> u64 fails { EvalError } {
+    nodes += 1
+    if depth > 16 || nodes > 8192 { fail .Limit }
+    let size: u64 = match v {
+        .Nil => 4
+        .Boolean(b) => if b { 4 } else { 5 }
+        .Duration(_) => fail .InvalidValue
+        .Integer(n) => "$n".len()
+        .Real(n) => real_size(n)?
+        .Text(s) => quoted_size(s)?
+        .Array(xs) => {
+            let total = punctuation(xs.len())?
+            for x in xs {
+                total += measure(x, depth + 1, mut nodes)?
+                if total > 65536 { fail .Limit }
+            }
+            total
+        }
+        .Object(fields) => {
+            let total = punctuation(fields.len())?
+            for key in fields.keys_view() {
+                let .Some(x) = fields.get_view(key) else { fail .InvalidValue }
+                total += quoted_size(key)? + 1 + measure(x, depth + 1, mut nodes)?
+                if total > 65536 { fail .Limit }
+            }
+            total
+        }
+    }
+    if size > 65536 { fail .Limit }
+    size
+}
+
+priv fn fragment_size(v: Value) -> u64 fails { EvalError } {
+    let nodes: u64 = 0
+    measure(v, 1, mut nodes)?
+}
+
+pub fn Value.validate(v: Value) fails { EvalError } {
+    let _ = fragment_size(v)?
+}

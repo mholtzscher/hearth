@@ -1,0 +1,102 @@
+namespace hearthd
+
+priv fn scan(mut db: storage.Database) -> Result<(), storage.StorageError> needs { storage.SQLite } {
+    try db.query("""
+        WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<10000)
+        SELECT sum(n) FROM seq
+        """, []) { row =>
+        assert row[0] == .Integer(50005000)
+        .Ok(())
+    }
+}
+
+test "held State query interrupts SQLite on detach and releases the writer" {
+    provide { std.sys.Host, api.Http, storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("scan.db")?, .Create)?
+        defer db.close()?
+        let server = api.Server.open("127.0.0.1", 0)?
+        defer server.close()
+        let addr = std.sys.SocketAddr.localhost(server.bound_port())
+        let message = wire("POST", "/v1/entities/ent_01950000-0000-7000-8000-000000000001/state/history", "{}", "application/json")
+        let live = std.sys.Net.connect(addr, .None)?
+        defer std.sys.Net.close_quiet(move live)
+        std.sys.Net.send(live, message)?
+        let other = request(mut server)?
+        let held = {
+            let peer = std.sys.Net.connect(addr, .None)?
+            defer std.sys.Net.close_quiet(move peer)
+            std.sys.Net.send(peer, message)?
+            request(mut server)?
+        }
+        assert held.method == .Post
+        assert server.state_read(other.token, mut db, scan)?.is_ok()
+        let interrupted = server.state_read(held.token, mut db, scan)?
+        assert interrupted is .Err(.SQLiteCode(9))
+        db.batch("""
+            CREATE TABLE sample AS WITH RECURSIVE seq(n) AS
+                (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<1000)
+                SELECT n FROM seq
+            """)?
+        db.query("SELECT sum(n) FROM sample", []) { row =>
+            assert row[0] == .Integer(500500)
+            .Ok(())
+        }?
+        server.step()?
+        assert (try server.state_read(held.token, mut db, scan)) is .Err(.Gone)
+        assert server.state_read(other.token, mut db, scan)?.is_ok()
+        db.arm_write_budget(std.sys.Clock.now() + 1000000000)?
+        defer db.clear_write_budget()
+        assert (try server.state_read(other.token, mut db, scan)) is .Err(.Dispatch)
+        assert scan(mut db).is_ok()
+    }
+}
+
+test "detached State history and changes scans return query_canceled" {
+    provide { std.sys.Host, api.Http, storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("queries.db")?, .Create)?
+        defer db.close()?
+        core.devices.seed_history(mut db)?
+        let server = api.Server.open("127.0.0.1", 0)?
+        defer server.close()
+        let base = "/v1/entities/ent_01890f47-7a6b-7c4d-8e9f-0123456789ab/state"
+        let now = std.time.parse_rfc3339("2026-11-01T10:00:00Z")?
+        let summary = r#"{"range":{"from":"2026-11-01T09:00:00Z","to":"2026-11-01T10:00:00Z"},"select_field":"","result":{"kind":"summary","metrics":{"min":{"operation":"min"}}}}"#
+        let timeline = r#"{"range":{"from":"2026-11-01T09:00:00Z","to":"2026-11-01T10:00:00Z"},"select_field":"","result":{"kind":"timeline"}}"#
+        db.batch("""
+            UPDATE entities SET type_id='hearth.temperature/v1',support_json='{"state":{},"operations":{}}';
+            WITH RECURSIVE seq(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM seq WHERE n<59)
+            INSERT INTO observation_rollups SELECT id,'',1793523600+60*n,1,0,0,'20000',20000,20000 FROM entities,seq;
+            WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<60)
+            INSERT INTO state_changes SELECT id,'','2026-11-01T09:00:01.000000000Z',n,'"up"' FROM entities,seq;
+            """)?
+        for kind in ["history", "changes"] {
+            if kind == "changes" { db.batch("UPDATE entities SET type_id='hearth.textsensor/v1'")? }
+            let path = "$base/$kind"
+            let target = api.Target.parse(path)?
+            let query: StateQuery = if kind == "history" { .History } else { .Changes }
+            let message = match query {
+                .History => wire("POST", path, summary, "application/json"),
+                .Changes => wire("POST", path, timeline, "application/json"),
+            }
+            let addr = std.sys.SocketAddr.localhost(server.bound_port())
+            let detached = {
+                let fd = std.sys.Net.connect(addr, .None)?
+                defer std.sys.Net.close_quiet(move fd)
+                std.sys.Net.send(fd, message)?
+                request(mut server)?
+            }
+            let media: Option<str> = .Some("application/json")
+            let canceled = post_state(mut server, mut db, detached, target, media, query, "metric", now)?
+            assert canceled.status == 503 && canceled.body.contains("query_canceled")
+            let fd = std.sys.Net.connect(addr, .None)?
+            defer std.sys.Net.close_quiet(move fd)
+            std.sys.Net.send(fd, message)?
+            let live = request(mut server)?
+            assert post_state(mut server, mut db, live, target, media, query, "metric", now)?.status == 200
+        }
+    }
+}

@@ -1,0 +1,51 @@
+namespace mqtt;
+
+test "PUBACK follows intervening delivery and identifies only the acknowledged ticket" {
+    provide { BridgeLive, std.sys.Host } {
+        let h = BridgeHandle.new()
+        defer Bridge.close(move h)
+        let peer = handshake(mut h)?
+        defer std.sys.Net.close_quiet(move peer)
+        std.sys.Net.send(peer, [144, 3, 0, 1, 1])?
+        assert next_event(mut h) is .Ready
+        let first = Bridge.publish(mut h, "z/a", [65])?
+        let second = Bridge.publish(mut h, "z/b", [66])?
+        assert first != second
+        assert read_exact(peer, 10)? == [50, 8, 0, 3, 122, 47, 97, 0, 2, 65]
+        assert read_exact(peer, 10)? == [50, 8, 0, 3, 122, 47, 98, 0, 3, 66]
+        assert Bridge.poll(mut h, 0) is .Idle
+        std.sys.Net.send(peer, [64, 2, 0, 99, 48, 6, 0, 3, 122, 47, 97, 67, 64, 2, 0, 3])?
+        let .Delivery { topic, message } = next_event(mut h) else { assert false; return }
+        assert topic == "z/a" && !message.retained && message.payload == [67]
+        let .Puback { ticket } = next_event(mut h) else { assert false; return }
+        assert ticket == second
+        std.sys.Net.send(peer, [64, 2, 0, 2])?
+        let .Puback { ticket: last } = next_event(mut h) else { assert false; return }
+        assert last == first
+    }
+}
+
+test "loss after dispatch seals without implicit success or reconnect" {
+    provide { BridgeLive, std.sys.Host } {
+        let h = BridgeHandle.new()
+        defer Bridge.close(move h)
+        dispatch_then_disconnect(mut h)?
+        assert next_event(mut h) is .Disconnected
+        assert Bridge.sealed(h)
+        let _ = Bridge.publish(mut h, "z/a", [65]) catch {
+            PublishError.NotAdmitted => return,
+            e => fail e,
+        }
+        assert false
+    }
+}
+
+priv fn dispatch_then_disconnect(mut h: BridgeHandle) needs { Bridge, std.sys.Net, std.sys.Clock }
+fails { std.sys.IoError, OpenError, PublishError } {
+    let peer = handshake(mut h)?
+    defer std.sys.Net.close_quiet(move peer)
+    std.sys.Net.send(peer, [144, 3, 0, 1, 1])?
+    assert next_event(mut h) is .Ready
+    let _ = Bridge.publish(mut h, "z/a", [65])?
+    assert read_exact(peer, 10)? == [50, 8, 0, 3, 122, 47, 97, 0, 2, 65]
+}

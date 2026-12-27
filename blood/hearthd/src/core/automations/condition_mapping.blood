@@ -1,0 +1,125 @@
+namespace hearthd.core.automations
+
+// Keep the original operand tokens for the persisted snapshot. Normalized
+// ScalarNumbers compare exactly but cannot recover an author's exponent spelling.
+pub struct ConditionPayload {
+    priv tree: ConditionTree,
+    priv operands: Map<str, str>,
+}
+
+pub fn ConditionPayload.tree(p: ConditionPayload) -> view ConditionTree { p.tree }
+
+priv fn read_condition(doc: std.json.Cursor, depth: u64, mut count: u64, mut operands: Map<str, str>) -> Condition fails { ConditionPayloadError } {
+    if depth > 8 || count >= 64 { fail .Invalid }
+    count += 1
+    let id = payload_text(doc, "id")?
+    let kind = payload_text(doc, "kind")?
+    if kind == "entity_state" {
+        let keys = payload_fields(doc, ["id", "kind", "entity_id", "operator", "value_pointer", "operand", "max_age_seconds"])?
+        let entity = sdk.EntityId.parse(payload_text(doc, "entity_id")?) ?? fail .Invalid
+        let age: Option<u64> = .None
+        if keys.contains("max_age_seconds") {
+            let value = doc.field("max_age_seconds") ?? fail .Invalid
+            age = .Some(std.json.decode<u64>(raw_value(value)?) ?? fail .Invalid)
+        }
+        let c = comparison_fields(doc)?
+        let operand = doc.field("operand") ?? fail .Invalid
+        operands.insert(id.clone(), go_json(raw_value(operand)?))
+        return .EntityState(move id, move entity, move c, age)
+    }
+    if kind == "not" {
+        let _ = payload_fields(doc, ["id", "kind", "child"])?
+        let child = doc.field("child") ?? fail .Invalid
+        return .Not(move id, read_condition(child, depth + 1, mut count, mut operands)?)
+    }
+    if kind != "any" && kind != "all" { fail .Invalid }
+    let _ = payload_fields(doc, ["id", "kind", "children"])?
+    let items = doc.field("children") ?? fail .Invalid
+    let children: Vec<Condition> = []
+    loop {
+        let .Some(child) = items.next_elem() ?? fail .Invalid else { break }
+        children.push(read_condition(child, depth + 1, mut count, mut operands)?)
+    }
+    if kind == "all" { .All(move id, move children) } else { .Any(move id, move children) }
+}
+
+pub fn decode_condition_payload(json: str) -> ConditionPayload fails { ConditionPayloadError } {
+    check_document(json)?
+    let count: u64 = 0
+    let operands: Map<str, str> = Map.new()
+    let root = read_condition(std.json.Cursor.new(json), 1, mut count, mut operands)?
+    let tree = ConditionTree.new(move root) ?? fail .Invalid
+    ConditionPayload { tree: move tree, operands: move operands }
+}
+
+priv fn decode_condition_tree(json: str) -> ConditionTree fails { ConditionPayloadError } {
+    let ConditionPayload { tree, operands } = decode_condition_payload(json)?
+    move tree
+}
+
+priv fn group_json(id: str, kind: str, children: Vec<Condition>, operands: Map<str, str>) -> str {
+    let items: Vec<str> = []
+    for child in children { items.push(node_json(child, operands)) }
+    "{\"id\":\"$id\",\"kind\":\"$kind\",\"children\":[${std.text.join(items, ",")}]}"
+}
+
+priv fn node_json(node: Condition, operands: Map<str, str>) -> str {
+    match node {
+        .All(id, children) => group_json(id, "all", children, operands),
+        .Any(id, children) => group_json(id, "any", children, operands),
+        .Not(id, child) => "{\"id\":\"$id\",\"kind\":\"not\",\"child\":${node_json(child, operands)}}",
+        .EntityState(id, entity, c, age) => {
+            let operand = operands.lookup(id) ?? encode_scalar(c.operand())
+            let suffix = if age is .Some(n) { ",\"max_age_seconds\":$n" } else { "" }
+            "{\"id\":\"$id\",\"kind\":\"entity_state\",\"entity_id\":\"${entity.as_str()}\",${comparison_json(c, operand)}$suffix}"
+        },
+    }
+}
+
+priv fn encode_condition_tree(tree: ConditionTree) -> str { node_json(tree.root(), Map.new()) }
+pub fn ConditionPayload.encode(p: ConditionPayload) -> str { node_json(p.tree.root(), p.operands) }
+
+priv fn result_name(result: ConditionResult) -> str {
+    match result { .True => "true", .False => "false", .Unknown => "unknown" }
+}
+
+priv fn reason_name(reason: UnknownReason) -> str {
+    match reason {
+        .EntityMissing => "entity_missing", .StateMissing => "state_missing",
+        .EvidenceInFuture => "evidence_in_future", .EvidenceExpired => "evidence_expired",
+        .PointerMissing => "pointer_missing", .TypeMismatch => "type_mismatch",
+    }
+}
+
+priv fn evidence_time(ns: u64) -> str {
+    std.time.format_rfc3339(std.time.Timestamp { ns: ns.to_i64() })
+}
+
+pub fn encode_condition_evaluation(e: ConditionEvaluation) -> str {
+    let nodes: Vec<str> = []
+    for item in e.nodes {
+        let s = "{\"id\":\"${item.id}\",\"kind\":\"entity_state\",\"result\":\"${result_name(item.result)}\""
+        if item.reason is .Some(reason) { s.push(",\"unknown_reason\":\"${reason_name(reason)}\"") }
+        if item.observation is .Some(obs) {
+            s.push(",\"observation_id\":\"${obs.id.as_str()}\",\"observed_at\":\"${evidence_time(obs.observed_at_ns)}\"")
+        }
+        if item.selected is .Some(value) { s.push(",\"selected_value\":${encode_value(value, true)}") }
+        s.push("}")
+        nodes.push(move s)
+    }
+    "{\"evaluated_at\":\"${evidence_time(e.evaluated_at_ns)}\",\"result\":\"${result_name(e.result)}\",\"nodes\":[${std.text.join(nodes, ",")}]}"
+}
+
+pub enum UnevaluatedDecision {
+    NotConfigured,
+    NotEvaluated(ConditionPayload),
+    Bypassed(ConditionPayload),
+}
+
+pub fn encode_unevaluated_decision(decision: UnevaluatedDecision) -> str {
+    match decision {
+        .NotConfigured => "{\"mode\":\"not_configured\",\"bypass_requested\":false}",
+        .NotEvaluated(p) => "{\"mode\":\"not_evaluated\",\"bypass_requested\":false,\"snapshot\":${p.encode()}}",
+        .Bypassed(p) => "{\"mode\":\"bypassed\",\"bypass_requested\":true,\"snapshot\":${p.encode()}}",
+    }
+}

@@ -1,0 +1,32 @@
+namespace hearthd.api
+
+priv fn agent_artifact(artifact: hearthd.core.agent.Artifact) -> std.json.Value {
+    match artifact {
+        .View { artifact_id, definition } => {
+            let keys: Vec<str> = ["kind", "artifact_id", "definition"]
+            let values: Vec<std.json.Value> = [.Str("hearth.view"), .Str(artifact_id.clone()), definition.clone()]
+            .Object { keys: move keys.items, values: move values.items }
+        },
+        .Automation(value) => value.clone(),
+        .Changes(value) => value.clone(),
+    }
+}
+
+priv fn tool_names(mut w: std.json.Writer, names: Vec<str>) {
+    if names.is_empty() { w.field("tool_calls", std.json.Value.Null) }
+    else { w.field("tool_calls", names) }
+}
+
+pub fn agent_turn_response(reply: str, names: Vec<str>, artifacts: [hearthd.core.agent.Artifact]) -> Response {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("reply", reply)
+    tool_names(mut w, names)
+    if !artifacts.is_empty() {
+        let values: Vec<std.json.Value> = []
+        for artifact in artifacts { values.push(agent_artifact(artifact)) }
+        w.field("artifacts", values)
+    }
+    w.end_object()
+    json(200, w.finish())
+}

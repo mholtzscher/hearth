@@ -1,0 +1,97 @@
+namespace hearthd.core.agent
+
+@derive(Copy, Eq)
+pub enum ModelError {
+    InvalidHistory, InvalidTool, ResponseIncomplete, ProviderStreamError,
+    MalformedResponse, InvalidFunctionCall, InconsistentToolCompletion, EmptyResponse,
+}
+
+pub struct ModelRequest { pub url: str, pub body: str, pub session_header: Option<str> }
+pub struct ModelTool { pub name: str, pub description: str, pub input_schema: str }
+
+priv fn model_input(provider: hearthd.config.Provider, system: str, history: [Message]) -> str fails { ModelError } {
+    let items: Vec<str> = ["{\"role\":\"system\",\"content\":${std.json.encode(system)}}"]
+    for message in history {
+        match message {
+            .User { text, provider: pinned, .. } => {
+                if pinned != provider { fail .InvalidHistory }
+                items.push("{\"role\":\"user\",\"content\":${std.json.encode(text)}}")
+            },
+            .Tool { call_id, content, .. } => {
+                let id = std.json.encode(call_id)
+                let value = std.json.encode(content)
+                if provider == .OpenAI {
+                    items.push("{\"type\":\"function_call_output\",\"call_id\":$id,\"output\":$value}")
+                } else {
+                    items.push("{\"role\":\"tool\",\"tool_call_id\":$id,\"content\":$value}")
+                }
+            },
+            .Assistant(response) => {
+                let .Some(c) = response.continuation else { fail .InvalidHistory }
+                if !c.matches(provider) || !valid_continuation(c) { fail .InvalidHistory }
+                match c {
+                    .GoChat(raw) => items.push(raw.clone()),
+                    .Responses(raw) => {
+                        let array = raw.trim()
+                        if array != "null" {
+                            let inner = array[1..array.len() - 1]
+                            if !inner.trim().is_empty() { items.push(inner.clone()) }
+                        }
+                    },
+                }
+            },
+        }
+    }
+    std.text.join(items, ",")
+}
+
+priv fn model_tools(tools: [ModelTool], responses: bool) -> str fails { ModelError } {
+    let definitions: Vec<str> = []
+    for tool in tools {
+        let .Ok(.Object { .. }) = try std.json.Value.parse(tool.input_schema) else { fail .InvalidTool }
+        if tool.name.is_empty() { fail .InvalidTool }
+        let name = std.json.encode(tool.name)
+        let desc = std.json.encode(tool.description)
+        let fields = "\"name\":$name,\"description\":$desc,\"parameters\":${tool.input_schema},\"strict\":false"
+        if responses {
+            definitions.push("{\"type\":\"function\",$fields}")
+        } else {
+            definitions.push("{\"type\":\"function\",\"function\":{$fields}}")
+        }
+    }
+    std.text.join(definitions, ",")
+}
+
+pub fn model_request(settings: hearthd.config.Agent, system: str, history: [Message], tools: [ModelTool])
+    -> ModelRequest fails { ModelError } {
+    let provider = settings.provider
+    let responses = provider == .OpenAI
+    let input = model_input(provider, system, history)?
+    let functions = model_tools(tools, responses)?
+    let base = if !settings.base_url.is_empty() { settings.base_url.clone() } else {
+        match provider {
+            .OpenAI => "https://api.openai.com/v1",
+            .OpenCodeGo => "https://opencode.ai/inference/go/openai/v1",
+            .Fireworks => "https://api.fireworks.ai/inference/v1",
+        }
+    }
+    if !base.ends_with("/") { base.push("/") }
+    let body = "{\"model\":${std.json.encode(settings.model)},\"stream\":true,\"tools\":[$functions]"
+    let effort = std.json.encode(settings.reasoning_effort)
+    if responses {
+        base.push("responses")
+        body.push(",\"input\":[$input],\"store\":false,\"include\":[\"reasoning.encrypted_content\"]")
+        if !settings.reasoning_effort.is_empty() { body.push(",\"reasoning\":{\"effort\":$effort}") }
+        if !settings.service_tier.is_empty() { body.push(",\"service_tier\":${std.json.encode(settings.service_tier)}") }
+    } else {
+        base.push("chat/completions")
+        body.push(",\"messages\":[$input],\"stream_options\":{\"include_usage\":true}")
+        if !settings.reasoning_effort.is_empty() { body.push(",\"reasoning_effort\":$effort") }
+    }
+    body.push("}")
+    ModelRequest { url: move base, body: move body, session_header: match provider {
+        .OpenAI => .None,
+        .OpenCodeGo => .Some("X-Opencode-Session"),
+        .Fireworks => .Some("X-Session-Affinity"),
+    } }
+}

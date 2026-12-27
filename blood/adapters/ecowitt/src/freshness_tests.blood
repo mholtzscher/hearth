@@ -1,0 +1,33 @@
+namespace ecowitt
+
+priv fn delivery(ns: u64) -> mqtt.Message {
+    mqtt.Message {
+        received_ns: ns, retained: false, received_at: std.time.Timestamp { ns: 1789223404000000000 },
+        payload: std.bytes.of_str("${sample_body()}&humidity=0&tempf=bad"),
+    }
+}
+
+test "missing measurements expire at three intervals while fresh humidity remains available" {
+    provide { Identity } {
+        let s = new_station(routes(registered(.Gateway)?, registered(.OutdoorArray)?)?, 8)
+        let key = Passkey.parse("0123456789abcdef0123456789abcdef")?
+        let message = delivery(1)
+        let .Some(p) = accept(mut s, message, key) else {
+            assert false
+            return
+        }
+        s.health = .Healthy(sdk.HealthRevision.new(1)?)
+        assert refresh(mut s, p.measurements, message).len() == 1
+        assert refresh(mut s, p.measurements, delivery(8_000_000_001)).is_empty()
+        assert next_due(s) == 24_000_000_001
+        assert stale(mut s, 24_000_000_000, message.received_at)?.is_empty()
+        let entries = stale(mut s, 24_000_000_001, message.received_at)?
+        assert entries.len() == 18
+        for e in entries {
+            assert e.entity != s.routes[5].entity_id
+            assert e.status is .Unavailable(r) && r.as_str() == "adapter.hearth-adapter-ecowitt.measurement_stale"
+        }
+        assert next_due(s) == 32_000_000_001
+        assert stale(mut s, 32_000_000_001, message.received_at)?.is_empty()
+    }
+}

@@ -1,0 +1,40 @@
+namespace hearthd.core.agent
+
+priv const LAMPS: str = r#"{"question":"Which lights?","options":[{"id":"lamps","label":"Lamps only"},{"id":"all","label":"All lights","description":"Includes the ceiling"}]}"#
+
+test "ask_user publishes the schema and only closes after successful validation" {
+    let tool = ask_user_model_tool()
+    assert tool.name == "ask_user" && tool.description.contains("do not call Command tools")
+    let _ = std.json.Value.parse(tool.input_schema)?
+    assert tool.input_schema.contains("\"required\": [\"question\", \"options\"]")
+    let outcome = ask_user(LAMPS)
+    assert outcome is .Shown(_)
+    assert question_shown(outcome.tool_message("id"), "id")
+    assert ASK_USER_RESULT == "Question shown. End your reply; the person's answer arrives as their next message."
+    let retry = ask_user(LAMPS.replace("lamps", "all"))
+    let .Tool { content, modeled_failure, .. } = retry.tool_message("id") else { fail InputError.InvalidAnswer }
+    assert modeled_failure && content == "error: invalid ask_user arguments: option id \"all\" is repeated. Fix them and call ask_user again."
+}
+
+test "question bounds count Unicode characters and reject unknown fields" {
+    let many = ""
+    for i in 0..200 { many.push("灯") }
+    let q = decode_question(LAMPS.replace("Which lights?", many))?
+    assert q.question == many && !q.multiple
+    for bad in ["{", "{}", LAMPS.replace("Which lights?", "  "), LAMPS.replace("Which lights?", "${many}a"),
+        LAMPS.replace("lamps", ""), LAMPS.replace("lamps", many), LAMPS.replace("All lights", " "),
+        LAMPS.replace("All lights", many), LAMPS.replace("Includes the ceiling", many),
+        LAMPS.replace("description", "unknown"), LAMPS.replace("question", "unknown"),
+        r#"{"question":"Q","options":[{"id":"a","label":"A"}]}"#,
+        r#"{"question":"Q","options":[{},{},{},{},{},{},{}]}"#] {
+        assert ask_user(bad) is .Retry(_)
+    }
+}
+
+test "single and multiple picks require distinct offered IDs" {
+    let single = decode_question(LAMPS)?
+    assert single.accepts(["lamps"]) && !single.accepts(["all", "lamps"])
+    let many = decode_question(LAMPS.replace("\"options\"", "\"multiple\":true,\"options\""))?
+    assert many.accepts(["all", "lamps"]) && !many.accepts([])
+    assert !many.accepts(["all", "all"]) && !many.accepts(["all", "porch"])
+}

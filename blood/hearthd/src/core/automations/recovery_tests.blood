@@ -1,0 +1,142 @@
+namespace hearthd.core.automations
+
+priv struct CleanupBudget { calls: Shared<Atomic<u64>> }
+
+priv fn release_cleanup_budget(move budget: CleanupBudget) {
+    let CleanupBudget { calls } = move budget
+    Shared.release_atomic(move calls)
+}
+
+priv layer CleanupBudgetClock(move budget: CleanupBudget, early: u64, late: u64): std.sys.Clock {
+    defer release_cleanup_budget(move budget)
+    fn now() -> u64 {
+        let n = budget.calls.with { a => a.fetch_add(1, .Release) }
+        if n == 0 { early } else { late }
+    }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: 0 } }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 { 0 }
+    fn sleep(_d: std.time.Duration) { assert false }
+}
+
+priv fn initialization(at: std.time.Timestamp) -> str {
+    "{\"kind\":\"initialized\",\"recorded_at\":\"${std.time.format_rfc3339(at)}\",\"values\":{}}"
+}
+
+test "shutdown is scoped and restart interrupts without replay or replacing retained links" {
+    provide { hearthd.telemetry.Completion.Discard, std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest, hearthd.storage.AdmissionCommit.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let path = dir.join("restart.db")?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:01Z")?
+        let later = std.time.parse_rfc3339("2026-01-01T00:00:02Z")?
+        let key = ""
+        {
+            let db = hearthd.storage.Database.boot(path, .Create)?
+            defer db.close()?
+            let d = parse_create(household())?
+            let run = execution_fixture(mut db, "10", household())?
+            let other = execution_fixture(mut db, "11", household())?
+            let run_cursor = initialized_cursor(mut db, run, d, at)?
+            let op = next_notification(mut db, mut run_cursor, at)?
+            let other_cursor = initialized_cursor(mut db, other, d, at)?
+            let _ = next_notification(mut db, mut other_cursor, at)?
+            start_attempt(mut db, op, at)?
+            key = op.attempt.id.clone()
+            interrupt_running(mut db, .Text(other.as_str().to_owned()), "core_stopping", at)?
+            expect_count(mut db, "SELECT count(*) FROM automation_history WHERE run_status='running'", 1)?
+        }
+        let db = hearthd.storage.Database.boot(path, .Existing)?
+        defer db.close()?
+        hearthd.core.notifications.recover(mut db, at)?
+        recover(mut db, at)?
+        recover(mut db, later)?
+        let attempt = hearthd.core.notifications.get_attempt(mut db, key)?
+        assert attempt.state is .Terminal { completed_at: _, evidence: .Unknown(.CoreRestarted) }
+        expect_count(mut db, """
+            SELECT count(*) FROM automation_history h JOIN automation_step_executions s ON s.run_id=h.id
+            WHERE run_status='interrupted' AND phase='interrupted' AND run_failure_code=json_extract(evidence_json,'$.reason_code')
+              AND run_completed_at=completed_at AND completed_at='2026-01-01T00:00:01.000000000Z'
+              AND (run_failure_code='core_stopping' OR (run_failure_code='core_restarted' AND json_extract(evidence_json,'$.attempt_id')='$key'))
+            """, 2)?
+        expect_count(mut db, "SELECT count(*) FROM notification_attempts", 1)?
+    }
+}
+
+test "expired cleanup budget maps to unresolved, rolls back and clears the handler" {
+    provide { hearthd.telemetry.Completion.Discard, std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("budget.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:01Z")?
+        let run = execution_fixture(mut db, "20", household())?
+        let ids = [run]
+        let calls = CleanupBudget { calls: Shared.new_atomic(0) }
+        provide { CleanupBudgetClock(move calls, 0, 5_000_000_000) } {
+            let unresolved = try {
+                cleanup_unlaunched(mut db, ids, at)?
+                false
+            } catch { ExecutionError.Unresolved => true, _ => ? }
+            assert unresolved && !db.transaction_open()
+        }
+        expect_count(mut db, "SELECT count(*) FROM automation_history WHERE run_status='running'", 1)?
+        let expired = CleanupBudget { calls: Shared.new_atomic(0) }
+        provide { CleanupBudgetClock(move expired, 0, 4_999_999_999) } {
+            let unresolved = try {
+                cleanup_unlaunched(mut db, ids, at)?
+                false
+            } catch { ExecutionError.Unresolved => true, _ => ? }
+            assert unresolved && !db.transaction_open()
+        }
+        expect_count(mut db, "SELECT count(*) FROM automation_history WHERE run_status='running'", 1)?
+        cleanup_unlaunched(mut db, ids, at)?
+        expect_count(mut db, "SELECT count(*) FROM automation_history WHERE run_status='running'", 0)?
+        expect_count(mut db, "SELECT count(*) FROM automation_history WHERE run_failure_code='executor_fault'", 1)?
+    }
+}
+
+test "uncertain cleanup is atomic and excludes missing, launched, unrelated and skipped outcomes" {
+    let counts = hearthd.telemetry.counters()
+    defer { Shared.release_mutex(move counts) }
+    provide { hearthd.telemetry.Completion.Recording(counts), std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest, hearthd.storage.AdmissionCommit.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("cleanup.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:01Z")?
+        let target = execution_fixture(mut db, "10", household())?
+        let launched = execution_fixture(mut db, "11", household())?
+        let _ = execution_fixture(mut db, "12", household())?
+        let missing = RunId.parse("arn_01950000-0000-7000-8000-000000000013")?
+        let launched_cursor = initialized_cursor(mut db, launched, parse_create(household())?, at)?
+        let _ = next_notification(mut db, mut launched_cursor, at)?
+        db.batch("""
+            INSERT INTO automation_history(id,automation_id,automation_name,kind,revision,recorded_at,
+                fact_id,fact_family,fact_entity_id,fact_variant,fact_causation_id,fact_value_json,fact_emitted_at,
+                skip_matched_triggers_json,skip_source,skip_reason,condition_decision_json)
+            SELECT 'ask_01950000-0000-7000-8000-000000000014',automation_id,automation_name,'skip',revision,recorded_at,
+                'fct_01950000-0000-7000-8000-000000000015',fact_family,fact_entity_id,fact_variant,fact_causation_id,
+                fact_value_json,fact_emitted_at,json_extract(definition_json,'$.triggers'),'device_fact','automation_busy',condition_decision_json
+            FROM automation_history JOIN automation_definition_revisions USING (automation_id,revision) LIMIT 1;
+            CREATE TRIGGER block BEFORE UPDATE ON automation_history BEGIN SELECT RAISE(ABORT,'fault'); END;
+            """)?
+        let ids = [target, launched, missing]
+        db.begin()?
+        let unresolved = try {
+            cleanup_unlaunched(mut db, ids, at)?
+            false
+        } catch { ExecutionError.Unresolved => true, _ => ? }
+        assert unresolved && db.transaction_open()
+        db.rollback()?
+        let blocked: Option<()> = try cleanup_unlaunched(mut db, ids, at)
+        assert blocked.is_none() && !db.transaction_open()
+        expect_count(mut db, "SELECT count(*) FROM automation_history WHERE run_status='running'", 3)?
+        db.batch("DROP TRIGGER block")?
+        cleanup_unlaunched(mut db, ids, at)?
+        cleanup_unlaunched(mut db, ids, at)?
+        expect_count(mut db, "SELECT count(*) FROM automation_history WHERE run_status='running'", 2)?
+        expect_count(mut db, "SELECT count(*) FROM automation_history WHERE run_failure_code='executor_fault' AND id LIKE '%10'", 1)?
+        expect_count(mut db, "SELECT count(*) FROM automation_history WHERE skip_reason='automation_busy'", 1)?
+    }
+    assert hearthd.telemetry.total(counts, "hearth.automation.runs hearth.status=interrupted hearth.failure_code=executor_fault") == 1
+}

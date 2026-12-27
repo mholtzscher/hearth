@@ -1,0 +1,11 @@
+namespace hearthd.api
+
+pub fn get_adapter_function(mut db: hearthd.storage.Database, target: Target) -> Response
+    needs { hearthd.storage.SQLite, hearthd.core.Digest } {
+    if target.segments.len() != 5 { return problem(404, "not found") }
+    let key = sdk.FunctionKey.parse(target.segments[4]) ?? return invalid_function_input()
+    let item = hearthd.core.adapters.get_function(mut db, target.segments[2], key) catch {
+        error => return discovery_error(error)
+    }
+    json(200, encode_function_body(function_body(item)))
+}

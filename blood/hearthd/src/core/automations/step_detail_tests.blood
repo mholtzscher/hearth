@@ -1,0 +1,23 @@
+namespace hearthd.core.automations
+
+test "history binds recorded inputs to initialization and retains exact notification evidence" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("steps.db")?, .Create)?
+        defer db.close()?
+        seed_history(mut db)?
+        let id = RunId.parse("arn_01950000-0000-7000-8000-000000000020")?
+        let pinned = parse_create(r#"{"name":"High tree pollen","enabled":true,"triggers":[{"id":"tree-high","kind":"observation","entity_id":"ent_01950000-0000-7000-8000-000000000001","dispositions":["applied"],"comparisons":[{"value_pointer":"","operator":"gte","operand":4}]}],"steps":[{"id":"notify","kind":"notification","destination_id":"ndst_01950000-0000-7000-8000-000000000002","title":"High tree pollen","message":"Tree pollen is high today"}]}"#)?
+        let raw = r#"{"kind":"initialized","recorded_at":"2026-10-11T10:00:00Z","values":{}}"#
+        let init = decode_run_initialization(pinned, "recorded", .Some(raw))?
+        let rows = read_run_steps(mut db, id, pinned, ["tree-high"], .Running, .None, init)?
+        assert rows.len() == 1 && rows[0].evidence is .Notification(_)
+        assert rows[0].evidence_json().contains("High tree pollen")
+        assert (try read_run_steps(mut db, id, pinned, [], .Running, .None, .Legacy)).is_err()
+        assert (try read_run_steps(mut db, id, pinned, [], .Running, .None, .Pending)).is_err()
+        db.batch("UPDATE automation_step_executions SET evidence_json=json_remove(evidence_json,'$.inputs')")?
+        assert read_run_steps(mut db, id, pinned, [], .Running, .None, .Legacy)?.len() == 1
+        assert (try read_run_steps(mut db, id, pinned, [], .Running, .None, init)).is_err()
+    }
+}

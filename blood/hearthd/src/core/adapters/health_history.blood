@@ -1,0 +1,45 @@
+namespace hearthd.core.adapters
+
+@derive(Copy)
+pub enum HealthSource { Core, Adapter(std.time.Timestamp) }
+
+pub struct HealthTransition {
+    pub receive_order: i64
+    pub status: Status
+    pub source: HealthSource
+    pub observed_at: std.time.Timestamp
+}
+
+pub struct HealthCursor { pub adapter_id: str, pub before_receive_order: i64 }
+pub struct HealthPage { pub items: Vec<HealthTransition>, pub next: Option<HealthCursor> }
+
+pub fn list_adapter_health_history(mut db: hearthd.storage.Database, id: str,
+    before: Option<HealthCursor>, limit: u64) -> HealthPage
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, InstanceError } {
+    if !valid_adapter_id(id) || limit == 0 || limit > 200 { fail .InvalidPage }
+    let sql = """
+        SELECT receive_order,status,reason_code,source,source_observed_at,observed_at
+        FROM health_transitions WHERE resource_kind='adapter' AND adapter_id=?
+        """
+    let params: Vec<hearthd.storage.Value> = [.Text(id.clone())]
+    if before is .Some(cursor) {
+        if cursor.adapter_id != id || cursor.before_receive_order < 1 { fail .InvalidPage }
+        sql.push(" AND receive_order<?")
+        params.push(.Integer(cursor.before_receive_order))
+    }
+    let _ = get_adapter(mut db, id)?
+    sql.push(" ORDER BY receive_order DESC LIMIT ?")
+    params.push(.Integer(limit.to_i64() + 1))
+    let items: Vec<HealthTransition> = []
+    let next: Option<HealthCursor> = .None
+    db.query(sql, params) { row =>
+        let .Ok(item) = try transition_from_row(row) else { return .Err(.InvalidColumn) }
+        if items.len() == limit {
+            next = .Some(HealthCursor { adapter_id: id.clone(), before_receive_order: items[limit - 1].receive_order })
+        } else {
+            items.push(move item)
+        }
+        .Ok(())
+    }?
+    HealthPage { items: move items, next: move next }
+}

@@ -1,0 +1,15 @@
+namespace hearthd.tools
+
+priv fn invalid_catalog_id() -> ToolResult {
+    failure("invalid_label_id", "label IDs must be canonical Hearth Label IDs", "{}")
+}
+
+priv fn label_failure(error: hearthd.core.devices.MetadataError) -> ToolResult {
+    match error {
+        .InvalidLabel => failure("invalid_label", "label name must be 1 to 128 code points after trimming, contain no control characters, and the kind must be area or tag", "{}"),
+        .LabelNotFound => failure("label_not_found", "label not found", "{}"),
+        .LabelNameConflict => failure("label_name_conflict", "another label already has this name", "{}"),
+        .LabelLimitReached => failure("label_limit_reached", "the household label limit is reached", "{}"),
+        _ => internal_error(),
+    }
+}

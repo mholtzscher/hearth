@@ -1,0 +1,20 @@
+namespace hearthd.core.views
+
+priv fn dashboard_note() -> str {
+    test_view(r#"{"type":"Note","props":{"text":"hello"}}"#)
+}
+
+test "dashboard keys and cursors require canonical UUIDv7 and resource" {
+    let key = "dash_01900000-0000-7000-8000-00000000000a"
+    let id = DashboardId.parse(key)?
+    assert id.as_str() == key
+    for bad in ["bad", key.replace("7000", "4000"), key.replace("8000", "c000"), key.replace("00a", "00A")] {
+        assert (try DashboardId.parse(bad)) is .Err(.InvalidId)
+    }
+    let json = "{\"v\":1,\"resource\":\"dashboards\",\"id\":\"$key\"}"
+    assert dashboard_cursor(id) == std.enc.base64_str(json, .UrlNoPad)
+    for raw in [json.replace("dashboards", "devices"), json.replace(":1", ":2"), json.replace(key, "x")] {
+        assert (try dashboard_after(std.enc.base64_str(raw, .UrlNoPad))) is .Err(.InvalidCursor)
+    }
+    assert (try dashboard_after("!")) is .Err(.InvalidCursor)
+}

@@ -1,0 +1,43 @@
+namespace hearthd.core.adapters
+
+test "Adapter history uses exclusive receive order across generations and clock changes" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let earlier = std.time.parse_rfc3339("2025-12-31T00:00:00Z")?
+        let run = activate(mut db, "one", "weather", "1", at)?
+        let _ = record_health(mut db, "one", run, .Unhealthy("weather.down"), earlier, at)?
+        let _ = activate(mut db, "two", "weather", "1", at)?
+        fence(mut db, "one", run, .Stopped, earlier)?
+        let _ = activate(mut db, "one", "weather", "2", earlier)?
+        let first = list_adapter_health_history(mut db, "one", .None, 2)?
+        assert first.items.len() == 2 && first.items[0].status is .Unknown("hearth.awaiting_health")
+        assert first.items[1].status is .Unhealthy("hearth.stopped")
+        assert first.items[1].source is .Core && first.items[1].observed_at == earlier
+        assert (try {
+            let _ = list_adapter_health_history(mut db, "two", first.next, 2)?
+            false
+        } catch { InstanceError.InvalidPage => true, _ => ? })
+        let last = list_adapter_health_history(mut db, "one", first.next, 2)?
+        assert last.next.is_none() && last.items.len() == 2
+        assert last.items[0].status is .Unhealthy("weather.down")
+        assert last.items[0].source is .Adapter(t) && t == earlier
+        assert last.items[0].observed_at == at && last.items[1].receive_order == 1
+        let bad = HealthCursor { adapter_id: "one", before_receive_order: 0 }
+        assert (try {
+            let _ = list_adapter_health_history(mut db, "one", .Some(bad), 2)?
+            false
+        } catch { InstanceError.InvalidPage => true, _ => ? })
+        assert (try {
+            let _ = list_adapter_health_history(mut db, "one", .None, 201)?
+            false
+        } catch { InstanceError.InvalidPage => true, _ => ? })
+        assert (try {
+            let _ = list_adapter_health_history(mut db, "missing", .None, 1)?
+            false
+        } catch { InstanceError.NotFound => true, _ => ? })
+    }
+}

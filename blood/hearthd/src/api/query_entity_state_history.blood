@@ -1,0 +1,133 @@
+namespace hearthd.api
+
+priv fn history_problem(status: i32, code: str, detail: str, field: str = "") -> Response {
+    let response = problem(status, detail)
+    let body = response.body[0..response.body.len() - 1].clone()
+    body.push(",\"code\":\"$code\"")
+    if !field.is_empty() {
+        let location = std.json.encode("body.$field")
+        body.push(",\"errors\":[{\"location\":$location,\"message\":\"Invalid query field.\"}]")
+    }
+    body.push("}")
+    response.body = move body
+    move response
+}
+
+priv fn history_internal() -> Response { history_problem(500, "internal_error", "Internal error.") }
+
+priv fn history_sql_failure(code: i32) -> Response {
+    if code == 9 { return history_problem(503, "query_canceled", "Query canceled.") }
+    history_internal()
+}
+
+priv fn decode_history(id: sdk.EntityId, body: [u8]) -> hearthd.core.devices.HistoryQuery
+    fails { hearthd.core.devices.HistoryRequestError } {
+    std.bytes.validate_utf8(body) ?? fail .InvalidBody
+    if !paired_surrogates(body) { fail .InvalidBody }
+    let cursor = std.json.Cursor.new(body)
+    let bounds: Option<str> = .None
+    let selector: Option<str> = .None
+    let result: Option<str> = .None
+    loop {
+        let .Some(pair) = cursor.next_field() ?? fail .InvalidBody else { break }
+        let key = pair.key_str() ?? fail .InvalidBody
+        if key == "select_field" && selector.is_none() {
+            selector = .Some(pair.value.as_str() ?? fail .InvalidBody)
+        } else {
+            let bytes = pair.value.raw() ?? fail .InvalidBody
+            let raw = std.text.from_utf8_slice(bytes) ?? fail .InvalidBody
+            if key == "range" && bounds.is_none() { bounds = .Some(move raw) }
+            else if key == "result" && result.is_none() { result = .Some(move raw) }
+            else { fail .InvalidBody }
+        }
+    }
+    if !cursor.at_end() { fail .InvalidBody }
+    hearthd.core.devices.parse_history_options(id, bounds ?? fail .InvalidBody,
+        selector ?? fail .InvalidBody, result ?? fail .InvalidBody)?
+}
+
+priv fn history_token(text: str) -> bool {
+    if text.is_empty() { return false }
+    for c in text.chars() {
+        if c <= 32 || c >= 127 { return false }
+        for separator in "()<>@,;:\\\"/[]?=".chars() {
+            if c == separator { return false }
+        }
+    }
+    true
+}
+
+priv fn history_media(header: str) -> bool {
+    let end = header.find(";") ?? header.len()
+    if std.text.ascii_lower_str(header[0..end].trim()) != "application/json" { return false }
+    let seen: Map<str, str> = Map.new()
+    while end < header.len() {
+        let start = end + 1
+        let quoted = false
+        let escaped = false
+        end = start
+        while end < header.len() {
+            let c = header.byte(end)
+            if c == '\r' || c == '\n' { return false }
+            if escaped { escaped = false }
+            else if quoted && c == '\\' { escaped = true }
+            else if c == '"' { quoted = !quoted }
+            else if !quoted && c == ';' { break }
+            end += 1
+        }
+        if quoted { return false }
+        let part = header[start..end].trim()
+        if end == header.len() && part.is_empty() { break }
+        let pair = std.text.splitn(part, "=", 2)
+        if pair.len() != 2 { return false }
+        let name = std.text.ascii_lower_str(pair[0].trim())
+        if !history_token(name) { return false }
+        let value = pair[1].trim()
+        if value.len() >= 2 && value.starts_with("\"") && value.ends_with("\"") {
+            value = value[1..value.len() - 1].clone()
+        } else if !history_token(value) { return false }
+        if seen.lookup(name) is .Some(old) {
+            if old != value { return false }
+        } else { seen.insert(move name, move value) }
+    }
+    true
+}
+
+/// POST /v1/entities/{entity_id}/state/history. Display always uses the household system.
+pub fn query_entity_state_history(mut db: hearthd.storage.Database, target: Target, content_type: str,
+    body: [u8], now: std.time.Timestamp, household: str) -> Response needs { hearthd.storage.SQLite } {
+    let path = target.segments
+    if path.len() != 5 || path[0] != "v1" || path[1] != "entities" || path[3] != "state" || path[4] != "history" {
+        return problem(404, "not found")
+    }
+    if body.len() > 1048576 { return problem(413, "request body is too large limit=1048576 bytes") }
+    if body.is_empty() { return problem(400, "request body is required") }
+    if !history_media(content_type) {
+        return history_problem(415, "invalid_query", "Expected application/json.")
+    }
+    let id = sdk.EntityId.parse(path[2]) ?? return history_problem(400, "invalid_query", "Invalid Entity ID.")
+    let query = decode_history(id, body) catch {
+        hearthd.core.devices.HistoryRequestError.InvalidDuration =>
+            return history_problem(400, "invalid_query", "Invalid bucket duration.", "result.bucket.duration"),
+        hearthd.core.devices.HistoryRequestError.InvalidBody | hearthd.core.devices.HistoryRequestError.InvalidMetricOperation =>
+            return history_problem(400, "invalid_query", "Invalid query body."),
+    }
+    let answer = hearthd.core.devices.query_history(mut db, query, now) catch {
+        hearthd.core.devices.HistoryQueryError.EntityNotFound =>
+            return history_problem(404, "entity_not_found", "Entity not found."),
+        hearthd.core.devices.HistoryQueryError.UnsupportedSource =>
+            return history_problem(422, "unsupported_source", "History query failed."),
+        hearthd.core.devices.HistoryQueryError.InvalidQuery(field) =>
+            return history_problem(422, "invalid_query", "History query failed.", field),
+        hearthd.core.devices.HistoryQueryError.ValueType(field) =>
+            return history_problem(422, "value_type", "History query failed.", field),
+        hearthd.core.devices.HistoryQueryError.QueryLimit(field) =>
+            return history_problem(422, "query_limit", "History query failed.", field),
+        hearthd.storage.StorageError.SQLiteCode(code) => return history_sql_failure(code),
+        hearthd.storage.StorageError.Create(_) | hearthd.storage.StorageError.InvalidInput |
+        hearthd.storage.StorageError.Parameters | hearthd.storage.StorageError.InvalidColumn |
+        hearthd.storage.StorageError.Configuration => return history_internal(),
+    }
+    let display = answer.display(if household == "us" { .US } else { .Metric }) ?? return history_internal()
+    paired_history(answer, display)
+}

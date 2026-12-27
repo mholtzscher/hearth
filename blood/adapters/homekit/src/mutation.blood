@@ -1,0 +1,34 @@
+namespace homekit
+
+priv enum MutationResult {
+    Saved(Exposure),
+    Removed,
+    Reset(PairingStatus),
+    Store(StoreError),
+    ReloadFailed,
+    Busy,
+    Interrupted,
+}
+
+/// Use the inventory pinned at prepare time. Report success only after the HAP reload.
+priv fn finish(call: sdk.Call, inventory: Option<sdk.BridgeInventory>, result: MutationResult)
+    -> sdk.CallOutcome fails { sdk.CallError } {
+    match result {
+        .Saved(e) => {
+            let .Some(inv) = inventory else { return .Failed(sdk.CallFailure.parse("invalid_response")?) }
+            let truncated = false
+            checked_result(call, try describe_accessory(e, inv, mut truncated))?
+        },
+        .Removed | .Store(.MissingExposure) => {
+            let device = text_argument(call.arguments().object(), "device_id")
+            checked_result(call, try removal_result(device, result is .Removed))?
+        },
+        .Reset(status) => pairing_info(call, status)?,
+        .Store(.DurabilityUncertain) => .Unknown(sdk.CallUncertainty.parse("store_write_failed")?),
+        .Store(.CapacityReached) => refused_call("capacity_reached")?,
+        .Store(_) => refused_call("store_write_failed")?,
+        .ReloadFailed => .Failed(sdk.CallFailure.parse("reload_failed")?),
+        .Busy => refused_call("bridge_busy")?,
+        .Interrupted => .Unknown(sdk.CallUncertainty.parse("bridge_mutation_interrupted")?),
+    }
+}

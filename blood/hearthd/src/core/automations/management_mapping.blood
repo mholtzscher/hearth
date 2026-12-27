@@ -1,0 +1,33 @@
+namespace hearthd.core.automations
+
+priv fn head_query() -> str {
+    """
+    SELECT a.id,a.revision,r.definition_json,a.created_at,a.updated_at FROM automations a
+    LEFT JOIN automation_definition_revisions r ON r.automation_id=a.id AND r.revision=a.revision
+    """
+}
+
+// A missing revision is corruption. Decode durable structure and fixed-width UTC
+// timestamps without consulting current dependencies.
+priv fn record_from_row(row: Vec<hearthd.storage.Value>) -> Record fails { hearthd.storage.StorageError } {
+    let .Text(id) = row[0] else { fail .InvalidColumn }
+    let .Integer(revision) = row[1] else { fail .InvalidColumn }
+    if !automation_id_valid(id) || revision < 1 { fail .InvalidColumn }
+    Record {
+        automation: definition_from_row(row)?,
+        created_at: timer_time(row[3])?,
+        updated_at: timer_time(row[4])?,
+        sequence_statuses: [],
+    }
+}
+
+priv fn read_head(mut db: hearthd.storage.Database, id: str) -> Option<Record>
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let result: Option<Record> = .None
+    db.query("${head_query()} WHERE a.id=?", [.Text(id.clone())]) { row =>
+        let .Ok(record) = try record_from_row(row) else { return .Err(.InvalidColumn) }
+        result = .Some(move record)
+        .Ok(())
+    }?
+    move result
+}

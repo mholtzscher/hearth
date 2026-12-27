@@ -1,0 +1,33 @@
+namespace hearthd.tools
+
+@derive(std.Json)
+priv struct RetirementReceipt {
+    adapter_id: str,
+    retired_at: str,
+    retired: bool,
+}
+
+pub fn retire_adapter(mut db: hearthd.storage.Database, p: Parameters) -> ToolResult
+    needs { hearthd.storage.SQLite, std.sys.Clock } {
+    if (try p.only(["adapter_id"])).is_err() { return invalid_parameters(.UnknownProperty(["adapter_id"])) }
+    let id = match try management_id(p) {
+        .Ok(value) => move value,
+        .Err(e) => return management_input_error(e),
+    }
+    let at = hearthd.core.adapters.retire_adapter(mut db, id, std.sys.Clock.wall()) catch {
+        hearthd.core.adapters.InstanceError.InvalidId => return invalid_management_id(),
+        hearthd.core.adapters.InstanceError.NotFound => return adapter_missing(),
+        hearthd.core.adapters.InstanceError.InvalidPage => return invalid_adapter_page(),
+        hearthd.core.adapters.RetirementError.Active =>
+            return failure("adapter_online", "adapter has an active runtime", "{}"),
+        hearthd.core.adapters.RetirementError.OwnsDevices =>
+            return failure("adapter_owns_devices", "adapter still owns devices", "{}"),
+        hearthd.core.adapters.RetirementError.FunctionRunning =>
+            return failure("adapter_function_running", "adapter has a running function invocation", "{}"),
+        hearthd.core.adapters.RetirementError.Indeterminate(_) |
+        hearthd.storage.StorageError.Create(_) | hearthd.storage.StorageError.InvalidInput |
+        hearthd.storage.StorageError.SQLiteCode(_) | hearthd.storage.StorageError.Parameters |
+        hearthd.storage.StorageError.InvalidColumn | hearthd.storage.StorageError.Configuration => return internal_error(),
+    }
+    success(RetirementReceipt { adapter_id: move id, retired_at: std.time.format_rfc3339(at), retired: true })
+}

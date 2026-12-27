@@ -1,0 +1,60 @@
+namespace hearthd.core.expr
+
+priv fn rejected(source: str, initial: bool) -> CompileError {
+    let result = try Program.compile(source, initial)
+    match move result {
+        .Err(error) => error,
+        .Ok(_) => {
+            assert false
+            fault("unexpected_success")
+        }
+    }
+}
+
+test "initial scope checks dormant branches and allows local names absent from the environment" {
+    for s in ["vars.x", "steps.read.output", "false ? vars.x : 1", r"$env.vars.x", "true || steps.x", "filter([], {vars.x})"] {
+        assert rejected(s, true).code == "expression_type"
+        let _ = Program.compile(s, false)?
+    }
+    let _ = Program.compile("let vars = 1; vars + 1", true)?
+    let _ = Program.compile("{id: run.id, kind: trigger.kind}", true)?
+    for s in ["let run = 1; run", "let x = 1; let x = 2; x", "let len = 1; len", "(let x = 2; x); x"] {
+        assert rejected(s, true).located
+    }
+}
+
+test "byte spans refer to source tokens after multibyte input" {
+    let unknown = rejected("\"é\" == \"é\" ? unknown : nil", false)
+    assert unknown.located && unknown.start == 15 && unknown.end == 22
+    let mismatch = rejected("'é' + false", false)
+    assert mismatch.start == 5 && mismatch.end == 6
+    let trailing = rejected("'私' +", false)
+    assert trailing.start == 6 && trailing.end == 7
+    let arg = rejected("upper(1)", false)
+    assert arg.start == 6 && arg.end == 7
+    let end = rejected("vars[", false)
+    assert end.start == 4 && end.end == 5
+}
+
+test "only native builtin calls with valid arity and compatible operands compile" {
+    for s in [
+        "now()", "::now()", "timezone('UTC')", "::date('2026-01-01')", "vars.fn()", "has(vars,'x')",
+        "get(vars,'x',1)", "get([1],'x')", "max(1, true)", "map([1], {nil})", "vars.x = 1", "::len()", "merge({})", "min()", "sort([], 'asc', 1)",
+        "map([])", "filter([1], {#})", "map([1], {#.field})", "filter([], {42})", "all(1, {true})", "map([], {#acc})", "filter([], {#index == 0})",
+        "#", "1 && true", "3 ? 1 : 2", "1 + true", "upper(2)", "vars.x ?? 1 + 2", "1.5 % 1",
+    ] {
+        assert rejected(s, false).code == "expression_type"
+    }
+}
+
+test "matches reports invalid literal patterns at the operator and defers dynamic patterns" {
+    let ascii = rejected("'abc' matches '['", false)
+    assert ascii.code == "expression_type" && ascii.located
+    assert ascii.start == 6 && ascii.end == 13
+    let error = rejected("'é' matches '['", false)
+    assert error.code == "expression_type" && error.located
+    assert error.start == 5 && error.end == 12
+    assert rejected("false && 'a' not matches '(?!x)'", false).located
+    let _ = Program.compile("'a' matches vars.pattern", false)?
+    let _ = Program.compile("'a' matches '^a+'", false)?
+}

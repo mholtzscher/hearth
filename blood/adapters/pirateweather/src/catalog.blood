@@ -1,0 +1,39 @@
+namespace pirateweather
+
+priv enum Kind {
+    Sensor(sdk.SensorSupport)
+    Numeric(sdk.QuantityKind, str)
+}
+
+priv struct Field {
+    key: str
+    name: str
+    provider: str
+    metric: Option<sdk.ForecastMetric>
+    kind: Kind
+    maximum: f64
+    scale: f64
+}
+
+priv fn fields() -> Vec<Field> {
+    [
+        Field { key: "temperature", name: "Temperature", provider: "temperature", metric: .None, kind: .Sensor(.Temperature), maximum: 1000.0, scale: 1000.0 },
+        Field { key: "apparent-temperature", name: "Feels-like Temperature", provider: "apparentTemperature", metric: .None, kind: .Sensor(.Temperature), maximum: 1000.0, scale: 1000.0 },
+        Field { key: "relative-humidity", name: "Relative Humidity", provider: "humidity", metric: .Some(.Humidity), kind: .Sensor(.RelativeHumidity), maximum: 100.0, scale: 100.0 },
+        Field { key: "pressure", name: "Sea-level Pressure", provider: "pressure", metric: .Some(.Pressure), kind: .Sensor(.Pressure), maximum: 2000.0, scale: 1.0 },
+        Field { key: "wind-speed", name: "Wind Speed", provider: "windSpeed", metric: .Some(.WindSpeed), kind: .Sensor(.Speed), maximum: 200.0, scale: 1.0 },
+        Field { key: "wind-gust", name: "Wind Gust", provider: "windGust", metric: .Some(.WindGust), kind: .Sensor(.Speed), maximum: 200.0, scale: 1.0 },
+        Field { key: "wind-direction", name: "Wind Direction", provider: "windBearing", metric: .Some(.WindDirection), kind: .Numeric(.WindDirection, "deg"), maximum: 360.0, scale: 1.0 },
+        Field { key: "precipitation-rate", name: "Precipitation Rate (Liquid Equivalent)", provider: "precipIntensity", metric: .Some(.PrecipitationRate), kind: .Numeric(.PrecipitationRate, "mm/h"), maximum: 10000.0, scale: 1.0 },
+        Field { key: "precipitation-probability", name: "Precipitation Probability", provider: "precipProbability", metric: .Some(.PrecipitationProbability), kind: .Numeric(.PrecipitationProbability, "%"), maximum: 100.0, scale: 100.0 },
+        Field { key: "cloud-cover", name: "Cloud Cover", provider: "cloudCover", metric: .Some(.CloudCover), kind: .Numeric(.CloudCover, "%"), maximum: 100.0, scale: 100.0 },
+        Field { key: "uv-index", name: "UV Index", provider: "uvIndex", metric: .Some(.UvIndex), kind: .Numeric(.UVIndex, "index"), maximum: 100.0, scale: 1.0 },
+    ]
+}
+
+priv fn field_support(f: Field) -> sdk.Support fails { sdk.MeasurementError } {
+    match f.kind {
+        .Sensor(s) => .Sensor(s)
+        .Numeric(kind, unit) => .Numeric(sdk.NumericSupport.sensor(.Some(kind), unit, 0.0, f.maximum, .None)?)
+    }
+}

@@ -1,0 +1,76 @@
+namespace hearthd.core.expr
+
+priv fn array_case(name: str, args: [Value]) -> Value fails { EvalError } {
+    let b = Budget.new()
+    array_builtin(name, args, mut b)?
+}
+
+test "first last and get preserve negative offsets and missing results" {
+    let a: Value = .Array([.Integer(3), .Integer(8)])
+    assert array_case("first", [a.clone()])? is .Integer(i) && i == 3
+    assert array_case("last", [a.clone()])? is .Integer(j) && j == 8
+    assert array_case("get", [a.clone(), .Integer(-2)])? is .Integer(k) && k == 3
+    assert array_case("get", [a.clone(), .Integer(-3)])? is .Nil
+    assert array_case("last", [.Array([])])? is .Nil
+    assert array_case("get", [.Nil, .Text("missing")])? is .Nil
+    assert array_case("get", [.Object(Map.new()), .Text("missing")])? is .Nil
+    assert (try array_case("get", [a, .Boolean(true)])) is .Err(.Runtime)
+}
+
+test "take clips at length and rejects negative and fractional counts" {
+    let a: Value = .Array([.Integer(1)])
+    assert equal_values(array_case("take", [a.clone(), .Integer(3)])?, a, true)
+    assert array_case("take", [a.clone(), .Integer(0)])? is .Array(xs) && xs.is_empty()
+    assert (try array_case("take", [a.clone(), .Integer(-1)])) is .Err(.Runtime)
+    assert (try array_case("take", [a, .Real(0.5)])) is .Err(.Runtime)
+}
+
+test "map projections agree on insertion order and later fields win" {
+    let a: Value = .Array([.Text("z"), .Integer(1)])
+    let b: Value = .Array([.Text("a"), .Integer(2)])
+    let pairs: Value = .Array([a.clone(), b])
+    let obj = array_case("fromPairs", [pairs.clone()])?
+    assert equal_values(array_case("toPairs", [obj.clone()])?, pairs, true)
+    assert equal_values(array_case("keys", [obj.clone()])?, .Array([.Text("z"), .Text("a")]), true)
+    assert equal_values(array_case("values", [obj.clone()])?, .Array([.Integer(1), .Integer(2)]), true)
+    let change = array_case("fromPairs", [.Array([a, .Array([.Text("z"), .Nil])])])?
+    let merged = array_case("merge", [obj, change])?
+    assert equal_values(array_case("values", [merged])?, .Array([.Nil, .Integer(2)]), true)
+}
+
+test "concat preserves nesting while flatten descends and uniq retains first numeric type" {
+    let a: Value = .Array([.Integer(1), .Array([.Real(1.0), .Array([.Integer(4)])])])
+    let joined = array_case("concat", [a, .Array([.Integer(3)])])?
+    assert joined is .Array(items) && items.len() == 3 && items[1] is .Array(_)
+    let flat = array_case("flatten", [joined])?
+    assert equal_values(flat, .Array([.Integer(1), .Real(1.0), .Integer(4), .Integer(3)]), true)
+    let unique = array_case("uniq", [flat])?
+    assert equal_values(unique, .Array([.Integer(1), .Integer(4), .Integer(3)]), true)
+    assert equal_values(array_case("reverse", [unique])?, .Array([.Integer(3), .Integer(4), .Integer(1)]), true)
+}
+
+test "sort compares mixed numbers and descending text and rejects incomparable values" {
+    let a: Value = .Array([.Integer(3), .Integer(1), .Real(2.0)])
+    assert equal_values(array_case("sort", [a.clone()])?, .Array([.Integer(1), .Real(2.0), .Integer(3)]), true)
+    let text: Value = .Array([.Text("a"), .Text("z")])
+    assert equal_values(array_case("sort", [text, .Text("desc")])?, .Array([.Text("z"), .Text("a")]), true)
+    assert (try array_case("sort", [a, .Text("down")])) is .Err(.Runtime)
+    assert (try array_case("sort", [.Array([.Integer(1), .Nil])])) is .Err(.Runtime)
+}
+
+test "malformed pairs types and arities fail before indexing" {
+    assert (try array_case("fromPairs", [.Array([.Array([])])])) is .Err(.Runtime)
+    assert (try array_case("fromPairs", [.Array([.Array([.Integer(1), .Nil])])])) is .Err(.Runtime)
+    assert (try array_case("merge", [.Object(Map.new())])) is .Err(.Runtime)
+    assert (try array_case("concat", [.Array([]), .Nil])) is .Err(.Runtime)
+    assert (try array_case("get", [])) is .Err(.Runtime)
+    assert (try array_case("keys", [.Nil])) is .Err(.Runtime)
+}
+
+test "nested copies spend shared capacity before cloning" {
+    let b = Budget.new()
+    b.charge(131065)?
+    let a: Value = .Array([.Array([.Text("abcd")])])
+    let copied = array_builtin("reverse", [a], mut b)?
+    assert (try array_builtin("reverse", [copied], mut b)) is .Err(.Limit)
+}

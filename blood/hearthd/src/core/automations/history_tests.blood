@@ -1,0 +1,144 @@
+namespace hearthd.core.automations
+
+test "detail reads pinned revision and rejects a contradictory match independently of summary" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("history.db")?, .Create)?
+        defer db.close()?
+        hearthd.core.automations.seed_history(mut db)?
+        let parent = "aut_01950000-0000-7000-8000-000000000010"
+        let id = "arn_01950000-0000-7000-8000-000000000020"
+        let detail = get_history(mut db, parent, id)?
+        let .DeviceFact(fact) = detail.summary.source else { fail NotFound {} }
+        let .Observation { value, .. } = fact.evidence else { fail NotFound {} }
+        assert value.json() == "4" && std.json.decode<f64>(value.json())? == 4.0
+        if detail.detail is .Run(run) {
+            assert run.matched_trigger_ids == ["tree-high"]
+            assert run.initialization is .Initialized(_)
+            assert run.executions.len() == 1 && run.executions[0].phase is .Running
+            let .Notification(proof) = run.executions[0].evidence else { fail NotFound {} }
+            assert proof.attempt_id == "ntf_01980000-0000-7000-8000-000000000001"
+        } else { assert false }
+        db.batch("UPDATE automation_history SET fact_value_json='2'")?
+        let bad = try {
+            let _ = get_history(mut db, parent, id)?
+            false
+        } catch {
+            hearthd.storage.StorageError.InvalidColumn => true,
+            _ => ?,
+        }
+        assert bad
+        assert list_history(mut db, parent, .None, .None, 1)?.items.len() == 1
+    }
+}
+
+// Synthetic SQLite fixture for native endpoint tests.
+pub fn seed_history(mut db: hearthd.storage.Database) needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    db.batch("""
+        INSERT INTO automation_definition_revisions VALUES ('aut_01950000-0000-7000-8000-000000000010',1,'{"name":"High tree pollen","enabled":true,"triggers":[{"id":"tree-high","kind":"observation","entity_id":"ent_01950000-0000-7000-8000-000000000001","dispositions":["applied"],"comparisons":[{"value_pointer":"","operator":"gte","operand":4}]}],"steps":[{"id":"notify","kind":"notification","destination_id":"ndst_01950000-0000-7000-8000-000000000002","title":"High tree pollen","message":"Tree pollen is high today"}]}');
+        INSERT INTO automation_history(id,automation_id,automation_name,kind,revision,recorded_at,
+            fact_id,fact_family,fact_entity_id,fact_variant,fact_causation_id,fact_value_json,fact_emitted_at,
+            definition_revision,run_source,run_status,run_started_at,run_matched_trigger_ids_json,
+            condition_decision_json,data_evidence,value_initialization_json)
+        VALUES ('arn_01950000-0000-7000-8000-000000000020','aut_01950000-0000-7000-8000-000000000010','High tree pollen','run',1,'2026-10-11T10:00:00.000000000Z',
+            'fct_01950000-0000-7000-8000-000000000030','observation','ent_01950000-0000-7000-8000-000000000001',
+            'applied','obs_01950000-0000-7000-8000-000000000040','4','2026-10-11T10:00:00.000000000Z',1,'device_fact','running','2026-10-11T10:00:00.000000000Z',
+            '["tree-high"]','{"mode":"not_configured","bypass_requested":false}','recorded',
+            '{"kind":"initialized","recorded_at":"2026-10-11T10:00:00Z","values":{}}');
+        INSERT INTO automation_step_executions VALUES ('arn_01950000-0000-7000-8000-000000000020','notify',0,'notification','running','2026-10-11T10:00:00.000000000Z',NULL,
+            '{"attempt_id":"ntf_01980000-0000-7000-8000-000000000001","inputs":{"title":"High tree pollen","message":"Tree pollen is high today"}}');
+        """)?
+}
+
+// Synthetic SQLite fixture for native endpoint tests.
+pub fn seed_references(mut db: hearthd.storage.Database) needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    db.batch("""
+        INSERT INTO devices(id,kind,name,created_at,updated_at) VALUES ('dev_fixture','sensor','Garden','a','a');
+        INSERT INTO entities(id,device_id,name,type_id,support_json,created_at,updated_at)
+        VALUES ('ent_01950000-0000-7000-8000-000000000001','dev_fixture','Pollen','hearth.numericsensor/v1',
+            '{"state":{"unit":"1","quantity_kind":"category_level","minimum":1,"maximum":5},"operations":{}}','a','a');
+        INSERT INTO notification_destinations VALUES
+            ('ndst_01950000-0000-7000-8000-000000000002','discord-main','household','run_fixture','Household alerts');
+        """)?
+}
+
+// Synthetic SQLite fixture for native endpoint tests.
+pub fn seed_acceptance(mut db: hearthd.storage.Database) needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    db.batch("""
+        UPDATE automation_history SET run_status='succeeded',run_completed_at='2026-10-11T10:00:01.000000000Z';
+        UPDATE automation_step_executions SET phase='succeeded',completed_at='2026-10-11T10:00:01.000000000Z',
+            evidence_json=json_set(evidence_json,'$.outcome','accepted');
+        """)?
+}
+
+// Synthetic SQLite fixture for native endpoint tests.
+pub fn seed_interruption(mut db: hearthd.storage.Database) needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    db.batch("""
+        UPDATE automation_history SET run_status='interrupted',run_failure_code='core_restarted';
+        UPDATE automation_step_executions SET phase='interrupted',
+            evidence_json=json_set(json_remove(evidence_json,'$.outcome'),'$.reason_code','core_restarted');
+        """)?
+}
+
+// Synthetic SQLite fixture for native endpoint tests.
+pub fn seed_invalid_receipt(mut db: hearthd.storage.Database) needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    db.batch("""
+        UPDATE automation_step_executions SET evidence_json=json_set(evidence_json,'$.receipt','123456789');
+        """)?
+}
+
+// Synthetic SQLite fixture for native endpoint tests.
+pub fn seed_busy_skip(mut db: hearthd.storage.Database) needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    db.batch("""
+        INSERT INTO automation_history(id,automation_id,automation_name,kind,revision,recorded_at,
+            fact_id,fact_family,fact_entity_id,fact_variant,fact_causation_id,fact_value_json,fact_emitted_at,
+            fact_previous_value_json,skip_source,skip_reason,skip_matched_triggers_json,condition_decision_json)
+        SELECT 'ask_01950000-0000-7000-8000-000000000020',automation_id,automation_name,'skip',revision,recorded_at,
+            'fct_01950000-0000-7000-8000-000000000031',fact_family,fact_entity_id,fact_variant,
+            'obs_01950000-0000-7000-8000-000000000041',fact_value_json,fact_emitted_at,
+            'null','device_fact','automation_busy','[{"id":"tree-high","kind":"observation","entity_id":"ent_01950000-0000-7000-8000-000000000001","dispositions":["applied"],"comparisons":[{"value_pointer":"","operator":"gte","operand":4}]}]',condition_decision_json
+        FROM automation_history;
+        """)?
+}
+
+test "matching IDs follow snapshot order even after a revision change" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("order.db")?, .Create)?
+        defer db.close()?
+        seed_history(mut db)?
+        db.batch("""
+            INSERT INTO automation_definition_revisions
+            SELECT automation_id,2,json_insert(definition_json,'$.triggers[#]',
+                json_set(json_extract(definition_json,'$.triggers[0]'),'$.id','also-high'))
+            FROM automation_definition_revisions WHERE revision=1;
+            UPDATE automation_history SET revision=2,definition_revision=2,
+                run_matched_trigger_ids_json='["tree-high","also-high"]';
+            INSERT INTO automation_definition_revisions
+            SELECT automation_id,3,json_set(definition_json,'$.name','Changed')
+            FROM automation_definition_revisions WHERE revision=1;
+            INSERT INTO automations SELECT automation_id,3,recorded_at,recorded_at FROM automation_history;
+            """)?
+        let parent = "aut_01950000-0000-7000-8000-000000000010"
+        let id = "arn_01950000-0000-7000-8000-000000000020"
+        let detail = get_history(mut db, parent, id)?
+        assert detail.summary.revision == 2
+        if detail.detail is .Run(run) {
+            assert run.snapshot.name() == "High tree pollen"
+            assert run.matched_trigger_ids == ["tree-high","also-high"]
+        } else { assert false }
+        db.batch("""
+            UPDATE automation_history SET run_matched_trigger_ids_json='["also-high","tree-high"]';
+            """)?
+        let rejected = try {
+            let _ = get_history(mut db, parent, id)?
+            false
+        } catch {
+            hearthd.storage.StorageError.InvalidColumn => true,
+            _ => ?,
+        }
+        assert rejected
+    }
+}

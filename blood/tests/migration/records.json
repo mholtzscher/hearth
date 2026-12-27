@@ -1,0 +1,226 @@
+{
+  "attempt": {
+    "ID": "ntf_01a2b07e-5d30-7d98-bc87-a2a5febf678c",
+    "DestinationID": "ndst_01a2b07e-5d30-7c3c-bf29-ffe55581e6d2",
+    "DestinationName": "Home",
+    "Route": {
+      "AdapterID": "notify-legacy",
+      "LocalKey": "home",
+      "RuntimeID": "run_01a2b07e-5d30-7589-8c6b-2411d98017c0"
+    },
+    "Message": {
+      "Title": "Notes",
+      "Text": "Dashboard updated."
+    },
+    "StartedAt": "2026-12-26T03:56:41.136891Z",
+    "Deadline": "2026-12-26T03:56:51.136891Z",
+    "CompletedAt": "2026-12-26T03:56:41.136983Z",
+    "Outcome": "accepted",
+    "ReasonCode": "",
+    "Receipt": "synthetic-receipt-001"
+  },
+  "conversation": {
+    "ID": "aconv_01a2b07e5d297b1fa1b9844f71e69e43",
+    "CreatedAt": "2026-12-26T03:56:41.12973Z"
+  },
+  "dashboard": {
+    "id": "dash_01a2b07e-5d25-7e5f-bcf7-416088543bee",
+    "revision": 2,
+    "definition": {
+      "schema_version": 1,
+      "catalog_version": "hearth.dashboard/v1",
+      "title": "Legacy notes",
+      "spec": {
+        "elements": {
+          "a": {
+            "props": {
+              "text": "Hello"
+            },
+            "type": "Note"
+          },
+          "root": {
+            "children": [
+              "a"
+            ],
+            "props": {
+              "gap": "small"
+            },
+            "type": "Stack"
+          }
+        },
+        "root": "root"
+      }
+    },
+    "created_at": "2026-12-26T03:56:41.125942Z",
+    "updated_at": "2026-12-26T03:56:41.136278Z"
+  },
+  "destination": {
+    "ID": "ndst_01a2b07e-5d30-7c3c-bf29-ffe55581e6d2",
+    "Name": "Home",
+    "Available": true
+  },
+  "goose_version": 36,
+  "history": [
+    {
+      "ID": 1,
+      "Role": "user",
+      "Content": "Rename this draft to Legacy notes.",
+      "ToolCalls": null,
+      "Calls": null,
+      "ToolCallID": "",
+      "ToolName": "",
+      "Artifacts": null,
+      "ViewContext": {
+        "definition": {
+          "schema_version": 1,
+          "catalog_version": "hearth.dashboard/v1",
+          "title": "First",
+          "spec": {
+            "elements": {
+              "a": {
+                "props": {
+                  "text": "Hello"
+                },
+                "type": "Note"
+              },
+              "root": {
+                "children": [
+                  "a"
+                ],
+                "props": {
+                  "gap": "small"
+                },
+                "type": "Stack"
+              }
+            },
+            "root": "root"
+          }
+        }
+      },
+      "AutomationContext": null,
+      "Answer": null,
+      "CreatedAt": "2026-12-26T03:56:41.131771Z"
+    },
+    {
+      "ID": 2,
+      "Role": "assistant",
+      "Content": "",
+      "ToolCalls": [
+        "compose_view"
+      ],
+      "Calls": [
+        {
+          "id": "legacy-edit",
+          "name": "compose_view",
+          "arguments": "{\"mode\":\"edit\",\"changes\":[{\"op\":\"set_title\",\"title\":\"Legacy notes\"}]}"
+        }
+      ],
+      "ToolCallID": "",
+      "ToolName": "",
+      "Artifacts": null,
+      "ViewContext": null,
+      "AutomationContext": null,
+      "Answer": null,
+      "CreatedAt": "2026-12-26T03:56:41.134484Z"
+    },
+    {
+      "ID": 3,
+      "Role": "tool",
+      "Content": "{\"kind\":\"hearth.view\",\"artifact_id\":\"view_01a2b07e-5d2f-7743-9b41-20f3902a4b16\",\"definition\":{\"schema_version\":1,\"catalog_version\":\"hearth.dashboard/v1\",\"title\":\"Legacy notes\",\"spec\":{\"root\":\"root\",\"elements\":{\"a\":{\"type\":\"Note\",\"props\":{\"text\":\"Hello\"}},\"root\":{\"type\":\"Stack\",\"props\":{\"gap\":\"small\"},\"children\":[\"a\"]}}}}}",
+      "ToolCalls": null,
+      "Calls": null,
+      "ToolCallID": "legacy-edit",
+      "ToolName": "compose_view",
+      "Artifacts": [
+        {
+          "kind": "hearth.view",
+          "artifact_id": "view_01a2b07e-5d2f-7743-9b41-20f3902a4b16",
+          "definition": {
+            "schema_version": 1,
+            "catalog_version": "hearth.dashboard/v1",
+            "title": "Legacy notes",
+            "spec": {
+              "root": "root",
+              "elements": {
+                "a": {
+                  "type": "Note",
+                  "props": {
+                    "text": "Hello"
+                  }
+                },
+                "root": {
+                  "type": "Stack",
+                  "props": {
+                    "gap": "small"
+                  },
+                  "children": [
+                    "a"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      ],
+      "ViewContext": null,
+      "AutomationContext": null,
+      "Answer": null,
+      "CreatedAt": "2026-12-26T03:56:41.135486Z"
+    },
+    {
+      "ID": 4,
+      "Role": "assistant",
+      "Content": "Draft updated.",
+      "ToolCalls": null,
+      "Calls": null,
+      "ToolCallID": "",
+      "ToolName": "",
+      "Artifacts": null,
+      "ViewContext": null,
+      "AutomationContext": null,
+      "Answer": null,
+      "CreatedAt": "2026-12-26T03:56:41.135698Z"
+    }
+  ],
+  "household_process_only": {
+    "Timezone": "UTC",
+    "UnitSystem": "metric"
+  },
+  "turn": {
+    "Reply": "Draft updated.",
+    "ToolCalls": [
+      "compose_view"
+    ],
+    "Artifacts": [
+      {
+        "kind": "hearth.view",
+        "artifact_id": "view_01a2b07e-5d2f-7743-9b41-20f3902a4b16",
+        "definition": {
+          "schema_version": 1,
+          "catalog_version": "hearth.dashboard/v1",
+          "title": "Legacy notes",
+          "spec": {
+            "root": "root",
+            "elements": {
+              "a": {
+                "type": "Note",
+                "props": {
+                  "text": "Hello"
+                }
+              },
+              "root": {
+                "type": "Stack",
+                "props": {
+                  "gap": "small"
+                },
+                "children": [
+                  "a"
+                ]
+              }
+            }
+          }
+        }
+      }
+    ]
+  }
+}

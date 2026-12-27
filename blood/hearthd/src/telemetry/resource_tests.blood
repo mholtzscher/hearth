@@ -1,0 +1,48 @@
+namespace hearthd.telemetry
+
+priv fn lookup_attribute(resource: Resource, key: str) -> Option<str> {
+    for item in resource.items {
+        if item.key == key { return .Some(item.value.clone()) }
+    }
+    .None
+}
+
+test "resource defaults, decoding and overrides preserve precedence" {
+    provide { std.sys.Env.Test, std.sys.Random.Fixed } {
+        std.sys.Env.Test.set_hostname("host-a")
+        let defaults = build_resource("0.46.0")?
+        assert lookup_attribute(defaults, "service.name") == .Some("hearthd")
+        assert lookup_attribute(defaults, "service.version") == .Some("0.46.0")
+        assert lookup_attribute(defaults, "host.name") == .Some("host-a")
+        let instance_id = lookup_attribute(defaults, "service.instance.id") ?? fail ConfigError {}
+        let uuid = std.Uuid.parse(instance_id) catch { _ => fail ConfigError {} }
+        assert instance_id == std.Uuid.text(uuid)
+        assert defaults.items.len() == 4
+
+        std.sys.Env.Test.set("OTEL_RESOURCE_ATTRIBUTES",
+            "deployment.environment=wanda, service.version=0.38.0%2B1, service.name=ignored, note=a%2Bb, note=last")
+        std.sys.Env.Test.set("OTEL_SERVICE_NAME", " chosen ")
+        let overridden = build_resource("0.46.0")?
+        assert lookup_attribute(overridden, "service.name") == .Some("chosen")
+        assert lookup_attribute(overridden, "service.version") == .Some("0.38.0+1")
+        assert lookup_attribute(overridden, "deployment.environment") == .Some("wanda")
+        assert lookup_attribute(overridden, "note") == .Some("last")
+        assert overridden.items.len() == 6
+    }
+}
+
+test "resource attributes reject malformed pairs and unsafe text" {
+    let parsed = parse_resource_attributes(" a = one , b=two%20three ")?
+    assert parsed.len() == 2
+    assert parsed[0].key == "a"
+    assert parsed[0].value == "one"
+    for raw in ["missing", "=v", "a=1,", "bad key=v", "a=%zz", "a=x%0Ay", "a=x\ny", "a=x\n"] {
+        assert (try parse_resource_attributes(raw)).is_err()
+    }
+    provide { std.sys.Env.Test, std.sys.Random.Fixed } {
+        assert (try build_resource("")).is_err()
+        assert (try build_resource("0.46\n0")).is_err()
+        std.sys.Env.Test.set("OTEL_RESOURCE_ATTRIBUTES", "service.version=0.1\n0")
+        assert (try build_resource("0.46.0")).is_err()
+    }
+}

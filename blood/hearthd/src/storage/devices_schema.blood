@@ -1,0 +1,242 @@
+namespace hearthd.storage
+
+priv fn create_devices_schema(mut db: Database) needs { SQLite } fails { StorageError } {
+    db.batch("""
+        CREATE TABLE commands (
+            id                     TEXT PRIMARY KEY CHECK (substr(id, 1, 4) = 'cmd_'),
+            entity_id              TEXT NOT NULL REFERENCES entities(id) ON DELETE RESTRICT,
+            adapter_id             TEXT NOT NULL CHECK (length(adapter_id) BETWEEN 1 AND 63),
+            runtime_id             TEXT REFERENCES adapter_runtimes(runtime_id) ON DELETE RESTRICT,
+            operation              TEXT NOT NULL CHECK (length(operation) BETWEEN 1 AND 63),
+            parameters_json        TEXT NOT NULL CHECK (
+                json_valid(parameters_json) AND json_type(parameters_json) = 'object'
+            ),
+            correlation_id         TEXT NOT NULL CHECK (substr(correlation_id, 1, 4) = 'cor_'),
+            status                 TEXT NOT NULL CHECK (
+                status IN (
+                    'requested', 'accepted', 'satisfied', 'dispatched', 'rejected',
+                    'adapter_unhealthy', 'entity_unavailable', 'outcome_timeout',
+                    'entity_disabled', 'internal_failure', 'interrupted'
+                )
+            ),
+            requested_at           TEXT NOT NULL,
+            deadline_at            TEXT NOT NULL,
+            accepted_at            TEXT,
+            completed_at           TEXT,
+            outcome_observation_id TEXT UNIQUE CHECK (
+                outcome_observation_id IS NULL OR substr(outcome_observation_id, 1, 4) = 'obs_'
+            ),
+            failure_code           TEXT CHECK (
+                failure_code IS NULL OR failure_code IN (
+                    'adapter_unhealthy', 'entity_unavailable', 'upstream_rejected',
+                    'outcome_timeout', 'entity_disabled', 'internal_error', 'core_restarted'
+                )
+            ),
+            CHECK (
+                (status IN ('requested', 'accepted') AND completed_at IS NULL)
+                OR (status NOT IN ('requested', 'accepted') AND completed_at IS NOT NULL)
+            ),
+            CHECK (
+                (status = 'satisfied' AND outcome_observation_id IS NOT NULL)
+                OR (status <> 'satisfied' AND outcome_observation_id IS NULL)
+            ),
+            CHECK (
+                (status IN ('requested', 'accepted', 'satisfied', 'dispatched') AND failure_code IS NULL)
+                OR (
+                    failure_code IS NOT NULL AND (
+                        (status = 'rejected' AND failure_code = 'upstream_rejected')
+                        OR (status = 'adapter_unhealthy' AND failure_code = 'adapter_unhealthy')
+                        OR (status = 'entity_unavailable' AND failure_code = 'entity_unavailable')
+                        OR (status = 'outcome_timeout' AND failure_code = 'outcome_timeout')
+                        OR (status = 'entity_disabled' AND failure_code = 'entity_disabled')
+                        OR (status = 'internal_failure' AND failure_code = 'internal_error')
+                        OR (status = 'interrupted' AND failure_code = 'core_restarted')
+                    )
+                )
+            )
+        );
+
+        CREATE INDEX commands_entity_requested_idx
+            ON commands(entity_id, requested_at DESC, id DESC);
+
+        CREATE INDEX commands_requested_idx
+            ON commands(requested_at DESC, id DESC);
+
+        CREATE TABLE observations (
+            receive_order       INTEGER PRIMARY KEY AUTOINCREMENT,
+            observation_id      TEXT NOT NULL UNIQUE CHECK (substr(observation_id, 1, 4) = 'obs_'),
+            adapter_id          TEXT NOT NULL,
+            runtime_id          TEXT REFERENCES adapter_runtimes(runtime_id) ON DELETE RESTRICT,
+            entity_id           TEXT NOT NULL,
+            disposition         TEXT NOT NULL CHECK (
+                disposition IN ('applied', 'unchanged', 'rejected')
+            ),
+            rejection_code      TEXT CHECK (
+                rejection_code IS NULL OR rejection_code IN (
+                    'unknown_entity', 'wrong_adapter', 'entity_disabled',
+                    'invalid_value', 'stale_runtime'
+                )
+            ),
+            state_value_json    TEXT CHECK (
+                state_value_json IS NULL OR json_valid(state_value_json)
+            ),
+            adapter_received_at TEXT NOT NULL,
+            source_updated_at   TEXT,
+            -- Fixed-width UTC timestamps so the retention cutoff compares lexicographically.
+            observed_at         TEXT NOT NULL,
+            CHECK (
+                (disposition = 'rejected'
+                    AND rejection_code IS NOT NULL
+                    AND state_value_json IS NULL)
+                OR (disposition <> 'rejected'
+                    AND rejection_code IS NULL
+                    AND state_value_json IS NOT NULL)
+            )
+        );
+
+        CREATE INDEX observations_observed_at_idx
+            ON observations(observed_at);
+
+        CREATE INDEX observations_entity_history_idx
+            ON observations(entity_id, receive_order DESC);
+
+        CREATE INDEX observations_entity_disposition_history_idx
+            ON observations(entity_id, disposition, receive_order DESC);
+
+        CREATE INDEX observations_entity_updates_history_idx
+            ON observations(entity_id, receive_order DESC)
+            WHERE disposition IN ('applied', 'unchanged');
+
+        CREATE TABLE entity_states (
+            entity_id           TEXT PRIMARY KEY REFERENCES entities(id) ON DELETE CASCADE,
+            observation_id      TEXT NOT NULL UNIQUE REFERENCES observations(observation_id),
+            value_json          TEXT NOT NULL CHECK (json_valid(value_json)),
+            adapter_received_at TEXT NOT NULL,
+            source_updated_at   TEXT,
+            observed_at         TEXT NOT NULL,
+            receive_order       INTEGER NOT NULL UNIQUE REFERENCES observations(receive_order)
+        );
+
+        CREATE TABLE observation_rollups (
+            entity_id TEXT NOT NULL,
+            field_path TEXT NOT NULL,
+            cell_start INTEGER NOT NULL CHECK (cell_start % 60 = 0),
+            sample_count INTEGER NOT NULL CHECK (sample_count >= 0),
+            null_count INTEGER NOT NULL CHECK (null_count >= 0),
+            invalid_count INTEGER NOT NULL CHECK (invalid_count >= 0),
+            sum_value TEXT NOT NULL,
+            min_value,
+            max_value,
+            CHECK ((sample_count = 0) = (min_value IS NULL)
+               AND (sample_count = 0) = (max_value IS NULL)),
+            PRIMARY KEY (entity_id, field_path, cell_start)
+        ) WITHOUT ROWID;
+
+        CREATE INDEX observation_rollups_cell_start_idx ON observation_rollups(cell_start);
+
+        CREATE TABLE state_changes (
+            entity_id TEXT NOT NULL,
+            field_path TEXT NOT NULL,
+            observed_at TEXT NOT NULL,
+            receive_order INTEGER NOT NULL,
+            value_json TEXT NOT NULL CHECK (json_valid(value_json)),
+            PRIMARY KEY (entity_id, field_path, observed_at, receive_order)
+        ) WITHOUT ROWID;
+
+        CREATE INDEX state_changes_observed_at_idx ON state_changes(observed_at);
+
+        CREATE TABLE entity_events (
+            receive_order  INTEGER PRIMARY KEY AUTOINCREMENT,
+            event_id       TEXT NOT NULL UNIQUE CHECK (
+                length(event_id) = 40 AND substr(event_id, 1, 4) = 'evt_'
+            ),
+            adapter_id     TEXT NOT NULL CHECK (
+                length(adapter_id) BETWEEN 1 AND 63
+                AND substr(adapter_id, 1, 1) GLOB '[a-z0-9]'
+                AND adapter_id NOT GLOB '*[^a-z0-9_-]*'
+            ),
+            runtime_id     TEXT NOT NULL CHECK (
+                length(runtime_id) = 40 AND substr(runtime_id, 1, 4) = 'run_'
+            ),
+            entity_id      TEXT NOT NULL CHECK (
+                length(entity_id) = 40 AND substr(entity_id, 1, 4) = 'ent_'
+            ),
+            correlation_id TEXT NOT NULL CHECK (
+                length(correlation_id) = 40 AND substr(correlation_id, 1, 4) = 'cor_'
+            ),
+            name           TEXT NOT NULL CHECK (
+                length(name) BETWEEN 1 AND 63
+                AND substr(name, 1, 1) GLOB '[a-z0-9]'
+                AND name NOT GLOB '*[^a-z0-9_-]*'
+            ),
+            -- Raw 32-byte SHA-256 of the immutable reported tuple; duplicate
+            -- detection compares this hash, never mutable delivery metadata.
+            fingerprint    BLOB NOT NULL CHECK (length(fingerprint) = 32),
+            disposition    TEXT NOT NULL CHECK (disposition IN ('accepted', 'rejected')),
+            rejection_code TEXT CHECK (
+                rejection_code IS NULL OR rejection_code IN (
+                    'stale_runtime', 'unknown_entity', 'wrong_adapter',
+                    'entity_disabled', 'unsupported_event'
+                )
+            ),
+            -- Fixed-width UTC timestamps so the retention cutoff compares lexicographically.
+            emitted_at     TEXT NOT NULL,
+            received_at    TEXT NOT NULL,
+            recorded_at    TEXT NOT NULL,
+            CHECK (
+                (disposition = 'accepted' AND rejection_code IS NULL)
+                OR (disposition = 'rejected' AND rejection_code IS NOT NULL)
+            )
+        );
+
+        CREATE INDEX entity_events_entity_history_idx
+            ON entity_events(entity_id, receive_order DESC);
+
+        CREATE INDEX entity_events_retention_idx
+            ON entity_events(recorded_at, receive_order);
+
+        CREATE TABLE entity_availability_current (
+            entity_id            TEXT PRIMARY KEY REFERENCES entities(id) ON DELETE CASCADE,
+            adapter_id           TEXT NOT NULL REFERENCES adapter_instances(adapter_id) ON DELETE RESTRICT,
+            runtime_id           TEXT NOT NULL REFERENCES adapter_runtimes(runtime_id) ON DELETE RESTRICT,
+            status               TEXT NOT NULL CHECK (status IN ('available', 'unavailable')),
+            reason_code          TEXT CHECK (
+                reason_code IS NULL OR (
+                    length(reason_code) BETWEEN 1 AND 128
+                    AND reason_code GLOB '*.*'
+                    AND reason_code NOT GLOB '*[^a-z0-9._-]*'
+                )
+            ),
+            source_observed_at   TEXT NOT NULL,
+            evidence_at          TEXT NOT NULL,
+            current_since        TEXT NOT NULL,
+            health_revision INTEGER NOT NULL DEFAULT 0 CHECK (typeof(health_revision) = 'integer' AND health_revision >= 0),
+            CHECK (
+                (status = 'available' AND reason_code IS NULL)
+                OR (status = 'unavailable' AND reason_code IS NOT NULL)
+            )
+        );
+
+        CREATE TABLE entity_availability_receipts (
+            request_id  TEXT PRIMARY KEY CHECK (substr(request_id, 1, 4) = 'avl_'),
+            fingerprint TEXT NOT NULL CHECK (length(fingerprint) = 64),
+            reported_at TEXT NOT NULL
+        );
+
+        CREATE TABLE device_tags (
+            device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+            label_id TEXT NOT NULL REFERENCES labels(id) ON DELETE CASCADE,
+            PRIMARY KEY (device_id, label_id)
+        );
+
+        CREATE INDEX device_tags_label_idx ON device_tags(label_id);
+
+        CREATE TABLE entity_tags (
+            entity_id TEXT NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+            label_id TEXT NOT NULL REFERENCES labels(id) ON DELETE CASCADE,
+            PRIMARY KEY (entity_id, label_id)
+        );
+
+        CREATE INDEX entity_tags_label_idx ON entity_tags(label_id);
+        """)?
+}

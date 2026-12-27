@@ -1,0 +1,46 @@
+namespace hearthd.core.devices
+
+test "media support and active operation boundaries" {
+    let raw = r#"{"state":{},"operations":{"next_track":{},"previous_track":{},"seek":{},"set_muted":{},"set_playback":{"states":["playing","idle"]},"set_volume":{}}}"#
+    let s = decode_media_support("hearth.mediaplayer/v1", raw)?
+    assert encode_media_support(s) == raw
+    let names = ["next_track", "previous_track", "seek", "set_muted", "set_playback", "set_volume"]
+    let params = ["{}", "{}", r#"{"position_seconds":86400}"#, r#"{"muted":false}"#, r#"{"state":"idle"}"#, r#"{"percent":100}"#]
+    for i in 0..names.len() {
+        let op = decode_media_operation(s, names[i], params[i])?
+        assert op.name() == names[i]
+        assert encode_media_parameters(op) == params[i]
+    }
+    assert (try decode_media_operation(s, "set_playback", r#"{"state":"paused"}"#)) is .Err(.InvalidParameters)
+    assert (try decode_media_operation(s, "next_track", r#"{"count":1}"#)) is .Err(.InvalidParameters)
+    assert (try decode_media_operation(s, "play_media", "{}")) is .Err(.UnsupportedOperation)
+    for bad in ["{}", r#"{"position_seconds":1.5}"#, r#"{"position_seconds":-1}"#, r#"{"position_seconds":86401}"#,
+        r#"{"position_seconds":18446744073709551616}"#, r#"{"position_seconds":1,"position_seconds":2}"#, r#"{"position_seconds":1} {}"#] {
+        assert (try decode_media_operation(s, "seek", bad)) is .Err(.InvalidParameters)
+    }
+    assert (try decode_media_support("other", raw)) is .Err(.UnknownType)
+    for bad in [r#"{"state":{},"operations":{"set_playback":{"states":[]}}}"#,
+        r#"{"state":{},"operations":{"set_playback":{"states":["idle","idle"]}}}"#,
+        r#"{"state":{},"operations":{"seek":{},"seek":{}}}"#, r#"{"state":{},"operations":{"play_media":{}}}"#,
+        r#"{"state":{},"operations":{}} {}"#] {
+        assert (try decode_media_support(s.type_id(), bad)) is .Err(.InvalidSupport)
+    }
+}
+
+test "read only speaker retains full observations and rejects malformed evidence" {
+    let s = decode_media_support("hearth.mediaplayer/v1", r#"{"state":{},"operations":{}}"#)?
+    assert (try decode_media_operation(s, "seek", r#"{"position_seconds":0}"#)) is .Err(.UnsupportedOperation)
+    let raw = r#"{"album":"All Melody","artist":"Nils Frahm","artwork_url":"http://10.69.69.60:8095/imageproxy/abc?size=512","duration_seconds":284,"grouping":"standalone","muted":false,"playback":"playing","position_anchored_at":"2026-11-21T20:15:03Z","position_seconds":118,"title":"Nocturne","volume_percent":42}"#
+    assert encode_media_state(decode_media_state(s, raw)?) == raw
+    let minimal = r#"{"grouping":"unknown","playback":"unknown"}"#
+    assert encode_media_state(decode_media_state(s, minimal)?) == minimal
+    assert (try decode_media_state(s, r#"{"playback":"idle"}"#)) is .Err(.InvalidState)
+    for extra in [r#""position_seconds":0"#, r#""position_anchored_at":"2026-11-21T20:15:03Z""#, r#""title":"""#,
+        r#""artwork_url":"http://user:secret@host/path""#, r#""artwork_url":"file:///path""#, r#""muted":null"#,
+        r#""duration_seconds":0"#, r#""volume_percent":101"#, r#""playback":"paused""#, r#""other":false"#] {
+        let json = r#"{"playback":"idle","grouping":"grouped","#
+        json.push(extra)
+        json.push("}")
+        assert (try decode_media_state(s, json)) is .Err(.InvalidState)
+    }
+}

@@ -1,0 +1,35 @@
+namespace hearthd.api
+
+pub fn list_devices(mut db: hearthd.storage.Database, target: Target) -> Response needs { hearthd.storage.SQLite } {
+    let limit = page_limit_or_problem(target) catch { error => return error }
+    let .Ok(cursor) = try target.query("cursor") else { return problem(400, "invalid cursor") }
+    let after: Option<sdk.DeviceId> = .None
+    if cursor is .Some(token) && !token.is_empty() {
+        let .Ok(raw) = try device_position(token, .None) else { return problem(400, "invalid cursor") }
+        let .Ok(id) = try sdk.DeviceId.parse(raw) else { return problem(400, "invalid cursor") }
+        after = .Some(move id)
+    }
+    let page = match try hearthd.core.devices.list_devices(mut db, after, limit) {
+        .Ok(result) => move result,
+        .Err(.InvalidInput) => return problem(400, "invalid page"),
+        .Err(_) => return problem(500, "internal error"),
+    }
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.key("items")
+    w.begin_array()
+    for item in page.items {
+        w.begin_object()
+        device_fields(mut w, item)
+        w.end_object()
+    }
+    w.end_array()
+    if page.has_more {
+        let .Ok(token) = try device_cursor(page.items[page.items.len()-1].id.as_str(), .None) else {
+            return problem(500, "internal error")
+        }
+        w.field_str("next_cursor", token)
+    }
+    w.end_object()
+    json(200, w.finish())
+}

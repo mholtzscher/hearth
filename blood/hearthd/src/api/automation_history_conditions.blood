@@ -1,0 +1,23 @@
+namespace hearthd.api
+
+priv fn history_conditions(mode: hearthd.core.automations.HistoryConditions) -> str {
+    match mode {
+        .NotConfigured => "\"condition_mode\":\"not_configured\",\"bypass_requested\":false",
+        .NotEvaluated => "\"condition_mode\":\"not_evaluated\",\"bypass_requested\":false",
+        .Bypassed => "\"condition_mode\":\"bypassed\",\"bypass_requested\":true",
+        .Evaluated(result) => {
+            let label = match result { .True => "true", .False => "false", .Unknown => "unknown" }
+            "\"condition_mode\":\"evaluated\",\"bypass_requested\":false,\"condition_result\":\"$label\""
+        },
+    }
+}
+
+// Runs share the revision's Conditions. Restore the HTTP snapshot while preserving
+// verified evaluation tokens, including null and integers beyond f64 precision.
+priv fn run_decision(decision: hearthd.core.automations.AdmissionDecision, snapshot: hearthd.core.automations.Definition) -> str {
+    let doc = decision.json()
+    if snapshot.conditions() is .Some(payload) {
+        return "{\"snapshot\":${payload.encode()},${doc[1..doc.len()]}"
+    }
+    doc.to_owned()
+}

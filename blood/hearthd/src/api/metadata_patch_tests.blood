@@ -1,0 +1,18 @@
+namespace hearthd.api
+
+test "Merge Patch requires its media type and writable properties" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+        defer db.close()?
+        let media: Option<str> = .Some("application/merge-patch+json; charset=utf-8")
+        let target = Target.parse("/v1/devices/$FIRST_DEVICE")?
+        assert update_device(mut db, target, .Some("application/json"), "{}").status == 415
+        assert update_device(mut db, target, .Some("application/merge-patch+json; broken"), "{}").status == 415
+        assert update_device(mut db, target, .Some("Application/Merge-Patch+JSON ; a=\"x;y+z\""), "{}").status == 404
+        assert update_device(mut db, target, media, "{").status == 400
+        let invalid: Vec<str> = ["null", "[]", "{\"enabled\":true}", "{\"tag_ids\":null}", "{\"area\":null}", "{\"name\":\"X\"}"]
+        for body in invalid { assert update_device(mut db, target, media, body).status == 422 }
+    }
+}

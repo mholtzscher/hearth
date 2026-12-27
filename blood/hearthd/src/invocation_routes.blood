@@ -1,0 +1,52 @@
+namespace hearthd
+
+pub struct InvocationClients { priv waiters: Map<str, api.Token> }
+
+pub fn InvocationClients.new() -> InvocationClients { InvocationClients { waiters: Map.new() } }
+
+priv fn submit_invocation(mut clients: InvocationClients, mut invocations: Invocations,
+    mut db: storage.Database, mut supervisor: Supervisor, request: api.Request, ready: bool)
+    -> Option<api.Response> needs { hearthd.telemetry.Completion, storage.SQLite, core.Digest, std.sys.Clock, std.sys.Random } {
+    let input = api.parse_invocation(request, .None) catch {
+        reason => return .Some(api.invocation_problem(reason))
+    }
+    if !ready { return .Some(api.invocation_problem(.Closed)) }
+    let function = core.adapters.get_function(mut db, input.adapter_id, input.function_key) catch {
+        reason => return .Some(api.invocation_problem(.Discovery(reason)))
+    }
+    if function.revision != input.revision { return .Some(api.invocation_problem(.Changed)) }
+    let id = core.adapters.reserve_invocation_id() ?? return .Some(api.invocation_problem(.Internal))
+    invocations.start_reserved(mut db, mut supervisor, id, function, input.arguments) catch {
+        core.adapters.InvocationError.InvalidArguments => return .Some(api.invocation_problem(.Invalid))
+        core.adapters.InvocationError.CatalogChanged => return .Some(api.invocation_problem(.Changed))
+        core.adapters.InvocationError.AdapterUnavailable => {
+            // The owner can reject an absent worker before Core checks the schema.
+            let _ = function.descriptor.input().check(input.arguments.clone()) ?? return .Some(api.invocation_problem(.Invalid))
+            return .Some(api.invocation_problem(.Unavailable))
+        }
+        core.adapters.InvocationError.DeadlineExpired | core.adapters.InvocationError.IdConflict
+        | core.adapters.InvocationError.NotFound | core.adapters.InvocationError.InvalidFilter
+        | core.adapters.InvocationError.AdapterNotFound | core.adapters.InvocationError.Indeterminate
+        | storage.StorageError.Create(_) | storage.StorageError.InvalidInput
+        | storage.StorageError.SQLiteCode(_) | storage.StorageError.Parameters
+        | storage.StorageError.InvalidColumn | storage.StorageError.Configuration => return .Some(api.invocation_problem(.Internal))
+    }
+    let id_text = id.as_str().to_owned()
+    hearthd.telemetry.Completion.correlate(id_text, request.token.context())
+    clients.waiters.insert(id_text, request.token)
+    .None
+}
+
+pub fn respond_invocation(mut server: api.Server, mut clients: InvocationClients, result: InvocationResult)
+    needs { api.Http } fails { api.HttpError } {
+    let waiter = match result {
+        .Committed(change) => clients.waiters.remove(change.invocation.id.as_str())
+        .PersistenceFailed { id, .. } => clients.waiters.remove(id.as_str())
+    }
+    let .Some(token) = waiter else { return }
+    let reply = match result {
+        .Committed(change) => api.invocation_result(change.invocation)
+        .PersistenceFailed { id, .. } => api.invocation_fault(id)
+    }
+    server.respond(token, move reply)?
+}

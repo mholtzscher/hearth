@@ -1,0 +1,7 @@
+namespace hearthd.simulator
+
+pub struct Profile {
+    pub devices: Vec<DevicePlan>
+    pub notifications: Option<NotificationPlan>
+    pub functions: Option<FunctionPlan>
+}

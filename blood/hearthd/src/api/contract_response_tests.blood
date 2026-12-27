@@ -1,0 +1,57 @@
+namespace hearthd.api
+
+test "schema URL treats Host as JSON data even on an empty object" {
+    let host = "test:9876\",\"extra\":\"value"
+    let body = schema_body(host, "/schemas/Test.json", "{}")
+    let fields = std.json.decode<Map<str, str>>(body)?
+    assert fields.len() == 1
+    assert fields.get(r"$schema")? == "https://$host/schemas/Test.json"
+}
+
+test "schema URLs use Huma's plain HTTP host prefixes" {
+    for host in ["localhost:8080", "127.0.0.1:8080", "127.0.0.10:8080"] {
+        let body = schema_body(host, "/schemas/Test.json", r#"{"name":"example"}"#)
+        let fields = std.json.decode<Map<str, str>>(body)?
+        assert fields.get(r"$schema")? == "http://$host/schemas/Test.json"
+        assert fields.get("name")? == "example"
+    }
+}
+
+test "nonlocal schema URLs use HTTPS and preserve the response object" {
+    let body = schema_body("hearthd:8080", "/schemas/Test.json", r#"{"name":"example"}"#)
+    assert body == r#"{"$schema":"https://hearthd:8080/schemas/Test.json","name":"example"}"#
+}
+
+test "anyOf problem schemas link framework errors but not coded domain failures" {
+    let create = Token { id: 1, operation: .Some(.CreateAutomation) }
+    let create_framework = Response {
+        status: 422,
+        content_type: "application/problem+json",
+        body: r#"{"title":"Unprocessable Entity","status":422,"detail":"validation failed","errors":[{"message":"unexpected end of JSON input","location":"body"}]}"#,
+    }
+    assert response_schema(create, create_framework) == .Some("ErrorModel")
+    let create_coded = Response {
+        status: 422,
+        content_type: "application/problem+json",
+        body: r#"{"type":"about:blank","title":"Unprocessable Entity","status":422,"detail":"invalid automation Function reference","code":"invalid_function_reference","diagnostics":[],"errors":[{"location":"body","message":"step : invalid_definition"}]}"#,
+    }
+    assert response_schema(create, create_coded) == .None
+
+    let invoke = Token { id: 2, operation: .Some(.InvokeAdapterFunction) }
+    let invoke_framework = invocation_problem(.Empty)
+    assert invoke_framework.status == 422
+    assert response_schema(invoke, invoke_framework) == .Some("ErrorModel")
+    let invoke_coded = invocation_problem(.Invalid)
+    assert invoke_coded.status == 422
+    assert response_schema(invoke, invoke_coded) == .None
+
+    let invoke_direct = invocation_problem(.TooLarge)
+    assert invoke_direct.status == 413
+    assert response_schema(invoke, invoke_direct) == .Some("ErrorModel")
+
+    let automations = Token { id: 3, operation: .Some(.ListAutomations) }
+    assert response_schema(automations, json(200, r#"{"items":[]}"#)) == .None
+
+    let entities = Token { id: 4, operation: .Some(.ListEntities) }
+    assert response_schema(entities, json(200, r#"{"items":[]}"#)) == .Some("EntityCollectionBody")
+}

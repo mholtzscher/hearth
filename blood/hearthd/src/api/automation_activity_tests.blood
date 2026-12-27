@@ -1,0 +1,51 @@
+namespace hearthd.api
+
+@derive(std.Json)
+priv struct PageCursor { next_cursor: str }
+
+test "history scopes cursors to parents and orders equal timestamps by descending identity" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("history.db")?, .Create)?
+        defer db.close()?
+        hearthd.core.automations.seed_history(mut db)?
+        let path = "/v1/automations/aut_01950000-0000-7000-8000-000000000010/history"
+
+        hearthd.core.automations.seed_busy_skip(mut db)?
+        let first = list_automation_history(mut db, Target.parse("$path?limit=1&filter=all")?)
+        assert first.status == 200 && first.body.contains("\"kind\":\"skip\"")
+        assert first.body.contains("\"counts\":{\"all\":2,\"problems\":1,\"completed\":0,\"skipped\":1,\"running\":1}")
+        let cursor = std.json.decode<PageCursor>(first.body)?.next_cursor
+        let next = list_automation_history(mut db, Target.parse("$path?limit=1&filter=all&cursor=$cursor")?)
+        assert next.status == 200 && next.body.contains("\"kind\":\"run\"")
+        assert next.body.contains("\"started_at\"") && !next.body.contains("counts") && !next.body.contains("next_cursor")
+        let invalid = encode_cursor(decode_cursor(cursor)?.replace("ask_", "bad_"))?
+        let rejected = list_automation_history(mut db, Target.parse("$path?cursor=$invalid")?)
+        assert rejected.status == 400 && rejected.body.contains("invalid_cursor")
+        let other = path.replace("0010/", "0020/")
+        assert list_automation_history(mut db, Target.parse("$other?cursor=$cursor")?).status == 400
+        assert get_automation_history_entry(mut db, Target.parse("$other/arn_01950000-0000-7000-8000-000000000020")?).status == 404
+        let skipped = get_automation_history_entry(mut db, Target.parse("$path/ask_01950000-0000-7000-8000-000000000020")?)
+        assert skipped.status == 200 && skipped.body.contains("\"matched_triggers\"") && skipped.body.contains("\"previous_value\":null")
+        let _ = std.json.Value.parse(skipped.body)?
+        assert list_automation_history(mut db, Target.parse("$path?filter=completed")?).body.contains("\"items\":[]")
+    }
+}
+
+test "history rejects invalid identifiers, limits, filters and malformed cursors" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("history.db")?, .Create)?
+        defer db.close()?
+
+        let path = "/v1/automations/aut_01950000-0000-7000-8000-000000000010/history"
+        assert list_automation_history(mut db, Target.parse("/v1/automations/bad/history")?).status == 400
+        assert get_automation_history_entry(mut db, Target.parse("$path/not-an-entry")?).status == 400
+        assert list_automation_history(mut db, Target.parse("$path/extra/segment")?).status == 404
+        assert list_automation_history(mut db, Target.parse("$path?limit=201")?).status == 422
+        assert list_automation_history(mut db, Target.parse("$path?filter=failed")?).status == 422
+        assert list_automation_history(mut db, Target.parse("$path?cursor=bad")?).status == 400
+    }
+}

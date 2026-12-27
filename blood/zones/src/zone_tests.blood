@@ -1,0 +1,38 @@
+namespace zones
+
+priv fn extended_zone(footer: str) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    for i in 0..2 {
+        b.push_str("TZif3")
+        for j in 0..31 { b.push_byte(0) }
+        b.push_u32_be(1)
+        b.push_u32_be(4)
+        b.push_u32_be(4294949296)
+        b.push_bytes([0, 0])
+        b.push_str("EST\0")
+    }
+    b.push_str("\n$footer\n")
+    std.bytes.Bytes.into_vec(move b)
+}
+
+test "New York falls back one hour at 06 UTC" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/usr/share/zoneinfo/America")?
+        std.sys.Fs.write("/usr/share/zoneinfo/America/New_York", extended_zone("EST5EDT,M3.2.0,M11.1.0"))?
+        let zone = Zone.load("America/New_York")?
+        assert zone.offset(std.time.parse_rfc3339("2026-11-01T05:59:59Z")?) == -14400
+        assert zone.offset(std.time.parse_rfc3339("2026-11-01T06:00:00Z")?) == -18000
+    }
+}
+
+test "UTC works without zoneinfo and unsafe or missing names fail" {
+    provide { std.sys.MemFs } {
+        let utc = Zone.load("UTC")?
+        assert utc.offset(std.time.parse_rfc3339("2026-01-01T00:00:00Z")?) == 0
+        std.sys.Fs.make_dir_all("/usr/share/zoneinfo")?
+        std.sys.Fs.write("/usr/share/zoneinfo/Local", extended_zone("EST5"))?
+        for name in ["", "Local", "../UTC", "/UTC", "America/../UTC", "A//B", "America/Missing"] {
+            assert (try Zone.load(name)) is .Err(.InvalidZone)
+        }
+    }
+}

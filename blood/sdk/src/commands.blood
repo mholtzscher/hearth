@@ -1,0 +1,82 @@
+namespace sdk
+
+pub type Generation = u64 where self > 0
+
+pub struct Command {
+    priv id: CommandId,
+    priv correlation: CorrelationId,
+    priv entity: EntityId,
+    priv operation: Operation,
+    priv generation: Generation,
+    priv until: Deadline,
+    priv dispatched_at: std.time.Timestamp,
+}
+
+pub fn Command.new(move id: CommandId, move correlation: CorrelationId, move entity: EntityId,
+    move operation: Operation, generation: Generation, until: Deadline,
+    dispatched_at: std.time.Timestamp) -> Command {
+    Command { id: move id, correlation: move correlation, entity: move entity, operation: move operation, generation, until, dispatched_at }
+}
+
+pub fn Command.id(request: Command) -> view CommandId { request.id }
+pub fn Command.correlation(request: Command) -> view CorrelationId { request.correlation }
+pub fn Command.entity(request: Command) -> view EntityId { request.entity }
+pub fn Command.operation(request: Command) -> view Operation { request.operation }
+pub fn Command.generation(request: Command) -> Generation { request.generation }
+pub fn Command.until(request: Command) -> Deadline { request.until }
+pub fn Command.dispatched_at(request: Command) -> std.time.Timestamp { request.dispatched_at }
+
+@derive(Copy, Eq)
+pub enum CommandReason { UpstreamRejected, EntityUnavailable }
+@derive(Copy, Eq)
+pub enum CommandAnswer { Rejected(CommandReason), Accepted }
+@derive(Copy, Eq)
+pub enum AnswerError { Late, Stopped }
+pub enum Acceptance { Complete, Observe(Evidence) }
+
+pub struct Evidence { priv request: Command, priv token: u64 }
+pub fn Evidence.command(proof: Evidence) -> view Command { proof.request }
+pub fn Evidence.token(proof: Evidence) -> u64 { proof.token }
+
+pub linear struct CommandReply {
+    priv sink: std.sync.Sink<Published<CommandAnswer>>,
+    priv request: Command,
+    priv token: u64,
+}
+
+pub fn command(move request: Command, token: u64, move sink: std.sync.Sink<Published<CommandAnswer>>) -> AdapterWork {
+    let reply = CommandReply { sink: move sink, request: request.clone(), token }
+    .Command { request: move request, reply: move reply }
+}
+
+pub fn answer(move reply: CommandReply, result: CommandAnswer) -> Acceptance needs { std.sys.Clock } fails { AnswerError } {
+    let CommandReply { sink, request, token } = move reply
+    match publish(move sink, request.until, .Answered(result)) {
+        .Late => fail .Late,
+        .Stopped => fail .Stopped,
+        .Submitted => {
+            if result is .Accepted && request.operation.policy().outcome is .Observed {
+                return .Observe(Evidence { request: move request, token })
+            }
+            .Complete
+        },
+    }
+}
+
+pub fn discard_command(move reply: CommandReply) -> Delivery needs { std.sys.Clock } {
+    let CommandReply { sink, request, token: _ } = move reply
+    publish(move sink, request.until, .Abandoned)
+}
+
+@derive(Copy, Eq)
+pub enum LinkError { AlreadyLinked, WrongEntity, BeforeDispatch, Expired }
+
+/// Core rechecks the live command and reading at commit, including outcome policy.
+pub fn linked(proof: Evidence, move reading: Observation) -> Observation needs { std.sys.Clock } fails { LinkError } {
+    if reading.proof.is_some() { fail .AlreadyLinked }
+    if reading.entity != proof.request.entity { fail .WrongEntity }
+    if reading.adapter_received_at.ns < proof.request.dispatched_at.ns { fail .BeforeDispatch }
+    if std.sys.Clock.now() >= proof.request.until.monotonic_ns { fail .Expired }
+    reading.proof = .Some(proof.clone())
+    move reading
+}

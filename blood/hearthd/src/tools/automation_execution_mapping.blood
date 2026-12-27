@@ -1,0 +1,28 @@
+namespace hearthd.tools
+
+// Preserve the checked execution evidence verbatim, including branch traces and
+// legacy omissions. A live child or provider receipt is never part of this read.
+priv fn automation_trace(run: hearthd.core.automations.RunDetail) -> str {
+    let body = ",\"executions\":["
+    for i in 0..run.executions.len() {
+        let step = run.executions[i]
+        if i > 0 { body.push(",") }
+        body.push("{\"step_id\":${std.json.encode(step.control.id)},\"sequence\":${step.control.sequence},\"kind\":\"${step.control.kind.as_str()}\"")
+        body.push(",\"phase\":\"${automation_status(step.phase)}\",\"started_at\":\"${std.time.format_rfc3339(step.started_at)}\"")
+        if step.completed_at is .Some(at) { body.push(",\"completed_at\":\"${std.time.format_rfc3339(at)}\"") }
+        body.push(",\"evidence\":${step.evidence_json()}}")
+    }
+    let mode = if run.initialization is .Legacy { "legacy_unavailable" } else { "recorded" }
+    body.push("],\"data_evidence\":\"$mode\",\"value_initialization\":")
+    match run.initialization {
+        .Legacy | .Pending => body.push("null"),
+        .Initialized(init) => body.push("{\"kind\":\"initialized\",\"recorded_at\":\"${std.time.format_rfc3339(init.recorded_at)}\",\"values\":${init.values.normalized()}}"),
+        .Failed(init) => {
+            let field = std.json.encode(init.failure.field)
+            let code = std.json.encode(init.failure.code)
+            body.push("{\"kind\":\"failed\",\"recorded_at\":\"${std.time.format_rfc3339(init.recorded_at)}\",\"failure\":{\"field\":$field,\"failure_code\":$code}}")
+        },
+    }
+    move body
+}
+

@@ -1,0 +1,184 @@
+namespace sdk
+
+priv const TOKEN: u64 = 424242
+
+priv fn sample_command(op: Operation, generation: Generation, ns: u64) -> Command fails { IdentityError } {
+    Command.new(
+        CommandId.parse("cmd_01912345-6789-7abc-8def-0123456789ab")?,
+        CorrelationId.parse("cor_01912345-6789-7abc-8def-0123456789ac")?,
+        EntityId.parse("ent_01912345-6789-7abc-8def-0123456789ab")?,
+        op.clone(), generation, Deadline { monotonic_ns: DeadlineNs(ns) }, std.time.Timestamp { ns: 40 },
+    )
+}
+
+priv fn command_reply(cell: view std.sync.Channel<Published<CommandAnswer>>, op: Operation) -> CommandReply
+    needs { std.sys.Clock } fails { IdentityError, ReceiveError } {
+    let request = sample_command(op, 7, std.sys.Clock.now() + 10)?
+    let work = command(move request, TOKEN, cell.sink())
+    match move work {
+        .Command { request, reply } => {
+            assert request.operation() == op
+            move reply
+        }
+        .Function { request: _, reply } => {
+            let _ = discard_call(move reply)
+            fail .Closed
+        }
+        .Notification { request: _, reply } => {
+            let _ = discard_send(move reply)
+            fail .Closed
+        }
+    }
+}
+
+priv fn receive(cell: view std.sync.Channel<Published<CommandAnswer>>) -> Published<CommandAnswer> {
+    let .Ok(item) = cell.try_recv() else {
+        assert false
+        return Published { outcome: .Abandoned, submitted_ns: 0, submitted_at: std.time.Timestamp { ns: 0 } }
+    }
+    item
+}
+
+test "command requires a positive generation and deadline" {
+    let request = sample_command(.CoverStop, Generation(1), 1)?
+    assert Generation.check(0).is_none()
+    assert Deadline.at(0).is_none()
+    assert request.generation() == 1 && request.until().monotonic_ns == 1
+}
+
+test "observed acceptance links pre-answer readings without deciding satisfaction" {
+    provide { std.sys.Clock.Test } {
+        let cell = std.sync.Channel.new<Published<CommandAnswer>>(1)
+        defer std.sync.Channel.release(move cell)
+        let reading = Observation.new(
+            ObservationId.parse("obs_01912345-6789-7abc-8def-0123456789ab")?,
+            EntityId.parse("ent_01912345-6789-7abc-8def-0123456789ab")?,
+            .Power(false), std.time.Timestamp { ns: 41 }, .None,
+        )
+        let reply = command_reply(cell, .PowerSet(true))?
+        assert reading.evidence().is_none()
+        assert reading.id().as_str() == "obs_01912345-6789-7abc-8def-0123456789ab"
+        assert reading.entity().as_str() == "ent_01912345-6789-7abc-8def-0123456789ab"
+        assert reading.value() is .Power(false)
+        assert reading.adapter_received_at().ns == 41
+        assert reading.source_updated_at().is_none()
+        std.sys.Clock.Test.advance(std.time.nanos(1))
+        let sent_ns = std.sys.Clock.now()
+        let sent_at = std.sys.Clock.wall()
+        let acceptance = answer(move reply, .Accepted)?
+        let sent = receive(cell)
+        assert sent.outcome() is .Answered(.Accepted)
+        assert sent.submitted_ns == sent_ns && sent.submitted_at.ns == sent_at.ns
+        if acceptance is .Observe(proof) {
+            assert proof.token() == TOKEN
+            let wrong = Observation.new(
+                reading.id().to_owned(), EntityId.parse("ent_01912345-6789-7abc-8def-0123456789ac")?,
+                .Power(false), std.time.Timestamp { ns: 41 }, .None,
+            )
+            assert (try linked(proof, move wrong)) is .Err(.WrongEntity)
+            let early = Observation.new(
+                reading.id().to_owned(), reading.entity().to_owned(),
+                .Power(false), std.time.Timestamp { ns: 39 }, .None,
+            )
+            assert (try linked(proof, move early)) is .Err(.BeforeDispatch)
+            let attached = linked(proof, reading.clone())?
+            assert (try attached.clone().with_normalized_value(.Setting(.Lock(.Locked)))) is .Err(.UnsupportedValue)
+            let normalized = attached.clone().with_normalized_value(.Power(true))?
+            if normalized.evidence() is .Some(bound) {
+                assert bound.token() == TOKEN
+                assert normalized.value() is .Power(true)
+            } else { assert false }
+            if attached.evidence() is .Some(bound) {
+                assert bound.token() == TOKEN
+                assert bound.command().generation() == 7
+                assert bound.command().id().as_str() == "cmd_01912345-6789-7abc-8def-0123456789ab"
+                assert bound.command().correlation().as_str() == "cor_01912345-6789-7abc-8def-0123456789ac"
+                assert bound.command().entity() == reading.entity()
+                assert bound.command().dispatched_at().ns == 40
+                assert bound.command().until().monotonic_ns == std.sys.Clock.now() + 9
+            } else { assert false }
+            assert (try linked(proof, move attached)) is .Err(.AlreadyLinked)
+            std.sys.Clock.Test.advance(std.time.nanos(9))
+            assert (try linked(proof, move reading)) is .Err(.Expired)
+        } else { assert false }
+    }
+}
+
+test "rejection and dispatched acceptance complete without evidence" {
+    provide { std.sys.Clock.Test } {
+        for op in [Operation.PowerSet(true), Operation.CoverStop] {
+            let cell = std.sync.Channel.new<Published<CommandAnswer>>(1)
+            defer std.sync.Channel.release(move cell)
+            let reply = command_reply(cell, op)?
+            if op is .CoverStop {
+                assert answer(move reply, .Accepted)? is .Complete
+                assert receive(cell).outcome() is .Answered(.Accepted)
+            } else {
+                assert answer(move reply, .Rejected(.EntityUnavailable))? is .Complete
+                assert receive(cell).outcome() is .Answered(.Rejected(.EntityUnavailable))
+            }
+        }
+    }
+}
+
+test "deadline and closed receiver prevent acceptance" {
+    provide { std.sys.Clock.Test } {
+        for late in [true, false] {
+            let cell = std.sync.Channel.new<Published<CommandAnswer>>(1)
+            defer std.sync.Channel.release(move cell)
+            let reply = command_reply(cell, .PowerSet(true))?
+            if late {
+                std.sys.Clock.Test.advance(std.time.nanos(10))
+                assert (try answer(move reply, .Accepted)) is .Err(.Late)
+            } else {
+                cell.close()
+                assert (try answer(move reply, .Accepted)) is .Err(.Stopped)
+            }
+            assert cell.len() == 0
+        }
+    }
+}
+
+test "discard publishes abandonment and reports late or stopped delivery" {
+    provide { std.sys.Clock.Test } {
+        let cell = std.sync.Channel.new<Published<CommandAnswer>>(1)
+        defer std.sync.Channel.release(move cell)
+        let anchor = cell.sink()
+        defer std.sync.Sink.release(move anchor)
+        let reply = command_reply(cell, .PowerSet(true))?
+        assert discard_command(move reply) is .Submitted
+        let sent = receive(cell)
+        assert sent.outcome() is .Abandoned
+        let late_reply = command_reply(cell, .PowerSet(true))?
+        std.sys.Clock.Test.advance(std.time.nanos(10))
+        assert discard_command(move late_reply) is .Late
+        assert cell.len() == 0
+        let stopped_cell = std.sync.Channel.new<Published<CommandAnswer>>(1)
+        defer std.sync.Channel.release(move stopped_cell)
+        let stopped_reply = command_reply(stopped_cell, .PowerSet(true))?
+        stopped_cell.close()
+        assert discard_command(move stopped_reply) is .Stopped
+    }
+}
+
+test "accepted commands retain owned labels and distinguish trigger from enumeration" {
+    provide { std.sys.Clock.Test } {
+        let cell = std.sync.Channel.new<Published<CommandAnswer>>(1)
+        defer std.sync.Channel.release(move cell)
+        let label = SettingLabel.new("a label longer than inline storage")?
+        let set: Operation = .Setting(.Enumeration(label.clone()))
+        let trigger: Operation = .Setting(.Trigger(move label))
+        let reply = command_reply(cell, set)?
+        let result = answer(move reply, .Accepted)?
+        assert receive(cell).outcome() is .Answered(.Accepted)
+        if result is .Observe(proof) {
+            assert proof.command().operation() == set
+            assert proof.command().operation() != trigger
+        } else { assert false }
+        let second = std.sync.Channel.new<Published<CommandAnswer>>(1)
+        defer std.sync.Channel.release(move second)
+        let dispatched = command_reply(second, trigger)?
+        assert answer(move dispatched, .Accepted)? is .Complete
+        assert receive(second).outcome() is .Answered(.Accepted)
+    }
+}

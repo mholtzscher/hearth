@@ -1,0 +1,44 @@
+namespace hearthd.upgrade
+
+priv const RECONCILE_PAGE: u64 = 200
+
+/// Reconcile one copied unmarked schema before publication: expire abandoned
+/// Adapter generations at `at`, then seed Entity baselines in key order.
+pub fn reconcile(mut db: hearthd.storage.Database, cutoff: i64, at: std.time.Timestamp)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    if cutoff < 0 { fail .InvalidInput }
+    hearthd.core.adapters.recover(mut db, at) catch {
+        hearthd.storage.StorageError.Create(code) => fail .Create(code),
+        hearthd.storage.StorageError.InvalidInput => fail .InvalidInput,
+        hearthd.storage.StorageError.SQLiteCode(code) => fail .SQLiteCode(code),
+        hearthd.storage.StorageError.Parameters => fail .Parameters,
+        hearthd.storage.StorageError.InvalidColumn => fail .InvalidColumn,
+        hearthd.storage.StorageError.Configuration => fail .Configuration,
+        hearthd.core.adapters.HealthError.Active
+        | hearthd.core.adapters.HealthError.Stale
+        | hearthd.core.adapters.HealthError.Missing => fail .Configuration,
+    }
+    db.begin()?
+    let committed = false
+    defer { if !committed { db.rollback()? } }
+    let after = ""
+    loop {
+        let ids: Vec<sdk.EntityId> = []
+        db.query("SELECT id FROM entities WHERE id>? ORDER BY id LIMIT ?",
+            [.Text(after.clone()), .Integer(RECONCILE_PAGE.to_i64() + 1)]) { row =>
+            let .Text(raw) = row[0] else { return .Err(.InvalidColumn) }
+            let .Ok(id) = try sdk.EntityId.parse(raw) else { return .Err(.InvalidColumn) }
+            ids.push(move id)
+            .Ok(())
+        }?
+        let more = ids.len() > RECONCILE_PAGE
+        let count = if more { RECONCILE_PAGE } else { ids.len() }
+        for i in 0..count {
+            hearthd.core.devices.establish_cutover(mut db, ids[i].clone(), at, cutoff)?
+        }
+        if !more { break }
+        after = ids[count - 1].as_str().to_owned()
+    }
+    db.commit()?
+    committed = true
+}

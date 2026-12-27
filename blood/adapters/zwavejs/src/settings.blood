@@ -1,0 +1,18 @@
+namespace zwavejs
+
+pub struct Settings { priv url: str }
+
+pub fn Settings.new(move url: str) -> Option<Settings> {
+    if !url.starts_with("ws://") { return .None }
+    let end = url.len() - (if url.ends_with("/") { 1 } else { 0 })
+    if end <= 5 { return .None }
+    for i in 5..end {
+        let c = url.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != '.' && c != '-' && c != '_' && c != '[' && c != ']' && c != ':' { return .None }
+    }
+    // A neutral scheme preserves explicit port 80 through URL normalization.
+    let parsed = std.url.parse("tcp://${url[5..end]}") ?? return .None
+    let port = parsed.port ?? return .None
+    if parsed.host.is_empty() || port == 0 { return .None }
+    .Some(Settings { url })
+}

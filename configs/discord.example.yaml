@@ -1,6 +1,37 @@
-adapter_id: discord-main
-nats_url: nats://127.0.0.1:4222
-destinations:
-  household:
-    name: Household alerts
-    webhook_url_file: /run/secrets/discord-household-webhook
+# Discord incoming-webhook notification destination.
+# Copy this file to a private configuration file, or copy the `adapters` entry
+# below into an existing household configuration. See docs/guides/discord.md.
+# Use --create only when sqlite_path does not exist yet.
+http_addr: 127.0.0.1:8080
+sqlite_path: .data/hearthd.db
+household_timezone: UTC
+household_unit_system: metric
+observation_retention: 720h
+automation_history_retention: 720h
+agent:
+  provider: openai
+  model: gpt-5.6-luna
+  base_url: ""
+  reasoning_effort: none
+  service_tier: ""
+  max_iterations: 10
+  history_retention: 720h
+  starter_questions:
+    enabled: true
+    refresh_interval: 1h
+  turn_timeout: 5m
+# Core always constructs the household agent; set HEARTH_OPENAI_API_KEY in the
+# process environment for the selected openai provider. Keep keys out of YAML.
+
+adapters:
+  - kind: discord
+    adapter_id: discord-main
+    settings:
+      destinations:
+        # Keep this local key stable; it determines the destination identity.
+        household:
+          name: Household alerts
+          # Put the full incoming webhook URL
+          # (https://discord.com/api/webhooks/<decimal-id>/<token>) in a private
+          # regular file. Never put the URL in YAML, flags, environment, or logs.
+          webhook_url_file: /run/secrets/discord-household-webhook

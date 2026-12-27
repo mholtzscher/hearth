@@ -1,0 +1,42 @@
+namespace hearthd
+
+// check_route stamps ordinary tokens with their schema and bypasses the Echo stream.
+priv fn route_agent(mut turns: AgentTurns, mut starters: StarterClients, mut server: api.Server,
+    mut db: storage.Database, request: api.Request, target: api.Target, settings: config.Agent,
+    accepting: bool) -> bool needs { api.Http, storage.SQLite, std.sys.Clock, std.sys.Random } fails { api.HttpError } {
+    let path = target.segments
+    if path.len() < 3 || path[0] != "v1" || path[1] != "agent" { return false }
+    if agent_stream_path(target) {
+        send_agent_message(mut turns, mut server, mut db, request, path[3], settings, accepting, true)?
+        return true
+    }
+    let .Matched(operation) = api.resolve(path, request.method) else { return false }
+    let reply: Option<api.Response> = match operation {
+        .ListAgentConversations => .Some(api.list_agent_conversations(mut db)),
+        .CreateAgentConversation => .Some(api.create_agent_conversation(mut db)),
+        .ListAgentStarterQuestions => .Some(starters.list()),
+        .RefreshAgentStarterQuestions => starters.manual(request.token, accepting),
+        .ListAgentMessages => .Some(agent_history(turns, mut db, path[3])),
+        .SendAgentMessage => {
+            send_agent_message(mut turns, mut server, mut db, request, path[3], settings, accepting, false)?
+            return true
+        },
+        _ => return false,
+    }
+    if reply is .Some(response) { server.respond(request.token, move response)? }
+    true
+}
+
+priv fn agent_stream_path(target: api.Target) -> bool {
+    let path = target.segments
+    path.len() == 6 && path[2] == "conversations" && !path[3].is_empty()
+        && path[4] == "messages" && path[5] == "stream"
+}
+
+priv fn drained_agent(mut server: api.Server, mut db: storage.Database, request: api.Request, target: api.Target)
+    needs { api.Http, storage.SQLite } fails { api.HttpError } {
+    if !agent_stream_path(target) {
+        return server.respond(request.token, api.problem(503, "Agent unavailable"))?
+    }
+    let _ = prepare_agent_message(mut server, mut db, request, target.segments[3], false, true)?
+}

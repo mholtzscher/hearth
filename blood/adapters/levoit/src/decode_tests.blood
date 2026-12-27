@@ -1,0 +1,87 @@
+namespace levoit
+
+test "only explicit nested success acknowledges a mutation" {
+    let r = transport.Response { status: 200, body: std.bytes.of_str(r#"{"code":0,"result":{"code":0}}"#), read_error: false, over_limit: false, retry_after: "" }
+    let _ = decode(r, .Ack)?
+    assert (try decode(r, .Status)) is .Err(.Invalid)
+    for body in [r#"{"code":0,"result":{}}"#, r#"{"code":0,"result":{"code":0,"code":11}}"#, r#"{"result":{"code":0}}"#, r#"{"code":0,"result":{"code":0}}!"#] {
+        r.body = std.bytes.of_str(body)
+        assert (try decode(r, .Ack)) is .Err(.Invalid)
+    }
+    r.body = std.bytes.of_str(r#"{"code":0,"result":{"code":0,"error_code":11}}"#)
+    assert (try decode(r, .Ack)) is .Err(.Offline)
+}
+
+test "inventory counts unsupported entries and detects duplicates across pages" {
+    provide { providerid.Native } {
+        let inv = Inventory { seen: Set.new(), devices: [] }
+        assert !page(mut inv, std.json.Cursor.new(r#"{"total":2,"list":[{"deviceType":"other","cid":"a"}]}"#), 1)?
+        assert page(mut inv, std.json.Cursor.new(r#"{"total":2,"list":[{"deviceType":"LAP-C601S-WEU","cid":"b","configModule":"mod","deviceProp":{"connectionStatus":"offline"}}]}"#), 2)?
+        assert inv.devices.len() == 1 && !inv.devices[0].online
+        assert (try page(mut inv, std.json.Cursor.new(r#"{"list":[{"deviceType":"other","cid":"a"}]}"#), 3)) is .Err(.Invalid)
+    }
+}
+test "measurements are independent and only a missing manual selection falls back" {
+    let plans = fields()?
+    let doc = std.json.Cursor.new(r#"{"enabled":false,"mode":"manual","levelNew":null,"level":3,"filter_life":-1,"air_quality_value":0.2}"#)
+    assert read(plans[0], doc) is .Some(.Power(false))
+    assert read(plans[4], doc).is_none()
+    assert read(plans[5], doc) is .Some(.Numeric(_))
+    assert read(plans[6], doc).is_none()
+    assert read(plans[4], std.json.Cursor.new(r#"{"mode":"manual","level":3}"#)) is .Some(.Setting(.Enumeration(n))) && n.value() == "3"
+    assert mutation(plans[3], .Setting(.Enumeration(sdk.SettingLabel.new("manual")?))) is .Some(m) && m.predicted.len() == 3
+}
+
+test "VeSync cooldown applies across commands and reads and never clears a newer session" {
+    provide { std.sys.Clock.Test } {
+        let .Some(settings) = Settings.new("fixture@example.invalid", "fixture", "UTC", 30000000000) else { fail WorkerError.Identity }
+        let c = Client { settings, terminal: "unused", digest: "unused", session: .Some(Session { token: "new", account: "user" }) }
+        let r = transport.Response { status: 401, body: [], read_error: false, over_limit: false, retry_after: "120" }
+        assert (try response(mut c, r, .Ack, "old")) is .Err(.Expired)
+        assert c.session.is_some()
+        assert (try response(mut c, r, .Ack, "new")) is .Err(.Expired)
+        assert c.session.is_none()
+        r.status = 429
+        assert (try response(mut c, r, .Outer, "old")) is .Err(.Throttled)
+        assert (try ready(c)) is .Err(.Throttled)
+        assert c.cooldown == 120000000000
+        std.sys.Clock.sleep(std.time.nanos(120000000000))
+        ready(c)?
+        assert delay("3601", 17) == 17
+        assert delay("0", 17) == 17
+    }
+}
+
+test "control conversion restricts fan levels and predicts only known side effects" {
+    let p = fields()?
+    let .Some(display) = mutation(p[1], .PowerSet(false)) else { fail WorkerError.Mapping }
+    assert display.method == "setDisplay" && display.predicted.len() == 1
+    assert boolean(std.json.Cursor.new(display.data), "state") is .Some(.Power(false))
+    let .Some(lock) = mutation(p[2], .PowerSet(true)) else { fail WorkerError.Mapping }
+    assert lock.method == "setChildLock" && lock.predicted.len() == 1
+    assert boolean(std.json.Cursor.new(lock.data), "child_lock") is .Some(.Power(true))
+    for mode in ["auto", "sleep"] {
+        let .Some(m) = mutation(p[3], .Setting(.Enumeration(sdk.SettingLabel.new(mode)?))) else { fail WorkerError.Mapping }
+        assert m.method == "setPurifierMode" && m.predicted.len() == 2
+        assert m.predicted.get("power")? is .Power(true)
+        assert text(std.json.Cursor.new(m.data), "mode") == .Some(mode.clone())
+    }
+    for level in ["1", "2", "3", "4"] {
+        let .Some(m) = mutation(p[4], .Setting(.Enumeration(sdk.SettingLabel.new(level)?))) else { fail WorkerError.Mapping }
+        assert m.method == "setLevel" && m.predicted.len() == 3
+        assert m.predicted.get("mode")? is .Setting(.Enumeration(v)) && v.value() == "manual"
+        assert optional_int(std.json.Cursor.new(m.data), "level")? == .Some(std.num.parse_i64(level)?)
+    }
+    assert mutation(p[4], .Setting(.Enumeration(sdk.SettingLabel.new("5")?))).is_none()
+    assert mutation(p[5], .PowerSet(true)).is_none()
+}
+
+test "negative readings and malformed siblings never become positive measurements" {
+    let p = fields()?
+    let doc = std.json.Cursor.new(r#"{"mode":"auto","level":4,"filter_life":101,"air_quality_value":-0.5,"configuration":{"display":false},"child_lock":1}"#)
+    assert read(p[1], doc) is .Some(.Power(false))
+    let invalid: Vec<u64> = [2, 4, 5, 6]
+    for i in invalid { assert read(p[i], doc).is_none() }
+    assert (try authorization(std.json.Cursor.new(r#"{"mfaMethodList":["otp"]}"#))) is .Err(.Unsupported)
+    assert (try login(std.json.Cursor.new(r#"{"accountID":"a","token":"b","countryCode":"GB"}"#))) is .Err(.Unsupported)
+}

@@ -1,0 +1,38 @@
+namespace hearthd.api
+
+test "automation history validates limit and filter together before ID and cursor" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("validation.db")?, .Create)?
+        defer db.close()?
+        let path = "/v1/automations/aut_01950000-0000-7000-8000-000000000010/history"
+        let both = list_automation_history(mut db, Target.parse("$path?limit=abc&filter=bogus")?)
+        assert both.status == 422
+        assert both.body == r#"{"title":"Unprocessable Entity","status":422,"detail":"validation failed","errors":[{"message":"invalid integer","location":"query.limit","value":"abc"},{"message":"expected value to be one of \"all, problems, completed, skipped, running\"","location":"query.filter","value":"bogus"}]}"#
+        let filter_only = list_automation_history(mut db, Target.parse("$path?limit=1&filter=bogus")?)
+        assert filter_only.status == 422
+        assert filter_only.body == r#"{"title":"Unprocessable Entity","status":422,"detail":"validation failed","errors":[{"message":"expected value to be one of \"all, problems, completed, skipped, running\"","location":"query.filter","value":"bogus"}]}"#
+        let limit_only = list_automation_history(mut db, Target.parse("$path?limit=201")?)
+        assert limit_only.status == 422
+        assert limit_only.body == r#"{"title":"Unprocessable Entity","status":422,"detail":"validation failed","errors":[{"message":"expected number <= 200","location":"query.limit","value":201}]}"#
+        let negative = list_automation_history(mut db, Target.parse("$path?limit=-1")?)
+        assert negative.status == 422
+        assert negative.body == r#"{"title":"Unprocessable Entity","status":422,"detail":"validation failed","errors":[{"message":"expected number >= 1","location":"query.limit","value":-1}]}"#
+        let invalid_id = list_automation_history(mut db, Target.parse("/v1/automations/not-an-automation-id/history?limit=abc")?)
+        assert invalid_id.status == 422
+        assert invalid_id.body == r#"{"title":"Unprocessable Entity","status":422,"detail":"validation failed","errors":[{"message":"invalid integer","location":"query.limit","value":"abc"}]}"#
+        let invalid_id_valid = list_automation_history(mut db, Target.parse("/v1/automations/not-an-automation-id/history?limit=1")?)
+        assert invalid_id_valid.status == 400
+        let cursor_bad = list_automation_history(mut db, Target.parse("$path?limit=abc&cursor=bad")?)
+        assert cursor_bad.status == 422 && cursor_bad.body == invalid_id.body
+        let empty = list_automation_history(mut db, Target.parse("$path?limit=")?)
+        assert empty.status == 200 && empty.body == "{\"items\":[]}"
+        let repeated = list_automation_history(mut db, Target.parse("$path?limit=1&limit=0")?)
+        assert repeated.status == 200 && repeated.body == "{\"items\":[]}"
+        let escaped = list_automation_history(mut db, Target.parse("$path?limit=1&%6cimit=201")?)
+        assert escaped.status == 200 && escaped.body == "{\"items\":[]}"
+        let plus = list_automation_history(mut db, Target.parse("$path?limit=%2B1")?)
+        assert plus.status == 200 && plus.body == "{\"items\":[]}"
+    }
+}

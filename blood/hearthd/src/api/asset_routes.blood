@@ -1,0 +1,33 @@
+namespace hearthd.api
+
+@derive(Eq)
+pub enum AssetRequest {
+    Document { document: Document },
+    Schemas,
+    Schema { name: str },
+    UnknownSchema,
+}
+
+/// Resolve only fixed public document paths, docs and component schema paths.
+/// Query parameters stay on the same target; other paths use API routing.
+pub fn asset_request(target: Target) -> Option<AssetRequest> {
+    let path = target.segments
+    if path.len() == 1 {
+        return match path[0] {
+            "openapi.json" => .Some(.Document { document: .OpenApiJson }),
+            "openapi-3.0.json" => .Some(.Document { document: .OpenApi30Json }),
+            "openapi.yaml" => .Some(.Document { document: .OpenApiYaml }),
+            "openapi-3.0.yaml" => .Some(.Document { document: .OpenApi30Yaml }),
+            "docs" => .Some(.Document { document: .Docs }),
+            "schemas" => .Some(.Schemas),
+            _ => .None,
+        }
+    }
+    if path.len() >= 2 && path[0] == "schemas" {
+        if path.len() != 2 || path[1].is_empty() { return .Some(.UnknownSchema) }
+        let raw = path[1]
+        let name = if raw.ends_with(".json") { raw[0..raw.len() - 5].clone() } else { raw.clone() }
+        return .Some(.Schema { name })
+    }
+    .None
+}

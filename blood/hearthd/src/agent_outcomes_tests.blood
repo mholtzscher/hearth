@@ -1,0 +1,248 @@
+namespace hearthd
+
+priv layer OutcomePeer(move output: str, input_tokens: u64, output_tokens: u64): transport.ModelIO
+    needs { transport.ModelIO } {
+    fn start(url: str, bearer: str, session: transport.ModelSession, payload: [u8], timeout_ms: u64)
+        -> transport.ModelStream fails { transport.StartError } {
+        transport.ModelStream.inert()
+    }
+    fn poll(mut stream: transport.ModelStream) -> transport.ModelPoll {
+        let total = input_tokens + output_tokens
+        let data = "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":$output,\"usage\":{\"input_tokens\":$input_tokens,\"output_tokens\":$output_tokens,\"total_tokens\":$total}}}\n\n"
+        .Chunk { status: 200, bytes: std.bytes.of_str(data) }
+    }
+    fn close(move stream: transport.ModelStream) { transport.ModelIO.close(move stream) }
+}
+
+priv layer OutcomeFailPeer: transport.ModelIO needs { transport.ModelIO } {
+    fn start(url: str, bearer: str, session: transport.ModelSession, payload: [u8], timeout_ms: u64)
+        -> transport.ModelStream fails { transport.StartError } {
+        transport.ModelStream.inert()
+    }
+    fn poll(mut stream: transport.ModelStream) -> transport.ModelPoll {
+        .Done(transport.ModelEnd { status: 400, read_error: false, timed_out: false, over_limit: false,
+            retry_after: "", retry_after_ms: "" })
+    }
+    fn close(move stream: transport.ModelStream) { transport.ModelIO.close(move stream) }
+}
+
+priv const FIRST_CALL: str = r#"[{"type":"function_call","call_id":"a","name":"list_devices","arguments":"{}"}]"#
+priv const FINAL_REPLY: str = r#"[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Done"}]}]"#
+
+test "completed live agent turn reports accumulated tokens and held duration once" {
+    let counts = telemetry.counters()
+    defer { Shared.release_mutex(move counts) }
+    provide { std.sys.Host, std.sys.Threads.Live, api.Http, storage.SQLite, core.Digest,
+        transport.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("outcome.db")?, .Create)?
+        defer db.close()?
+        let s = api.Server.open("127.0.0.1", 0)?
+        defer s.close()
+        provide { std.sys.Stdio.Capture } {
+            provide { std.sys.Clock.Test } {
+                std.sys.Clock.Test.set_step(std.time.nanos(0))
+                provide { telemetry.Completion.Live(counts) } {
+                let settings = cycle_settings()?
+                let c = core.agent.create_conversation(mut db, std.sys.Clock.wall())?
+                let id = core.agent.ConversationId.parse(c.id)?
+                let input = core.agent.parse_turn_input(r#"{"text":"Read"}"#)?
+                let token = disconnected(mut s)?.token
+                let q = AgentTurns.new()
+                enqueue_turn(mut q, mut s, id, move input, token, false, settings)
+                let assets = tool_assets()
+                let catalog = agent_catalog()
+                let handle: u64 = 0
+                provide { OutcomePeer(FIRST_CALL.clone(), 100, 10) } {
+                    for i in 0..6 {
+                        let next = q.advance(mut s, mut db, settings, assets, catalog, "us")
+                        if !next.is_empty() { handle = next[0].turn }
+                        if handle != 0 { break }
+                    }
+                }
+                assert handle == 1
+                assert telemetry.total(counts, "hearth.agent.turns hearth.status=completed") == 0
+                assert q.complete(mut s, mut db, bridge_answer(handle, "a")).is_empty()
+                std.sys.Clock.Test.advance(std.time.nanos(1500000000))
+                provide { OutcomePeer(FINAL_REPLY.clone(), 200, 20) } {
+                    for i in 0..2 { assert q.advance(mut s, mut db, settings, assets, catalog, "us").is_empty() }
+                }
+                assert telemetry.total(counts, "hearth.agent.turns hearth.status=completed") == 1
+                q.stop(mut s)
+                q.close(mut s)
+                let line = "level=INFO event=agent.turn_completed conversation_id=${c.id} status=completed duration_ms=1500 input_tokens=300 output_tokens=30\n"
+                let output = std.text.from_utf8_slice(std.sys.Stdio.Capture.stderr_bytes())?
+                assert output == line
+                }
+            }
+        }
+    }
+    assert telemetry.total(counts, "hearth.agent.turns hearth.status=completed") == 1
+    assert telemetry.cardinality(counts) == 1
+    assert telemetry.skipped_count(counts) == 0
+}
+
+test "failed live turns report fixed model labels without raw text" {
+    let counts = telemetry.counters()
+    defer { Shared.release_mutex(move counts) }
+    provide { telemetry.Completion.Recording(counts), std.sys.Host, std.sys.Threads.Live, api.Http,
+        storage.SQLite, core.Digest, transport.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("fail.db")?, .Create)?
+        defer db.close()?
+        let s = api.Server.open("127.0.0.1", 0)?
+        defer s.close()
+        provide { std.sys.Clock.Test } {
+            let settings = cycle_settings()?
+            let assets = tool_assets()
+            let catalog = agent_catalog()
+            let first = core.agent.create_conversation(mut db, std.sys.Clock.wall())?
+            let first_id = core.agent.ConversationId.parse(first.id)?
+            let input = core.agent.parse_turn_input(r#"{"text":"Bad response"}"#)?
+            let token = disconnected(mut s)?.token
+            let q = AgentTurns.new()
+            enqueue_turn(mut q, mut s, first_id, move input, token, false, settings)
+            provide { OutcomePeer("[]", 0, 0) } {
+                for i in 0..5 { assert q.advance(mut s, mut db, settings, assets, catalog, "us").is_empty() }
+            }
+            assert telemetry.total(counts, "hearth.agent.turns hearth.status=failed hearth.failure_code=model_response_invalid") == 1
+            q.stop(mut s)
+            q.close(mut s)
+            let second = core.agent.create_conversation(mut db, std.sys.Clock.wall())?
+            let second_id = core.agent.ConversationId.parse(second.id)?
+            let input = core.agent.parse_turn_input(r#"{"text":"Bad provider"}"#)?
+            let token = disconnected(mut s)?.token
+            let q2 = AgentTurns.new()
+            enqueue_turn(mut q2, mut s, second_id, move input, token, false, settings)
+            provide { OutcomeFailPeer } {
+                for i in 0..5 { assert q2.advance(mut s, mut db, settings, assets, catalog, "us").is_empty() }
+            }
+            assert telemetry.total(counts, "hearth.agent.turns hearth.status=failed hearth.failure_code=model_call_failed") == 1
+            q2.stop(mut s)
+            q2.close(mut s)
+        }
+    }
+    assert telemetry.cardinality(counts) == 2
+    assert telemetry.skipped_count(counts) == 0
+}
+
+test "queued and active deadlines differ only in held duration and never duplicate on shutdown" {
+    let counts = telemetry.counters()
+    defer { Shared.release_mutex(move counts) }
+    provide { std.sys.Host, std.sys.Threads.Live, api.Http, storage.SQLite, core.Digest,
+        transport.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("deadline-outcome.db")?, .Create)?
+        defer db.close()?
+        let s = api.Server.open("127.0.0.1", 0)?
+        defer s.close()
+        provide { std.sys.Stdio.Capture } {
+            provide { std.sys.Clock.Test } {
+                std.sys.Clock.Test.set_step(std.time.nanos(0))
+                provide { telemetry.Completion.Live(counts) } {
+                let settings = cycle_settings()?
+                settings.turn_timeout_ns = 1000000000
+                let assets = tool_assets()
+                let catalog = agent_catalog()
+                let queued = core.agent.create_conversation(mut db, std.sys.Clock.wall())?
+                let queued_id = core.agent.ConversationId.parse(queued.id)?
+                let input = core.agent.parse_turn_input(r#"{"text":"Queued"}"#)?
+                let token = disconnected(mut s)?.token
+                let q = AgentTurns.new()
+                enqueue_turn(mut q, mut s, queued_id, move input, token, false, settings)
+                std.sys.Clock.Test.advance(std.time.nanos(1000000001))
+                assert q.advance(mut s, mut db, settings, assets, catalog, "us").is_empty()
+                assert telemetry.total(counts, "hearth.agent.turns hearth.status=failed hearth.failure_code=turn_deadline_exceeded") == 1
+                q.stop(mut s)
+                q.close(mut s)
+                let active = core.agent.create_conversation(mut db, std.sys.Clock.wall())?
+                let active_id = core.agent.ConversationId.parse(active.id)?
+                let input = core.agent.parse_turn_input(r#"{"text":"Active"}"#)?
+                let token = disconnected(mut s)?.token
+                let q2 = AgentTurns.new()
+                enqueue_turn(mut q2, mut s, active_id, move input, token, false, settings)
+                assert q2.advance(mut s, mut db, settings, assets, catalog, "us").is_empty()
+                std.sys.Clock.Test.advance(std.time.nanos(1500000000))
+                assert q2.advance(mut s, mut db, settings, assets, catalog, "us").is_empty()
+                assert telemetry.total(counts, "hearth.agent.turns hearth.status=failed hearth.failure_code=turn_deadline_exceeded") == 2
+                q2.stop(mut s)
+                q2.close(mut s)
+                assert telemetry.total(counts, "hearth.agent.turns hearth.status=failed hearth.failure_code=turn_deadline_exceeded") == 2
+                let output = std.text.from_utf8_slice(std.sys.Stdio.Capture.stderr_bytes())?
+                let queued_line = "level=INFO event=agent.turn_completed conversation_id=${queued.id} status=failed stage=deadline failure_code=turn_deadline_exceeded input_tokens=0 output_tokens=0\n"
+                let active_line = "level=INFO event=agent.turn_completed conversation_id=${active.id} status=failed stage=deadline failure_code=turn_deadline_exceeded duration_ms=1500 input_tokens=0 output_tokens=0\n"
+                assert output.contains(queued_line)
+                assert output.contains(active_line)
+                }
+            }
+        }
+    }
+    assert telemetry.cardinality(counts) == 1
+    assert telemetry.skipped_count(counts) == 0
+}
+
+test "active and queued cancellation report once on shutdown with active usage" {
+    let counts = telemetry.counters()
+    defer { Shared.release_mutex(move counts) }
+    provide { std.sys.Host, std.sys.Threads.Live, api.Http, storage.SQLite, core.Digest,
+        transport.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("cancel-outcome.db")?, .Create)?
+        defer db.close()?
+        let s = api.Server.open("127.0.0.1", 0)?
+        defer s.close()
+        provide { std.sys.Stdio.Capture } {
+            provide { std.sys.Clock.Test } {
+                std.sys.Clock.Test.set_step(std.time.nanos(0))
+                provide { telemetry.Completion.Live(counts) } {
+                let settings = cycle_settings()?
+                let assets = tool_assets()
+                let catalog = agent_catalog()
+                let active = core.agent.create_conversation(mut db, std.sys.Clock.wall())?
+                let active_id = core.agent.ConversationId.parse(active.id)?
+                let input = core.agent.parse_turn_input(r#"{"text":"Active"}"#)?
+                let token = disconnected(mut s)?.token
+                let q = AgentTurns.new()
+                enqueue_turn(mut q, mut s, active_id, move input, token, false, settings)
+                let handle: u64 = 0
+                provide { OutcomePeer(FIRST_CALL.clone(), 100, 10) } {
+                    for i in 0..6 {
+                        let next = q.advance(mut s, mut db, settings, assets, catalog, "us")
+                        if !next.is_empty() { handle = next[0].turn }
+                        if handle != 0 { break }
+                    }
+                }
+                assert handle == 1
+                assert telemetry.total(counts, "hearth.agent.turns hearth.status=cancelled") == 0
+                std.sys.Clock.Test.advance(std.time.nanos(500000000))
+                q.stop(mut s)
+                q.stop(mut s)
+                assert telemetry.total(counts, "hearth.agent.turns hearth.status=cancelled") == 1
+                q.close(mut s)
+                assert telemetry.total(counts, "hearth.agent.turns hearth.status=cancelled") == 1
+                let queued = core.agent.create_conversation(mut db, std.sys.Clock.wall())?
+                let queued_id = core.agent.ConversationId.parse(queued.id)?
+                let input = core.agent.parse_turn_input(r#"{"text":"Queued"}"#)?
+                let token = disconnected(mut s)?.token
+                let q2 = AgentTurns.new()
+                enqueue_turn(mut q2, mut s, queued_id, move input, token, false, settings)
+                q2.stop(mut s)
+                q2.stop(mut s)
+                q2.close(mut s)
+                assert telemetry.total(counts, "hearth.agent.turns hearth.status=cancelled") == 2
+                let output = std.text.from_utf8_slice(std.sys.Stdio.Capture.stderr_bytes())?
+                let active_line = "level=INFO event=agent.turn_completed conversation_id=${active.id} status=cancelled duration_ms=500 input_tokens=100 output_tokens=10\n"
+                let queued_line = "level=INFO event=agent.turn_completed conversation_id=${queued.id} status=cancelled input_tokens=0 output_tokens=0\n"
+                assert output.contains(active_line)
+                assert output.contains(queued_line)
+                }
+            }
+        }
+    }
+    assert telemetry.cardinality(counts) == 1
+    assert telemetry.skipped_count(counts) == 0
+}

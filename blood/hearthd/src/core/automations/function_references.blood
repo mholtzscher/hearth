@@ -1,0 +1,34 @@
+namespace hearthd.core.automations
+
+priv fn function_reference_issue(move reason: FunctionReferenceReason, path: str, step: Option<str>)
+    -> DefinitionDiagnostic {
+    let issue = definition_issue(path, step)
+    issue.code = reason.code()
+    issue.function_reference = .Some(move reason)
+    move issue
+}
+
+// Discovery survives a fenced runtime. Only invocation requires a callable owner.
+priv fn validate_function_reference(mut db: hearthd.storage.Database, adapter_id: str, key: sdk.FunctionKey,
+    fingerprint: str, arguments: ValueBinding, path: str, step: Option<str>)
+    needs { hearthd.storage.SQLite, hearthd.core.Digest }
+    fails { hearthd.storage.StorageError, DefinitionFailure } {
+    let found = hearthd.core.adapters.get_function(mut db, adapter_id, key) catch {
+        hearthd.core.adapters.DiscoveryError.Storage => fail hearthd.storage.StorageError.InvalidColumn,
+        hearthd.core.adapters.DiscoveryError.InvalidAdapter | hearthd.core.adapters.DiscoveryError.AdapterNotFound =>
+            fail issue_failure(function_reference_issue(.AdapterNotFound, path, step)),
+        hearthd.core.adapters.DiscoveryError.FunctionNotFound =>
+            fail issue_failure(function_reference_issue(.FunctionNotFound, path, step)),
+    }
+    if found.fingerprint.as_str() != fingerprint {
+        fail issue_failure(function_reference_issue(.FunctionContractChanged, path, step))
+    }
+    if arguments.body is .Literal(value) {
+        let .Object(input) = value else {
+            fail issue_failure(function_reference_issue(.InvalidFunctionArguments, path, step))
+        }
+        if !found.descriptor.input().accepts(input) {
+            fail issue_failure(function_reference_issue(.InvalidFunctionArguments, path, step))
+        }
+    }
+}

@@ -1,0 +1,232 @@
+namespace hearthd.telemetry
+
+// Failures leave configuration without echoing source values or environment text.
+@derive(Copy, Eq)
+pub struct ConfigError {}
+
+// Immutable OTLP/HTTP export settings derived from standard OTEL_* variables.
+pub struct ExportSettings {
+    priv traces: Option<str>,
+    priv logs: Option<str>,
+    priv metrics: Option<str>,
+    priv headers: Headers,
+    priv interval_ms: u64,
+    priv resource: Resource,
+    priv sampler: Sampler,
+}
+
+/// Reads the standard OTEL_* environment. Off when no base or traces endpoint
+/// is set, or when OTEL_SDK_DISABLED is true. Invalid enabled configuration
+/// fails without naming a variable or value.
+pub fn configuration(version: str) -> Option<ExportSettings> needs { std.sys.Env, std.sys.Random } fails { ConfigError } {
+    let disabled = configuration_setting("OTEL_SDK_DISABLED")?
+    if std.text.ascii_lower_str(disabled.trim()) == "true" { return .None }
+    let base_raw = configuration_setting("OTEL_EXPORTER_OTLP_ENDPOINT")?
+    let traces_raw = configuration_setting("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")?
+    let base_text = base_raw.trim()
+    let traces_text = traces_raw.trim()
+    if base_text.is_empty() && traces_text.is_empty() { return .None }
+
+    let base: Option<str> = if base_text.is_empty() { .None } else { .Some(configured_endpoint(base_text)?) }
+    let traces: Option<str> = if !traces_text.is_empty() {
+        .Some(configured_endpoint(traces_text)?)
+    } else if base is .Some(endpoint) {
+        .Some(base_signal_endpoint(endpoint, "v1/traces")?)
+    } else {
+        .None
+    }
+
+    let logs_enabled = !signal_disabled("OTEL_LOGS_EXPORTER")?
+    let logs: Option<str> = if logs_enabled {
+        let explicit_raw = configuration_setting("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT")?
+        let explicit = explicit_raw.trim()
+        if !explicit.is_empty() {
+            .Some(configured_endpoint(explicit)?)
+        } else if base is .Some(endpoint) {
+            .Some(base_signal_endpoint(endpoint, "v1/logs")?)
+        } else {
+            .Some("http://localhost:4318/v1/logs")
+        }
+    } else {
+        .None
+    }
+
+    let metrics_enabled = !signal_disabled("OTEL_METRICS_EXPORTER")?
+    let metrics: Option<str> = if metrics_enabled {
+        let explicit_raw = configuration_setting("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT")?
+        let explicit = explicit_raw.trim()
+        if !explicit.is_empty() {
+            .Some(configured_endpoint(explicit)?)
+        } else if base is .Some(endpoint) {
+            .Some(base_signal_endpoint(endpoint, "v1/metrics")?)
+        } else {
+            .Some("http://localhost:4318/v1/metrics")
+        }
+    } else {
+        .None
+    }
+
+    let interval_ms: u64 = if metrics_enabled { metric_interval()? } else { 60000 }
+    let raw_headers = configuration_setting("OTEL_EXPORTER_OTLP_HEADERS")?
+    let headers = parse_header_list(raw_headers)?
+    let resource = build_resource(version)?
+    let sampler = configured_sampler()?
+
+    .Some(ExportSettings {
+        traces: move traces,
+        logs: move logs,
+        metrics: move metrics,
+        headers: move headers,
+        interval_ms: interval_ms,
+        resource: move resource,
+        sampler: sampler,
+    })
+}
+
+pub fn ExportSettings.traces_endpoint(settings: ExportSettings) -> view Option<str> { settings.traces }
+
+pub fn ExportSettings.logs_endpoint(settings: ExportSettings) -> view Option<str> { settings.logs }
+
+pub fn ExportSettings.metrics_endpoint(settings: ExportSettings) -> view Option<str> { settings.metrics }
+
+pub fn ExportSettings.headers(settings: ExportSettings) -> view Headers { settings.headers }
+
+pub fn ExportSettings.metric_export_interval_ms(settings: ExportSettings) -> u64 { settings.interval_ms }
+
+pub fn ExportSettings.resource(settings: ExportSettings) -> view Resource { settings.resource }
+
+pub fn ExportSettings.sampler(settings: ExportSettings) -> Sampler { settings.sampler }
+
+priv fn configuration_env(name: str) -> Option<str> needs { std.sys.Env } fails { ConfigError } {
+    std.sys.Env.var_strict(name) catch { _ => fail ConfigError {} }
+}
+
+priv fn configuration_setting(name: str) -> str needs { std.sys.Env } fails { ConfigError } {
+    let value = configuration_env(name)?
+    value ?? ""
+}
+
+priv fn signal_disabled(name: str) -> bool needs { std.sys.Env } fails { ConfigError } {
+    let value = configuration_setting(name)?
+    std.text.ascii_lower_str(value.trim()) == "none"
+}
+
+priv const MAX_ENDPOINT: u64 = 8192
+
+priv fn endpoint_start(text: str) -> u64 {
+    if prefix_ci(text, "https://") { 8 } else if prefix_ci(text, "http://") { 7 } else { 0 }
+}
+
+priv fn valid_host(host: str) -> bool {
+    if host.is_empty() || host.len() > 253 { return false }
+    for label in host.split(".") {
+        if label.is_empty() || label.len() > 63 || label.starts_with("-") || label.ends_with("-") { return false }
+        for i in 0..label.len() {
+            let c = label.byte(i)
+            if !std.text.is_ascii_alnum(c) && c != '-' { return false }
+        }
+    }
+    true
+}
+
+priv fn valid_ipv6(inner: str) -> bool {
+    if inner.is_empty() || inner.len() > 64 || !inner.contains(":") { return false }
+    for i in 0..inner.len() {
+        let c = inner.byte(i)
+        if !std.text.is_ascii_hexdigit(c) && c != ':' && c != '.' { return false }
+    }
+    true
+}
+
+priv fn valid_port(port: str) -> bool {
+    if port.is_empty() || port.len() > 5 { return false }
+    for i in 0..port.len() {
+        if !std.text.is_ascii_digit(port.byte(i)) { return false }
+    }
+    let value = std.num.parse_u64(port) ?? { return false }
+    value != 0 && value <= 65535
+}
+
+priv fn valid_endpoint(endpoint: str) -> bool {
+    if endpoint.is_empty() || endpoint.len() > MAX_ENDPOINT { return false }
+    let start = endpoint_start(endpoint)
+    if start == 0 { return false }
+    for i in 0..endpoint.len() {
+        let c = endpoint.byte(i)
+        if c <= 32 || c == 127 || c == '#' || c == '\\' { return false }
+        if c == '%' && (i + 2 >= endpoint.len() || !std.text.is_ascii_hexdigit(endpoint.byte(i + 1)) ||
+            !std.text.is_ascii_hexdigit(endpoint.byte(i + 2))) { return false }
+    }
+    let end = start
+    while end < endpoint.len() && endpoint.byte(end) != '/' && endpoint.byte(end) != '?' {
+        if endpoint.byte(end) == '@' { return false }
+        end += 1
+    }
+    if end == start { return false }
+    let authority = endpoint[start..end]
+    if authority.byte(0) == '[' {
+        let close = authority.find("]") ?? { return false }
+        if close == 0 || !valid_ipv6(authority[1..close]) { return false }
+        if close + 1 < authority.len() {
+            if authority.byte(close + 1) != ':' || !valid_port(authority[close + 2..authority.len()]) { return false }
+        }
+        return true
+    }
+    let colon = authority.len()
+    for i in 0..authority.len() {
+        let c = authority.byte(i)
+        if c == '[' || c == ']' { return false }
+        if c == ':' {
+            if colon != authority.len() { return false }
+            colon = i
+        }
+    }
+    if !valid_host(authority[0..colon]) { return false }
+    if colon < authority.len() && !valid_port(authority[colon + 1..authority.len()]) { return false }
+    true
+}
+
+priv fn configured_endpoint(raw: str) -> str fails { ConfigError } {
+    let text = raw.trim()
+    if !valid_endpoint(text) { fail ConfigError {} }
+    text.clone()
+}
+
+priv fn base_signal_endpoint(base: str, signal: str) -> str fails { ConfigError } {
+    let start = endpoint_start(base)
+    if start == 0 { fail ConfigError {} }
+    let authority_end = base.len()
+    let i = start
+    while i < base.len() {
+        let c = base.byte(i)
+        if c == '/' || c == '?' {
+            authority_end = i
+            break
+        }
+        i += 1
+    }
+    let path_end = authority_end
+    if authority_end < base.len() && base.byte(authority_end) == '/' {
+        let j = authority_end
+        while j < base.len() && base.byte(j) != '?' { j += 1 }
+        path_end = j
+    }
+    let path = base[authority_end..path_end]
+    let suffix = if path.ends_with("/") { signal } else { "/$signal" }
+    let out = "${base[0..path_end]}$suffix${base[path_end..base.len()]}"
+    if !valid_endpoint(out) { fail ConfigError {} }
+    out
+}
+
+priv fn metric_interval() -> u64 needs { std.sys.Env } fails { ConfigError } {
+    let raw = configuration_setting("OTEL_METRIC_EXPORT_INTERVAL")?
+    let text = raw.trim()
+    if text.is_empty() { return 60000 }
+    if text.len() > 20 { fail ConfigError {} }
+    for i in 0..text.len() {
+        if !std.text.is_ascii_digit(text.byte(i)) { fail ConfigError {} }
+    }
+    let value = std.num.parse_u64(text) catch { _ => fail ConfigError {} }
+    if value == 0 || value > 9_223_372_036_854 { fail ConfigError {} }
+    value
+}

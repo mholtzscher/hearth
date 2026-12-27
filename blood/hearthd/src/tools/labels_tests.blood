@@ -1,0 +1,64 @@
+namespace hearthd.tools
+
+priv fn has_label_failure(result: ToolResult, code: str) -> bool {
+    result.is_error() && result.text().contains("\"failure_code\":\"$code\"")
+}
+
+test "label catalog returns public details and minimal deletion receipts" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+        defer db.close()?
+        let empty = Parameters.parse("{}")?
+        assert list_labels(mut db, empty).text() == r#"{"items":[]}"#
+        let tag = create_label(mut db, Parameters.parse(r#"{"name":" Lamps ","kind":"tag"}"#)?)
+        let area = create_label(mut db, Parameters.parse(r#"{"name":"Kitchen","kind":"area"}"#)?)
+        let tid = Parameters.parse(tag.text().to_owned())?.text("label_id")?
+        let id = Parameters.parse(area.text().to_owned())?.text("label_id")?
+        assert tag.text() == "{\"label_id\":\"$tid\",\"name\":\"Lamps\",\"kind\":\"tag\"}"
+        assert area.text() == "{\"label_id\":\"$id\",\"name\":\"Kitchen\",\"kind\":\"area\"}"
+        assert list_labels(mut db, empty).text() == "{\"items\":[${area.text()},${tag.text()}]}"
+        let duplicate = Parameters.parse(r#"{"name":"LAMPS","kind":"area"}"#)?
+        assert has_label_failure(create_label(mut db, duplicate), "label_name_conflict")
+        let conflict = Parameters.parse("{\"label_id\":\"$id\",\"name\":\"lamps\"}")?
+        assert has_label_failure(rename_label(mut db, conflict), "label_name_conflict")
+        let rename = Parameters.parse("{\"label_id\":\"$id\",\"name\":\" Den \"}")?
+        assert rename_label(mut db, rename).text() == "{\"label_id\":\"$id\",\"name\":\"Den\",\"kind\":\"area\"}"
+        let remove = Parameters.parse("{\"label_id\":\"$id\"}")?
+        assert has_label_failure(rename_label(mut db, remove), "invalid_arguments")
+        assert has_label_failure(delete_label(mut db, rename), "invalid_arguments")
+        assert delete_label(mut db, remove).text() == "{\"label_id\":\"$id\",\"deleted\":true}"
+        assert has_label_failure(delete_label(mut db, remove), "label_not_found")
+        assert has_label_failure(rename_label(mut db, rename), "label_not_found")
+        assert list_labels(mut db, empty).text() == "{\"items\":[${tag.text()}]}"
+        db.batch("UPDATE labels SET name_key='private'")?
+        assert list_labels(mut db, empty).text() == r#"{"failure_code":"internal_error","message":"internal error"}"#
+    }
+}
+
+test "catalog rejects unexpected arguments and separates invalid IDs from invalid names" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+        defer db.close()?
+        let extra = Parameters.parse(r#"{"name":"Den","kind":"area","unexpected":true}"#)?
+        assert has_label_failure(list_labels(mut db, extra), "invalid_arguments")
+        assert has_label_failure(create_label(mut db, extra), "invalid_arguments")
+        for raw in [r#"{"name":"Den"}"#, r#"{"name":"Den","kind":"room"}"#, r#"{"name":5,"kind":"area"}"#] {
+            assert has_label_failure(create_label(mut db, Parameters.parse(raw)?), "invalid_arguments")
+        }
+        assert has_label_failure(delete_label(mut db, Parameters.parse("{}")?), "invalid_arguments")
+        for raw in [r#"{"label_id":5}"#, r#"{"label_id":null}"#, r#"{"label_id":"lbl_bad"}"#] {
+            assert has_label_failure(delete_label(mut db, Parameters.parse(raw)?), "invalid_label_id")
+        }
+        let bad = Parameters.parse(r#"{"label_id":"lbl_bad","name":"Den"}"#)?
+        assert has_label_failure(rename_label(mut db, bad), "invalid_label_id")
+        let blank = Parameters.parse(r#"{"name":" ","kind":"tag"}"#)?
+        assert has_label_failure(create_label(mut db, blank), "invalid_label")
+        let control = Parameters.parse(r#"{"label_id":"lbl_01890f47-7a6b-7c4d-8e9f-0123456789ff","name":"\u0007"}"#)?
+        assert has_label_failure(rename_label(mut db, control), "invalid_label")
+        assert list_labels(mut db, Parameters.parse("{}")?).text() == r#"{"items":[]}"#
+    }
+}

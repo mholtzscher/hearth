@@ -1,0 +1,102 @@
+namespace hearthd.presentation
+
+priv struct Format {
+    unit: str,
+    label: str,
+    digits: i64,
+    factor: f64 = 1.0,
+    offset: f64 = 0.0,
+}
+
+// Mirror devices.Presenter: canonical metadata uses NumericNumber; display
+// category levels and allergen counts use whole steps.
+priv fn presentation(unit: str, kind: Option<sdk.QuantityKind>, system: str) -> Format {
+    let result = Format { unit: unit.clone(), label: unit.clone(), digits: 1 }
+    if system != "canonical" {
+        if unit == "10*-4" { return Format { unit: "1", label: "", digits: 4, factor: 0.0001 } }
+        if kind == .Some(.CategoryLevel) || kind == .Some(.AllergenConcentration) { result.digits = 0 }
+        if kind == .Some(.Temperature) {
+            if system == "us" {
+                return Format { unit: "[degF]", label: "°F", digits: 1, factor: if unit == "mCel" { 0.0018 } else { 1.8 }, offset: 32.0 }
+            }
+            return Format { unit: "Cel", label: "°C", digits: 1, factor: if unit == "mCel" { 0.001 } else { 1.0 } }
+        }
+        if system == "us" {
+            match kind {
+                .Some(.Speed) => return Format { unit: "[mi_i]/h", label: "mi/h", digits: 1, factor: 3600.0 / 1609.344 },
+                .Some(.AtmosphericPressure) => return Format { unit: "[in_i'Hg]", label: "in Hg", digits: 2, factor: 1.0 / 33.863788 },
+                .Some(.PrecipitationDepth) => return Format { unit: "[in_i]", label: "in", digits: 2, factor: 1.0 / 25.4 },
+                .Some(.PrecipitationRate) => return Format { unit: "[in_i]/h", label: "in/h", digits: 2, factor: 1.0 / 25.4 },
+                _ => (),
+            }
+        }
+    }
+    match unit {
+        "1" => result.label = "",
+        "/MK" => {
+            result.label = "mired"
+            result.digits = 0
+        },
+        "deg" => result.label = "°",
+        "Cel" => result.label = "°C",
+        "[degF]" => result.label = "°F",
+        "[mi_i]/h" => result.label = "mi/h",
+        _ => (),
+    }
+    move result
+}
+
+priv fn projected(mut w: std.json.Writer, key: str, value: f64, fmt: Format) {
+    let n = value * fmt.factor + fmt.offset
+    if n >= -9007199254740991.0 && n <= 9007199254740991.0 && n.to_i64().to_f64() == n {
+        w.field(key, n.to_i64())
+    } else { w.field(key, n) }
+}
+
+priv fn metadata(mut w: std.json.Writer, minimum: f64, maximum: f64, scale: Option<sdk.Scale>, fmt: Format) {
+    w.field_str("label", fmt.label)
+    w.field("fraction_digits", fmt.digits)
+    if minimum < maximum {
+        w.key("range")
+        w.begin_object()
+        projected(mut w, "minimum", minimum, fmt)
+        projected(mut w, "maximum", maximum, fmt)
+        w.end_object()
+    }
+    if scale is .Some(s) {
+        w.key("scale")
+        w.begin_object()
+        w.field_str("kind", if s.kind() == .Category { "category" } else { "continuous" })
+        if s.standard() is .Some(standard) { w.field_str("standard", standard.as_str()) }
+        w.key("bands")
+        w.begin_array()
+        for band in s.bands() {
+            w.begin_object()
+            projected(mut w, "from", band.start(), fmt)
+            w.field_str("words", band.words())
+            w.field_str("concern", match band.concern() {
+                .Neutral => "neutral", .Normal => "normal", .Elevated => "elevated", .High => "high",
+            })
+            w.end_object()
+        }
+        w.end_array()
+        w.end_object()
+    }
+}
+
+@derive(Copy, Eq)
+priv enum ReadingMode { Plain, Paired, Metadata }
+
+priv fn reading(mut w: std.json.Writer, key: str, n: f64, q: sdk.Quantity, scale: Option<sdk.Scale>, system: str, mode: ReadingMode) {
+    let fmt = presentation(q.unit().to_owned(), q.kind(), system)
+    if mode == .Plain {
+        projected(mut w, key, n, fmt)
+        return
+    }
+    w.key(key)
+    w.begin_object()
+    if mode == .Paired { projected(mut w, "value", n, fmt) }
+    w.field_str("unit", fmt.unit)
+    if mode == .Metadata || system != "canonical" { metadata(mut w, q.minimum(), q.maximum(), scale, fmt) }
+    w.end_object()
+}

@@ -1,0 +1,19 @@
+namespace hearthd
+
+test "failed persistence releases only the exact pending reservation without certifying it" {
+    provide { std.sys.Host } {
+        let waits = EffectWaiters.new()
+        let run = core.automations.RunId.parse("arn_01950000-0000-7000-8000-000000000001")?
+        let id = core.adapters.reserve_invocation_id()?
+        let key = core.devices.reserve_command_identity()?
+        let attempt = core.notifications.reserve_attempt_id()?
+        waits.pending.insert(key.id.as_str().to_owned(), EffectReply { run: run.clone(), receipt: .Unverified })
+        waits.pending.insert(attempt.clone(), EffectReply { run: run.clone(), receipt: .Unverified })
+        waits.pending.insert(id.as_str().to_owned(), EffectReply { run: run.clone(), receipt: .Unverified })
+        assert waits.delivery(.PersistenceFailed { id: "manual", cause: .WriteTimeout }).is_none()
+        assert waits.command(.PersistenceFailed { id: key.id.clone(), cause: .WriteTimeout }) is .Some(r) && r.run == run && r.receipt is .Unverified
+        assert waits.delivery(.PersistenceFailed { id: attempt.clone(), cause: .WriteTimeout }) is .Some(r) && r.run == run && r.receipt is .Unverified
+        assert waits.invocation(.PersistenceFailed { id: id.clone(), cause: .WriteTimeout }) is .Some(r) && r.run == run && r.receipt is .Unverified
+        assert waits.is_empty()
+    }
+}

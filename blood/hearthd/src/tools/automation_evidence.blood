@@ -1,0 +1,24 @@
+namespace hearthd.tools
+
+priv fn automation_cause(source: hearthd.core.automations.HistorySource) -> str {
+    match source {
+        .Manual => r#"{"kind":"manual"}"#,
+        .Schedule => r#"{"kind":"schedule"}"#,
+        .Invocation(parent) => "{\"kind\":\"invocation\",\"parent_automation_id\":\"${parent.automation_id}\",\"parent_run_id\":\"${parent.run_id.as_str()}\",\"parent_step_id\":${std.json.encode(parent.step_id)}}",
+        .Sequence(seq) => "{\"kind\":\"sequence\",\"evidence\":${hearthd.core.automations.encode_sequence_evidence(seq)}}",
+        .DeviceFact(fact) => {
+            let body = "{\"kind\":\"device_fact\",\"fact\":{\"fact_id\":\"${fact.fact_id.as_str()}\","
+            let common = "\"entity_id\":\"${fact.entity.as_str()}\",\"emitted_at\":\"${std.time.format_rfc3339(fact.emitted_at)}\""
+            match fact.evidence {
+                .EntityEvent { id, name } => body.push("\"family\":\"entity_event\",$common,\"event_id\":\"${id.as_str()}\",\"name\":${std.json.encode(name.as_str())}"),
+                .Observation { id, disposition, value, previous } => {
+                    let label = match disposition { .Applied => "applied", .Unchanged => "unchanged" }
+                    body.push("\"family\":\"observation\",$common,\"observation_id\":\"${id.as_str()}\",\"disposition\":\"$label\",\"value\":${value.json()}")
+                    if previous is .Some(old) { body.push(",\"previous_value\":${old.json()}") }
+                },
+            }
+            body.push("}}")
+            move body
+        },
+    }
+}

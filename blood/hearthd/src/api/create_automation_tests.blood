@@ -1,0 +1,20 @@
+namespace hearthd.api
+
+test "create checks references and returns the saved canonical definition" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("history.db")?, .Create)?
+        defer db.close()?
+        let target = Target.parse("/v1/automations")?
+        let at = std.time.parse_rfc3339("2026-10-11T10:00:00Z")?
+        let body = "{\"name\":\"High tree pollen\",\"enabled\":true,\"triggers\":[{\"id\":\"tree-high\",\"kind\":\"observation\",\"entity_id\":\"ent_01950000-0000-7000-8000-000000000001\",\"dispositions\":[\"applied\"],\"comparisons\":[{\"value_pointer\":\"\",\"operator\":\"gte\",\"operand\":4}]}],\"steps\":[{\"id\":\"notify\",\"kind\":\"notification\",\"destination_id\":\"ndst_01950000-0000-7000-8000-000000000002\",\"title\":\"High tree pollen\",\"message\":\"Tree pollen is high today\"}]}"
+        assert create_automation(mut db, target, "", at).status == 400
+        assert create_automation(mut db, target, body, at).status == 400
+        let site = hearthd.core.devices.garden(mut db, at)?
+        let submitted = body.replace("ent_01950000-0000-7000-8000-000000000001", site.entity.as_str())
+        let saved = create_automation(mut db, target, submitted, at)
+        assert saved.status == 201 && saved.body.contains(submitted)
+        let _ = std.json.Value.parse(saved.body)?
+    }
+}

@@ -1,0 +1,21 @@
+namespace hearthd.core.agent
+
+@derive(std.Json)
+pub struct Answer {
+    pub call_id: str
+    pub selected: Vec<str>
+}
+
+priv fn valid_answer(a: Answer) -> bool {
+    if clean_text(a.call_id).is_empty() || !within_limit(a.call_id, 200) ||
+        a.selected.is_empty() || a.selected.len() > 6 { return false }
+    for i in 0..a.selected.len() {
+        let id = a.selected[i]
+        if clean_text(id).is_empty() || !within_limit(id, 40) { return false }
+        for j in 0..i {
+            if a.selected[j] == id { return false }
+        }
+    }
+    true
+}
+

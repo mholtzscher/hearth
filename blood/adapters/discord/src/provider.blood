@@ -1,0 +1,84 @@
+namespace discord
+
+priv fn decimal(value: str) -> bool {
+    for c in value.chars() {
+        if c < '0' || c > '9' { return false }
+    }
+    !value.is_empty()
+}
+
+// Match the literal authority and path grammar before any URL normalization.
+priv fn webhook_url(value: str) -> str fails { InvalidDestination } {
+    let prefix = "https://discord.com/api/"
+    if value.len() > 8182 || !value.starts_with(prefix) { fail InvalidDestination {} }
+    let parts = value[prefix.len()..].clone().split("/")
+    let start: u64 = if parts.len() == 4 {
+        if !parts[0].starts_with("v") || !decimal(parts[0][1..]) { fail InvalidDestination {} }
+        1
+    } else { 0 }
+    if parts.len() != start + 3 || parts[start] != "webhooks" ||
+        !decimal(parts[start + 1]) || parts[start + 2].is_empty() { fail InvalidDestination {} }
+    for c in parts[start + 2].chars() {
+        if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' ||
+            c >= '0' && c <= '9' || c == '_' || c == '-') { fail InvalidDestination {} }
+    }
+    "$value?wait=true"
+}
+
+priv fn fits(value: str, points: u64, units: u64) -> bool {
+    let count: u64 = 0
+    let length: u64 = 0
+    for c in value.chars() {
+        count += 1
+        length += 1
+        if c > 65535 { length += 1 }
+        if count > points || length > units { return false }
+    }
+    true
+}
+
+priv fn blank(text: str) -> bool {
+    for c in text.chars() {
+        if !std.text.is_whitespace(c) { return false }
+    }
+    true
+}
+
+priv fn payload(title: str, text: str) -> Option<Vec<u8>> {
+    if !fits(title, 256, 256) || !fits(text, 2000, 4096) || blank(text) {
+        return .None
+    }
+    let json = r#"{"embeds":[{"#
+    if !title.is_empty() { json.push("\"title\":${std.json.encode(title)},") }
+    json.push("\"description\":${std.json.encode(text)}")
+    json.push(r#"}],"allowed_mentions":{"parse":[]}}"#)
+    .Some(std.bytes.of_str(json))
+}
+
+@derive(std.Json)
+priv struct Receipt { id: str }
+
+priv fn classify(response: transport.Response) -> sdk.SendOutcome {
+    let status = response.status
+    if status == 0 { return .Unknown(.TransportError) }
+    // Only HTTP 200 requires a body. A failed read cannot undo a refusal.
+    if status != 200 {
+        if status < 400 || status >= 500 { return .Unknown(.ProviderError) }
+        let reason: sdk.SendReason = match status {
+            400 => .InvalidMessage,
+            401 => .ProviderForbidden,
+            403 => .ProviderForbidden,
+            404 => .DestinationUnknown,
+            429 => .ProviderRateLimited,
+            _ => .ProviderRejected,
+        }
+        return .Rejected(reason)
+    }
+    if response.read_error { return .Unknown(.TransportError) }
+    if response.over_limit || response.body.len() > 65536 { return .Unknown(.InvalidResponse) }
+    let body = std.text.from_utf8(response.body) ?? return .Unknown(.InvalidResponse)
+    let receipt = std.json.decode<Receipt>(body) ?? return .Unknown(.InvalidResponse)
+    if receipt.id.len() > 256 || !decimal(receipt.id) { return .Unknown(.InvalidResponse) }
+    let id = sdk.ProviderReceipt.parse(receipt.id) ?? return .Unknown(.InvalidResponse)
+    .Accepted(.Some(move id))
+}

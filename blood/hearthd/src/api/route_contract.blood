@@ -1,0 +1,13 @@
+namespace hearthd.api
+
+@derive(Eq)
+pub enum Resolution {
+    Missing,
+    Options { allow: str },
+    Disallowed { allow: str },
+    Matched { operation: Operation },
+}
+
+priv fn unmatched_method(method: Method, move allow: str) -> Resolution {
+    if method == .Options { .Options(move allow) } else { .Disallowed(move allow) }
+}

@@ -1,0 +1,11 @@
+namespace hearthd.api
+
+@derive(std.Json)
+priv struct LabelCollection { items: Vec<LabelBody> }
+
+pub fn list_labels(mut db: hearthd.storage.Database) -> Response needs { hearthd.storage.SQLite } {
+    let labels = hearthd.core.devices.list_labels(mut db) ?? return problem(500, "internal error")
+    let items: Vec<LabelBody> = []
+    for label in labels { items.push(label_body(label)) }
+    json(200, std.json.encode(LabelCollection { items }))
+}

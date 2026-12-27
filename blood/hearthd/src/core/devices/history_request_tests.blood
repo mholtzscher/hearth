@@ -1,0 +1,14 @@
+namespace hearthd.core.devices
+
+test "history options normalize offsets and parse compound durations before alignment validation" {
+    let id = sdk.EntityId.parse("ent_01890f47-7a6b-7c4d-8e9f-0123456789ab")?
+    let bounds = r#"{"from":"2026-11-01T04:00:00-05:00","to":"2026-11-01T10:00:00.000000001Z"}"#
+    let result = r#"{"kind":"summary","metrics":{"x":{"operation":"max"},"y":{"operation":"sample_mean"}},"bucket":{"duration":".5h30m","alignment":"range_start"}}"#
+    let q = parse_history_options(id, bounds, "/temperature", result)?
+    assert q.range.start.ns == 1793523600000000000 && q.range.end.ns == 1793527200000000001
+    assert q.nulls == .Reject && q.bucket_ns == .Some(3600000000000)
+    assert q.metrics.lookup("x") is .Some(.Maximum) && q.metrics.lookup("y") is .Some(.SampleMean)
+    for bad in ["1d", "", "9223372036854775808ns"] {
+        assert (try parse_history_options(id, bounds, "", result.replace(".5h30m", bad))).err() is .Some(.InvalidDuration)
+    }
+}

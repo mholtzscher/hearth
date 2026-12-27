@@ -1,0 +1,28 @@
+namespace hearthd.core.automations
+
+test "activation consumes its minute and only the current minute advances with commit" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let path = dir.join("timers.db")?
+        let db = hearthd.storage.Database.boot(path, .Create)?
+        defer db.close()?
+        assert (try advance_schedule_in_transaction(mut db, timer_at(1))).is_err()
+        recover_timers(mut db, timer_at(119))?
+        db.begin()?
+        assert advance_schedule_in_transaction(mut db, timer_at(119))?.is_none()
+        let next = advance_schedule_in_transaction(mut db, timer_at(601))?
+        assert next is .Some(m) && m.at().ns == timer_at(600).ns
+        db.rollback()?
+        assert schedule_watermark(mut db)? is .Some(mark) && mark.at().ns == timer_at(60).ns
+        db.begin()?
+        assert advance_schedule_in_transaction(mut db, timer_at(601))?.is_some()
+        db.commit()?
+        recover_timers(mut db, timer_at(120))?
+        db.begin()?
+        assert advance_schedule_in_transaction(mut db, timer_at(599))?.is_none()
+        assert advance_schedule_in_transaction(mut db, timer_at(659))?.is_none()
+        db.commit()?
+        expect_count(mut db, "SELECT count(*) FROM automation_schedule_watermarks WHERE highwater_at='1970-01-01T00:10:00.000000000Z'", 1)?
+    }
+}

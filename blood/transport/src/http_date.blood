@@ -1,0 +1,45 @@
+namespace transport
+
+// HTTP permits IMF-fixdate, the older RFC 850 form and ANSI C asctime.
+pub fn http_date(value: str) -> Option<std.time.Timestamp> {
+    if !std.text.is_ascii(value) { return .None }
+    let parts = value.split(" ")
+    let day = ""
+    let month = ""
+    let year = ""
+    let time = ""
+    let short: Vec<str> = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+    if parts.len() == 6 && parts[0].len() == 4 && parts[0].ends_with(",") && parts[5] == "GMT" {
+        if !short.contains(parts[0][0..3]) { return .None }
+        day = parts[1].clone()
+        month = parts[2].clone()
+        year = parts[3].clone()
+        time = parts[4].clone()
+    } else if parts.len() == 4 && parts[3] == "GMT" {
+        let long: Vec<str> = ["Monday,", "Tuesday,", "Wednesday,", "Thursday,", "Friday,", "Saturday,", "Sunday,"]
+        if !long.contains(parts[0]) { return .None }
+        let date = parts[1].split("-")
+        if date.len() != 3 || date[2].len() != 2 { return .None }
+        day = date[0].clone()
+        month = date[1].clone()
+        year = if date[2] >= "69" { "19${date[2]}" } else { "20${date[2]}" }
+        time = parts[2].clone()
+    } else if (parts.len() == 5 || parts.len() == 6) && short.contains(parts[0]) {
+        month = parts[1].clone()
+        if parts.len() == 6 && !parts[2].is_empty() { return .None }
+        day = parts[parts.len() - 3].clone()
+        if day.len() == 1 { day = "0$day" }
+        time = parts[parts.len() - 2].clone()
+        year = parts[parts.len() - 1].clone()
+    } else { return .None }
+    if year.len() != 4 || day.len() != 2 || time.len() != 8 || time.ends_with(":60") { return .None }
+    let months: Vec<str> = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    for i in 0..months.len() {
+        if month == months[i] {
+            let m = if i < 9 { "0${i + 1}" } else { "${i + 1}" }
+            let at = std.time.parse_rfc3339("$year-$m-${day}T${time}Z") ?? return .None
+            return .Some(at)
+        }
+    }
+    .None
+}

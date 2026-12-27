@@ -1,0 +1,9 @@
+namespace levoit
+
+test "VeSync accepts both cadence limits and preserves password whitespace" {
+    let s = Settings.new("account", " x ", "UTC", 30000000000) ?? { assert false; return }
+    assert s.password == " x "
+    assert Settings.new("account", "x", "UTC", 3600000000000).is_some()
+    assert Settings.new("account", "x", "UTC", 29999999999).is_none()
+    assert Settings.new("account", "x", "UTC", 3600000000001).is_none()
+}

@@ -1,0 +1,65 @@
+namespace hearthd.core.automations
+
+@derive(Copy, Eq)
+pub enum BindingError { Invalid, Limit, Missing, WrongType, Unsupported }
+
+pub struct VariableName { priv name: str }
+pub fn VariableName.as_str(v: VariableName) -> view str { v.name }
+
+priv fn binding_identifier(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c != '_' && !(c >= 'a' && c <= 'z') && !(c >= 'A' && c <= 'Z') &&
+            !(i > 0 && c >= '0' && c <= '9') { return false }
+    }
+    true
+}
+
+pub fn VariableName.parse(name: str) -> VariableName fails { BindingError } {
+    if name.len() > 63 || name.starts_with("__hearth_") || !binding_identifier(name) { fail .Invalid }
+    VariableName { name: name.clone() }
+}
+
+pub struct Selector { priv tokens: Vec<str> }
+
+pub struct Reference {
+    priv selector: Selector
+}
+
+priv fn binding_index(s: str) -> Option<u64> {
+    if s.is_empty() || (s.len() > 1 && s.starts_with("0")) { return .None }
+    for i in 0..s.len() {
+        if s.byte(i) < '0' || s.byte(i) > '9' { return .None }
+    }
+    .Some(std.num.parse_u64(s) ?? return .None)
+}
+
+pub struct ValueBinding { priv body: BindingBody }
+priv enum BindingBody {
+    Literal(sdk.Value)
+    Expression { program: hearthd.core.expr.Program }
+}
+
+pub fn ValueBinding.literal(move value: sdk.Value) -> ValueBinding fails { BindingError } {
+    check_fragment(value)?
+    ValueBinding { body: .Literal(move value) }
+}
+
+pub fn ValueBinding.expression(source: str, initial: bool) -> ValueBinding fails { BindingError } {
+    match try hearthd.core.expr.Program.compile(source, initial) {
+        .Ok(program) => ValueBinding { body: .Expression { program: move program } },
+        .Err(error) => match error.code {
+            "expression_limit" => fail .Limit,
+            "expression_type" => fail .WrongType,
+            _ => fail .Invalid,
+        },
+    }
+}
+
+pub struct VariableBindings { priv entries: Vec<VariableBinding> }
+pub struct VariableBinding { priv name: VariableName, priv binding: ValueBinding }
+
+pub fn VariableBindings.entries(batch: VariableBindings) -> [VariableBinding] { batch.entries.view_of() }
+pub fn VariableBinding.name(entry: VariableBinding) -> view VariableName { entry.name }
+pub fn VariableBinding.value(entry: VariableBinding) -> view ValueBinding { entry.binding }

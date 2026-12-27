@@ -1,0 +1,113 @@
+namespace hearthd.core.expr
+
+priv fn predicate(p: Program, env: Environment, n: Node, mut f: Frame) -> Value fails { EvalError } {
+    let input = eval(p, env, n.children[0], mut f)?
+    let extra: Value = if n.children.len() == 3 { eval(p, env, n.children[2], mut f)? } else { .Text("asc") }
+    let .Array(items) = move input else { fail .Runtime }
+    let prior = std.mem.replace(mut f.item, .Nil)
+    let acc = std.mem.replace(mut f.acc, .Integer(0))
+    let index = f.index
+    let result = iterate(p, env, n, items, move extra, mut f)?
+    f.item = move prior
+    f.acc = move acc
+    f.index = index
+    result
+}
+
+priv struct Ranked {
+    priv key: Value,
+    priv index: u64,
+}
+
+priv fn iterate(p: Program, env: Environment, n: Node, items: [Value], move extra: Value, mut f: Frame) -> Value fails { EvalError } {
+    let name = n.token.text.clone()
+    let reverse = name == "findLast" || name == "findLastIndex"
+    let start: u64 = 0
+    let desc = false
+    if name == "sortBy" {
+        let order = text_arg(extra)?
+        if order != "asc" && order != "desc" { fail .Runtime }
+        desc = order == "desc"
+    }
+    if name == "reduce" {
+        if n.children.len() == 3 { f.acc = move extra }
+        else {
+            if items.len() == 0 { fail .Runtime }
+            f.acc = items[0].clone()
+            start = 1
+        }
+    }
+    let out: Vec<Value> = []
+    let ranked: Vec<Ranked> = []
+    let groups: Map<str, Vec<Value>> = Map.new()
+    let count: i64 = 0
+    for step in start..items.len() {
+        let i = if reverse { items.len() - step - 1 } else { step }
+        f.work.charge(1)?
+        f.index = i
+        f.item = items[i].clone()
+        let v = if n.children.len() > 1 { eval(p, env, n.children[1], mut f)? } else { f.item.clone() }
+        match name {
+            "map" => {
+                charge_slot(v, 0, mut f.budget)?
+                out.push(move v)
+            }
+            "sum" => f.acc = binary("+", v, f.acc, mut f.budget)?
+            "reduce" => f.acc = move v
+            "sortBy" => {
+                charge_slot(items[i], 0, mut f.budget)?
+                ranked.push(Ranked { key: move v, index: i })
+            }
+            "groupBy" => {
+                let .Text(key) = move v else { fail .Runtime }
+                charge_slot(items[i], 0, mut f.budget)?
+                let bucket = groups.remove(key) ?? []
+                bucket.push(items[i].clone())
+                groups.insert(move key, move bucket)
+            }
+            _ => {
+                if !truth(v)? {
+                    if name == "all" { return .Boolean(false) }
+                    continue
+                }
+                count += 1
+                match name {
+                    "any" => return .Boolean(true)
+                    "none" => return .Boolean(false)
+                    "find" | "findLast" => return items[i].clone()
+                    "findIndex" | "findLastIndex" => return .Integer(i.to_i64())
+                    "filter" => {
+                        charge_slot(items[i], 0, mut f.budget)?
+                        out.push(items[i].clone())
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    match name {
+        "all" | "none" => .Boolean(true)
+        "any" => .Boolean(false)
+        "one" => .Boolean(count == 1)
+        "count" => .Integer(count)
+        "reduce" | "sum" => std.mem.replace(mut f.acc, .Nil)
+        "map" | "filter" => .Array(move out)
+        "groupBy" => {
+            let fields: Map<str, Value> = Map.new()
+            for k in groups.keys_view() {
+                let .Some(bucket) = groups.lookup(k) else { fail .Runtime }
+                fields.insert(k.clone(), .Array(move bucket))
+            }
+            .Object(move fields)
+        }
+        "sortBy" => {
+            ranked.sort_by { a, b =>
+                let cmp = if desc { item_order(b.key, a.key)? } else { item_order(a.key, b.key)? }
+                if cmp is .Equal { a.index.cmp(b.index) } else { cmp }
+            }?
+            for entry in ranked { out.push(items[entry.index].clone()) }
+            .Array(move out)
+        }
+        _ => .Nil
+    }
+}

@@ -1,0 +1,51 @@
+namespace hearthd
+
+priv fn mixed_worker(move ctx: runtime.WorkerContext<config.Adapter>) needs { std.sys.Clock } {
+    runtime.mixed_worker_entry(move ctx)
+}
+
+priv fn mixed_body(control: runtime.WorkerControl) needs { sdk.Inbox, sdk.CorePort, std.sys.Clock } {
+    let limit = until_limit()
+    for index in 0..2 {
+        let next = try sdk.Inbox.receive(limit)
+        match move next {
+            .Err(_) => { assert false }
+            .Ok(work) => match move work {
+                .Command { request: _, reply } => { let _ = sdk.discard_command(move reply); assert false }
+                .Function { request, reply } => {
+                    assert index == 0 && request.key().as_str() == "forecast"
+                    assert request.arguments().object().normalized() == r#"{"hours":2}"#
+                    // Keep the reply in the worker until the observer has checked the reservation.
+                    let reading: Option<sdk.Observation> = try observation()
+                    if reading is .Some(item) {
+                        let signal = try sdk.CorePort.report(item.clone(), limit)
+                        assert signal is .Err(.Indeterminate(_))
+                    } else { assert false }
+                    let .Ok(output) = try sdk.Object.parse(r#"{"temperature":21}"#) else {
+                        let _ = sdk.discard_call(move reply)
+                        assert false
+                        continue
+                    }
+                    assert sdk.finish_call(move reply, request.result(move output)) is .Submitted
+                }
+                .Notification { request, reply } => {
+                    assert index == 1 && request.title() == "Forecast" && request.message() == "Outside: 21"
+                    assert sdk.finish_send(move reply, .Accepted(.None)) is .Submitted
+                }
+            }
+        }
+    }
+    let park = until_limit()
+    while !control.cancelled() { assert std.sys.Clock.now() < park.monotonic_ns }
+}
+
+namespace hearthd.runtime
+
+pub fn mixed_worker_entry(move ctx: WorkerContext<hearthd.config.Adapter>) needs { std.sys.Clock } {
+    let WorkerContext { settings: _, sender, inbox, control } = move ctx
+    provide { WorkerInbox.Bound(move inbox, control), CoreSender.Bound(sender) } {
+        hearthd.mixed_body(control)
+    }
+    CoreSender.release(move sender)
+    WorkerControl.release(move control)
+}

@@ -1,0 +1,105 @@
+namespace hearthd.api
+
+priv fn selector(target: Target, key: str) -> Vec<str> fails { RequestError } {
+    let values: Vec<str> = []
+    if target.query(key)? is .Some(raw) {
+        for value in raw.split(",") {
+            if !values.contains(value) { values.push(value.clone()) }
+        }
+        values.sort()
+    }
+    move values
+}
+
+/// GET /v1/entities. The caller supplies Config.household_unit_system for display values.
+pub fn list_entities(mut db: hearthd.storage.Database, target: Target, household: str) -> Response needs { hearthd.storage.SQLite } {
+    let path = target.segments
+    if path.len() != 2 || path[0] != "v1" || path[1] != "entities" { return problem(404, "not found") }
+    let limit = page_limit_or_problem(target) catch { error => return error }
+    let .Ok(units) = try target.query("units") else { return problem(400, "invalid units") }
+    let system = match units {
+        .None => household.clone(),
+        .Some("") => household.clone(),
+        .Some("canonical") => "canonical",
+        _ => return problem(400, "invalid units"),
+    }
+    let .Ok(device) = try target.query("device_id") else { return problem(400, "invalid device_id") }
+    let filter = hearthd.core.devices.EntityFilter {}
+    if device is .Some(raw) {
+        let .Ok(id) = try sdk.DeviceId.parse(raw) else {
+            return problem(400, "device_id must be a canonical Hearth Device ID")
+        }
+        filter.device = .Some(move id)
+    }
+    let .Ok(labels) = try selector(target, "label_id") else { return problem(400, "invalid label_id or type filter") }
+    let .Ok(types) = try selector(target, "type") else { return problem(400, "invalid label_id or type filter") }
+    if labels.len() > 8 || types.len() > 16 { return problem(400, "invalid label_id or type filter") }
+    for label in labels {
+        if !label.starts_with("lbl_") || (try sdk.EntityId.parse("ent_${label[4..]}")).is_err() {
+            return problem(400, "label_id must be a canonical Hearth Label ID")
+        }
+    }
+    let entity_types: Vec<str> = [
+        "hearth.power/v1", "hearth.cover/v1", "hearth.numericsensor/v1", "hearth.dailyoutlook/v1",
+        "hearth.brightness/v1", "hearth.colorhs/v1", "hearth.colormode/v1", "hearth.colorrgb/v1", "hearth.colortemp/v1", "hearth.colorxy/v1",
+        "hearth.thermostat/v1", "hearth.mediaplayer/v1", "hearth.numericsetting/v1", "hearth.enumsetting/v1", "hearth.enumaction/v1", "hearth.lock/v1",
+        "hearth.binarysensor/v1", "hearth.pressure/v1", "hearth.relativehumidity/v1", "hearth.speed/v1", "hearth.temperature/v1", "hearth.textsensor/v1",
+        "hearth.dailyforecast/v1", "hearth.hourlyforecast/v1", "hearth.enumevent/v1",
+    ]
+    for kind in types {
+        if !entity_types.contains(kind) {
+            return problem(400, "invalid label_id or type filter")
+        }
+    }
+    filter.labels = move labels
+    filter.types = move types
+    let .Ok(cursor) = try target.query("cursor") else { return problem(400, "invalid cursor") }
+    let after: Option<sdk.EntityId> = .None
+    if cursor is .Some(token) {
+        let .Ok(id) = try cursor_entity(token, filter) else { return problem(400, "invalid cursor") }
+        after = .Some(move id)
+    }
+    let page = match try hearthd.core.devices.list_entities(mut db, filter, after, limit) {
+        .Ok(result) => move result,
+        .Err(.InvalidInput) => return problem(400, "label_id names an unknown Label"),
+        .Err(_) => return problem(500, "internal error"),
+    }
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.key("items")
+    w.begin_array()
+    for item in page.items {
+        if (try write_entity(mut w, item, system, false)).is_err() { return problem(500, "internal error") }
+    }
+    w.end_array()
+    if page.has_more {
+        let .Ok(token) = try entity_cursor(page.items[page.items.len()-1].id, filter) else { return problem(500, "internal error") }
+        w.field_str("next_cursor", token)
+    }
+    w.end_object()
+    json(200, w.finish())
+}
+
+priv fn entity_cursor(id: sdk.EntityId, filter: hearthd.core.devices.EntityFilter) -> str fails { RequestError } {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    let version: i64 = 1
+    w.field("v", version)
+    w.field_str("resource", "entities")
+    w.field_str("id", id.as_str())
+    if filter.device is .Some(device) { w.field_str("device_id", device.as_str()) }
+    if !filter.labels.is_empty() { w.field("labels", filter.labels) }
+    if !filter.types.is_empty() { w.field("types", filter.types) }
+    w.end_object()
+    encode_cursor(w.finish())?
+}
+
+priv fn cursor_entity(cursor: str, filter: hearthd.core.devices.EntityFilter) -> sdk.EntityId fails { RequestError } {
+    let doc = decode_cursor(cursor)?
+    let field = std.json.Cursor.new(doc).field("id") ?? fail .InvalidCursor
+    let raw = field.as_str() ?? fail .InvalidCursor
+    let id = sdk.EntityId.parse(raw) ?? fail .InvalidCursor
+    // Bind the complete canonical document, including resource and filters.
+    if cursor != entity_cursor(id, filter)? { fail .InvalidCursor }
+    move id
+}

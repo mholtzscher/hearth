@@ -1,12 +1,21 @@
-adapter_id: august-home
-nats_url: nats://127.0.0.1:4222
-credentials_file: /path/to/private/august-credentials.json
-# Generate and preserve a unique UUID for this installation.
-installation_id: 00000000-0000-4000-8000-000000000001
-poll_interval: 5m
-inventory_interval: 15m
-locks:
-  - binding_key: front-door
-    lock_id: "11111111111111111111111111111111"
-    name: Front Door
-    commands_enabled: false
+# Standalone household configuration for one Adapter instance.
+# Household settings and Agent provider credential: see configs/hearthd.example.yaml.
+# Pass --create only when sqlite_path is a fresh path.
+http_addr: 127.0.0.1:8080
+sqlite_path: .data/hearthd.db
+household_timezone: UTC
+household_unit_system: metric
+adapters:
+  - kind: august
+    adapter_id: august-home
+    settings:
+      # Private mode-0600 JSON file containing email and password.
+      credentials_file: /path/to/private/august-credentials.json
+      # Generate and preserve a unique UUID for this installation.
+      installation_id: 00000000-0000-4000-8000-000000000001
+      poll_interval: 5m
+      inventory_interval: 15m
+      # Monitoring only: commands_enabled must remain false.
+      locks:
+        - binding_key: front-door
+          lock_id: "11111111111111111111111111111111"

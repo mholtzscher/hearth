@@ -1,0 +1,45 @@
+namespace hearthd.config
+
+test "only the selected provider credential works and model defaults follow the provider" {
+    provide { std.sys.MemFs(), std.sys.Env.Test } {
+        std.sys.Env.Test.set("HEARTHD_HOUSEHOLD_TIMEZONE", "UTC")
+        std.sys.Env.Test.set("HEARTHD_SQLITE_PATH", "test.db")
+        std.sys.Env.Test.set("HEARTH_OPENAI_API_KEY", "other")
+        let missing: Option<Config> = try load(["--agent-provider=opencode-go"])
+        assert missing.is_none()
+        std.sys.Env.Test.set("HEARTH_OPENCODE_GO_API_KEY", " selected ")
+        let cfg = load(["--agent-provider=opencode-go", "--agent-turn-timeout=1m30s"])?
+        assert cfg.agent.api_key.expose() == "selected"
+        assert cfg.agent.model == "deepseek-v4.1-flash" && cfg.agent.turn_timeout_ns == 90000000000
+        std.sys.Env.Test.set("HEARTH_FIREWORKS_API_KEY", "third")
+        let fire = load(["--agent-provider=fireworks", "--agent-reasoning-effort=none"])?
+        assert fire.agent.api_key.expose() == "third"
+        assert fire.agent.model == "accounts/fireworks/routers/deepseek-v4p1-flash-1017-ultrafast"
+        let invalid: Option<Config> = try load(["--agent-provider=fireworks", "--agent-service-tier=fast"])
+        assert invalid.is_none()
+    }
+}
+
+test "invalid networks, durations and model settings fail before startup" {
+    provide { std.sys.MemFs(), std.sys.Env.Test } {
+        std.sys.Env.Test.set("HEARTHD_HOUSEHOLD_TIMEZONE", "UTC")
+        std.sys.Env.Test.set("HEARTHD_SQLITE_PATH", "test.db")
+        std.sys.Env.Test.set("HEARTH_OPENAI_API_KEY", "test")
+        let valid = load(["--agent-base-url=https://model.example/v1", "--agent-service-tier=fast"])?
+        assert valid.agent.reasoning_effort == "none"
+        assert (try load(["--http-addr=host:0"])) is .Err(.InvalidHousehold)
+        assert (try load(["--http-addr=localhost:65536"])) is .Err(.InvalidHousehold)
+        assert (try load(["--http-addr=host"])) is .Err(.InvalidHousehold)
+        assert (try load(["--agent-base-url=https:///path"])) is .Err(.InvalidAgent)
+        assert (try load(["--agent-base-url=https://user:secret@example.com"])) is .Err(.InvalidAgent)
+        assert (try load(["--agent-base-url=https://bad host/v1"])) is .Err(.InvalidAgent)
+        assert (try load(["--agent-base-url=https://example.com/%zz"])) is .Err(.InvalidAgent)
+        assert (try load(["--agent-reasoning-effort=max"])) is .Err(.InvalidAgent)
+        assert (try load(["--agent-max-iterations=-1"])) is .Err(.InvalidAgent)
+        assert (try load(["--agent-turn-timeout=29s"])) is .Err(.InvalidDuration)
+        assert (try load(["--agent-history-retention=23h"])) is .Err(.InvalidDuration)
+        assert (try load(["--agent-starter-question-refresh-interval=299s"])) is .Err(.InvalidDuration)
+        assert (try load(["--observation-retention=191h"])) is .Err(.InvalidDuration)
+        assert (try load(["--automation-history-retention=999999999999h"])) is .Err(.InvalidDuration)
+    }
+}

@@ -1,0 +1,58 @@
+namespace levoit
+
+priv struct Device { cid: str, name: str, module: str, online: bool, binding: str }
+priv struct Inventory {
+    seen: Set<str>,
+    devices: Vec<Device>,
+    count: i64 = 0,
+}
+
+priv fn prefix(s: str, limit: u64) -> str {
+    let i: u64 = 0
+    for _ in 0..limit {
+        if i == s.len() { break }
+        i += 1
+        while !s.is_char_boundary(i) { i += 1 }
+    }
+    s[0..i].clone()
+}
+
+priv fn discover(mut inv: Inventory, item: std.json.Cursor) needs { providerid.Native } fails { Fault } {
+    let cid = optional_text(item, "cid")?
+    if !cid.is_empty() && !inv.seen.insert(cid.clone()) { fail .Invalid }
+    let name = match required(item, "deviceType")? {
+        "Core400S" | "LAP-C401S-WJP" | "LAP-C401S-WUSR" | "LAP-C401S-WAAA" => "Core 400S",
+        "Core600S" | "LAP-C601S-WUS" | "LAP-C601S-WUSR" | "LAP-C601S-WEU" => "Core 600S",
+        _ => return,
+    }
+    let module = required(item, "configModule")?
+    if cid.trim().is_empty() || prefix(cid, 220) != cid || module.len() > 256 ||
+        (text(item, "deviceRegion") ?? "US") != "US" { fail .Invalid }
+    let title = (text(item, "deviceName") ?? "").trim()
+    if !title.is_empty() { name = prefix(title, 128) }
+    let connection = text(item, "connectionStatus") ?? "online"
+    if (try item.field("deviceProp")) is .Ok(prop) {
+        connection = text(prop, "connectionStatus") ?? connection
+    }
+    let hash = providerid.base32(cid) ?? fail .Invalid
+    inv.devices.push(Device { cid, name, module, online: connection == "online", binding: "levoit-$hash" })
+}
+
+priv fn page(mut inv: Inventory, result: std.json.Cursor, index: i64) -> bool needs { providerid.Native } fails { Fault } {
+    if (optional_int(result, "pageNo")? ?? index) != index { fail .Invalid }
+    let total = optional_int(result, "total")?
+    if (total ?? 0) < 0 { fail .Invalid }
+    let list = result.field("list") ?? fail .Invalid
+    let start = inv.count
+    loop {
+        let .Some(item) = list.next_elem() ?? fail .Invalid else { break }
+        discover(mut inv, item)?
+        inv.count += 1
+    }
+    if total is .Some(n) {
+        if inv.count >= n { return true }
+        if start == inv.count { fail .Invalid }
+        return false
+    }
+    inv.count - start < 100
+}

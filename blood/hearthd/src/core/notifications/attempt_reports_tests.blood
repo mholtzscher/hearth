@@ -1,0 +1,54 @@
+namespace hearthd.core.notifications
+
+priv layer RollbackAttemptWrite: hearthd.storage.AdmissionCommit needs { hearthd.storage.SQLite } {
+    fn finish(mut db: hearthd.storage.Database) -> hearthd.storage.Commit {
+        assert (try db.rollback()).is_ok()
+        .RolledBack(.SQLiteCode(10))
+    }
+}
+
+priv layer HiddenAttemptWrite: hearthd.storage.AdmissionCommit needs { hearthd.storage.SQLite } {
+    fn finish(mut db: hearthd.storage.Database) -> hearthd.storage.Commit {
+        assert db.commit_write() is .Committed
+        .Indeterminate(.SQLiteCode(10))
+    }
+}
+
+test "rollback and hidden commits stay silent; restart reports each running attempt once" {
+    let counts = hearthd.telemetry.counters()
+    defer { Shared.release_mutex(move counts) }
+    provide { hearthd.telemetry.Completion.Recording(counts), std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let path = dir.join("notification.db")?
+        let db = hearthd.storage.Database.boot(path, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T23:59:57.123456789Z")?
+        let run = hearthd.core.adapters.activate(mut db, "discord", "discord", "1", at)?
+        let batch = sdk.Destinations.new([sdk.DestinationSpec.new(sdk.DestinationKey.parse("home")?, "Home")?])?
+        let map = register(mut db, "discord", run, batch)?
+        let id = map.entries()[0].id.clone()
+        let key = reserve_attempt_id()?
+        let _ = start(mut db, key, id, "", "Message", at)?
+        provide { RollbackAttemptWrite } {
+            assert (try {
+                let _ = finish_attempt(mut db, key, .Accepted(.None), at)?
+                false
+            } catch { hearthd.storage.StorageError.SQLiteCode(10) => true, _ => ? })
+        }
+        provide { HiddenAttemptWrite } {
+            assert (try {
+                let _ = finish_attempt(mut db, key, .Accepted(.None), at)?
+                false
+            } catch { UncertainCompletion { cause: .SQLiteCode(10) } => true, _ => ? })
+        }
+        assert hearthd.telemetry.cardinality(counts) == 0
+        for _ in 0..2 {
+            let _ = start(mut db, reserve_attempt_id()?, id, "", "Message", at)?
+        }
+        recover(mut db, at)?
+        recover(mut db, at)?
+    }
+    assert hearthd.telemetry.total(counts, "hearth.notification.attempts hearth.status=unknown hearth.reason_code=core_restarted") == 2
+    assert hearthd.telemetry.skipped_count(counts) == 0
+}

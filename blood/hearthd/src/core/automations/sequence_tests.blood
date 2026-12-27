@@ -1,0 +1,75 @@
+namespace hearthd.core.automations.sequence
+
+priv fn sec(n: i64) -> std.time.Timestamp { std.time.Timestamp { ns: n * 1000000000 } }
+
+priv fn send(mut s: Sequence, order: i64, emitted: i64, at: i64, matches: bool, first: Option<bool>)
+    -> Effect fails { Error, sdk.IdentityError } {
+    let id = sdk.ObservationId.parse("obs_01950000-0000-7000-8000-00000000000$order")?
+    let input = Evidence { stage: s.predicate(sec(at)), matches: matches, first: first }
+    let report = Report { observation: move id, receive_order: .Some(order), emitted_at: sec(emitted), evidence: .Some(input) }
+    s.observe(report, sec(at), sec(0))?
+}
+
+priv fn yes(order: i64) -> Option<Current> { .Some(Current { receive_order: order, matches: true }) }
+
+test "stale nonmatch cancels but duplicate and repeated matches preserve the original timer" {
+    let s = Sequence.restore([2], .None, sec(0), Progress.initial(sec(0)))?
+    assert send(mut s, 1, 1, 32, true, .None)? is .Save
+    assert s.next_due().is_none()
+    assert send(mut s, 4, 2, 32, true, .None)? is .Save
+    assert send(mut s, 4, 2, 32, false, .None)? is .Unchanged
+    assert send(mut s, 6, 32, 32, true, .None)? is .Save
+    assert (s.next_due() ?? sec(0)).ns == sec(4).ns
+    assert send(mut s, 7, 3, 35, false, .None)? is .Save
+    assert s.next_due().is_none()
+}
+
+test "final confirmation retains ordered evidence and same Entity release starts a fresh cycle" {
+    let s = Sequence.restore([2, 1], .Some(10), sec(0), Progress.initial(sec(0)))?
+    assert send(mut s, 1, 1, 1, true, .None)? is .Save
+    assert s.advance(sec(2), sec(4), yes(1))? is .Unchanged
+    assert s.advance(sec(3), sec(4), yes(1))? is .Save
+    assert send(mut s, 2, 4, 4, true, .None)? is .Save
+    assert s.progress().phase is .Waiting
+    assert send(mut s, 3, 5, 5, true, .None)? is .Save
+    let result = s.advance(sec(6), sec(8), yes(5))?
+    let .Admit { stages, deadline } = move result else { fail Error.Evidence }
+    assert stages.len() == 2
+    assert stages[0].confirmed_at.ns == sec(4).ns
+    assert stages[1].timer.due_at.ns == sec(6).ns
+    assert stages[1].confirmed_at.ns == sec(8).ns
+    assert (deadline ?? sec(0)).ns == sec(14).ns
+    s.restart(sec(9))
+    assert send(mut s, 4, 10, 10, false, .Some(true))? is .Unchanged
+    assert send(mut s, 6, 10, 10, true, .Some(false))? is .Save
+    assert s.progress().phase is .Rearming
+    assert send(mut s, 7, 11, 11, false, .Some(true))? is .Save
+    assert (s.next_due() ?? sec(0)).ns == sec(13).ns
+}
+
+test "missing and nonmatching State cancel without admission and reject older orders" {
+    let s = Sequence.restore([1], .None, sec(0), Progress.initial(sec(0)))?
+    assert send(mut s, 1, 1, 1, true, .None)? is .Save
+    assert s.advance(sec(2), sec(2), .None)? is .Save
+    assert s.next_due().is_none()
+    assert send(mut s, 2, 3, 3, true, .None)? is .Save
+    assert s.advance(sec(4), sec(4), .Some(Current { receive_order: 5, matches: false }))? is .Save
+    assert send(mut s, 4, 5, 5, true, .None)? is .Unchanged
+    assert s.next_due().is_none()
+}
+
+test "different first Entity needs a fresh report strictly after release admission" {
+    let s = Sequence.restore([1, 1], .None, sec(0), Progress.initial(sec(0)))?
+    assert send(mut s, 1, 1, 1, true, .None)? is .Save
+    assert s.advance(sec(2), sec(2), yes(1))? is .Save
+    assert send(mut s, 2, 3, 3, true, .None)? is .Save
+    assert s.advance(sec(4), sec(4), yes(2))? is .Admit { .. }
+    assert s.progress().phase is .Rearming
+    assert send(mut s, 3, 4, 5, false, .None)? is .Save
+    assert s.progress().phase is .Rearming
+    assert send(mut s, 4, 5, 7, false, .None)? is .Save
+    assert send(mut s, 5, 7, 8, true, .None)? is .Save
+    assert s.next_due().is_none()
+    assert send(mut s, 6, 8, 8, true, .None)? is .Save
+    assert (s.next_due() ?? sec(0)).ns == sec(9).ns
+}

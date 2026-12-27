@@ -1,5 +1,5 @@
-// Typed view of the hearthd v1 HTTP API (see internal/modules/devices/api).
-// Field names match the Go JSON tags exactly.
+// Typed view of the hearthd v1 HTTP API (see blood/hearthd/src/api).
+// Field names match Core's JSON fields exactly.
 
 import type { Scale } from "./scale";
 
@@ -22,8 +22,6 @@ export interface AdapterRuntime {
   software_name: string;
   software_version: string;
   claimed_at: string;
-  last_heartbeat_at?: string;
-  lease_expires_at: string;
 }
 
 export interface AdapterHealth extends Availability {
@@ -126,7 +124,7 @@ export interface CommandRecord {
 
 // Satisfied commands carry fresh observation evidence; dispatched commands
 // (stateless actions) are terminally accepted with no observation or value.
-// Field names match the Go JSON tags exactly: dispatched bodies omit both
+// Field names match Core's JSON fields exactly: dispatched bodies omit both
 // evidence fields instead of rendering null.
 export type CommandResult =
   | {
@@ -142,10 +140,10 @@ export interface Collection<T> {
   next_cursor?: string;
 }
 
-// Typed view of the hearthd v1 Automation API (see
-// internal/modules/automations/api/models.go). Field names match the Go JSON
-// tags exactly, including the `omitempty` fields that are absent rather than
-// null when unset.
+// Typed view of the hearthd v1 Automation API (see blood/hearthd/src/api and
+// blood/hearthd/src/core/automations). Field names match Core's JSON fields
+// exactly, including optional fields that are absent rather than null when
+// unset.
 
 /** One typed Observation comparison inside an Observation Trigger. */
 export interface AutomationComparison {
@@ -861,7 +859,7 @@ export type AutomationHistoryEntry =
 // One retained Entity Event report, newest-first by receive order. Accepted
 // reports were recorded; rejected reports carry the rejection_code Core gave.
 // An Entity Event has no State value, Command link, or payload to show.
-// Field names match the Go JSON tags exactly.
+// Field names match Core's JSON fields exactly.
 export interface EntityEventEntry {
   event_id: string;
   entity_id: string;

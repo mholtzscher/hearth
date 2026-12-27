@@ -1,0 +1,53 @@
+namespace hearthd.core.devices
+
+priv struct DirectMetadata {
+    priv name: hearthd.storage.Value, priv area: hearthd.storage.Value,
+    priv enabled: bool, priv tags: Vec<str>,
+}
+
+priv fn direct_metadata(mut db: hearthd.storage.Database, target: Target, id: str)
+    -> DirectMetadata needs { hearthd.storage.SQLite } fails { MetadataError } {
+    let query = if target == .Device {
+        """
+        SELECT d.name_override,d.area_id,0,t.label_id,a.kind,l.kind
+        FROM devices d LEFT JOIN device_tags t ON d.id=t.device_id
+        LEFT JOIN labels a ON d.area_id=a.id LEFT JOIN labels l ON t.label_id=l.id
+        WHERE d.id=? ORDER BY t.label_id
+        """
+    } else {
+        """
+        SELECT e.name_override,e.area_id,e.enabled,t.label_id,a.kind,l.kind
+        FROM entities e JOIN adapter_entity_mappings m ON e.id=m.entity_id
+        LEFT JOIN entity_tags t ON e.id=t.entity_id
+        LEFT JOIN labels a ON e.area_id=a.id LEFT JOIN labels l ON t.label_id=l.id
+        WHERE e.id=? ORDER BY t.label_id
+        """
+    }
+    let result: Option<DirectMetadata> = .None
+    let tags: Vec<str> = []
+    db.query(query, [.Text(id.clone())]) { row =>
+        if result.is_none() {
+            if row[0] is .Text(name) {
+                if display_name(name) != .Some(name.clone()) { return .Err(.InvalidColumn) }
+            } else if !(row[0] is .Null) { return .Err(.InvalidColumn) }
+            if row[1] is .Text(area) {
+                if !valid_label_id(area) || row[4] != .Text("area") { return .Err(.InvalidColumn) }
+            } else if !(row[1] is .Null) { return .Err(.InvalidColumn) }
+            if row[2] != .Integer(0) && row[2] != .Integer(1) { return .Err(.InvalidColumn) }
+            result = .Some(DirectMetadata {
+                name: row[0].clone(), area: row[1].clone(), enabled: row[2] == .Integer(1), tags: [],
+            })
+        }
+        if row[3] is .Text(tag) {
+            if tags.len() == 32 || !valid_label_id(tag) || row[5] != .Text("tag") { return .Err(.InvalidColumn) }
+            tags.push(tag.clone())
+        } else if !(row[3] is .Null) { return .Err(.InvalidColumn) }
+        .Ok(())
+    } ?? fail .Storage
+    let .Some(item) = result else {
+        if target == .Device { fail .DeviceNotFound }
+        fail .EntityNotFound
+    }
+    item.tags = move tags
+    move item
+}

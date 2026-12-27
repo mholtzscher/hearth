@@ -1,0 +1,63 @@
+namespace hearthd.core.devices
+
+pub struct DeviceRead {
+    pub id: sdk.DeviceId,
+    pub kind: str,
+    pub adapter_name: str,
+    pub name_override: Option<str>,
+    pub area: Option<EntityArea>,
+    pub tags: Vec<EntityTag>,
+}
+
+pub struct DevicePage { pub items: Vec<DeviceRead>, pub has_more: bool }
+pub struct DeviceAggregate { pub device: DeviceRead, pub entities: EntityPage }
+
+pub fn list_devices(mut db: hearthd.storage.Database, after: Option<sdk.DeviceId>, limit: u64)
+    -> DevicePage needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    if limit < 1 || limit > 200 { fail .InvalidInput }
+    let start = if after is .Some(id) { id.as_str().to_owned() } else { "" }
+    db.begin()?
+    defer db.rollback()?
+    let ids: Vec<sdk.DeviceId> = []
+    db.query("SELECT id FROM devices WHERE id>? ORDER BY id LIMIT ?", [.Text(start), .Integer(limit.to_i64()+1)]) { row =>
+        let .Text(raw) = row[0] else { return .Err(.InvalidColumn) }
+        let .Ok(id) = try sdk.DeviceId.parse(raw) else { return .Err(.InvalidColumn) }
+        ids.push(move id)
+        .Ok(())
+    }?
+    let items: Vec<DeviceRead> = []
+    for id in ids {
+        if items.len() == limit { break }
+        let .Some(item) = read_device(mut db, id)? else { fail .InvalidColumn }
+        items.push(move item)
+    }
+    DevicePage { items: move items, has_more: ids.len() > limit }
+}
+
+/// Keep the Device and inherited Entity labels on one snapshot. list_entities
+/// opens its own transaction, so select this Device's keys here.
+pub fn get_device(mut db: hearthd.storage.Database, id: sdk.DeviceId, after: Option<sdk.EntityId>, limit: u64)
+    -> Option<DeviceAggregate> needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    if limit < 1 || limit > 200 { fail .InvalidInput }
+    db.begin()?
+    defer db.rollback()?
+    let .Some(device) = read_device(mut db, id)? else { return .None }
+    let start = if after is .Some(key) { key.as_str().to_owned() } else { "" }
+    let ids: Vec<sdk.EntityId> = []
+    db.query("""
+        SELECT e.id FROM entities e JOIN adapter_entity_mappings m ON m.entity_id=e.id
+        WHERE e.device_id=? AND e.id>? ORDER BY e.id LIMIT ?
+        """, [.Text(id.as_str().to_owned()), .Text(start), .Integer(limit.to_i64()+1)]) { row =>
+        let .Text(raw) = row[0] else { return .Err(.InvalidColumn) }
+        let .Ok(key) = try sdk.EntityId.parse(raw) else { return .Err(.InvalidColumn) }
+        ids.push(move key)
+        .Ok(())
+    }?
+    let items: Vec<EntityRead> = []
+    for key in ids {
+        if items.len() == limit { break }
+        let .Some(item) = get_entity(mut db, key)? else { fail .InvalidColumn }
+        items.push(move item)
+    }
+    .Some(DeviceAggregate { device: move device, entities: EntityPage { items: move items, has_more: ids.len() > limit } })
+}

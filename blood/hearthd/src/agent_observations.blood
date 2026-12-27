@@ -1,0 +1,23 @@
+namespace hearthd
+
+priv fn record_agent(mut turn: AgentTurn, mut db: storage.Database, move observation: AgentObservation,
+    mut events: Vec<core.agent.TurnEvent>) -> AgentStep needs { storage.SQLite, std.sys.Clock, transport.ModelIO } {
+    if agent_expired(turn) { return terminate_agent(mut turn, .Deadline, mut events) }
+    let at = std.sys.Clock.wall()
+    let id = core.agent.append_message(mut db, turn.input.id.as_str().to_owned(), observation.message, at)
+        ?? return terminate_agent(mut turn, .Failed, mut events)
+    let row = core.agent.StoredMessage { id, message: observation.message.clone(), created_at: at }
+    for event in turn.trace.record(row) {
+        if event is .Presented { .. } { turn.presented = true }
+        events.push(event.clone())
+    }
+    if observation.transient { return terminate_agent(mut turn, .Failed, mut events) }
+    if agent_expired(turn) { return terminate_agent(mut turn, .Deadline, mut events) }
+    if turn.trace.question_asked() { return finish_agent(mut turn, "", mut events) }
+    turn.agent.adopt(observation)
+    turn.input.messages.push(observation.message)
+    turn.index += 1
+    if turn.index == turn.calls.len() { turn.phase = .Generate }
+    else { turn.phase = .Dispatch }
+    .Progress
+}

@@ -1,0 +1,79 @@
+namespace hearthd.tools
+
+test "MCP attempt summaries and details differ across acceptance, running and restart uncertainty" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.telemetry.Completion.Discard } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("attempts.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T23:59:57.123456789Z")?
+        let run = hearthd.core.adapters.activate(mut db, "discord", "discord", "1", at)?
+        let batch = sdk.Destinations.new([sdk.DestinationSpec.new(sdk.DestinationKey.parse("home")?, "Household alerts")?])?
+        let map = hearthd.core.notifications.register(mut db, "discord", run, batch)?
+        let dest = map.entries()[0].id.clone()
+        let filter = dest.as_str().to_owned()
+        let done = "ntf_01950000-0000-7000-8000-000000000001"
+        let pending = "ntf_01950000-0000-7000-8000-000000000002"
+        let _ = hearthd.core.notifications.start(mut db, done, dest, "Title", "Message", at)?
+        let _ = hearthd.core.notifications.complete(mut db, done, .Accepted(.Some(sdk.ProviderReceipt.parse("receipt-7")?)), at)?
+        let _ = hearthd.core.notifications.start(mut db, pending, dest, "", "Pending", at)?
+        let first = list_notifications(mut db, Parameters.parse("{\"destination_id\":\"$filter\",\"limit\":1e0}")?)
+        let cursor = Parameters.parse(first.text().to_owned())?.text("next_cursor")?
+        let running = "{\"notification_id\":\"$pending\",\"destination_id\":\"$filter\",\"destination_name\":\"Household alerts\",\"title\":\"\",\"status\":\"running\",\"started_at\":\"2026-01-01T23:59:57.123456789Z\",\"completed_at\":null}"
+        assert first.text() == "{\"items\":[$running],\"next_cursor\":\"$cursor\"}"
+        let params = Parameters.parse("{\"id\":\"$pending\"}")?
+        assert get_notification(mut db, params).text().contains("\"completed_at\":null,\"message\":\"Pending\",\"deadline\":\"2026-01-02T00:00:07.123456789Z\"}")
+        let second = list_notifications(mut db, Parameters.parse("{\"destination_id\":\"$filter\",\"cursor\":\"$cursor\"}")?)
+        let fields = "\"notification_id\":\"$done\",\"destination_id\":\"$filter\",\"destination_name\":\"Household alerts\",\"title\":\"Title\",\"status\":\"accepted\",\"started_at\":\"2026-01-01T23:59:57.123456789Z\",\"completed_at\":\"2026-01-01T23:59:57.123456789Z\""
+        assert second.text() == "{\"items\":[{$fields}]}"
+        let item = get_notification(mut db, Parameters.parse("{\"id\":\"$done\"}")?)
+        assert item.text() == "{$fields,\"message\":\"Message\",\"deadline\":\"2026-01-02T00:00:07.123456789Z\",\"receipt\":\"receipt-7\"}"
+        assert list_notifications(mut db, Parameters.parse("{\"cursor\":\"$cursor\"}")?).is_error()
+        hearthd.core.notifications.recover(mut db, at)?
+        let unknown = get_notification(mut db, params)
+        assert unknown.text().contains("\"status\":\"unknown\"") && unknown.text().contains("\"reason_code\":\"core_restarted\"")
+    }
+}
+
+test "notification controls distinguish invalid input, argument diagnostics and absence" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("empty.db")?, .Create)?
+        defer db.close()?
+        let empty = Parameters.parse("{}")?
+        assert list_notifications(mut db, empty).text() == r#"{"items":[]}"#
+        assert list_notification_destinations(mut db, empty).text() == r#"{"items":[]}"#
+        let invalid = r#"{"failure_code":"invalid_input","message":"invalid notification input"}"#
+        for raw in [r#"{"limit":0}"#, r#"{"limit":null}"#, r#"{"limit":201}"#, r#"{"limit":1.0000000000000001}"#, r#"{"cursor":"bad"}"#] {
+            let p = Parameters.parse(raw)?
+            assert list_notifications(mut db, p).text() == invalid
+            assert list_notification_destinations(mut db, p).text() == invalid
+        }
+        for key in ["cursor", "destination_id"] {
+            let error = list_notifications(mut db, Parameters.parse("{\"$key\":null}")?)
+            assert error.is_error() && error.text().contains("\"code\":\"type_mismatch\",\"path\":\"/$key\"")
+        }
+        let unknown = get_notification(mut db, Parameters.parse(r#"{"notification_id":"private"}"#)?)
+        assert unknown.text().contains("unknown_property") && !unknown.text().contains("private")
+        let missing = get_notification(mut db, Parameters.parse(r#"{"id":"ntf_01950000-0000-7000-8000-000000000001"}"#)?)
+        assert missing.text() == r#"{"failure_code":"not_found","message":"notification resource not found"}"#
+    }
+}
+
+test "rejection and non-delivery reasons stay public without a provider receipt" {
+    let at = std.time.parse_rfc3339("2026-10-21T12:00:00Z")?
+    let attempt = hearthd.core.notifications.Attempt {
+        id: "ntf_01950000-0000-7000-8000-000000000001", destination_id: "ndst_01950000-0000-7000-8000-000000000001",
+        destination_name: "Freezer", adapter_id: "private", local_key: "private", runtime_id: "private",
+        title: "Alert", message: "private", started_at: at, deadline: at,
+        state: .Terminal { completed_at: at, evidence: .Rejected(.ProviderRateLimited) },
+    }
+    let rejected = std.json.encode(attempt_body(attempt, false))
+    assert rejected.contains("\"status\":\"rejected\"") && rejected.contains("\"reason_code\":\"provider_rate_limited\"")
+    assert !rejected.contains("private") && !rejected.contains("receipt")
+    attempt.state = .Terminal { completed_at: at, evidence: .NotSent(.AdapterBusy) }
+    let busy = std.json.encode(attempt_body(attempt, true))
+    assert busy.contains("\"status\":\"not_sent\"") && busy.contains("\"reason_code\":\"adapter_busy\"")
+    assert !busy.contains("receipt") && busy.contains("\"completed_at\":\"2026-10-21T12:00:00Z\"")
+}

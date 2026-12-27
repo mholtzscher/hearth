@@ -1,0 +1,64 @@
+namespace hearthd.core.devices
+
+@derive(Copy, Eq)
+priv enum Target { Device, Entity }
+
+priv fn edited_value(edit: Edit, current: hearthd.storage.Value) -> hearthd.storage.Value {
+    match edit {
+        .Omitted => current.clone(),
+        .Clear => .Null,
+        .Set(value) => .Text(value.clone()),
+    }
+}
+
+priv struct RequiredLabel { id: str, kind: LabelKind }
+
+priv fn require_kind(mut db: hearthd.storage.Database, id: str, kind: LabelKind)
+    needs { hearthd.storage.SQLite } fails { MetadataError } {
+    let label = stored_label(mut db, id)?
+    if label.kind != kind { fail .InvalidPatch }
+}
+
+priv fn check_assignments(mut db: hearthd.storage.Database, edits: DevicePatch)
+    needs { hearthd.storage.SQLite } fails { MetadataError } {
+    let required: Vec<RequiredLabel> = []
+    if edits.area_id is .Set(area) {
+        if edits.tag_ids is .Some(tags) {
+            for tag in tags {
+                if area == tag { fail .InvalidPatch }
+            }
+        }
+        required.push(RequiredLabel { id: area.clone(), kind: .Area })
+    }
+    if edits.tag_ids is .Some(tags) {
+        for tag in tags {
+            required.push(RequiredLabel { id: tag.clone(), kind: .Tag })
+        }
+    }
+    required.sort_by { a, b => a.id.cmp(b.id) }
+    for item in required { require_kind(mut db, item.id, item.kind)? }
+}
+
+priv fn apply_assignments(mut db: hearthd.storage.Database, target: Target, id: str, current: DirectMetadata,
+    edits: DevicePatch) -> bool needs { hearthd.storage.SQLite } fails { MetadataError } {
+    check_assignments(mut db, edits)?
+    let changed = edited_value(edits.name_override, current.name) != current.name ||
+        edited_value(edits.area_id, current.area) != current.area
+    let .Some(tags) = edits.tag_ids else { return changed }
+    if current.tags == tags { return changed }
+    let clear = if target == .Device {
+        "DELETE FROM device_tags WHERE device_id=?"
+    } else {
+        "DELETE FROM entity_tags WHERE entity_id=?"
+    }
+    let insert = if target == .Device {
+        "INSERT INTO device_tags(device_id,label_id) VALUES(?,?)"
+    } else {
+        "INSERT INTO entity_tags(entity_id,label_id) VALUES(?,?)"
+    }
+    db.execute(clear, [.Text(id.clone())]) ?? fail .Storage
+    for tag in tags {
+        db.execute(insert, [.Text(id.clone()), .Text(tag.clone())]) ?? fail .Storage
+    }
+    true
+}

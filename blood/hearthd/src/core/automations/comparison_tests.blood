@@ -1,0 +1,26 @@
+namespace hearthd.core.automations
+
+test "exact decimal comparisons preserve adjacent large integers and small differences" {
+    let small = ScalarNumber.new(false, "30", -2)?
+    let above = ScalarNumber.new(false, "300000000000000000001", -21)?
+    assert small.decimal() == "3e-1"
+    let gt = ScalarComparison.new("", .Gt, .Number(small.clone()))?
+    assert gt.compare(.Number(move above)) is .Some(true)
+    let lt = ScalarComparison.new("", .Lt, .Number(ScalarNumber.new(false, "9007199254740993", 0)?))?
+    assert lt.compare(.Number(ScalarNumber.new(false, "9007199254740992", 0)?)) is .Some(true)
+    let gte = ScalarComparison.new("", .Gte, .Number(move small))?
+    assert gte.compare(.Number(ScalarNumber.new(false, "003", -1)?)) is .Some(true)
+    let lte = ScalarComparison.new("", .Lte, .Number(ScalarNumber.new(true, "1", 0)?))?
+    assert lte.compare(.Number(ScalarNumber.new(true, "2", 0)?)) is .Some(true)
+    assert lte.compare(.Text("1")) is .None
+}
+
+test "incompatible values never satisfy inequality and malformed comparisons fail construction" {
+    let ne = ScalarComparison.new("/a~1b/~0", .Ne, .Text("abc"))?
+    assert ne.compare(.Null) is .None
+    assert ne.compare(.Text("def")) is .Some(true)
+    assert ne.compare(.Text("abc")) is .Some(false)
+    assert (try ScalarComparison.new("/~2", .Eq, .Null)) is .Err(.InvalidPointer)
+    assert (try ScalarComparison.new("", .Gt, .Boolean(true))) is .Err(.NumericOperandRequired)
+    assert (try ScalarNumber.new(false, "1x", 0)) is .Err(.InvalidNumber)
+}

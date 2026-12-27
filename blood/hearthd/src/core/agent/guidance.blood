@@ -1,0 +1,28 @@
+namespace hearthd.core.agent
+
+pub struct Guidance { priv system: str, priv description: str, priv body: str }
+
+/// The checked-in skill uses exactly two single-line metadata fields.
+pub fn Guidance.new(system: str, skill: str) -> Guidance fails { ModelError } {
+    let parts = std.text.splitn(skill.replace("\r\n", "\n"), "\n---\n", 2)
+    let prefix = "---\nname: hearth-automations\ndescription: "
+    if parts.len() != 2 || !parts[0].starts_with(prefix) { fail .InvalidTool }
+    let description = parts[0][prefix.len()..parts[0].len()].trim()
+    if description.is_empty() || description.contains("\n") || parts[1].trim().is_empty() || system.trim().is_empty() {
+        fail .InvalidTool
+    }
+    Guidance { system: system.clone(), description, body: parts[1].clone() }
+}
+
+priv const REMINDER: str = "To show a saved Automation as a card, use present_automation with mode reference and its discovered automation_id. Before creating or editing an Automation, load hearth-automations using the skill tool and follow its workflow. After propose_automation_changes succeeds, say the change was added to the draft and to save when it looks right. Describe new Automations as drafts that start paused by default and replacements as drafts to open. Save keeps them. Skills return bundled instructions inline; all operations use Hearth tools. No shell, filesystem, downloads, or subagents are available."
+
+pub fn ToolInventory.guidance(inv: ToolInventory) -> str {
+    let names: Vec<str> = []
+    for tool in inv.deferred { names.push(tool.name.clone()) }
+    "${inv.guide.system}\n\n$REMINDER\n\n<available-deferred-tools>\n${std.text.join(names, "\n")}\n</available-deferred-tools>"
+}
+
+pub fn ToolInventory.skill(inv: ToolInventory, name: str) -> str fails { ModelError } {
+    if name != "hearth-automations" { fail .InvalidTool }
+    inv.guide.body.clone()
+}

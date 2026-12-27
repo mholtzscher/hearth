@@ -104,11 +104,7 @@ const preview: Preview = {
           }
           const { method, url } = frame.data.request;
           const path = new URL(url).pathname;
-          if (
-            !/^\/(?:v1(?:\/|$)|healthz$|readyz$|nats-monitor(?:\/|$))/u.test(
-              path
-            )
-          ) {
+          if (!/^\/(?:v1(?:\/|$)|healthz$|readyz$)/u.test(path)) {
             return;
           }
           unhandledCoreRequests.push(`${method} ${path}`);

@@ -1,0 +1,35 @@
+namespace hearthd.api
+
+test "Device patches reject wrong Label kinds atomically and expose only Device fields" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+        defer db.close()?
+        let media: Option<str> = .Some("application/merge-patch+json; charset=utf-8")
+        let at = std.sys.Clock.wall()
+        let run = hearthd.core.adapters.activate(mut db, "custom", "monitor", "1", at)?
+        let _ = hearthd.core.adapters.record_health(mut db, "custom", run, .Healthy, at, at)?
+        entity_fixture(mut db)?
+        let target = Target.parse("/v1/devices/$FIRST_DEVICE")?
+        let patch_problem = r#"{"title":"Bad Request","status":400,"detail":"invalid metadata patch"}"#
+        let initial = update_device(mut db, target, media, "{}")
+        assert initial.status == 200 && initial.body.contains("Lab") && !initial.body.contains("Lost")
+        let bad = "{\"name_override\":\"Lost\",\"area_id\":\"lbl_01950000-0000-7000-8000-000000000002\"}"
+        let wrong = update_device(mut db, target, media, bad)
+        assert wrong.status == 400 && wrong.content_type == "application/problem+json" && wrong.body == patch_problem
+        let absent = "{\"name_override\":\"Lost\",\"tag_ids\":[\"lbl_01950000-0000-7000-8000-000000000009\"]}"
+        let missing = update_device(mut db, target, media, absent)
+        assert missing.status == 400 && missing.content_type == "application/problem+json" && missing.body == patch_problem
+        let overlap = "{\"area_id\":\"lbl_01950000-0000-7000-8000-000000000009\",\"tag_ids\":[\"lbl_01950000-0000-7000-8000-000000000009\"]}"
+        let both = update_device(mut db, target, media, overlap)
+        assert both.status == 400 && both.content_type == "application/problem+json" && both.body == patch_problem
+        let before = update_device(mut db, target, media, "{}")
+        assert before.status == 200 && before.body == initial.body && before.body.contains("Lab") && !before.body.contains("Lost")
+        let changed = update_device(mut db, target, media, "{\"name_override\":\"Desk\",\"tag_ids\":[]}")
+        assert changed.status == 200 && changed.body.contains("Desk") && changed.body.contains("Lab")
+        assert changed.body.contains("\"tags\":[]") && !changed.body.contains("entities")
+        let cleared = update_device(mut db, target, media, "{\"name_override\":null,\"area_id\":null}")
+        assert cleared.body.contains("\"area\":null") && cleared.body.contains("\"name\":\"Monitor\"")
+    }
+}

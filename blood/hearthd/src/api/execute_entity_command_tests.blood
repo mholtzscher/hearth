@@ -1,0 +1,108 @@
+namespace hearthd.api
+
+priv fn command_request(entity: str, body: str) -> Request {
+    Request { token: Token { id: 1 }, method: .Post, target: "/v1/entities/$entity/commands", body: std.bytes.of_str(body) }
+}
+
+priv fn command_fixture(mut db: hearthd.storage.Database, at: std.time.Timestamp) -> str
+    needs { hearthd.storage.SQLite, std.sys.Clock, std.sys.Random }
+    fails { hearthd.storage.StorageError, std.os.Errno, hearthd.core.adapters.HealthError } {
+    let run = hearthd.core.adapters.activate(mut db, "custom", "monitor", "1", at)?
+    entity_fixture(mut db)?
+    db.batch("""
+        UPDATE entities SET type_id='hearth.power/v1', support_json='{"operations":{"set":{}},"state":{}}';
+        UPDATE observations SET state_value_json='true';
+        """)?
+    move run
+}
+
+test "command input validates media, envelope and live support before admission" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.telemetry.Completion.Discard } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("post.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.Timestamp { ns: 10 }
+        let _ = command_fixture(mut db, at)?
+        let body = r#"{"operation":"set","parameters":{"value":true}}"#
+        let large = command_request(FIRST_ENTITY, "")
+        large.body = Vec.filled<u8>(1048577, 32)
+        assert (try parse_command(mut db, large, .None)) is .Err(.TooLarge)
+        let req = command_request(FIRST_ENTITY, body)
+        let input = parse_command(mut db, req, .Some("application/json; charset=utf-8"))?
+        assert input.operation == .PowerSet(true)
+        assert (try parse_command(mut db, req, .Some("text/plain"))) is .Err(.Media)
+        assert (try parse_command(mut db, command_request("bad", body), .None)) is .Err(.EntityId)
+        assert (try parse_command(mut db, command_request(FIRST_ENTITY, "{"), .None)) is .Err(.BadJson)
+        for bad in [r#"{"operation":"set","parameters":[]}"#, r#"{"operation":"set","parameters":{},"id":"x"}"#, "{}"] {
+            assert (try parse_command(mut db, command_request(FIRST_ENTITY, bad), .None)) is .Err(.Shape)
+        }
+        assert (try parse_command(mut db, command_request(FIRST_ENTITY, r#"{"operation":"set","parameters":{"value":1}}"#), .None)) is .Err(.Invalid)
+        let record = hearthd.core.devices.start_command(mut db, hearthd.core.devices.reserve_command_identity()?,
+            input.entity, input.operation, .None, at)?
+        let response = command_result(mut db, record)
+        assert response.status == 409 && response.body.contains(record.identity.id.as_str())
+        assert response.body.contains(r#""code":"entity_disabled""#)
+        assert command_problem(.Closed).status == 503
+    }
+}
+
+test "terminal response uses linked observation even when current State differs" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.telemetry.Completion.Discard } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("result.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let run = command_fixture(mut db, at)?
+        let entity = sdk.EntityId.parse(SECOND_ENTITY)?
+        let key = hearthd.core.devices.reserve_command_identity()?
+        let _ = hearthd.core.devices.start_command(mut db, key, entity, .PowerSet(true), .Some(run.clone()), at)?
+        let obs = sdk.ObservationId.parse("obs_01950000-0000-7000-8000-000000000002")?
+        db.begin()?
+        assert hearthd.core.devices.satisfy_command(mut db, key, entity, "custom", run, obs, at)?
+        db.commit()?
+        let item = hearthd.core.devices.get_command(mut db, key.id)?
+        let result = command_result(mut db, item)
+        assert result.status == 200 && result.body.contains(r#""value":true"#) && result.body.contains(obs.as_str())
+        let history = get_command(mut db, Target.parse("/v1/commands/${key.id.as_str()}")?)
+        assert history.body.contains("\"outcome_observation_id\":\"${obs.as_str()}\"")
+        assert !history.body.contains("accepted_at")
+        for reason in [hearthd.core.devices.CommandFailure.Rejected, .OutcomeTimeout, .AdapterUnhealthy, .EntityUnavailable, .InternalFailure] {
+            let next = hearthd.core.devices.start_command(mut db, hearthd.core.devices.reserve_command_identity()?,
+                entity, .PowerSet(false), .Some(run.clone()), at)?
+            let failed = hearthd.core.devices.fail_command(mut db, next.identity.id, reason, next.deadline)?
+            let reply = command_result(mut db, failed)
+            assert reply.content_type == "application/problem+json"
+            assert reply.status == match reason {
+                .Rejected => 502, .OutcomeTimeout => 504, .InternalFailure => 500, _ => 503,
+            }
+        }
+    }
+}
+
+test "cover stop dispatch has acceptance and completion but no observation" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.telemetry.Completion.Discard } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("cover.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-02-01T00:00:00Z")?
+        let run = command_fixture(mut db, at)?
+        db.batch("""
+            UPDATE entities SET type_id='hearth.cover/v1',support_json='{"state":{},"operations":{"set":{},"stop":{}}}'
+            """)?
+        let req = command_request(SECOND_ENTITY, r#"{"operation":"stop","parameters":{}}"#)
+        let input = parse_command(mut db, req, .Some("application/vendor+json"))?
+        let key = hearthd.core.devices.reserve_command_identity()?
+        let _ = hearthd.core.devices.start_command(mut db, key, input.entity, input.operation, .Some(run), at)?
+        let item = hearthd.core.devices.accept_command(mut db, key.id, at)?
+        let reply = command_result(mut db, item)
+        assert reply.status == 200 && reply.body == "{\"command_id\":\"${key.id.as_str()}\",\"status\":\"dispatched\"}"
+        let detail = get_command(mut db, Target.parse("/v1/commands/${key.id.as_str()}")?)
+        assert detail.status == 200 && detail.body.contains(r#""parameters":{}"#)
+        assert detail.body.contains(r#""accepted_at":"2026-02-01T00:00:00Z""#)
+        assert detail.body.contains(r#""completed_at":"2026-02-01T00:00:00Z""#)
+        assert !detail.body.contains("observation") && !detail.body.contains("failure_code")
+    }
+}

@@ -1,0 +1,86 @@
+namespace hearthd.core.expr
+
+priv fn math_case(name: str, args: Vec<Value>) -> Value fails { EvalError } {
+    let b = Budget.new()
+    math_builtin(name, args, mut b)?
+}
+
+test "len counts Unicode code points" {
+    assert math_case("len", [.Text("é")])? is .Integer(1)
+    assert math_case("len", [.Text("é")])? is .Integer(2)
+    assert math_case("len", [.Text("灯🌙a")])? is .Integer(3)
+}
+
+test "type and rounding" {
+    assert math_case("type", [.Real(1.0)])? is .Text("float")
+    assert math_case("round", [.Real(-2.5)])? is .Real(a) && a == -3.0
+    assert math_case("ceil", [.Real(-2.5)])? is .Real(c) && c == -2.0
+    assert math_case("floor", [.Real(-2.5)])? is .Real(f) && f == -3.0
+    assert math_case("abs", [.Integer(std.i64.MIN)])? is .Integer(x) && x == std.i64.MIN
+    assert math_case("log2", [.Integer(8)])? is .Real(l) && l == 3.0
+    assert (try math_case("len", [])) is .Err(.Runtime)
+}
+
+test "signed and unsigned shift boundaries and clear bits" {
+    assert math_case("bitshl", [.Integer(1), .Integer(63)])? is .Integer(x) && x == std.i64.MIN
+    assert math_case("bitshr", [.Integer(-2), .Integer(64)])? is .Integer(-1)
+    assert math_case("bitushr", [.Integer(-1), .Integer(1)])? is .Integer(y) && y == std.i64.MAX
+    assert math_case("bitnand", [.Integer(7), .Integer(5)])? is .Integer(2)
+    assert (try math_case("bitshl", [.Integer(1), .Integer(-1)])) is .Err(.Runtime)
+}
+
+test "statistics flatten numbers and preserve the winning type" {
+    assert math_case("median", [.Array([.Integer(9), .Integer(1)]), .Integer(4), .Integer(2)])? is .Real(m) && m == 3.0
+    assert math_case("mean", [.Array([])])? is .Real(z) && z == 0.0
+    assert math_case("max", [.Integer(9007199254740992), .Integer(9007199254740993)])? is .Integer(9007199254740993)
+    assert math_case("min", [.Array([])])? is .Nil
+    assert (try math_case("mean", [.Text("3")])) is .Err(.Runtime)
+}
+
+test "checked parsing and Go print growth" {
+    assert math_case("int", [.Text("+2")])? is .Integer(2)
+    assert (try math_case("int", [.Text("9223372036854775808")])) is .Err(.Runtime)
+    assert math_case("float", [.Text("2.5")])? is .Real(f) && f == 2.5
+    assert math_case("string", [.Array([.Nil, .Real(1000000.0), .Boolean(true)])])? is .Text("[<nil> 1e+06 true]")
+    let b = Budget.new()
+    b.charge(131069)?
+    let args: Vec<Value> = [.Array([.Integer(1)])]
+    assert (try math_builtin("string", args, mut b)) is .Err(.Limit)
+    b.charge(2)?
+}
+
+test "negative bit operands, zero and oversize shifts" {
+    assert math_case("bitand", [.Integer(-1), .Integer(3)])? is .Integer(3)
+    assert math_case("bitor", [.Integer(4), .Integer(3)])? is .Integer(7)
+    assert math_case("bitxor", [.Integer(-1), .Integer(0)])? is .Integer(-1)
+    assert math_case("bitnot", [.Integer(0)])? is .Integer(-1)
+    assert math_case("bitshr", [.Integer(-4), .Integer(1)])? is .Integer(-2)
+    assert math_case("bitushr", [.Integer(-4), .Integer(0)])? is .Integer(-4)
+    assert math_case("bitshl", [.Integer(-4), .Integer(65)])? is .Integer(0)
+    assert (try math_case("bitnot", [.Real(2.0)])) is .Err(.Runtime)
+}
+
+test "integer conversion bounds and malformed decimals" {
+    assert math_case("int", [.Real(-2.9)])? is .Integer(-2)
+    assert math_case("int", [.Real(9223372036854775808.0)])? is .Integer(n) && n == std.i64.MAX
+    assert math_case("int", [.Text("-9223372036854775808")])? is .Integer(i) && i == std.i64.MIN
+    assert (try math_case("int", [.Text(" 2")])) is .Err(.Runtime)
+    assert (try math_case("int", [.Text("1_0")])) is .Err(.Runtime)
+    assert (try math_case("float", [.Text("1e500")])) is .Err(.Runtime)
+}
+
+test "map print order, decimals and nested statistics" {
+    let fields: Map<str, Value> = Map.new()
+    fields.insert("z", .Real(-0.00001))
+    fields.insert("a", .Real(0.0001))
+    assert math_case("string", [.Object(move fields)])? is .Text("map[a:0.0001 z:-1e-05]")
+    assert math_case("mean", [.Array([.Array([.Integer(4), .Integer(3)])]), .Integer(2)])? is .Real(m) && m == 3.0
+    assert math_case("min", [.Real(1.0), .Integer(1)])? is .Real(x) && x == 1.0
+}
+
+test "float accepts Go special values and decimal separators" {
+    assert math_case("float", [.Text("+1_2.5")])? is .Real(a) && a == 12.5
+    assert math_case("float", [.Text("NaN")])? is .Real(x) && x != x
+    assert math_case("float", [.Text("-Inf")])? is .Real(y) && y < -1.0
+    assert (try math_case("float", [.Text("2_.5")])) is .Err(.Runtime)
+}

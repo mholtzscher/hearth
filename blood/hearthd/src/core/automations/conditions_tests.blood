@@ -1,0 +1,28 @@
+namespace hearthd.core.automations
+
+priv fn condition_leaf(id: str, entity: sdk.EntityId, pointer: str, age: Option<u64>) -> Condition fails { ComparisonError } {
+    .EntityState(id.clone(), entity.clone(), ScalarComparison.new(pointer, .Eq, .Null)?, age)
+}
+
+test "validation bounds depth and width and rejects invalid or repeated ids and ages" {
+    let entity = sdk.EntityId.parse("ent_01950000-0000-7000-8000-000000000001")?
+    let leaf = condition_leaf("leaf", entity, "", .Some(2592000))?
+    assert (try ConditionTree.new(.Any("empty", []))) is .Err(.EmptyGroup)
+    assert (try ConditionTree.new(.Not("leaf", leaf.clone()))) is .Err(.DuplicateId)
+    assert (try ConditionTree.new(.Not("bad.id", leaf.clone()))) is .Err(.InvalidId)
+    let ages: Vec<u64> = [0, 2592001]
+    for age in ages {
+        let invalid = condition_leaf("leaf", entity, "", .Some(age))?
+        assert (try ConditionTree.new(move invalid)) is .Err(.InvalidAge)
+    }
+    let deep = leaf.clone()
+    for i in 0..7 { deep = .Not("n$i", move deep) }
+    assert ConditionTree.new(deep.clone())?.node_count() == 8
+    assert (try ConditionTree.new(.Not("extra", move deep))) is .Err(.TooDeep)
+    let children: Vec<Condition> = []
+    for i in 0..63 { children.push(condition_leaf("leaf$i", entity, "", .None)?) }
+    let tree = ConditionTree.new(.All("root", children.clone()))?
+    assert tree.node_count() == 64 && tree.required_entities().len() == 1
+    children.push(move leaf)
+    assert (try ConditionTree.new(.All("root", move children))) is .Err(.TooManyNodes)
+}

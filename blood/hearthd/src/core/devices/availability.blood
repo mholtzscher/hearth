@@ -1,0 +1,102 @@
+namespace hearthd.core.devices
+
+pub fn report_availability(mut db: hearthd.storage.Database, adapter_id: str, run: str,
+    revision: sdk.HealthRevision, batch: sdk.Availability, received: std.time.Timestamp)
+    -> sdk.AvailabilityReceipt needs { hearthd.storage.SQLite, hearthd.core.Digest } fails { sdk.AvailabilityError } {
+    let .Ok(digest) = try request_digest(adapter_id, run, batch) else { fail .Storage }
+    let .Ok(_) = try db.begin() else { fail .Storage }
+    let result = try persist_batch(mut db, adapter_id, run, revision.value(), batch, digest, received)
+    if result is .Ok(.Ok(at)) {
+        match db.commit_write() {
+            .Committed => return batch.receipt(at),
+            .RolledBack(_) => fail .Storage,
+            .Indeterminate(_) => fail .Indeterminate(batch.id().to_owned()),
+        }
+    }
+    let .Ok(_) = try db.rollback() else { fail .Storage }
+    if result is .Ok(.Err(error)) { fail error }
+    fail .Storage
+}
+
+priv fn persist_batch(mut db: hearthd.storage.Database, adapter_id: str, run: str, revision: i64,
+    batch: sdk.Availability, digest: str, received: std.time.Timestamp)
+    -> Result<std.time.Timestamp, sdk.AvailabilityError> needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let id = batch.id().as_str().to_owned()
+    let receipt: Option<Result<std.time.Timestamp, sdk.AvailabilityError>> = .None
+    db.query("SELECT fingerprint,reported_at FROM entity_availability_receipts WHERE request_id=?",
+        [.Text(id.clone())]) { row =>
+        let .Text(stored) = row[0] else { return .Err(.InvalidColumn) }
+        if stored != digest {
+            receipt = .Some(.Err(.Conflict(batch.id().to_owned())))
+            return .Ok(())
+        }
+        let .Ok(at) = try instant(row[1]) else { return .Err(.InvalidColumn) }
+        receipt = .Some(.Ok(at))
+        .Ok(())
+    }?
+    if receipt is .Some(previous) { return previous }
+
+    let active = false
+    let eligible = false
+    db.query("""
+        SELECT i.health_status,i.health_revision FROM adapter_instances i
+        JOIN adapter_runtimes r ON r.runtime_id=i.active_runtime_id AND r.adapter_id=i.adapter_id
+        WHERE i.adapter_id=? AND i.active_runtime_id=? AND i.health_runtime_id=i.active_runtime_id
+          AND r.ended_at IS NULL AND i.retired_at IS NULL
+        """, [.Text(adapter_id.clone()), .Text(run.clone())]) { row =>
+        active = true
+        eligible = row[0] == .Text("healthy") && row[1] == .Integer(revision)
+        .Ok(())
+    }?
+    if !active { return .Err(.StaleGeneration) }
+    if !eligible { return .Err(.StaleRevision) }
+    let now = hearthd.core.storage_time(received)
+    for entry in batch.entries() {
+        if !persist_report(mut db, adapter_id, run, revision, entry, now)? {
+            return .Err(.UnknownEntity(entry.entity.clone()))
+        }
+    }
+    db.execute("INSERT INTO entity_availability_receipts(request_id,fingerprint,reported_at) VALUES(?,?,?)",
+        [.Text(id), .Text(digest.clone()), .Text(now)])?
+    .Ok(received)
+}
+
+priv fn persist_report(mut db: hearthd.storage.Database, adapter_id: str, run: str, revision: i64,
+    entry: sdk.AvailabilityEntry, now: str) -> bool needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let entity = entry.entity.as_str().to_owned()
+    let status = report_status(entry)
+    let reason = report_reason(entry)
+    let owned = false
+    let changed = false
+    db.query("""
+        SELECT c.adapter_id,c.runtime_id,c.health_revision,c.status,c.reason_code
+        FROM adapter_entity_mappings m LEFT JOIN entity_availability_current c ON c.entity_id=m.entity_id
+        WHERE m.entity_id=? AND m.adapter_id=?
+        """, [.Text(entity.clone()), .Text(adapter_id.clone())]) { row =>
+        if !(row[0] is .Null) && row[0] != .Text(adapter_id.clone()) { return .Err(.InvalidColumn) }
+        owned = true
+        changed = row[1] != .Text(run.clone()) || row[2] != .Integer(revision)
+            || row[3] != .Text(status.clone()) || row[4] != reason
+        .Ok(())
+    }?
+    if !owned { return false }
+    db.execute("""
+        INSERT INTO entity_availability_current(entity_id,adapter_id,runtime_id,health_revision,
+            status,reason_code,source_observed_at,evidence_at,current_since)
+        VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?8)
+        ON CONFLICT(entity_id) DO UPDATE SET runtime_id=excluded.runtime_id,health_revision=excluded.health_revision,
+            status=excluded.status,reason_code=excluded.reason_code,source_observed_at=excluded.source_observed_at,
+            evidence_at=excluded.evidence_at,current_since=CASE WHEN ?9 THEN excluded.current_since ELSE current_since END
+        """, [.Text(entity.clone()), .Text(adapter_id.clone()), .Text(run.clone()), .Integer(revision),
+            .Text(status), move reason, .Text(hearthd.core.storage_time(entry.source_observed_at)),
+            .Text(now.clone()), .Integer(if changed { 1 } else { 0 })])?
+    if changed {
+        db.execute("""
+            INSERT INTO health_transitions(resource_kind,adapter_id,entity_id,runtime_id,status,reason_code,
+                source,source_observed_at,observed_at,source_health_revision)
+            SELECT 'entity',adapter_id,entity_id,runtime_id,status,reason_code,'entity_report',
+                source_observed_at,evidence_at,health_revision FROM entity_availability_current WHERE entity_id=?
+            """, [.Text(entity)])?
+    }
+    true
+}

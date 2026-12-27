@@ -1,0 +1,64 @@
+namespace hearthd.telemetry
+
+/// Publish once per changed terminal row after confirmed commit.
+pub service Completion {
+    fn publish(record: Published);
+    fn skipped();
+    fn correlate(id: str, parent: Option<Context>);
+}
+
+priv const SKIPPED_LINE: str = "level=WARN event=completion.report_skipped error_code=completion_report_skipped"
+
+priv fn clock_ns() -> u64 needs { std.sys.Clock } {
+    let ns = std.sys.Clock.wall().ns
+    if ns <= 0 { return 0 }
+    ns.to_u64()
+}
+
+pub layer Completion.Live(counts: view Shared<Mutex<Counts>>): Completion
+    needs { std.sys.Stdio, std.sys.Random, std.sys.Clock } {
+    fn publish(record: Published) {
+        let data = fields(record)
+        count_point(counts, data.key, completion_counter(record))
+        let line = data.line
+        if sampling(counts) is .Some(sampler) {
+            let identity = completion_identity(record)
+            let parent = pop_parent(counts, identity)
+            let context = start_context(sampler, parent)
+            let time_ns = clock_ns()
+            queue_log(counts, completion_log(record, time_ns, context))
+            if context is .Some(active) {
+                queue_span(counts, completion_span(record, time_ns, active, parent))
+                line.push(" trace_id=${active.trace_id()} span_id=${active.span_id()}")
+            }
+        }
+        std.sys.Stdio.eprintln(line)
+    }
+
+    fn skipped() {
+        skip(counts)
+        if sampling(counts).is_some() {
+            queue_log(counts, skipped_log(clock_ns()))
+        }
+        std.sys.Stdio.eprintln(SKIPPED_LINE)
+    }
+
+    fn correlate(id: str, parent: Option<Context>) {
+        correlate_parent(counts, id, parent)
+    }
+}
+
+pub layer Completion.Recording(counts: view Shared<Mutex<Counts>>): Completion {
+    fn publish(record: Published) { increment(counts, fields(record).key) }
+    fn skipped() { skip(counts) }
+    fn correlate(id: str, parent: Option<Context>) { correlate_parent(counts, id, parent) }
+}
+
+pub layer Completion.Discard: Completion {
+    fn publish(record: Published) {}
+    fn skipped() {}
+    fn correlate(id: str, parent: Option<Context>) {
+        let _ = id
+        let _ = parent
+    }
+}

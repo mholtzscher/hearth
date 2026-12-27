@@ -1,0 +1,96 @@
+namespace accuweather
+
+priv const HOST: str = "dataservice.accuweather.com"
+priv const MAX_BODY: u64 = 1_048_576
+priv const MAX_WAIT: i64 = 2_678_400
+
+/// One client per configured location, kept across scheduled polls.
+priv struct Client {
+    priv query: str,
+    priv interval: std.time.Duration,
+    priv key: str,
+    priv until: std.time.Timestamp,
+}
+
+priv fn new_client(latitude: f64, longitude: f64, interval: std.time.Duration) -> Client {
+    let query = ""
+    std.url.encode_form(mut query, "${decimal(latitude)},${decimal(longitude)}")
+    Client {
+        query: move query, interval, key: "",
+        until: std.time.Timestamp { ns: std.i64.MIN },
+    }
+}
+
+priv struct Request {
+    priv url: str,
+    priv lookup: bool,
+}
+
+priv enum Action {
+    Fetch { request: Request },
+    Ready { states: Vec<Snapshot>, received: std.time.Timestamp },
+    Failed { reason: str },
+}
+
+/// Call once per scheduled poll. A shorter Retry-After never schedules an
+/// extra poll. Only a successful location lookup calls begin again immediately.
+priv fn begin(client: Client, now: std.time.Timestamp) -> Action {
+    if now < client.until { return .Failed { reason: "provider_throttled" } }
+    let lookup = client.key.is_empty()
+    let url = if lookup {
+        "https://$HOST/locations/v1/cities/geoposition/search?q=${client.query}"
+    } else {
+        "https://$HOST/forecasts/v1/daily/5day/${client.key}?details=true&language=en-us"
+    }
+    .Fetch { request: Request { url: move url, lookup } }
+}
+
+priv fn finish(mut client: Client, lookup: bool, response: transport.Response, now: std.time.Timestamp) -> Action {
+    if response.status == 429 {
+        let wait = retry_after(response.retry_after, now) ?? client.interval
+        let until = std.time.add(now, wait) ?? std.time.Timestamp { ns: std.i64.MAX }
+        if until > client.until { client.until = until }
+        return .Failed { reason: "provider_throttled" }
+    }
+    if response.status == 401 || response.status == 403 {
+        return .Failed { reason: "provider_authentication" }
+    }
+    if response.status != 200 || response.read_error { return .Failed { reason: "provider_unavailable" } }
+    if response.over_limit || response.body.len() > MAX_BODY { return .Failed { reason: "invalid_response" } }
+    let body = std.text.from_utf8(response.body) ?? return .Failed { reason: "invalid_response" }
+    if lookup {
+        let key = location_key(body) ?? return .Failed { reason: "invalid_response" }
+        client.key = move key
+        return begin(client, now)
+    }
+    let states = snapshots(body, now) catch {
+        Error.NoAllergyData => return .Failed { reason: "allergy_data_missing" },
+        Error.InvalidResponse => return .Failed { reason: "invalid_response" },
+    }
+    .Ready { states: move states, received: now }
+}
+
+priv fn retry_after(value: str, now: std.time.Timestamp) -> Option<std.time.Duration> {
+    let delta: Option<i64> = try std.num.parse_i64(value)
+    if delta is .Some(seconds) {
+        if seconds < 0 || seconds > MAX_WAIT { return .None }
+        return .Some(std.time.seconds(seconds))
+    }
+    let .Some(at) = transport.http_date(value) else { return .None }
+    let wait = std.time.between(now, at)
+    if wait.ns < 0 || wait > std.time.seconds(MAX_WAIT) { return .None }
+    .Some(wait)
+}
+
+// Coordinates are bounded by 180, so only tiny magnitudes need expansion
+// from scientific notation to the provider's fixed point spelling.
+priv fn decimal(value: f64) -> str {
+    let text = ""
+    std.text.push_f64_shortest_compact(mut text, value)
+    let e = text.find("e-") ?? return text
+    let exponent = std.num.parse_u64(text[e + 2..]) ?? return text
+    let result = if value < 0.0 { "-0." } else { "0." }
+    for _ in 1..exponent { result.push("0") }
+    result.push(text[0..e].clone().replace("-", "").replace(".", ""))
+    result
+}

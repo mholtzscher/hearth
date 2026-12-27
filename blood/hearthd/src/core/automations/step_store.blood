@@ -1,0 +1,82 @@
+namespace hearthd.core.automations
+
+@derive(Copy)
+pub enum DelayEnd { Elapsed, Stopping }
+
+@derive(Copy)
+pub enum EffectField { Parameters, Arguments, Title, Message }
+
+pub enum StepChange {
+    Branch(BranchDecision),
+    InputFailed(EffectField, BindingError),
+    Assigned(sdk.Object), AssignmentFailed(AssignmentError),
+    Read(ReadEvidence), ReadFailed(ReadError),
+    StartDelay, FinishDelay(DelayEnd),
+    Reserve(StepEffect), Complete(EffectCompletion),
+}
+
+/// Execute once inside the caller's short writer transaction. Publish the
+/// returned status, dispatch work or replace RunValues only after commit.
+priv fn store_step(mut db: hearthd.storage.Database, mut reports: RunReports, pin: RunPin, sequence: u64, id: str, change: StepChange, at: std.time.Timestamp)
+    -> RunStatus needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, ExecutionError } {
+    let reach = guard_reach(mut db, pin, sequence, id)?
+    let path = write_reach(mut db, mut reports, pin, move reach, sequence, id, change, at, false)?
+    path.status()
+}
+
+/// Capture only the reached branch, using this Run's retained Trigger matches.
+/// The caller commits or rolls back the capture and transition together.
+priv fn store_branch(mut db: hearthd.storage.Database, mut reports: RunReports, pin: RunPin, sequence: u64, id: str, values: BindingSnapshot, at: std.time.Timestamp)
+    -> RunStatus needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, ExecutionError } {
+    let reach = guard_reach(mut db, pin, sequence, id)?
+    let .Some(step) = reach.path.current() else { fail .Conflict }
+    if reach.reservation.is_some() || (step.kind() != .If && step.kind() != .Choose) { fail .Conflict }
+    let decision = evaluate_branch(mut db, step, reach.matched, values, at)?
+    let path = write_reach(mut db, mut reports, pin, move reach, sequence, id, .Branch(move decision), at, false)?
+    path.status()
+}
+
+priv fn write_reach(mut db: hearthd.storage.Database, mut reports: RunReports, pin: RunPin, move reach: Reach, sequence: u64, id: str,
+    change: StepChange, at: std.time.Timestamp, stopping: bool)
+    -> RunPath needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, ExecutionError } {
+    let .Some(step) = reach.path.current() else { fail .Conflict }
+    let kind = step.kind()
+    let row = map_change(step, reach.matched, change, at)?
+    if row.expected != reach.reservation { fail .Conflict }
+    let time = if change is .Complete(c) { c.completed_at() } else { at }
+    if time.ns < 0 { fail .Conflict }
+    reach.path.advance(sequence, id, kind, row.transition) ?? fail .Conflict
+    let phase = match row.transition {
+        .Running => "running", .Failed => "failed", .Interrupted => "interrupted",
+        .Succeeded | .Selected(_) => "succeeded",
+    }
+    let now = hearthd.core.storage_time(time)
+    let sql = if row.expected.is_some() {
+        """
+        UPDATE automation_step_executions SET phase=?5,completed_at=?6,evidence_json=?7
+        WHERE run_id=?1 AND step_id=?2 AND sequence=?3 AND kind=?4 AND phase='running'
+        RETURNING step_id
+        """
+    } else {
+        """
+        INSERT INTO automation_step_executions(run_id,step_id,sequence,kind,phase,started_at,completed_at,evidence_json)
+        VALUES (?1,?2,?3,?4,?5,?6,CASE WHEN ?5!='running' THEN ?6 END,?7) RETURNING step_id
+        """
+    }
+    let changed = false
+    db.query(sql, [.Text(pin.run.text.clone()), .Text(id.clone()), .Integer(sequence.to_i64()), .Text(kind.as_str()),
+        .Text(phase), .Text(now), .Text(row.evidence.clone())]) { result =>
+        changed = result.len() == 1
+        .Ok(())
+    }?
+    if !changed { fail .Conflict }
+    // A successful receipt proves the Step, even when the owner has closed
+    // execution before the Run can finish. Seal the parent exactly once.
+    if stopping && change is .Complete(_) && row.transition is .Succeeded {
+        seal_run(mut db, mut reports, pin, .Interrupted, .Some("core_stopping"), at)?
+        reach.path.status = .Interrupted
+    } else if reach.path.status() != .Running {
+        seal_run(mut db, mut reports, pin, reach.path.status(), row.reason, time)?
+    }
+    reach.path
+}

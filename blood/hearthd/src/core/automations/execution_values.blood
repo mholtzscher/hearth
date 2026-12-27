@@ -1,0 +1,72 @@
+namespace hearthd.core.automations
+
+priv enum PendingValues {
+    Assignment(ValueCandidate<sdk.Object>),
+    Read(ValueCandidate<ReadEvidence>),
+    Output(ValueCandidate<sdk.Value>),
+}
+
+priv fn committed_values(move pending: PendingValues) -> RunValues {
+    match move pending {
+        .Assignment(c) => ValueCandidate.after_commit(move c),
+        .Read(c) => ValueCandidate.after_commit(move c),
+        .Output(c) => ValueCandidate.after_commit(move c),
+    }
+}
+
+priv fn reached_change(mut db: hearthd.storage.Database, step: Step, matched: [str], values: RunValues,
+    at: std.time.Timestamp, mut next: Option<PendingValues>) -> StepChange
+    needs { hearthd.storage.SQLite, std.sys.Clock, std.sys.Random }
+    fails { hearthd.storage.StorageError, ExecutionError, std.os.Errno, sdk.IdentityError } {
+    match step.body() {
+        .If { .. } | .Choose { .. } => {
+            let snapshot = values.snapshot() ?? fail ExecutionError.Conflict
+            .Branch(evaluate_branch(mut db, step, matched, snapshot, at)?)
+        },
+        .SetVariables(batch) => match try values.assign(batch) {
+            .Err(error) => .AssignmentFailed(move error),
+            .Ok(c) => {
+                let evidence = c.evidence().to_owned()
+                next = .Some(.Assignment(move c))
+                .Assigned(move evidence)
+            },
+        },
+        .ReadState { .. } => match try read_state(mut db, values, step, at) {
+            .Err(error) => .ReadFailed(move error),
+            .Ok(c) => {
+                let evidence = c.evidence().to_owned()
+                next = .Some(.Read(move c))
+                .Read(move evidence)
+            },
+        },
+        .Delay(_) => .StartDelay,
+        .SubAutomation(_) => fail ExecutionError.Conflict,
+        .Notification { .. } | .Command { .. } | .Function { .. } => {
+            let snapshot = values.snapshot() ?? fail ExecutionError.Conflict
+            let field = EffectField.Parameters
+            let effect = resolve_effect(step, snapshot, mut field) catch {
+                BindingError.Invalid => return .InputFailed(field, .Invalid),
+                BindingError.Limit => return .InputFailed(field, .Limit),
+                BindingError.Missing => return .InputFailed(field, .Missing),
+                BindingError.WrongType => return .InputFailed(field, .WrongType),
+                BindingError.Unsupported => return .InputFailed(field, .Unsupported),
+                _ => ?,
+            }
+            .Reserve(move effect)
+        },
+    }
+}
+
+priv fn finish_effect(values: RunValues, id: str, move done: EffectCompletion, mut next: Option<PendingValues>)
+    -> StepChange fails { ExecutionError } {
+    if done.output() is .Some(output) {
+        match try values.with_output(id, .Object(move output)) {
+            .Ok(c) => { next = .Some(.Output(move c)) },
+            .Err(error) => {
+                if error is .Limit { done.reject_output(.ExpressionLimit)? }
+                else { done.reject_output(.InvalidValue)? }
+            },
+        }
+    }
+    .Complete(move done)
+}

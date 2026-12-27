@@ -1,0 +1,113 @@
+namespace hearthd.core.automations
+
+pub struct RunPin {
+    pub run: RunId
+    pub automation_id: str
+    pub revision: i64
+    pub pinned: Definition
+}
+
+priv fn initial_batch(pin: RunPin) -> VariableBindings {
+    pin.pinned.variables.clone() ?? VariableBindings { entries: [] }
+}
+
+priv fn guard_parent(mut db: hearthd.storage.Database, pin: RunPin, initializing: bool) -> Vec<str>
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, ExecutionError } {
+    if !db.transaction_open() || pin.revision <= 0 { fail .Conflict }
+    let valid = false
+    let matched: Vec<str> = []
+    db.query("""
+        SELECT r.definition_json,h.value_initialization_json,h.run_matched_trigger_ids_json,h.run_source FROM automation_history h
+        JOIN automation_definition_revisions r ON r.automation_id=h.automation_id AND r.revision=h.definition_revision
+        WHERE h.id=? AND h.automation_id=? AND h.definition_revision=? AND h.revision=h.definition_revision AND h.kind='run'
+          AND h.run_status='running' AND h.data_evidence='recorded'
+          AND h.run_completed_at IS NULL AND h.run_failure_code IS NULL
+        """, [.Text(pin.run.text.clone()), .Text(pin.automation_id.clone()), .Integer(pin.revision)]) { row =>
+        let .Ok(same) = try matches_pinned(row, pin.pinned) else { return .Err(.InvalidColumn) }
+        let .Text(ids) = row[2] else { return .Err(.InvalidColumn) }
+        let .Text(source) = row[3] else { return .Err(.InvalidColumn) }
+        let .Ok(names) = try std.json.decode<Vec<str>>(ids) else { return .Err(.InvalidColumn) }
+        if (source == "manual" || source == "invocation") != names.is_empty() { return .Err(.InvalidColumn) }
+        for trigger in pin.pinned.triggers() {
+            if matched.len() < names.len() && names[matched.len()] == trigger.id { matched.push(trigger.id.clone()) }
+        }
+        if matched.len() != names.len() { return .Err(.InvalidColumn) }
+        if initializing {
+            valid = same && row[1] is .Null
+        } else if row[1] is .Text(raw) {
+            valid = same && (try decode_initialization(raw, initial_batch(pin))).is_ok()
+        }
+        .Ok(())
+    }?
+    if !valid { fail .Conflict }
+    move matched
+}
+
+priv struct Reach {
+    priv path: RunPath
+    priv matched: Vec<str>
+    priv reservation: Option<str>
+}
+
+priv fn replay_row(mut reach: Reach, row: Vec<hearthd.storage.Value>) fails { ExecutionError } {
+    if reach.reservation.is_some() { fail .Conflict }
+    let .Some(step) = reach.path.current() else { fail .Conflict }
+    let .Integer(seq) = row[0] else { fail .Conflict }
+    let .Text(id) = row[1] else { fail .Conflict }
+    let .Text(kind) = row[2] else { fail .Conflict }
+    let .Text(phase) = row[3] else { fail .Conflict }
+    let .Text(raw) = row[4] else { fail .Conflict }
+    let expected = step.kind()
+    if seq != reach.path.sequence().to_i64() || kind != expected.as_str() { fail .Conflict }
+    let transition: StepTransition = match phase {
+        "running" => {
+            if !(row[5] is .Null) { fail .Conflict }
+            reach.reservation = .Some(raw.clone())
+            .Running
+        },
+        "succeeded" => {
+            let .Text(completed) = row[5] else { fail .Conflict }
+            let at = history_time(completed) ?? fail .Conflict
+            match step.body() {
+                .If { .. } | .Choose { .. } => {
+                    let .Text(started) = row[6] else { fail .Conflict }
+                    if started != completed { fail .Conflict }
+                    let decision = decode_branch_decision(step, reach.matched, at, raw) ?? fail .Conflict
+                    if decision.failure_code().is_some() { fail .Conflict }
+                    decision.transition()
+                },
+                .Delay(_) => {
+                    if raw != "{}" { fail .Conflict }
+                    .Succeeded
+                },
+                .SetVariables(batch) => {
+                    let _ = decode_assignment(raw, batch) ?? fail .Conflict
+                    .Succeeded
+                },
+                .ReadState { .. } => {
+                    let _ = decode_read_evidence(raw, step) ?? fail .Conflict
+                    .Succeeded
+                },
+                _ => .Succeeded,
+            }
+        },
+        _ => fail .Conflict,
+    }
+    reach.path.advance(seq.to_u64(), id, expected, transition) ?? fail .Conflict
+}
+
+priv fn guard_reach(mut db: hearthd.storage.Database, pin: RunPin, sequence: u64, id: str) -> Reach
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, ExecutionError } {
+    let matched = guard_parent(mut db, pin, false)?
+    let reach = Reach { matched: move matched, path: RunPath.new(pin.pinned), reservation: .None }
+    db.query("""
+        SELECT sequence,step_id,kind,phase,evidence_json,completed_at,started_at FROM automation_step_executions
+        WHERE run_id=? ORDER BY sequence LIMIT 65
+        """, [.Text(pin.run.text.clone())]) { row =>
+        if (try replay_row(mut reach, row)).is_err() { return .Err(.InvalidColumn) }
+        .Ok(())
+    }?
+    let .Some(current) = reach.path.current() else { fail .Conflict }
+    if sequence != reach.path.sequence() || current.id() != id { fail .Conflict }
+    move reach
+}

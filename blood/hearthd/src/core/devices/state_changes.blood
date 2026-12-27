@@ -1,0 +1,45 @@
+namespace hearthd.core.devices
+
+priv enum StatePrior { Absent, Null, State(sdk.StateValue) }
+
+priv fn record_state_change(mut db: hearthd.storage.Database, order: i64, previous: Previous,
+    value: sdk.StateValue) needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let prior: StatePrior = match previous {
+        .Absent => .Absent,
+        .Present(.Control(.Power(on))) => .State(.Power(on)),
+        .Present(.Control(.Cover(c))) => .State(.Cover(c)),
+        .Present(.Light(l)) => .State(.Light(l)),
+        .Present(.Climate(c)) => .State(.Climate(c.clone())),
+        .Present(.Media(m)) => .State(.Media(m.clone())),
+        .Present(.Setting(s)) => .State(.Setting(s.clone())),
+        .Present(.Sensor(s)) => .State(.Sensor(s.clone())),
+        .Present(.Forecast(_)) => return,
+        .Present(.EnumEvent) => return,
+        .Present(.Null) => .Null,
+        .Present(.Numeric(_)) => return,
+        .Present(.DailyOutlook(_)) => return,
+    }
+    record_state_changes(mut db, order, prior, value)?
+}
+
+// Called for applied observations only. No predecessor seeds every field,
+// including absent optionals. A known null predecessor already seeded nulls.
+priv fn record_state_changes(mut db: hearthd.storage.Database, order: i64, previous: StatePrior,
+    value: sdk.StateValue) needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let before: Vec<ChangeField> = if previous is .State(old) { change_fields(old) } else { [] }
+    for field in change_fields(value) {
+        if previous is .Null && field.value is .Null { continue }
+        if before.contains(field) { continue }
+        insert_state_change(mut db, order, field.path, change_json(field.value))?
+    }
+}
+
+// Copy the evidence coordinates while the observation is still in the writer
+// transaction. The change must survive subsequent observation pruning.
+priv fn insert_state_change(mut db: hearthd.storage.Database, order: i64, field: str, move json: str)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    db.execute("""
+        INSERT INTO state_changes(entity_id,field_path,observed_at,receive_order,value_json)
+        SELECT entity_id,?,observed_at,receive_order,? FROM observations WHERE receive_order=?
+        """, [.Text(field.clone()), .Text(move json), .Integer(order)])?
+}

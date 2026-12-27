@@ -1,0 +1,27 @@
+namespace hearthd.api
+
+pub fn list_agent_conversations(mut db: hearthd.storage.Database) -> Response needs { hearthd.storage.SQLite } {
+    let rows = hearthd.core.agent.list_conversations(mut db) ?? return problem(500, "internal error")
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.key("conversations")
+    w.begin_array()
+    for row in rows {
+        w.begin_object()
+        if row.automation is .Some(label) {
+            w.key("automation")
+            w.begin_object()
+            if label.automation_id is .Some(id) && !id.is_empty() { w.field_str("automation_id", id) }
+            w.field_str("name", label.name)
+            w.end_object()
+        }
+        conversation_fields(mut w, row.conversation)
+        w.field("message_count", row.message_count)
+        if row.last_message_at is .Some(at) { w.field_str("last_message_at", std.time.format_rfc3339(at)) }
+        w.field_str("preview", row.preview)
+        w.end_object()
+    }
+    w.end_array()
+    w.end_object()
+    json(200, w.finish())
+}

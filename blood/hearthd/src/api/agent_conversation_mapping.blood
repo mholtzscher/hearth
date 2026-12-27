@@ -1,0 +1,6 @@
+namespace hearthd.api
+
+priv fn conversation_fields(mut w: std.json.Writer, conversation: hearthd.core.agent.Conversation) {
+    w.field_str("id", conversation.id)
+    w.field_str("created_at", std.time.format_rfc3339(conversation.created_at))
+}

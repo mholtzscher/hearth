@@ -1,0 +1,28 @@
+namespace hearthd.core.automations
+
+test "RunPath reaches only the selected fallback or following sibling" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("branch.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-10-03T12:00:00Z")?
+        let empty = sdk.Object.parse("{}")?
+        let values = BindingSnapshot.new(empty.clone(), empty.clone(), sdk.Object.parse(r#"{"ok":true,"text":"true"}"#)?, move empty)?
+        db.batch("BEGIN")?
+        for arms in [true, false] {
+            let def = path_fixture(arms)?
+            let outer = def.steps()[0]
+            let other = evaluate_branch(mut db, outer, [], values, at)?
+            if arms { assert other.outcome() is .Selected(.Else) } else { assert other.outcome() is .Selected(.NoMatch) }
+            let pick = selected_children(outer, .Then)?[0]
+            let fallback = evaluate_branch(mut db, pick, [], values, at)?
+            if arms { assert fallback.outcome() is .Selected(.Default) } else { assert fallback.outcome() is .Selected(.NoMatch) }
+            let path = RunPath.new(def)
+            path.advance(0, "outer", .If, other.transition())?
+            let .Some(next) = path.current() else { fail PathError.Stopped }
+            assert next.id() != "pick"
+        }
+        db.batch("ROLLBACK")?
+    }
+}

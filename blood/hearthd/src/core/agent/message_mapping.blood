@@ -1,0 +1,56 @@
+namespace hearthd.core.agent
+
+priv fn assistant_row(response: Response) -> EinoMessage fails { hearthd.storage.StorageError } {
+    let .Some(c) = response.continuation else { fail .InvalidInput }
+    if !valid_continuation(c) { fail .InvalidInput }
+    let row = EinoMessage { role: "assistant", content: response.text.clone() }
+    if response.retained is .Some(metadata) {
+        row.reasoning_content = metadata.reasoning.clone()
+        row.extra = metadata.fields.clone()
+    }
+    match c {
+        .Responses(raw) => row.extra.insert("hearth_responses_output", .Str(raw.clone())),
+        .GoChat(raw) => row.extra.insert("hearth_go_chat_message", .Str(raw.clone())),
+    }
+    if response.usage.is_some() {
+        row.response_meta = .Some(ResponseMeta { usage: response.usage })
+    }
+    let ids: Set<str> = Set.new()
+    for call in response.calls {
+        if !call.valid() || !ids.insert(call.id.clone()) { fail .InvalidInput }
+        row.tool_calls.push(EinoCall {
+            id: call.id.clone(),
+            function: FunctionCall { name: call.name.clone(), arguments: call.arguments.clone() },
+        })
+    }
+    move row
+}
+
+pub fn encode_message(message: Message) -> str fails { hearthd.storage.StorageError } {
+    let row = match message {
+        .User { text, context, answer, provider } => {
+            let .Ok(.User { text: clean, .. }) = try user_message(text, context.clone(), answer.clone(), provider) else { fail .InvalidInput }
+            let extra: Map<str, std.json.Value> = Map.new()
+            extra.insert("hearth_model_provider", .Str(provider_name(provider)))
+            if context is .Some(draft) {
+                match draft {
+                    .View(v) => { extra.insert("hearth_view_context_v1", v.clone()) },
+                    .Automation(a) => { extra.insert("hearth_automation_context_v1", a.clone()) },
+                }
+            }
+            if answer is .Some(a) {
+                let value = std.json.Value.parse(std.json.encode(a)) ?? fail .InvalidInput
+                extra.insert("hearth_question_answer_v1", move value)
+            }
+            EinoMessage { role: "user", content: clean.clone(), extra: move extra }
+        },
+        .Assistant(response) => assistant_row(response)?,
+        .Tool { call_id, name, content, modeled_failure } => {
+            if call_id.is_empty() || name.is_empty() { fail .InvalidInput }
+            let tool = EinoMessage { role: "tool", content: content.clone(), tool_call_id: call_id.clone(), tool_name: name.clone() }
+            if modeled_failure { tool.extra.insert("hearth_mcp_modeled_failure", .Bool(true)) }
+            move tool
+        },
+    }
+    std.json.encode(row)
+}

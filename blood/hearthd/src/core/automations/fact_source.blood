@@ -1,0 +1,26 @@
+namespace hearthd.core.automations
+
+/// Both Devices payloads are immutable. Copy before consuming the handoff.
+pub enum FactSource {
+    Reading(hearthd.core.devices.Reading),
+    Occurrence(hearthd.core.devices.Occurrence),
+}
+
+pub fn fact_source(body: hearthd.core.devices.FactBody) -> FactSource {
+    match body {
+        .Reading(r) => .Reading(r.clone()),
+        .Occurrence(o) => .Occurrence(o.clone()),
+    }
+}
+
+pub fn FactSource.emitted_at(source: FactSource) -> std.time.Timestamp {
+    match source {
+        .Reading(r) => r.emitted_at(),
+        .Occurrence(o) => o.emitted_at(),
+    }
+}
+
+pub fn FactSource.stale_at(source: FactSource, at: std.time.Timestamp) -> bool {
+    let limit: i64 = 30000000000
+    at.ns >= std.i64.MIN + limit && source.emitted_at().ns < at.ns - limit
+}

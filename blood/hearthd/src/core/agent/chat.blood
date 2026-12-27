@@ -1,0 +1,139 @@
+namespace hearthd.core.agent
+
+priv struct Chat {
+    id: Option<str> = .None
+    text: str = ""
+    refusal: str = ""
+    reasoning: str = ""
+    finish: str = ""
+    calls: Map<u64, PartialCall> = Map.new()
+    announced: Set<str> = Set.new()
+    usage: Usage = Usage {}
+}
+
+priv struct PartialCall {
+    id: str = ""
+    kind: str = ""
+    name: str = ""
+    arguments: str = ""
+}
+
+@derive(std.Json)
+priv struct ChatChunk {
+    id: str = ""
+    choices: Vec<Choice>
+    usage: Option<ChatUsage> = .None
+}
+
+@derive(Copy, std.Json)
+priv struct ChatUsage {
+    prompt_tokens: u64 = 0
+    completion_tokens: u64 = 0
+    total_tokens: u64 = 0
+    prompt_tokens_details: Option<Cached> = .None
+}
+
+@derive(Copy, std.Json)
+priv struct Cached { cached_tokens: u64 = 0 }
+
+@derive(std.Json)
+priv struct Choice {
+    index: u64 = 0
+    delta: Delta = Delta {}
+    finish_reason: Option<str> = .None
+}
+
+@derive(std.Json)
+priv struct Delta {
+    content: Option<str> = .None
+    refusal: Option<str> = .None
+    reasoning_content: Option<str> = .None
+    tool_calls: Option<Vec<CallFragment>> = .None
+}
+
+@derive(std.Json)
+priv struct CallFragment {
+    index: u64
+    id: Option<str> = .None
+    r#type: Option<str> = .None
+    function: Option<FunctionFragment> = .None
+}
+
+@derive(std.Json)
+priv struct FunctionFragment {
+    name: Option<str> = .None
+    arguments: Option<str> = .None
+}
+
+priv fn append_call(mut chat: Chat, part: CallFragment, mut events: Vec<Preparing>) {
+    let call = chat.calls.remove(part.index) ?? PartialCall {}
+    if part.id is .Some(id) && !id.is_empty() { call.id = id.clone() }
+    if part.r#type is .Some(kind) && !kind.is_empty() { call.kind = kind.clone() }
+    if part.function is .Some(f) {
+        if f.name is .Some(name) { call.name.push(name) }
+        if f.arguments is .Some(args) { call.arguments.push(args) }
+    }
+    if !call.id.is_empty() && !call.name.is_empty() && !call.arguments.is_empty() && chat.announced.insert(call.id.clone()) {
+        events.push(Preparing { id: call.id.clone(), name: call.name.clone() })
+    }
+    chat.calls.insert(part.index, move call)
+}
+
+priv fn add_tokens(mut total: u64, count: u64) fails { ModelError } {
+    if count > std.u64.MAX - total { fail .MalformedResponse }
+    total += count
+}
+
+priv fn chat_chunk(mut chat: Chat, data: str, mut events: Vec<Preparing>) fails { ModelError } {
+    let chunk = std.json.decode<ChatChunk>(data) ?? fail .MalformedResponse
+    if chat.id is .Some(id) {
+        if !id.is_empty() && id != chunk.id { fail .MalformedResponse }
+    }
+    chat.id = .Some(chunk.id.clone())
+    if chunk.usage is .Some(u) {
+        add_tokens(mut chat.usage.prompt_tokens, u.prompt_tokens)?
+        add_tokens(mut chat.usage.completion_tokens, u.completion_tokens)?
+        add_tokens(mut chat.usage.total_tokens, u.total_tokens)?
+        if u.prompt_tokens_details is .Some(details) {
+            add_tokens(mut chat.usage.prompt_token_details.cached_tokens, details.cached_tokens)?
+        }
+    }
+    if chunk.choices.is_empty() { return }
+    if chunk.choices.len() != 1 || chunk.choices[0].index != 0 || !chat.finish.is_empty() { fail .MalformedResponse }
+    let choice = chunk.choices[0]
+    if choice.delta.content is .Some(text) { chat.text.push(text) }
+    if choice.delta.refusal is .Some(text) { chat.refusal.push(text) }
+    if choice.delta.reasoning_content is .Some(text) { chat.reasoning.push(text) }
+    if choice.delta.tool_calls is .Some(parts) {
+        for part in parts { append_call(mut chat, part, mut events) }
+    }
+    chat.finish = choice.finish_reason.clone() ?? ""
+}
+
+@derive(std.Json)
+priv struct ChatAssistant {
+    role: str = "assistant"
+    content: str
+    reasoning_content: str
+    @std.Json(omit_empty: true) tool_calls: Vec<EinoCall> = []
+}
+
+priv fn chat_response(chat: Chat) -> Response fails { ModelError } {
+    if chat.finish != "stop" && chat.finish != "tool_calls" { fail .ResponseIncomplete }
+    if (chat.finish == "tool_calls") != !chat.calls.is_empty() { fail .InconsistentToolCompletion }
+    let text = "${chat.text}${chat.refusal}"
+    let native = ChatAssistant { content: text.clone(), reasoning_content: chat.reasoning.clone() }
+    let calls: Vec<ToolCall> = []
+    let ids: Set<str> = Set.new()
+    for index in 0..chat.calls.len() {
+        let .Some(part) = chat.calls.get_view(index) else { fail .InvalidFunctionCall }
+        let call = ToolCall { id: part.id.clone(), name: part.name.clone(), arguments: part.arguments.clone() }
+        if part.kind != "function" || !call.valid() || !ids.insert(call.id.clone()) { fail .InvalidFunctionCall }
+        native.tool_calls.push(EinoCall { id: call.id.clone(), function: FunctionCall {
+            name: call.name.clone(), arguments: call.arguments.clone(),
+        } })
+        calls.push(move call)
+    }
+    Response { text: move text, calls: move calls, usage: .Some(chat.usage),
+        continuation: .Some(.GoChat(std.json.encode(native))) }
+}

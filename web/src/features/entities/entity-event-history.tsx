@@ -93,7 +93,7 @@ const EventHistoryScope = ({
                   <TableHead>Rejection</TableHead>
                   <TableHead>Event ID</TableHead>
                   <TableHead>SDK emitted</TableHead>
-                  <TableHead>Broker received</TableHead>
+                  <TableHead>Received</TableHead>
                   <TableHead>Core recorded</TableHead>
                 </TableRow>
               </TableHeader>

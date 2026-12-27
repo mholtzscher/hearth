@@ -1,0 +1,10 @@
+namespace hearthd.core.automations
+
+priv fn command_proof(cmd: CommandEffect, row: hearthd.core.devices.CommandRecord) -> Proof fails { ExecutionError } {
+    if cmd.identity.id != row.identity.id || cmd.identity.correlation != row.identity.correlation ||
+        cmd.entity != row.entity || cmd.operation != hearthd.core.devices.operation_name(row.operation) ||
+        cmd.parameters.normalized() != hearthd.core.devices.encode_parameters(row.operation) { fail .Conflict }
+    if row.completed_at.is_none() || row.state is .Requested || row.state is .Accepted { fail .Pending }
+    .Command(row.state.clone())
+}
+

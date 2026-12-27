@@ -1,0 +1,17 @@
+namespace hearthd.tools
+
+pub fn delete_label(mut db: hearthd.storage.Database, p: Parameters) -> ToolResult
+    needs { hearthd.storage.SQLite } {
+    if (try p.only(["label_id"])) is .Err(reason) { return invalid_parameters(reason) }
+    let id = match move (try p.text("label_id")) {
+        .Err(.TypeMismatch(_)) => return invalid_catalog_id(),
+        .Err(reason) => return invalid_parameters(reason),
+        .Ok(value) => move value,
+    }
+    if !hearthd.core.devices.valid_label_id(id) { return invalid_catalog_id() }
+    if (try hearthd.core.devices.delete_label(mut db, id)) is .Err(error) { return label_failure(error) }
+    success(DeleteLabelReceipt { label_id: id.clone(), deleted: true })
+}
+
+@derive(std.Json)
+priv struct DeleteLabelReceipt { priv label_id: str, priv deleted: bool }

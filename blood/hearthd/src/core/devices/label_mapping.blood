@@ -1,0 +1,82 @@
+namespace hearthd.core.devices
+
+priv fn map_label(row: Vec<hearthd.storage.Value>) -> Label fails { hearthd.storage.StorageError } {
+    let id = entity_text(row[0])?
+    let name = entity_text(row[1])?
+    if !valid_label_id(id) || display_name(name) != .Some(name.clone()) ||
+        std.text.lower(name) != entity_text(row[2])? { fail .InvalidColumn }
+    let kind: LabelKind = match entity_text(row[3])? {
+        "area" => .Area,
+        "tag" => .Tag,
+        _ => fail .InvalidColumn,
+    }
+    Label { id: move id, name: move name, kind: kind, created_at: instant(row[4])?, updated_at: instant(row[5])? }
+}
+
+priv fn read_labels(mut db: hearthd.storage.Database, id: Option<str>) -> Vec<Label>
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let labels: Vec<Label> = []
+    let key: hearthd.storage.Value = if id is .Some(raw) { .Text(raw.clone()) } else { .Null }
+    db.query("""
+        SELECT id,name,name_key,kind,created_at,updated_at FROM labels
+        WHERE ?1 IS NULL OR id=?1 ORDER BY kind,name_key,id LIMIT 201
+        """, [move key]) { row =>
+        if labels.len() == 200 { return .Err(.InvalidColumn) }
+        let .Ok(label) = try map_label(row) else { return .Err(.InvalidColumn) }
+        labels.push(move label)
+        .Ok(())
+    }?
+    move labels
+}
+
+priv fn stored_label(mut db: hearthd.storage.Database, id: str) -> Label
+    needs { hearthd.storage.SQLite } fails { MetadataError } {
+    let labels = read_labels(mut db, .Some(id.clone())) ?? fail .Storage
+    labels.pop() ?? fail .LabelNotFound
+}
+
+priv fn available_key(mut db: hearthd.storage.Database, id: str, name: str) -> str
+    needs { hearthd.storage.SQLite } fails { MetadataError } {
+    let key = std.text.lower(name)
+    let conflict = false
+    db.query("SELECT id FROM labels WHERE name_key=? AND id<>?", [.Text(key.clone()), .Text(id.clone())]) { _ =>
+        conflict = true
+        .Ok(())
+    } ?? fail .Storage
+    if conflict { fail .LabelNameConflict }
+    move key
+}
+
+priv fn insert_label(mut db: hearthd.storage.Database, label: Label) -> Label
+    needs { hearthd.storage.SQLite } fails { MetadataError } {
+    let full = false
+    db.query("SELECT count(*) FROM labels", []) { row =>
+        let .Integer(n) = row[0] else { return .Err(.InvalidColumn) }
+        full = n >= 200
+        .Ok(())
+    } ?? fail .Storage
+    if full { fail .LabelLimitReached }
+    let key = available_key(mut db, label.id, label.name)?
+    let kind = if label.kind == .Area { "area" } else { "tag" }
+    db.execute("""
+        INSERT INTO labels(id,name,name_key,kind,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?5)
+        """, [.Text(label.id.clone()), .Text(label.name.clone()), .Text(key), .Text(kind),
+              .Text(hearthd.core.storage_time(label.created_at))]) ?? fail .Storage
+    stored_label(mut db, label.id)?
+}
+
+priv fn update_label(mut db: hearthd.storage.Database, id: str, name: str, at: std.time.Timestamp) -> Label
+    needs { hearthd.storage.SQLite } fails { MetadataError } {
+    let current = stored_label(mut db, id)?
+    if current.name == name { return move current }
+    let key = available_key(mut db, id, name)?
+    db.execute("UPDATE labels SET name=?,name_key=?,updated_at=? WHERE id=?",
+        [.Text(name.clone()), .Text(key), .Text(hearthd.core.storage_time(at)), .Text(id.clone())]) ?? fail .Storage
+    stored_label(mut db, id)?
+}
+
+priv fn remove_label(mut db: hearthd.storage.Database, id: str)
+    needs { hearthd.storage.SQLite } fails { MetadataError } {
+    let _ = stored_label(mut db, id)?
+    db.execute("DELETE FROM labels WHERE id=?", [.Text(id.clone())]) ?? fail .Storage
+}

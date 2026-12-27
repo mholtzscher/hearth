@@ -1,0 +1,109 @@
+namespace hearthd.telemetry
+
+priv fn parents_sampler() -> Sampler {
+    Sampler { mode: .Always, parent_based: false, ratio: 1.0 }
+}
+
+priv fn effect_id(index: u64) -> str {
+    let digits = if index < 10 { "00${index}" } else if index < 100 { "0${index}" } else { "${index}" }
+    "arn_01950000-0000-7000-8000-000000000${digits}"
+}
+
+test "correlation retains valid IDs only while enabled and clears with None" {
+    let counts = counters()
+    defer { Shared.release_mutex(move counts) }
+    let .Some(parent) = parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01") else {
+        assert false
+        return
+    }
+    let .Some(other) = parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-11f067aa0ba902b8-01") else {
+        assert false
+        return
+    }
+    let id = effect_id(1)
+    provide { Completion.Recording(counts) } {
+        Completion.correlate(id, .Some(parent))
+    }
+    assert parent_count(counts) == 0
+
+    enable(counts, parents_sampler())
+    let valid = [
+        "cmd_01950000-0000-7000-8000-000000000001",
+        "arn_01950000-0000-7000-8000-000000000003",
+        "ntf_01950000-0000-7000-8000-000000000002",
+        "afi_01950000-0000-7000-8000-000000000007",
+        "aconv_01950000000070008000000000000001",
+    ]
+    provide { Completion.Recording(counts) } {
+        for item in valid {
+            Completion.correlate(item, .Some(parent))
+        }
+    }
+    assert parent_count(counts) == 5
+    for item in valid {
+        assert pop_parent(counts, item) is .Some(seen) && seen == parent
+    }
+    assert parent_count(counts) == 0
+
+    provide { Completion.Recording(counts) } {
+        Completion.correlate(id, .Some(parent))
+        Completion.correlate("", .Some(parent))
+        Completion.correlate("cmd_short", .Some(parent))
+        Completion.correlate("arn_01950000-0000-7000-8000-00000000000G", .Some(parent))
+        Completion.correlate("ntf_01950000-0000-7000-8000-000000000001\n", .Some(parent))
+        Completion.correlate("aconv_01950000000070008000000000000ZZZ", .Some(parent))
+    }
+    assert parent_count(counts) == 1
+    assert pop_parent(counts, id) is .Some(seen) && seen == parent
+    assert parent_count(counts) == 0
+
+    provide { Completion.Recording(counts) } {
+        Completion.correlate(id, .Some(parent))
+        Completion.correlate(id, .None)
+    }
+    assert parent_count(counts) == 0
+    assert pop_parent(counts, id).is_none()
+
+    provide { Completion.Recording(counts) } {
+        Completion.correlate(id, .Some(parent))
+        Completion.correlate(id, .Some(other))
+    }
+    assert parent_count(counts) == 1
+    assert pop_parent(counts, id) is .Some(seen_other) && seen_other == other
+    provide { Completion.Recording(counts) } {
+        Completion.correlate(id, .None)
+    }
+    assert parent_count(counts) == 0
+}
+
+test "parent correlation caps at 256 entries and evicts the oldest" {
+    let counts = counters()
+    defer { Shared.release_mutex(move counts) }
+    let .Some(parent) = parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01") else {
+        assert false
+        return
+    }
+    let .Some(other) = parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-11f067aa0ba902b8-01") else {
+        assert false
+        return
+    }
+    enable(counts, parents_sampler())
+    provide { Completion.Recording(counts) } {
+        for i in 0..257 {
+            Completion.correlate(effect_id(i), .Some(parent))
+        }
+    }
+    assert parent_count(counts) == 256
+    assert pop_parent(counts, effect_id(0)).is_none()
+
+    provide { Completion.Recording(counts) } {
+        Completion.correlate(effect_id(1), .Some(other))
+        Completion.correlate(effect_id(257), .Some(parent))
+    }
+    assert parent_count(counts) == 256
+    assert pop_parent(counts, effect_id(2)).is_none()
+    assert pop_parent(counts, effect_id(1)) is .Some(seen) && seen == other
+    assert pop_parent(counts, effect_id(256)) is .Some(last) && last == parent
+    assert pop_parent(counts, effect_id(257)) is .Some(newest) && newest == parent
+    assert parent_count(counts) == 253
+}

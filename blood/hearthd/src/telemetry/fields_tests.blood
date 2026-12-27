@@ -1,0 +1,28 @@
+namespace hearthd.telemetry
+
+test "fixed event schemas omit absent metadata" {
+    let suffix = "01950000-0000-7000-8000-000000000001"
+    let at = instant(1)
+    let cmd = command(sdk.CommandId.parse("cmd_$suffix")?, sdk.EntityId.parse("ent_$suffix")?, "dispatched", .None, at, .None)?
+    assert fields(cmd).line == "level=INFO event=command.completed command_id=cmd_$suffix entity_id=ent_$suffix status=dispatched"
+    assert fields(cmd).key == "hearth.commands hearth.status=dispatched"
+    let root = run("arn_$suffix", "aut_$suffix", .None, "succeeded", .None, at, at)?
+    assert fields(root).line == "level=INFO event=automation.run_completed run_id=arn_$suffix automation_id=aut_$suffix status=succeeded duration_ms=0"
+    let child = run("arn_$suffix", "aut_$suffix", .Some("arn_01950000-0000-7000-8000-000000000002"), "interrupted", .Some("core_restarted"), at, at)?
+    assert fields(child).line.contains(" parent_run_id=arn_01950000-0000-7000-8000-000000000002 status=interrupted failure_code=core_restarted")
+    assert fields(child).key == "hearth.automation.runs hearth.status=interrupted hearth.failure_code=core_restarted"
+    let call = invocation(sdk.InvocationId.parse("afi_$suffix")?, "succeeded", .None, at, at)?
+    assert fields(call).line == "level=INFO event=function.invocation_completed invocation_id=afi_$suffix status=succeeded duration_ms=0"
+    assert fields(call).key == "hearth.function.invocations hearth.status=succeeded"
+    assert fields(sample()?).line == "level=INFO event=notification.attempt_completed attempt_id=ntf_$suffix status=unknown reason_code=core_restarted duration_ms=3"
+    let conversation = "aconv_01950000000070008000000000000001"
+    let done = agent(conversation, "completed", .None, .None, 300, 30, .Some(at), at)?
+    assert fields(done).line == "level=INFO event=agent.turn_completed conversation_id=$conversation status=completed duration_ms=0 input_tokens=300 output_tokens=30"
+    assert fields(done).key == "hearth.agent.turns hearth.status=completed"
+    let failed = agent(conversation, "failed", .Some("deadline"), .Some("turn_deadline_exceeded"), 0, 0, .None, at)?
+    assert fields(failed).line == "level=INFO event=agent.turn_completed conversation_id=$conversation status=failed stage=deadline failure_code=turn_deadline_exceeded input_tokens=0 output_tokens=0"
+    assert fields(failed).key == "hearth.agent.turns hearth.status=failed hearth.failure_code=turn_deadline_exceeded"
+    let cancelled = agent(conversation, "cancelled", .None, .None, 0, 0, .None, at)?
+    assert fields(cancelled).line == "level=INFO event=agent.turn_completed conversation_id=$conversation status=cancelled input_tokens=0 output_tokens=0"
+    assert fields(cancelled).key == "hearth.agent.turns hearth.status=cancelled"
+}

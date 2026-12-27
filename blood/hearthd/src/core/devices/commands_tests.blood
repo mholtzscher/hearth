@@ -1,0 +1,190 @@
+namespace hearthd.core.devices
+
+test "observed command can win before acceptance and rollback with projection" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.telemetry.Completion.Discard } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("commands.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.Timestamp { ns: 100 }
+        let run = hearthd.core.adapters.activate(mut db, "one", "controls", "1", at)?
+        let entity = seed_entity(mut db, at)?
+        let key = reserve_command_identity()?
+        let unsupported = try {
+            let _ = start_command(mut db, key, entity, .PowerSet(true), .Some(run.clone()), at)?
+            false
+        } catch {
+            CommandError.UnsupportedOperation => true,
+            _ => ?,
+        }
+        assert unsupported
+        expect_projection_row(mut db, "SELECT count(*) FROM commands", [.Integer(0)])?
+        db.batch("""
+            UPDATE entities SET enabled=1,type_id='hearth.power/v1',support_json='{"state":{},"operations":{"set":{}}}'
+            """)?
+        let target = command_target(mut db, entity)?
+        let op = decode_operation(target.support, "set", r#"{"value":true}"#)?
+        let item = start_command(mut db, key, entity, op, target.runtime_id, at)?
+        assert item.state is .Requested
+        assert item.runtime_id == .Some(run.clone())
+        assert item.deadline.ns == 10000000100
+        let conflict = try {
+            let _ = start_command(mut db, key, entity, op, target.runtime_id, at)?
+            false
+        } catch {
+            CommandError.CommandIdConflict => true,
+            _ => ?,
+        }
+        assert conflict
+        let obs = sdk.ObservationId.parse("obs_01950000-0000-7000-8000-000000000001")?
+        let other = reserve_command_identity()?
+        let wrong = CommandIdentity { id: key.id.clone(), correlation: other.correlation.clone() }
+        let late = std.time.Timestamp { ns: item.deadline.ns + 1 }
+        let different = hearthd.core.new_entity_id()?
+        assert (try satisfy_command(mut db, key, entity, "one", run, obs, at)) is .Err(.InvalidInput)
+        db.begin()?
+        assert !satisfy_command(mut db, key, different, "one", run, obs, at)?
+        assert !satisfy_command(mut db, wrong, entity, "one", run, obs, at)?
+        assert !satisfy_command(mut db, key, entity, "one", "old", obs, at)?
+        assert !satisfy_command(mut db, key, entity, "two", run, obs, at)?
+        assert !satisfy_command(mut db, key, entity, "one", run, obs, late)?
+        assert satisfy_command(mut db, key, entity, "one", run, obs, item.deadline)?
+        db.rollback()?
+        assert get_command(mut db, key.id)?.state is .Requested
+        db.begin()?
+        assert satisfy_command(mut db, key, entity, "one", run, obs, item.deadline)?
+        db.commit()?
+        let winner = accept_command(mut db, key.id, late)?
+        assert winner.state is .Satisfied(id) && id == obs
+        assert winner.accepted_at.is_none()
+        assert winner.completed_at == .Some(item.deadline)
+        assert fail_command(mut db, key.id, .OutcomeTimeout, late)?.state is .Satisfied(_)
+    }
+}
+
+test "cover dispatch and observed timeout retain separate evidence across recovery" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.telemetry.Completion.Discard } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("commands.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.Timestamp { ns: 1 }
+        let run = hearthd.core.adapters.activate(mut db, "one", "controls", "1", at)?
+        let entity = seed_entity(mut db, at)?
+        db.batch("""
+            UPDATE entities SET enabled=1,type_id='hearth.cover/v1',support_json='{"operations":{"set":{},"stop":{}},"state":{}}'
+            """)?
+        let route: Option<str> = .Some(run.clone())
+        let stop = start_command(mut db, reserve_command_identity()?, entity, .CoverStop, route, at)?
+        let op = decode_operation(command_target(mut db, entity)?.support, "set", r#"{"position":55}"#)?
+        let set = start_command(mut db, reserve_command_identity()?, entity, op, route, at)?
+        let pending = start_command(mut db, reserve_command_identity()?, entity, op, route, at)?
+        db.batch("""
+            UPDATE entities SET support_json='{"operations":{},"state":{}}'
+            """)?
+        let unsupported = try {
+            let _ = start_command(mut db, reserve_command_identity()?, entity, op, route, at)?
+            false
+        } catch {
+            CommandError.UnsupportedOperation => true,
+            _ => ?,
+        }
+        assert unsupported
+        let obs = sdk.ObservationId.parse("obs_01950000-0000-7000-8000-000000000001")?
+        db.begin()?
+        assert !satisfy_command(mut db, stop.identity, entity, "one", run, obs, at)?
+        db.commit()?
+        let done = accept_command(mut db, stop.identity.id, at)?
+        assert done.state is .Dispatched
+        assert done.completed_at == .Some(at) && done.accepted_at == .Some(at)
+        assert accept_command(mut db, set.identity.id, at)?.state is .Accepted
+        assert set.deadline.ns == 60000000001
+        let timed = fail_command(mut db, set.identity.id, .OutcomeTimeout, set.deadline)?
+        assert timed.state is .Failed(.OutcomeTimeout)
+        assert timed.operation == op
+        recover_commands(mut db, set.deadline)?
+        assert get_command(mut db, pending.identity.id)?.state is .Interrupted
+        assert get_command(mut db, stop.identity.id)?.state is .Dispatched
+        expect_projection_row(mut db, "SELECT count(*) FROM entity_states", [.Integer(0)])?
+    }
+}
+
+test "command eligibility uses the live owner and authoritative health independently of availability" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest, hearthd.telemetry.Completion.Discard } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("commands.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.Timestamp { ns: 1000 }
+        let run = hearthd.core.adapters.activate(mut db, "one", "controls", "1", at)?
+        let entity = seed_entity(mut db, at)?
+        db.batch("""
+            UPDATE entities SET enabled=1,type_id='hearth.power/v1',support_json='{"state":{},"operations":{"set":{}}}'
+            """)?
+        let op: sdk.Operation = .PowerSet(false)
+        let route: Option<str> = .Some(run.clone())
+        let stale = start_command(mut db, reserve_command_identity()?, entity, op, .Some("old"), at)?
+        assert stale.state is .Failed(.AdapterUnhealthy) && stale.runtime_id.is_none()
+        let rev = sdk.HealthRevision.new(hearthd.core.adapters.record_health(mut db, "one", run, .Healthy, at, at)?)?
+        let batch = sdk.Availability.new(sdk.AvailabilityId.parse("avl_01950000-0000-7000-8000-000000000001")?, [
+            sdk.AvailabilityEntry { entity: entity.clone(), status: .Unavailable(sdk.HealthReason.parse("adapter.down")?), source_observed_at: at },
+        ])?
+        let _ = report_availability(mut db, "one", run, rev, batch, at)?
+        assert read_availability(mut db, entity)?.status is .Unavailable(_)
+        let item = start_command(mut db, reserve_command_identity()?, entity, op, route, at)?
+        assert item.state is .Requested
+        let rejected = fail_command(mut db, item.identity.id, .Rejected, at)?
+        assert rejected.state is .Failed(.Rejected)
+        let obs = sdk.ObservationId.parse("obs_01950000-0000-7000-8000-000000000001")?
+        db.begin()?
+        assert !satisfy_command(mut db, item.identity, entity, "one", run, obs, at)?
+        db.commit()?
+        let _ = hearthd.core.adapters.record_health(mut db, "one", run, .Unhealthy("adapter.down"), at, at)?
+        let blocked = start_command(mut db, reserve_command_identity()?, entity, op, route, at)?
+        assert blocked.state is .Failed(.AdapterUnhealthy)
+        assert blocked.completed_at == .Some(at) && blocked.runtime_id.is_none()
+        db.batch("UPDATE entities SET enabled=0")?
+        let disabled = start_command(mut db, reserve_command_identity()?, entity, op, route, at)?
+        assert disabled.state is .EntityDisabled && disabled.completed_at == .Some(at)
+        db.batch("UPDATE entities SET enabled=1")?
+        hearthd.core.adapters.recover(mut db, at)?
+        assert command_target(mut db, entity)?.runtime_id.is_none()
+        let offline = start_command(mut db, reserve_command_identity()?, entity, op, .None, at)?
+        assert offline.state is .Failed(.AdapterUnhealthy)
+    }
+}
+
+test "overlapping accepted commands retain independent timeout observation and restart evidence" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.telemetry.Completion.Discard } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("commands.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.Timestamp { ns: 1 }
+        let run = hearthd.core.adapters.activate(mut db, "one", "controls", "1", at)?
+        let entity = seed_entity(mut db, at)?
+        db.batch("""
+            UPDATE entities SET enabled=1,type_id='hearth.power/v1',support_json='{"state":{},"operations":{"set":{}}}'
+            """)?
+        let route: Option<str> = .Some(run.clone())
+        let op: sdk.Operation = .PowerSet(true)
+        let a = start_command(mut db, reserve_command_identity()?, entity, op, route, at)?
+        let b = start_command(mut db, reserve_command_identity()?, entity, op, route, at)?
+        let c = start_command(mut db, reserve_command_identity()?, entity, op, route, at)?
+        assert accept_command(mut db, a.identity.id, at)?.state is .Accepted
+        assert accept_command(mut db, b.identity.id, at)?.state is .Accepted
+        let obs = sdk.ObservationId.parse("obs_01950000-0000-7000-8000-000000000001")?
+        db.begin()?
+        assert satisfy_command(mut db, a.identity, entity, "one", run, obs, at)?
+        db.commit()?
+        let late = std.time.Timestamp { ns: c.deadline.ns + 1 }
+        let expired = accept_command(mut db, c.identity.id, late)?
+        assert expired.state is .Failed(.AdapterUnhealthy) && expired.accepted_at.is_none()
+        recover_commands(mut db, late)?
+        let interrupted = get_command(mut db, b.identity.id)?
+        assert interrupted.state is .Interrupted && interrupted.accepted_at == .Some(at)
+        assert get_command(mut db, a.identity.id)?.state is .Satisfied(_)
+        expect_projection_row(mut db, "SELECT requested_at,accepted_at FROM commands WHERE status='satisfied'",
+            [.Text("1970-01-01T00:00:00.000000001Z"), .Text("1970-01-01T00:00:00.000000001Z")])?
+    }
+}

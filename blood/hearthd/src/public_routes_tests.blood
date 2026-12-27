@@ -1,0 +1,48 @@
+namespace hearthd
+
+test "household and catalog routes preserve media errors, query reads and drain admission" {
+    provide { telemetry.Completion.Discard, std.sys.Host, std.sys.Threads.Live, api.Http, storage.SQLite, storage.AdmissionCommit.Live, core.Digest } {
+        let guard = std.sys.ignore_sigpipe_scoped()?
+        defer guard.restore()
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("public.db")?, .Create)?
+        defer db.close()?
+        let server = api.Server.open("127.0.0.1", 0)?
+        defer server.close()
+        let home = exchange(mut server, mut db, wire("GET", "/v1/household", "", ""), true)?
+        assert home.contains("Europe/Paris") && home.contains("metric")
+        for path in ["/v1/devices", "/v1/adapters", "/v1/labels"] {
+            assert exchange(mut server, mut db, wire("GET", path, "", ""), false)?.starts_with("HTTP/1.1 200")
+        }
+        assert exchange(mut server, mut db, wire("GET", "/v1/devices/bad", "", ""), true)?.contains("canonical Hearth Device ID")
+        for path in ["/v1/adapters/one", "/v1/adapters/one/health/history"] {
+            assert exchange(mut server, mut db, wire("GET", path, "", ""), true)?.contains("adapter not found")
+        }
+        let entity = "/v1/entities/ent_01950000-0000-7000-8000-000000000001"
+        for path in ["$entity/state/history", "$entity/state/changes"] {
+            assert exchange(mut server, mut db, wire("POST", path, "{}", "text/plain"), false)?.contains("invalid_query")
+        }
+        for path in [entity.clone(), "/v1/devices/bad", "/v1/labels/bad"] {
+            let patch = wire("PATCH", path, "{}", "application/json")
+            let reply = exchange(mut server, mut db, patch, true)?
+            assert reply.starts_with("HTTP/1.1 415") && reply.contains("Accept-Patch: application/merge-patch+json")
+            assert exchange(mut server, mut db, patch, false)?.starts_with("HTTP/1.1 503")
+        }
+        let remove = wire("DELETE", "/v1/adapters/one", "", "")
+        assert exchange(mut server, mut db, remove, false)?.starts_with("HTTP/1.1 503")
+        assert exchange(mut server, mut db, remove, true)?.contains("adapter not found")
+        let create = wire("POST", "/v1/labels", r#"{"kind":"area","name":"Bedroom"}"#, "application/json")
+        assert exchange(mut server, mut db, create, false)?.starts_with("HTTP/1.1 503")
+        let created = exchange(mut server, mut db, create, true)?
+        assert created.starts_with("HTTP/1.1 201")
+        let body = std.text.split_once(created, "\r\n\r\n")?.after
+        let id = std.json.Cursor.new(body).field("id")?.as_str()?
+        let path = "/v1/labels/$id"
+        let rename = wire("PATCH", path, r#"{"name":"Study"}"#, "application/merge-patch+json")
+        assert exchange(mut server, mut db, rename, true)?.contains("Study")
+        let delete = wire("DELETE", path, "", "")
+        assert exchange(mut server, mut db, delete, false)?.starts_with("HTTP/1.1 503")
+        assert exchange(mut server, mut db, delete, true)?.starts_with("HTTP/1.1 204")
+    }
+}

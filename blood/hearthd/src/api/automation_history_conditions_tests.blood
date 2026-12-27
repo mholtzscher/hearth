@@ -1,0 +1,99 @@
+namespace hearthd.api
+
+test "manual unknown Skip retains independent Conditions and detects edited evidence" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("unknown.db")?, .Create)?
+        defer db.close()?
+        let path = "/v1/automations/aut_01950000-0000-7000-8000-000000000010/history"
+        let target = Target.parse("$path/ask_01950000-0000-7000-8000-000000000020")?
+        hearthd.core.automations.seed_history(mut db)?
+        hearthd.core.automations.seed_busy_skip(mut db)?
+        db.batch("""
+            UPDATE automation_history SET skip_source='manual',skip_reason='conditions_unknown',
+                fact_id=NULL,fact_family=NULL,fact_variant=NULL,fact_entity_id=NULL,fact_emitted_at=NULL,
+                fact_causation_id=NULL,fact_value_json=NULL,fact_previous_value_json=NULL,
+                skip_matched_triggers_json='[]',condition_mode='evaluated',condition_result='unknown',
+                condition_decision_json='{"mode":"evaluated","bypass_requested":false,"snapshot":{"id":"a","kind":"entity_state","entity_id":"ent_01950000-0000-7000-8000-000000000001","value_pointer":"","operator":"eq","operand":4,"max_age_seconds":1},"evaluation":{"evaluated_at":"2026-10-11T10:00:00Z","result":"unknown","nodes":[{"id":"a","kind":"entity_state","result":"unknown","unknown_reason":"entity_missing"}]}}'
+                WHERE kind='skip';
+            """)?
+        let detail = get_automation_history_entry(mut db, target)
+        assert detail.status == 200 && detail.body.contains(r#""matched_triggers":[]"#)
+        assert detail.body.contains(r#""unknown_reason":"entity_missing""#)
+        assert detail.body.contains(r#""reason":"conditions_unknown""#)
+        db.batch("UPDATE automation_history SET condition_decision_json=replace(condition_decision_json,'entity_missing','invalid') WHERE kind='skip'")?
+        assert get_automation_history_entry(mut db, target).status == 500
+        let page = list_automation_history(mut db, Target.parse("$path?filter=problems")?)
+        assert page.status == 200 && page.body.contains(r#""condition_result":"unknown""#)
+        assert !page.body.contains("snapshot") && !page.body.contains("evaluation")
+        db.batch("""
+            UPDATE automation_history SET skip_reason='conditions_false',condition_result='false',
+                condition_decision_json='{"mode":"evaluated","bypass_requested":false,"snapshot":{"id":"a","kind":"entity_state","entity_id":"ent_01950000-0000-7000-8000-000000000001","value_pointer":"","operator":"eq","operand":4,"max_age_seconds":1},"evaluation":{"evaluated_at":"2026-10-11T10:00:00Z","result":"false","nodes":[{"id":"a","kind":"entity_state","result":"false","observation_id":"obs_01950000-0000-7000-8000-000000000001","observed_at":"2026-10-11T10:00:00Z","selected_value":5}]}}' WHERE kind='skip';
+            """)?
+        let blocked = get_automation_history_entry(mut db, target)
+        assert blocked.status == 200 && blocked.body.contains(r#""reason":"conditions_false""#)
+        let skipped = list_automation_history(mut db, Target.parse("$path?filter=skipped")?)
+        assert skipped.body.contains(r#""condition_result":"false""#) && skipped.body.contains(r#""problems":0"#)
+    }
+}
+
+test "bypassed or evaluated Run includes pinned Conditions only in detail" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("bypass.db")?, .Create)?
+        defer db.close()?
+        hearthd.core.automations.seed_history(mut db)?
+        db.batch("""
+            INSERT INTO automation_definition_revisions SELECT automation_id,2,replace(definition_json,'"steps":','"conditions":{"id":"a","kind":"entity_state","entity_id":"ent_01950000-0000-7000-8000-000000000001","value_pointer":"","operator":"eq","operand":null},"steps":') FROM automation_definition_revisions;
+            UPDATE automation_history SET revision=2,definition_revision=2,run_source='manual',fact_id=NULL,fact_entity_id=NULL,fact_family=NULL,
+                fact_variant=NULL,fact_causation_id=NULL,fact_emitted_at=NULL,fact_value_json=NULL,
+                run_matched_trigger_ids_json='[]',condition_mode='bypassed',condition_bypassed=1,
+                condition_decision_json='{"mode":"bypassed","bypass_requested":true}';
+            """)?
+        let path = "/v1/automations/aut_01950000-0000-7000-8000-000000000010/history"
+        let detail = get_automation_history_entry(mut db, Target.parse("$path/arn_01950000-0000-7000-8000-000000000020")?)
+        assert detail.status == 200
+        let decision = std.json.Cursor.new(detail.body).field("run")?.field("condition_decision")?
+        let _ = decision.field("snapshot")?.field("operand")?
+        assert detail.body.contains(r#""mode":"bypassed","bypass_requested":true"#)
+        let page = list_automation_history(mut db, Target.parse(path)?)
+        assert page.body.contains(r#""condition_mode":"bypassed","bypass_requested":true"#)
+        assert !page.body.contains("snapshot") && !page.body.contains("condition_result")
+        db.batch("""
+            UPDATE automation_history SET condition_mode='evaluated',condition_result='true',condition_bypassed=0,
+                condition_decision_json='{"mode":"evaluated","bypass_requested":false,"evaluation":{"evaluated_at":"2026-10-11T10:00:00Z","result":"true","nodes":[{"id":"a","kind":"entity_state","result":"true","observation_id":"obs_01950000-0000-7000-8000-000000000001","observed_at":"2026-10-11T10:00:00Z","selected_value":null}]}}';
+            """)?
+        let evaluated = get_automation_history_entry(mut db, Target.parse("$path/arn_01950000-0000-7000-8000-000000000020")?)
+        assert evaluated.status == 200 && evaluated.body.contains("\"selected_value\":null")
+        let checked = std.json.Cursor.new(evaluated.body).field("run")?.field("condition_decision")?
+        let _ = checked.field("snapshot")?.field("operand")?
+        let _ = checked.field("evaluation")?.field("nodes")?
+        assert list_automation_history(mut db, Target.parse(path)?).body.contains(r#""condition_result":"true""#)
+    }
+}
+
+test "busy Skip retains unevaluated snapshot and stale reason" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("blocked.db")?, .Create)?
+        defer db.close()?
+        hearthd.core.automations.seed_history(mut db)?
+        hearthd.core.automations.seed_busy_skip(mut db)?
+        db.batch("""
+            UPDATE automation_history SET condition_mode='not_evaluated',
+                condition_decision_json='{"mode":"not_evaluated","bypass_requested":false,"snapshot":{"id":"a","kind":"entity_state","entity_id":"ent_01950000-0000-7000-8000-000000000001","value_pointer":"","operator":"eq","operand":4,"max_age_seconds":1}}' WHERE kind='skip';
+            """)?
+        let path = "/v1/automations/aut_01950000-0000-7000-8000-000000000010/history"
+        let target = Target.parse("$path/ask_01950000-0000-7000-8000-000000000020")?
+        let busy = get_automation_history_entry(mut db, target)
+        assert busy.status == 200 && busy.body.contains(r#""reason":"automation_busy""#)
+        assert busy.body.contains(r#""snapshot":{"id":"a""#) && !busy.body.contains("evaluation")
+        let page = list_automation_history(mut db, Target.parse("$path?filter=skipped")?)
+        assert page.body.contains(r#""condition_mode":"not_evaluated""#) && !page.body.contains("condition_result")
+        db.batch("UPDATE automation_history SET skip_reason='stale_fact' WHERE kind='skip'")?
+        assert get_automation_history_entry(mut db, target).body.contains(r#""reason":"stale_fact""#)
+    }
+}

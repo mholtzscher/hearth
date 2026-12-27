@@ -1,0 +1,69 @@
+namespace hearthd.core.agent
+
+priv const VIEW_BODY: str = r#"{"text":" edit ","view_context":{"definition":{"schema_version":1,"catalog_version":"hearth.dashboard/v1","title":"Draft","spec":{"root":"n","elements":{"n":{"type":"Note","props":{"text":"Hello"}}}}}}}"#
+
+test "stream submission bounds raw bytes and trimmed Unicode characters" {
+    let text = ""
+    for i in 0..4000 { text.push("界") }
+    let raw = "{\"text\":\"　$text \"}"
+    assert parse_turn_input(raw)?.text == text
+    assert (try parse_turn_input(raw.replace("　", "x"))) is .Err(.TooLong)
+    assert (try parse_turn_input("{}")) is .Err(.Required)
+    assert (try parse_turn_input("{")) is .Err(.InvalidJson)
+    assert (try parse_turn_input(r#"{"text":"a","answer":{}}"#)) is .Err(.InvalidAnswer)
+    let body = Vec.filled<u8>(1048576, 32)
+    assert (try parse_turn_input(body)) is .Err(.InvalidJson)
+    body.push(32)
+    assert (try parse_turn_input(body)) is .Err(.TooLarge)
+    assert SubmissionError.TooLarge.detail() == "request body is too large"
+    assert (try ConversationId.parse("aconv_bad")) is .Err(.Missing)
+}
+
+test "draft input enforces the full authoring schema and source pairing" {
+    assert parse_turn_input(VIEW_BODY)?.context is .Some(.View(_))
+    for bad in [VIEW_BODY.replace("Note", "Unknown"), VIEW_BODY.replace("\"definition\"", "\"source_revision\":1,\"definition\""),
+        r#"{"text":"edit","automation_context":{"mode":"create","definition_json":"{}"}}"#] {
+        assert (try parse_turn_input(bad)) is .Err(.InvalidJson)
+    }
+}
+
+test "automation drafts check focus, mode, and mutually exclusive selection" {
+    let definition = r#"{"name":"High tree pollen","enabled":true,"triggers":[{"id":"tree-high","kind":"observation","entity_id":"ent_01950000-0000-7000-8000-000000000001","dispositions":["applied"],"comparisons":[{"value_pointer":"","operator":"gte","operand":4}]}],"steps":[{"id":"notify","kind":"notification","destination_id":"ndst_01950000-0000-7000-8000-000000000002","title":"High tree pollen","message":"Tree pollen is high today"}]}"#
+    let field = r#""automation_context":{"mode":"create","focus":["step:notify"],"definition_json":DATA}"#.replace("DATA", std.json.encode(definition))
+    let raw = "{\"text\":\"edit\",$field}"
+    assert parse_turn_input(raw)?.context is .Some(.Automation(_))
+    assert (try parse_turn_input(raw.replace("step:notify", "step:!"))) is .Err(.InvalidJson)
+    assert (try parse_turn_input(raw.replace("create", "replace"))) is .Err(.InvalidJson)
+    let both = VIEW_BODY.replace("\"view_context\"", "\"answer\":{},$field,\"view_context\"")
+    assert (try parse_turn_input(both)) is .Err(.MultipleDrafts)
+    assert (try parse_turn_input(both.replace(" edit ", " "))) is .Err(.Required)
+    assert (try parse_turn_input(both.replace("Note", "Unknown"))) is .Err(.InvalidJson)
+}
+
+test "view definition budget counts whitespace in the original submission" {
+    let pad = ""
+    for i in 0..16384 { pad.push(" ") }
+    let body = VIEW_BODY.replace("{\"schema_version\"", "{$pad\"schema_version\"")
+    assert (try parse_turn_input(body)) is .Err(.InvalidJson)
+}
+
+test "stream binding precedes trimmed text and answer checks" {
+    let long = ""
+    for i in 0..4001 { long.push("界") }
+    for field in [r#""answer":{"selected":[1]}"#, r#""view_context":{}"#, r#""automation_context":[]"#] {
+        assert (try parse_turn_input("{$field}")) is .Err(.InvalidJson)
+        assert (try parse_turn_input("{\"text\":\"$long\",$field}")) is .Err(.InvalidJson)
+    }
+    assert (try parse_turn_input("{\"text\":\"$long\",\"answer\":{}}")) is .Err(.TooLong)
+    assert (try parse_turn_input(r#"{"answer":{}}"#)) is .Err(.Required)
+}
+
+test "answer references survive binding until the open question is known" {
+    let raw = r#"{"text":"Yes","answer":{"call_id":"stale","selected":["yes","yes",null]}}"#
+    let .Some(a) = parse_turn_input(raw)?.answer else { fail NotFound {} }
+    assert a.call_id == "stale" && a.selected == ["yes", "yes", ""]
+    assert (try parse_turn_input(raw.replace("stale", " "))) is .Err(.InvalidAnswer)
+    let saved = VIEW_BODY.replace("\"definition\"", r#""source_dashboard_id":"dash_01950000-0000-7000-8000-000000000001","source_revision":7,"definition""#)
+    assert parse_turn_input(saved)?.context is .Some(.View(_))
+    assert (try parse_turn_input(saved.replace(":7,", ":0,"))) is .Err(.InvalidJson)
+}

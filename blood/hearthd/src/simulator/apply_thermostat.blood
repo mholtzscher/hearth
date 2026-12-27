@@ -1,0 +1,15 @@
+namespace hearthd.simulator
+
+priv fn apply_thermostat(op: sdk.ClimateOperation, move state: sdk.ClimateState) -> sdk.ClimateState {
+    match op {
+        .Mode(mode) => state.mode = mode,
+        .FanMode(fan) => state.fan_mode = .Some(fan.clone()),
+        .Humidity(h) => state.target_humidity = .Some(h),
+        .Target(t) => state.target_temperature = .Some(t),
+        .Range(range) => {
+            state.target_temperature_low = .Some(range.low())
+            state.target_temperature_high = .Some(range.high())
+        },
+    }
+    move state
+}

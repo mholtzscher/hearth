@@ -1,0 +1,8 @@
+namespace hearthd.api
+
+test "household exposes selected settings and defaults empty units to metric" {
+    let response = get_household("America/Toronto", "us")
+    assert response.status == 200 && response.content_type == "application/json"
+    assert response.body == "{\"timezone\":\"America/Toronto\",\"unit_system\":\"us\"}"
+    assert get_household("UTC", "").body == "{\"timezone\":\"UTC\",\"unit_system\":\"metric\"}"
+}

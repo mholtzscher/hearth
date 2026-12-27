@@ -1,0 +1,50 @@
+namespace hearthd.core.agent
+
+test "scheduled generation joins manual callers and restarts the interval at completion" {
+    provide { std.sys.Host, hearthd.storage.SQLite, transport.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("scheduled.db")?, .Create)?
+        defer db.close()?
+        let config = model_settings()?
+        config.turn_timeout_ns = 1
+        let zone = hearthd.core.automations.ScheduleZone.utc()
+        provide { std.sys.Clock.Test, StarterPeer(90000) } {
+            let r = StarterRefresh.new(config)
+            defer r.close()
+            std.sys.Clock.Test.advance(std.time.nanos(119999999999))
+            provide { StarterPeer(0) } { assert r.advance(mut db, zone, "metric").is_none() }
+            std.sys.Clock.Test.advance(std.time.nanos(1))
+            let at = std.sys.Clock.wall()
+            assert r.advance(mut db, zone, "metric").is_none()
+            r.manual(1)?
+            r.manual(2)?
+            assert r.cancel(1).is_none()
+            std.sys.Clock.Test.advance(std.time.nanos(1000000000))
+            let text = std.json.encode(starter_fixture())
+            let output = "[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":$text}]}]"
+            provide { ModelPeer(sse("{\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":$output}}")) } {
+                let .Some(done) = r.advance(mut db, zone, "metric") else { fail NotFound {} }
+                assert done.callers == [2] && done.error.is_none()
+            }
+            assert r.read().generated_at == .Some(at) && r.read().questions.len() == 4
+            std.sys.Clock.Test.advance(std.time.nanos(3599999999999))
+            provide { StarterPeer(0) } { assert r.advance(mut db, zone, "metric").is_none() }
+            std.sys.Clock.Test.advance(std.time.nanos(1))
+            assert r.advance(mut db, zone, "metric").is_none()
+            std.sys.Clock.Test.advance(std.time.nanos(90000000000))
+            assert r.advance(mut db, zone, "metric") is .Some(done) && done.error == .Some(.Timeout)
+            for bad in [rejected(400), sse(r#"{"type":"response.completed","response":{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"{}"}]}]}}"#)] {
+                r.manual(7)?
+                assert r.advance(mut db, zone, "metric").is_none()
+                r.manual(8)?
+                provide { ModelPeer(bad.clone()) } {
+                    let .Some(failed) = r.advance(mut db, zone, "metric") else { fail NotFound {} }
+                    let expected: StarterError = if bad is .Done(_) { .Model } else { .Reply }
+                    assert failed.error == .Some(expected) && failed.callers == [7, 8]
+                }
+                assert r.read().generated_at == .Some(at) && r.read().questions.len() == 4
+            }
+        }
+    }
+}

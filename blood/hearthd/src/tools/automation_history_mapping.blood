@@ -1,0 +1,21 @@
+namespace hearthd.tools
+
+priv fn automation_identity(row: hearthd.core.automations.HistorySummary, detail: bool) -> str {
+    let kind = if row.kind is .Run(_) { "run" } else { "skip" }
+    let name = if detail { ",\"automation_name\":${std.json.encode(row.automation_name)}" } else { "" }
+    let at = std.time.format_rfc3339(row.recorded_at)
+    "\"entry_id\":\"${row.id}\",\"automation_id\":\"${row.automation_id}\"$name,\"kind\":\"$kind\",\"revision\":${row.revision},\"recorded_at\":\"$at\""
+}
+
+priv fn automation_status(status: hearthd.core.automations.RunStatus) -> str {
+    match status {
+        .Running => "running", .Succeeded => "succeeded", .Failed => "failed", .Interrupted => "interrupted",
+    }
+}
+
+priv fn automation_reason(reason: hearthd.core.automations.SkipReason) -> str {
+    match reason {
+        .Busy => "automation_busy", .Stale => "stale_fact",
+        .ConditionsFalse => "conditions_false", .ConditionsUnknown => "conditions_unknown",
+    }
+}

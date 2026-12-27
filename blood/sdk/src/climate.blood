@@ -1,0 +1,165 @@
+namespace sdk
+
+pub const CLIMATE_TYPE: str = "hearth.thermostat/v1"
+
+@derive(Copy, Eq)
+pub enum ClimateError { InvalidValue, InvalidSupport, InvalidRange }
+
+pub type MilliCelsius = i64 where self >= -273150 && self <= 1000000
+pub type ClimateHumidity = f64 where self >= 0.0 && self <= 100.0
+
+@derive(Copy, Eq)
+pub enum ClimateMode { Off, Heat, Cool, HeatCool, Auto, Dry, FanOnly }
+
+pub fn ClimateMode.as_str(value: ClimateMode) -> str {
+    match value {
+        .Off => "off",
+        .Heat => "heat",
+        .Cool => "cool",
+        .HeatCool => "heat_cool",
+        .Auto => "auto",
+        .Dry => "dry",
+        .FanOnly => "fan_only",
+    }
+}
+
+pub fn ClimateMode.parse(raw: str) -> ClimateMode fails { ClimateError } {
+    let values: Vec<ClimateMode> = [.Off, .Heat, .Cool, .HeatCool, .Auto, .Dry, .FanOnly]
+    for value in values {
+        if value.as_str() == raw { return value }
+    }
+    fail .InvalidValue
+}
+
+@derive(Copy, Eq)
+pub enum ClimateActivity { Off, Idle, Heating, Cooling, Drying, Fan, Preheating, Defrosting }
+
+pub fn ClimateActivity.as_str(value: ClimateActivity) -> str {
+    match value {
+        .Off => "off",
+        .Idle => "idle",
+        .Heating => "heating",
+        .Cooling => "cooling",
+        .Drying => "drying",
+        .Fan => "fan",
+        .Preheating => "preheating",
+        .Defrosting => "defrosting",
+    }
+}
+
+pub fn ClimateActivity.parse(raw: str) -> ClimateActivity fails { ClimateError } {
+    let values: Vec<ClimateActivity> = [.Off, .Idle, .Heating, .Cooling, .Drying, .Fan, .Preheating, .Defrosting]
+    for value in values {
+        if value.as_str() == raw { return value }
+    }
+    fail .InvalidValue
+}
+
+@derive(Eq)
+pub struct ClimateFanMode { priv label: str }
+
+pub fn ClimateFanMode.new(label: str) -> ClimateFanMode fails { ClimateError } {
+    if !bounded_nonempty(label, 128) { fail .InvalidValue }
+    ClimateFanMode { label: label.clone() }
+}
+
+pub fn ClimateFanMode.as_str(mode: ClimateFanMode) -> view str { mode.label }
+
+@derive(Copy, Eq)
+pub struct HumidityRange { priv low: ClimateHumidity, priv high: ClimateHumidity }
+
+pub fn HumidityRange.new(low: ClimateHumidity, high: ClimateHumidity) -> HumidityRange fails { ClimateError } {
+    if low > high { fail .InvalidRange }
+    HumidityRange { low, high }
+}
+
+pub fn HumidityRange.low(r: HumidityRange) -> ClimateHumidity { r.low }
+pub fn HumidityRange.high(r: HumidityRange) -> ClimateHumidity { r.high }
+
+/// Reports can contain either, both or neither paired target, even in reverse order.
+pub struct ClimateState {
+    pub mode: ClimateMode
+    pub activity: Option<ClimateActivity> = .None
+    pub fan_mode: Option<ClimateFanMode> = .None
+    pub current_temperature: Option<MilliCelsius> = .None
+    pub target_temperature: Option<MilliCelsius> = .None
+    pub target_temperature_low: Option<MilliCelsius> = .None
+    pub target_temperature_high: Option<MilliCelsius> = .None
+    pub current_humidity: Option<ClimateHumidity> = .None
+    pub target_humidity: Option<ClimateHumidity> = .None
+}
+
+pub struct ClimateSupport {
+    priv modes: Vec<ClimateMode>
+    priv fan_modes: Vec<ClimateFanMode>
+    priv temperatures: ClimateRange
+    priv humidity: Option<HumidityRange>
+    priv operations: Vec<ClimateControl>
+}
+
+impl Eq for ClimateState {
+    fn eq(a: ClimateState, b: ClimateState) -> bool {
+        a.mode == b.mode && a.activity == b.activity && a.fan_mode == b.fan_mode &&
+            same_temperature(a.current_temperature, b.current_temperature) &&
+            same_temperature(a.target_temperature, b.target_temperature) &&
+            same_temperature(a.target_temperature_low, b.target_temperature_low) &&
+            same_temperature(a.target_temperature_high, b.target_temperature_high) &&
+            same_humidity(a.current_humidity, b.current_humidity) &&
+            same_humidity(a.target_humidity, b.target_humidity)
+    }
+}
+
+priv fn same_temperature(a: Option<MilliCelsius>, b: Option<MilliCelsius>) -> bool {
+    if a is .Some(x) { b is .Some(y) && x == y } else { b.is_none() }
+}
+
+priv fn same_humidity(a: Option<ClimateHumidity>, b: Option<ClimateHumidity>) -> bool {
+    if a is .Some(x) { b is .Some(y) && x == y } else { b.is_none() }
+}
+
+pub fn ClimateSupport.new(move modes: Vec<ClimateMode>, move fan_modes: Vec<ClimateFanMode>,
+    temperatures: ClimateRange, move humidity: Option<HumidityRange>,
+    move operations: Vec<ClimateControl>) -> ClimateSupport fails { ClimateError } {
+    if modes.is_empty() || modes.len() > 7 || fan_modes.len() > 64 || operations.len() > 5 ||
+        (operations.contains(.FanMode) && fan_modes.is_empty()) { fail .InvalidSupport }
+    for i in 0..modes.len() {
+        for j in 0..i {
+            if modes[i] == modes[j] { fail .InvalidSupport }
+        }
+    }
+    for i in 0..fan_modes.len() {
+        for j in 0..i {
+            if fan_modes[i] == fan_modes[j] { fail .InvalidSupport }
+        }
+    }
+    for i in 0..operations.len() {
+        for j in 0..i {
+            if operations[i] == operations[j] { fail .InvalidSupport }
+        }
+    }
+    ClimateSupport { modes: move modes, fan_modes: move fan_modes, temperatures,
+        humidity: move humidity, operations: move operations }
+}
+
+pub fn ClimateSupport.modes(s: ClimateSupport) -> [ClimateMode] { s.modes.view_of() }
+pub fn ClimateSupport.fan_modes(s: ClimateSupport) -> [ClimateFanMode] { s.fan_modes.view_of() }
+pub fn ClimateSupport.temperatures(s: ClimateSupport) -> ClimateRange { s.temperatures }
+pub fn ClimateSupport.humidity_range(s: ClimateSupport) -> Option<HumidityRange> { s.humidity }
+pub fn ClimateSupport.humidity_minimum(s: ClimateSupport) -> Option<ClimateHumidity> {
+    if s.humidity is .Some(range) { .Some(range.low()) } else { .None }
+}
+pub fn ClimateSupport.humidity_maximum(s: ClimateSupport) -> Option<ClimateHumidity> {
+    if s.humidity is .Some(range) { .Some(range.high()) } else { .None }
+}
+pub fn ClimateSupport.operations(s: ClimateSupport) -> [ClimateControl] { s.operations.view_of() }
+pub fn ClimateSupport.type_id(s: ClimateSupport) -> str { CLIMATE_TYPE }
+
+/// Thermostat v1 fixes the units; only the advertised settings can change.
+pub fn ClimateSupport.compatible(s: ClimateSupport, current: ClimateSupport) -> bool {
+    s.type_id() == current.type_id()
+}
+
+pub fn ClimateSupport.accepts(s: ClimateSupport, state: ClimateState) -> bool {
+    if state.fan_mode is .Some(fan) && !s.fan_modes.contains(fan) { return false }
+    s.modes.contains(state.mode)
+}

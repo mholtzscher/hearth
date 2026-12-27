@@ -1,0 +1,21 @@
+namespace hearthd.core.automations
+
+priv fn automatic(mut db: hearthd.storage.Database, record: Automation, source: AdmissionSource,
+    at: std.time.Timestamp, mut launches: Vec<Launch>)
+    needs { hearthd.storage.SQLite, std.sys.Random, std.sys.Clock }
+    fails { hearthd.storage.StorageError, std.os.Errno } {
+    let stale = if source is .DeviceFact(fact, _) { fact.stale_at(at) } else { false }
+    let reason: Option<str> = if stale { .Some("stale_fact") }
+        else if running_now(mut db, record.id)? { .Some("automation_busy") }
+        else { .None }
+    let decision = decide_conditions(mut db, record.definition.conditions(), at, false, reason.is_some())?
+    let suffix = std.Uuid.v7()?
+    if !decision.allows() {
+        let why = reason ?? (decision.skip_reason() ?? fail .InvalidColumn)
+        insert_skip(mut db, record, source, at, "ask_$suffix", decision, why)?
+        return
+    }
+    let run = RunId { text: "arn_$suffix" }
+    insert_run(mut db, record, source, at, run, decision)?
+    launches.push(Launch { run: move run, pinned: record.definition.clone() })
+}

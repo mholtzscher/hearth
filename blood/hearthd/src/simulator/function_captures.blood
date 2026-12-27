@@ -1,0 +1,43 @@
+namespace hearthd.simulator
+
+pub type FunctionLimit = u64 where self >= 1 && self <= 1000
+
+pub enum FunctionState {
+    Held,
+    Answered(sdk.CallOutcome),
+    Discarded,
+}
+
+pub struct FunctionCapture {
+    pub sequence: u64,
+    pub id: sdk.InvocationId,
+    pub revision: sdk.Revision,
+    pub key: sdk.FunctionKey,
+    pub arguments: sdk.CheckedObject,
+    pub until: sdk.Deadline,
+    pub state: FunctionState,
+}
+
+priv fn reserve_function_capture(mut f: Functions) -> bool {
+    f.count += 1
+    if f.entries.len() < f.capacity { return true }
+    let oldest: u64 = 0
+    for seq in f.entries.keys_view() {
+        if f.entries.get_view(seq) is .Some(entry) && !(entry.state is .Held) {
+            oldest = seq
+            break
+        }
+    }
+    if oldest == 0 { return false }
+    let _ = f.entries.shift_remove(oldest)
+    if oldest > f.evicted { f.evicted = oldest }
+    true
+}
+
+priv fn capture(mut f: Functions, request: sdk.Call, move state: FunctionState) {
+    let sequence = f.count
+    f.entries.insert(sequence, FunctionCapture {
+        sequence, id: request.id().to_owned(), revision: request.revision().to_owned(),
+        key: request.key().to_owned(), arguments: request.arguments().to_owned(), until: request.until(), state: move state,
+    })
+}

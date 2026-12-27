@@ -1,0 +1,74 @@
+namespace hearthd.core.automations
+
+priv fn running_now(mut db: hearthd.storage.Database, id: str) -> bool
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let busy = false
+    db.query("SELECT 1 FROM automation_history WHERE automation_id=? AND kind='run' AND run_status='running'",
+        [.Text(id.clone())]) { _ =>
+        busy = true
+        .Ok(())
+    }?
+    busy
+}
+
+priv fn history_values(record: Automation, source: AdmissionSource, at: std.time.Timestamp, id: str,
+    decision: AdmissionDecision) -> Vec<hearthd.storage.Value> {
+    let values: Vec<hearthd.storage.Value> = [.Text(id.clone()), .Text(record.id.clone()),
+        .Text(record.definition.name().to_owned()), .Integer(record.revision), .Text(hearthd.core.storage_time(at))]
+    if source is .DeviceFact(fact, _) {
+        for column in fact_bindings(fact) { values.push(column.clone()) }
+    } else {
+        for i in 0..8 { values.push(.Null) }
+    }
+    values.push(.Text(std.json.encode(source_ids(source))))
+    values.push(.Text(source_name(source)))
+    for column in decision.columns() { values.push(column.clone()) }
+    if source is .Sequence(cause) { values.push(.Text(encode_sequence_evidence(cause))) }
+    else { values.push(.Null) }
+    if source is .Invocation(parent) {
+        values.push(.Text(parent.automation_id.clone()))
+        values.push(.Text(parent.run.as_str().to_owned()))
+        values.push(.Text(parent.step_id.clone()))
+    } else {
+        for i in 0..3 { values.push(.Null) }
+    }
+    move values
+}
+
+pub fn insert_run(mut db: hearthd.storage.Database, record: Automation, source: AdmissionSource,
+    at: std.time.Timestamp, run: RunId, decision: AdmissionDecision)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    if !decision.allows() { fail .InvalidInput }
+    db.execute("""
+        INSERT INTO automation_history(id,automation_id,automation_name,revision,recorded_at,
+            fact_id,fact_family,fact_entity_id,fact_variant,fact_causation_id,
+            fact_value_json,fact_previous_value_json,fact_emitted_at,run_matched_trigger_ids_json,
+            run_source,condition_mode,condition_bypassed,condition_result,condition_decision_json,
+            sequence_evidence_json,parent_automation_id,parent_run_id,parent_step_id,
+            kind,definition_revision,run_status,run_started_at,data_evidence)
+        VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,
+            'run',?4,'running',?5,'recorded')
+        """, history_values(record, source, at, run.text, decision))?
+}
+
+pub fn insert_skip(mut db: hearthd.storage.Database, record: Automation, source: AdmissionSource,
+    at: std.time.Timestamp, id: str, decision: AdmissionDecision, reason: str)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    if decision.allows() { fail .InvalidInput }
+    let values = history_values(record, source, at, id, decision)
+    values.push(.Text(reason.clone()))
+    db.execute("""
+        INSERT INTO automation_history(id,automation_id,automation_name,revision,recorded_at,
+            fact_id,fact_family,fact_entity_id,fact_variant,fact_causation_id,
+            fact_value_json,fact_previous_value_json,fact_emitted_at,skip_matched_triggers_json,
+            skip_source,condition_mode,condition_bypassed,condition_result,condition_decision_json,
+            sequence_evidence_json,parent_automation_id,parent_run_id,parent_step_id,kind,skip_reason)
+        VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,
+            (SELECT json_group_array(json(snapshot)) FROM (
+                SELECT t.value AS snapshot FROM automation_definition_revisions r,
+                    json_each(r.definition_json,'$.triggers') t JOIN json_each(?14) m
+                    ON json_extract(t.value,'$.id')=m.value
+                WHERE r.automation_id=?2 AND r.revision=?4 ORDER BY m.key)),
+            ?15,?16,?17,?18,?19,?20,?21,?22,?23,'skip',?24)
+        """, values)?
+}

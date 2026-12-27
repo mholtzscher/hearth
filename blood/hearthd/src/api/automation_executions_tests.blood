@@ -1,0 +1,102 @@
+namespace hearthd.api
+
+priv fn retained_run_target() -> Target fails { RequestError } {
+    Target.parse("/v1/automations/aut_01950000-0000-7000-8000-000000000010/history/arn_01950000-0000-7000-8000-000000000020")?
+}
+
+test "legacy failed Notification omits inputs and retains the original reason" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("legacy.db")?, .Create)?
+        defer db.close()?
+        hearthd.core.automations.seed_history(mut db)?
+        db.batch("""
+            UPDATE automation_history SET data_evidence='legacy_unavailable',value_initialization_json=NULL,
+                run_status='failed',run_failure_code='provider_forbidden',run_completed_at=run_started_at;
+            UPDATE automation_step_executions SET phase='failed',completed_at=started_at,
+                evidence_json=json_set(json_remove(evidence_json,'$.inputs'),'$.outcome','rejected','$.reason_code','provider_forbidden');
+            """)?
+        let response = get_automation_history_entry(mut db, retained_run_target()?)
+        assert response.status == 200 && response.body.contains(r#""data_evidence":"legacy_unavailable","value_initialization":null"#)
+        assert response.body.contains(r#""reason_code":"provider_forbidden""#)
+        assert !response.body.contains("inputs") && !response.body.contains("receipt")
+    }
+}
+
+test "successful Function exposes recorded output without invocation receipt" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("function.db")?, .Create)?
+        defer db.close()?
+        hearthd.core.automations.seed_history(mut db)?
+        hearthd.core.automations.seed_acceptance(mut db)?
+        let digest = std.text.join(Vec.filled<str>(64, "a"), "")
+        db.batch("""
+            INSERT INTO automation_definition_revisions SELECT automation_id,2,json_set(definition_json,
+                '$.steps',json('[{"id":"f","kind":"function","adapter_id":"bridge","function_key":"inspect","contract_fingerprint":"sha256-v1:$digest","arguments":{}}]'))
+                FROM automation_definition_revisions;
+            UPDATE automation_history SET revision=2,definition_revision=2;
+            UPDATE automation_step_executions SET step_id='f',kind='function',
+                evidence_json='{"inputs":{"arguments":{}},"invocation_id":"afi_01950000-0000-7000-8000-000000000001","catalog_revision":"afc_01950000-0000-7000-8000-000000000002","invocation_outcome":"succeeded","output":[9007199254740993,null]}';
+            """)?
+        let target = retained_run_target()?
+        let response = get_automation_history_entry(mut db, target)
+        assert response.status == 200 && response.body.contains(r#""output":[9007199254740993,null]"#)
+        assert response.body.contains(r#""completed_at":"2026-10-11T10:00:01Z","evidence""#)
+        db.batch("UPDATE automation_step_executions SET evidence_json=json_set(evidence_json,'$.receipt','private-receipt')")?
+        let invalid = get_automation_history_entry(mut db, target)
+        assert invalid.status == 500 && !invalid.body.contains("private-receipt")
+    }
+}
+
+test "nested selected history validates matched trigger evidence, sequence and selected siblings" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("nested.db")?, .Create)?
+        defer db.close()?
+        hearthd.core.automations.seed_history(mut db)?
+        let id = "arn_01950000-0000-7000-8000-000000000020"
+        let pinned = """
+            {"name":"Path","enabled":true,"triggers":[{"id":"start","kind":"cron","expression":"0 7 * * *"}],
+             "steps":[{"id":"outer","kind":"if","conditions":{"id":"ok","kind":"trigger","trigger_ids":["start"]},
+                "then":[{"id":"pick","kind":"choose","branches":[{"id":"one","conditions":{"id":"ok","kind":"trigger","trigger_ids":["start"]},
+                    "steps":[{"id":"leaf","kind":"delay","duration_ms":1}]}]},
+                    {"id":"inner","kind":"delay","duration_ms":1}]},{"id":"tail","kind":"delay","duration_ms":1}]}
+            """
+        let at = "2026-10-11T10:00:00.000000000Z"
+        let evaluation = r#"{"evaluated_at":"2026-10-11T10:00:00Z","result":"true","nodes":[{"id":"ok","kind":"trigger","result":"true","matched_trigger_ids":["start"]}]}"#
+        let first = "{\"evaluations\":[{\"evaluation\":$evaluation}],\"outcome\":\"then\"}"
+        let pick = "{\"evaluations\":[{\"branch_id\":\"one\",\"evaluation\":$evaluation}],\"outcome\":\"branch\",\"selected_branch_id\":\"one\"}"
+        db.batch("""
+            DELETE FROM automation_step_executions;
+            INSERT INTO automation_step_executions VALUES
+            ('$id','outer',0,'if','succeeded','$at','$at','$first'),
+            ('$id','pick',1,'choose','succeeded','$at','$at','$pick'),
+            ('$id','leaf',2,'delay','succeeded','$at','$at','{}'),
+            ('$id','inner',3,'delay','succeeded','$at','$at','{}'),
+            ('$id','tail',4,'delay','succeeded','$at','$at','{}');
+            """)?
+        db.execute("INSERT INTO automation_definition_revisions VALUES (?,2,?)",
+            [.Text("aut_01950000-0000-7000-8000-000000000010"), .Text(pinned)])?
+        db.batch("""
+            UPDATE automation_history SET automation_name='Path',revision=2,definition_revision=2,
+                run_source='schedule',run_status='succeeded',run_completed_at=run_started_at,
+                run_matched_trigger_ids_json='["start"]',fact_id=NULL,fact_family=NULL,fact_entity_id=NULL,
+                fact_variant=NULL,fact_causation_id=NULL,fact_value_json=NULL,fact_emitted_at=NULL;
+            """)?
+        let target = retained_run_target()?
+        let response = get_automation_history_entry(mut db, target)
+        assert response.status == 200 && response.body.contains(first) && response.body.contains(pick)
+        let rows = std.json.Cursor.new(response.body).field("run")?.field("executions")?
+        for name in ["outer", "pick", "leaf", "inner", "tail"] {
+            let .Some(row) = rows.next_elem()? else { fail NotFound {} }
+            assert row.field("step_id")?.as_str()? == name
+        }
+        assert rows.next_elem()?.is_none()
+        db.batch("UPDATE automation_step_executions SET step_id='unknown' WHERE sequence=2")?
+        assert get_automation_history_entry(mut db, target).status == 500
+    }
+}

@@ -45,18 +45,21 @@ Automation operands remain canonical. See [read units](docs/reference/units.md).
 behavior without Home Assistant in operation. Specialist protocol services may
 remain.
 
-**Adapter**: A process translating between one configured external system and
-Hearth's wire protocol. An **Adapter instance** is one configured occurrence
-identified by a stable household-scoped slug.
+**Adapter**: A worker inside `hearthd` translating between one configured
+external system and Hearth's typed SDK contracts. An **Adapter instance** is one
+configured occurrence identified by a stable household-scoped slug.
 
-**Adapter health**: The assessment of whether an Adapter instance has a live
-process that can use its configured external system: `unknown` without current
-evidence, `healthy` when both are usable, and `unhealthy` when either is not.
+**Adapter health**: The authoritative assessment of whether an Adapter instance
+and its configured external system can be used: `unknown` before the active
+worker reports health, `healthy` after healthy provider evidence, and
+`unhealthy` after an unhealthy report or worker loss with a reason in the
+`hearth.` or `adapter.` namespace. Health has no lease or expiry.
 
 **Adapter retirement**: Hiding an offline Adapter instance that owns no Devices
-by setting its `retired_at`. It deletes no runtime, health, Function catalog or
-invocation evidence, and a later claim of the same Adapter ID clears it. See
-[Adapters](docs/reference/adapters.md).
+by setting its `retired_at`. A retirement requires no active runtime, no Device
+mappings and no running Function Invocation. It deletes no runtime, health,
+Function catalog or invocation evidence, and a later activation of the same
+Adapter ID clears it. See [Adapters](docs/reference/adapters.md).
 
 **Binding**: The durable association between an Adapter's external object and
 its canonical Hearth Device and Entities. An Adapter-scoped stable key preserves
@@ -68,11 +71,13 @@ Operation model. The Adapter defines its arguments, results and behavior; Core
 owns discovery, validation, routing and durable Invocation evidence.
 
 **Function catalog**: The immutable set of Functions registered by one Adapter
-runtime, identified by a revision.
+runtime generation, identified by a revision. Each replacement generation
+registers its own catalog revision.
 
 **Function Invocation**: A recorded attempt to execute an Adapter Function
-against a selected runtime and catalog revision. It is evidence, not queued or
-replayable work. See [Adapter Functions](docs/reference/adapter-functions.md).
+against a selected runtime generation and catalog revision. It is evidence, not
+queued or replayable work; an unfinished Invocation becomes `unknown` on startup.
+See [Adapter Functions](docs/reference/adapter-functions.md).
 
 **Migration adapter**: A disposable Adapter for moving a household from Home
 Assistant to native ownership without introducing Home Assistant dependencies
@@ -112,11 +117,13 @@ An Entity matches when it has every listed Label and, when types are listed,
 one of them. A Label in the selector that does not exist is an error, not an
 empty result.
 
-**Entity availability**: The Devices-owned projection of whether an Entity can
-be reached through its owner. It is `unknown` without eligible health and report
-evidence, `available` with a matching available report from a healthy owner, and
-`unavailable` when eligible evidence says so. It can lag authoritative Adapter
-health and is distinct from enablement and State freshness.
+**Entity availability**: The effective reachability of an Entity through its
+owning Adapter, derived in the same Devices read snapshot from the authoritative
+Adapter health record and an eligible report for the current runtime and health
+revision. It is `unknown` without a matching eligible report, `available` with a
+matching available report from a healthy owner, and `unavailable` from
+unhealthy Adapter health or an unavailable report. It is distinct from
+enablement and State freshness.
 
 **Entity enablement**: Core's reversible choice of whether an Entity participates
 in normal control and State projection. New Entities default to enabled;
@@ -132,8 +139,8 @@ An Operation is supported when present in support. Event-source support instead
 lists the names it may report. Support changes do not change Entity identity or
 the meaning of active Commands.
 
-**Entity Event**: A named occurrence identified by its event ID. Redelivery of one
-ID is the same event; a new ID is a new occurrence even when the name repeats.
+**Entity Event**: A named occurrence identified by its event ID. Repeating one ID
+is the same event; a new ID is a new occurrence even when the name repeats.
 Acceptance means Core's processing-time rules passed, not
 that physical truth or causation is proven. It has no State, Command link,
 arbitrary payload or claimed source time and does not change State or availability.
@@ -143,10 +150,10 @@ It is not the outbound `enumaction.trigger` Operation.
 parameters, deadline and observed or dispatched outcome policy. Invoking a
 supported Operation creates a Command.
 
-**Observation**: An Adapter's value report, identified once despite redelivery.
-Accepted history contains a normalized value; rejected history contains a code
-without the value. Neither the report nor acceptance proves physical truth or
-causation. Levoit explicitly reports acknowledged control requests optimistically,
+**Observation**: An Adapter's value report, identified once despite duplicate
+reports. Accepted history contains a normalized value; rejected history contains
+a code without the value. Neither the report nor acceptance proves physical
+truth or causation. Levoit explicitly reports acknowledged control requests optimistically,
 not as measurements.
 
 **State**: The current value accepted for an Entity, determined by Core receive
@@ -171,11 +178,14 @@ records outcomes but never replays unfinished Commands after restart. An
 unhealthy owner prevents dispatch; an unavailable Entity with a healthy owner is
 still attempted.
 
-**Device Fact**: A Core statement queued atomically with a first-seen accepted
-Observation or Entity Event and published at least once to a bounded stream.
-Consumers must tolerate duplicates and eviction. A Fact records Core evidence,
-not physical truth; Command lifecycle has no Fact and remains authoritative in
-durable Command history. See [outbox relays](docs/architecture/outbox-relays.md).
+**Device Fact**: A Core statement committed atomically inside the Devices
+transaction with each first-seen accepted Observation or Entity Event and handed
+directly to Automations once in the same writer turn. It records committed
+evidence, not physical truth. A Fact is not queued, published, stored for replay
+or replayed after restart; a crash after the Devices commit can lose its
+Automation trigger. Command lifecycle has no Fact and remains authoritative in
+durable Command history. See
+[Device Fact delivery and recovery](docs/architecture/architecture.md#device-fact-delivery-and-recovery).
 
 **Automation**: A named definition with zero or more alternative Triggers,
 optional Conditions and an ordered Step sequence. An empty Trigger list permits
@@ -245,7 +255,7 @@ produces no output and fails immediately if the target is busy.
 
 **Function Step**: An instruction invoking an Adapter Function with fixed
 arguments and an expected contract fingerprint. It advances only on retained
-success; matching contracts can survive a Session change.
+success; matching contracts can survive an Adapter runtime replacement.
 
 **Function execution**: A reached Function Step's reserved Invocation link and
 retained evidence. Reservation alone does not establish dispatch or success.

@@ -1,0 +1,13 @@
+namespace hearthd.core.automations
+
+test "scalar payloads reject trailing tokens and preserve neighboring decimals" {
+    let c = decode_scalar_comparison("{\"value_pointer\":\"\",\"operator\":\"gt\",\"operand\":9007199254740992}")?
+    assert c.compare(decode_scalar("9007199254740993")?) == .Some(true)
+    assert c.compare(decode_scalar("9.007199254740992E+15")?) == .Some(false)
+    assert decode_scalar_comparison(encode_scalar_comparison(c))?.compare(decode_scalar("9007199254740993")?) == .Some(true)
+    assert encode_scalar(decode_scalar("  -0.0030  ")?) == "-0.003"
+    for bad in ["1 2", "01", "1.", "[", "{", "NaN", "1e", "--1"] {
+        assert (try decode_scalar(bad)).is_err()
+    }
+    assert (try decode_scalar_comparison("{\"value_pointer\":\"\",\"operator\":\"eq\",\"operand\":null,\"extra\":1}")).is_err()
+}

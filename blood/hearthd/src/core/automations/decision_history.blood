@@ -1,0 +1,77 @@
+namespace hearthd.core.automations
+
+priv struct EvidenceTarget { entity: str, pointer: str }
+
+priv fn evidence_targets(node: Condition, mut targets: Vec<EvidenceTarget>) {
+    match node {
+        .EntityState(_, entity, comparison, _) => targets.push(EvidenceTarget {
+            entity: entity.as_str().to_owned(), pointer: comparison.value_pointer().to_owned(),
+        }),
+        .Not(_, child) => evidence_targets(child, mut targets),
+        .All(_, children) => { for child in children { evidence_targets(child, mut targets) } },
+        .Any(_, children) => { for child in children { evidence_targets(child, mut targets) } },
+    }
+}
+
+// Rebuild only the recorded projection. Re-evaluation checks leaf order, reasons,
+// observation consistency and group truth without consulting current State.
+priv fn replay_decision(doc: std.json.Cursor, payload: ConditionPayload, at: std.time.Timestamp)
+    -> AdmissionDecision fails { ConditionPayloadError } {
+    if at.ns < 0 { fail .Invalid }
+    let evaluation = doc.field("evaluation") ?? fail .Invalid
+    let nodes = evaluation.field("nodes") ?? fail .Invalid
+    let targets: Vec<EvidenceTarget> = []
+    evidence_targets(payload.tree().root(), mut targets)
+    let snapshot = ConditionSnapshot.new()
+    for target in targets {
+        let .Some(node) = nodes.next_elem() ?? fail .Invalid else { fail .Invalid }
+        let key = target.entity
+        if !snapshot.entries.contains(key) {
+            let reading: ConditionReading = if (try node.field("observation_id")).is_ok() {
+                let obs = sdk.ObservationId.parse(payload_text(node, "observation_id")?) ?? fail .Invalid
+                let time = std.time.parse_rfc3339(payload_text(node, "observed_at")?) ?? fail .Invalid
+                if time.ns < 0 { fail .Invalid }
+                .State(ConditionObservation { id: move obs, observed_at_ns: time.ns.to_u64() }, Map.new())
+            } else if payload_text(node, "unknown_reason")? == "entity_missing" { .EntityMissing }
+            else { .StateMissing }
+            snapshot.entries.insert(key.clone(), move reading)
+        }
+        if (try node.field("selected_value")) is .Ok(value) {
+            let raw = raw_value(value)?
+            let .Some(.State(obs, fields)) = snapshot.entries.remove(key) else { fail .Invalid }
+            fields.insert(target.pointer.clone(), decode_comparison_value(raw, true)?)
+            snapshot.entries.insert(key.clone(), .State(move obs, move fields))
+        }
+    }
+    let checked = evaluate_conditions(payload.tree(), snapshot, at.ns.to_u64()) ?? fail .Invalid
+    evaluated_decision(payload, checked.result, encode_condition_evaluation(checked))
+}
+
+// Projection: condition_mode, condition_bypassed, condition_result, condition_decision_json.
+// Runs supply revision Conditions. Skips carry their own snapshot.
+pub fn decision_from_row(row: Vec<hearthd.storage.Value>, conditions: Option<ConditionPayload>,
+    at: std.time.Timestamp, manual: bool, reason: Option<str>) -> AdmissionDecision fails { hearthd.storage.StorageError } {
+    if row.len() != 4 { fail .InvalidColumn }
+    let mode = history_text(row, 0)?
+    let raw = history_text(row, 3)?
+    let doc = std.json.Cursor.new(raw)
+    let blocked = reason == .Some("stale_fact") || reason == .Some("automation_busy")
+    if manual && blocked { fail .InvalidColumn }
+    let configured: Option<ConditionPayload> = if reason.is_some() {
+        if (try doc.field("snapshot")) is .Ok(value) {
+            let text = raw_value(value) ?? fail .InvalidColumn
+            .Some(decode_condition_payload(text) ?? fail .InvalidColumn)
+        } else { .None }
+    } else { conditions.clone() }
+    let d = if configured is .Some(payload) {
+        if blocked { configured_decision(payload, true) }
+        else if manual && mode == "bypassed" { configured_decision(payload, false) }
+        else { replay_decision(doc, payload, at) ?? fail .InvalidColumn }
+    } else { unconfigured_decision(blocked) }
+    if d.mode() != mode || d.bypassed() != history_number(row, 1)? || d.json() != raw { fail .InvalidColumn }
+    if d.result() is .Text(result) {
+        if history_text(row, 2)? != result { fail .InvalidColumn }
+    } else if !(row[2] is .Null) { fail .InvalidColumn }
+    if !blocked && d.skip_reason() != reason { fail .InvalidColumn }
+    move d
+}

@@ -1,0 +1,245 @@
+namespace hearthd
+
+priv fn ephemeral(address: str) -> Result<api.Server, api.HttpError> needs { api.Http } {
+    assert address == "127.0.0.1:8080"
+    try api.Server.open("127.0.0.1", 0)
+}
+
+test "missing selected key fails without printing the override" {
+    provide { std.sys.Host } {
+        provide { telemetry.ExportLive, std.sys.Random.Fixed, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Signals.Test, std.sys.Clock.Fixed, storage.SQLite, storage.AdmissionCommit.Live, core.Digest, api.Http, api.Assets, ProviderLive, std.sys.Threads.Live } {
+            std.sys.Env.Test.push_arg("--household-timezone=UTC")
+            std.sys.Env.Test.push_arg("--sqlite-path=:memory:")
+            std.sys.Env.Test.push_arg("--agent-base-url=https://private.invalid")
+            assert startup(ephemeral) == 1
+            assert std.sys.Stdio.Capture.stderr_bytes() == std.bytes.of_str("hearthd: check selected Agent key and adapter credentials\n")
+            assert std.sys.Signals.Test.open_count() == 0
+        }
+    }
+}
+
+test "writer requires explicit creation and handles interrupt and termination" {
+    provide { telemetry.Completion.Discard, telemetry.Traffic.Discard, telemetry.Vitals.Discard, telemetry.ExportLive, std.sys.Host, storage.SQLite, storage.AdmissionCommit.Live, core.Digest, api.Http, api.Assets, ProviderLive, std.sys.Threads.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let path = dir.join("owner.db")?
+        provide { std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Signals.Test, std.sys.Clock.Fixed } {
+            std.sys.Env.Test.set("HEARTH_OPENAI_API_KEY", "synthetic")
+            std.sys.Env.Test.set("HEARTHD_SQLITE_PATH", path)
+            std.sys.Env.Test.set("HEARTHD_HOUSEHOLD_TIMEZONE", "UTC")
+            assert startup(ephemeral) == 1
+            assert !std.sys.Fs.exists(path)?
+            assert std.sys.Signals.Test.open_count() == 0
+            std.sys.Env.Test.push_arg("--create")
+            let cfg = config.load(std.os.args())?
+            let watcher = std.sys.Signals.open([.Int, .Term])?
+            defer watcher.close()?
+            std.sys.Stdio.Capture.clear_stderr()
+            std.sys.Signals.Test.inject(.Int)
+            assert boot(move cfg, watcher, ephemeral) == 0
+            assert std.sys.Stdio.Capture.stderr_bytes() == std.bytes.of_str("hearthd: ready\n")
+            std.sys.Env.Test.clear_args()
+            let existing = config.load(std.os.args())?
+            std.sys.Signals.Test.inject(.Term)
+            assert boot(move existing, watcher, ephemeral) == 0
+        }
+    }
+}
+
+test "configured Discord starts and stops without sending or exposing credentials" {
+    provide { telemetry.Completion.Discard, telemetry.Traffic.Discard, telemetry.Vitals.Discard, std.sys.Host, storage.SQLite, storage.AdmissionCommit.Live, core.Digest, api.Http, api.Assets, ProviderLive, std.sys.Threads.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let path = dir.join("discord.db")?
+        provide { std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Signals.Test } {
+            std.sys.Env.Test.set("HEARTH_OPENAI_API_KEY", "synthetic")
+            std.sys.Env.Test.set("HOOK", "https://discord.com/api/webhooks/1/private")
+            std.sys.Env.Test.set("HEARTHD_SQLITE_PATH", path)
+            std.sys.Env.Test.set("HEARTHD_HOUSEHOLD_TIMEZONE", "UTC")
+            std.sys.Env.Test.push_arg("--create")
+            let file = dir.join("example.yaml")?
+            std.sys.Env.Test.push_arg("--config=$file")
+            std.sys.write_text(file, """
+adapters:
+  - kind: discord
+    adapter_id: chat
+    settings: {destinations: {household: {name: Home, webhook_url_env: HOOK}}}
+""")?
+            let cfg = config.load(std.os.args())?
+            let watcher = std.sys.Signals.open([.Int, .Term])?
+            defer watcher.close()?
+            std.sys.Signals.Test.inject(.Term)
+            assert boot(move cfg, watcher, ephemeral) == 0
+            assert std.sys.Stdio.Capture.stderr_bytes() == std.bytes.of_str("hearthd: ready\n")
+        }
+        assert std.sys.Fs.exists(path)?
+    }
+}
+
+
+
+test "invalid OTLP configuration fails before watcher storage or listener startup" {
+    provide { telemetry.ExportLive, std.sys.Host, storage.SQLite, storage.AdmissionCommit.Live, core.Digest, api.Http, api.Assets, ProviderLive, std.sys.Threads.Denied } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let path = dir.join("never.db")?
+        provide { std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Signals.Test, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+            std.sys.Env.Test.set("HEARTH_OPENAI_API_KEY", "synthetic")
+            std.sys.Env.Test.set("HEARTHD_SQLITE_PATH", path)
+            std.sys.Env.Test.set("HEARTHD_HOUSEHOLD_TIMEZONE", "UTC")
+            std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_ENDPOINT", "http://private-user:private-secret@collector.example:4318")
+            assert startup(ephemeral) == 1
+            assert std.sys.Stdio.Capture.stderr_bytes() == std.bytes.of_str("hearthd: invalid telemetry configuration\n")
+            assert !std.text.from_utf8_slice(std.sys.Stdio.Capture.stderr_bytes())?.contains("private-secret")
+            assert !std.sys.Fs.exists(path)?
+            assert std.sys.Signals.Test.open_count() == 0
+        }
+    }
+}
+
+test "exporter spawn failure releases the watcher without creating storage" {
+    provide { telemetry.ExportLive, std.sys.Host, storage.SQLite, storage.AdmissionCommit.Live, core.Digest, api.Http, api.Assets, ProviderLive, std.sys.Threads.Denied } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let path = dir.join("never.db")?
+        provide { std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Signals.Test, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+            std.sys.Env.Test.set("HEARTH_OPENAI_API_KEY", "synthetic")
+            std.sys.Env.Test.set("HEARTHD_SQLITE_PATH", path)
+            std.sys.Env.Test.set("HEARTHD_HOUSEHOLD_TIMEZONE", "UTC")
+            std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:4318")
+            std.sys.Env.Test.push_arg("--create")
+            assert startup(ephemeral) == 1
+            assert std.sys.Stdio.Capture.stderr_bytes() == std.bytes.of_str("hearthd: cannot start telemetry exporter\n")
+            assert !std.sys.Fs.exists(path)?
+            assert std.sys.Signals.Test.open_count() == 0
+        }
+    }
+}
+
+test "configured exporter closes after failed boot and keeps the watcher until joined" {
+    provide { telemetry.ExportLive, std.sys.Host, storage.SQLite, storage.AdmissionCommit.Live, core.Digest, api.Http, api.Assets, ProviderLive, std.sys.Threads.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let path = dir.join("missing.db")?
+        provide { std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Signals.Test, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+            std.sys.Env.Test.set("HEARTH_OPENAI_API_KEY", "synthetic")
+            std.sys.Env.Test.set("HEARTHD_SQLITE_PATH", path)
+            std.sys.Env.Test.set("HEARTHD_HOUSEHOLD_TIMEZONE", "UTC")
+            std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:4318")
+            std.sys.Env.Test.set("OTEL_METRICS_EXPORTER", "none")
+            std.sys.Env.Test.set("OTEL_LOGS_EXPORTER", "none")
+            assert startup(ephemeral) == 1
+            assert std.sys.Stdio.Capture.stderr_bytes() == std.bytes.of_str(
+                "hearthd: cannot open database; check path and schema or use --create for a new database\n")
+            assert !std.sys.Fs.exists(path)?
+            assert std.sys.Signals.Test.open_count() == 0
+        }
+    }
+}
+
+test "configured exporter joins after failed boot on existing storage" {
+    provide { telemetry.ExportLive, std.sys.Host, storage.SQLite, storage.AdmissionCommit.Live, core.Digest, api.Http, api.Assets, ProviderLive, std.sys.Threads.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let path = dir.join("recovery.db")?
+        {
+            let db = storage.Database.boot(path, .Create)?
+            defer db.close()?
+            db.batch("DROP TABLE adapter_runtimes")?
+        }
+        provide { std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Signals.Test, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+            std.sys.Env.Test.set("HEARTH_OPENAI_API_KEY", "synthetic")
+            std.sys.Env.Test.set("HEARTHD_SQLITE_PATH", path)
+            std.sys.Env.Test.set("HEARTHD_HOUSEHOLD_TIMEZONE", "UTC")
+            std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:4318")
+            std.sys.Env.Test.set("OTEL_METRICS_EXPORTER", "none")
+            std.sys.Env.Test.set("OTEL_LOGS_EXPORTER", "none")
+            assert startup(ephemeral) == 1
+            assert std.sys.Stdio.Capture.stderr_bytes() == std.bytes.of_str(
+                "hearthd: cannot open database; check path and schema or use --create for a new database\n")
+            assert std.sys.Signals.Test.open_count() == 0
+        }
+        assert std.sys.Fs.exists(path)?
+    }
+}
+
+priv fn launch_test_fixture(name: str) -> str
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("tests/migration/$name.sql")?
+}
+
+priv fn launch_test_source(path: str)
+    needs { hearthd.storage.SQLite, std.sys.Fs }
+    fails { hearthd.storage.StorageError, std.sys.IoError, std.Malformed } {
+    hearthd.storage.create_exclusive(path)?
+    let db = hearthd.storage.Database.open(path, .ReadWrite)?
+    defer db.close()?
+    db.batch(launch_test_fixture("goose36")?)?
+}
+
+test "launcher rejects invalid migrate syntax with safe help before startup" {
+    provide { std.sys.Host } {
+        provide { std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Signals.Test, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+            let action = classify(["migrate", "--from", "/private/source.sqlite"])
+            assert action is .Invalid
+            assert cli_usage() == 1
+            assert std.sys.Stdio.Capture.stderr_bytes() == std.bytes.of_str(
+                "hearthd: invalid migrate arguments\nusage: hearthd migrate --from SOURCE --to TARGET\n")
+            assert std.sys.Signals.Test.open_count() == 0
+        }
+    }
+}
+
+test "launcher migrates before config, watcher, provider or listener startup" {
+    provide { std.sys.Host, storage.SQLite, core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let source = dir.join("source stopped.db")?
+        let target = dir.join("target migrated.db")?
+        launch_test_source(source)?
+        let before = std.sys.Fs.read(source)?
+        provide { std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Signals.Test, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+            let action = classify(["migrate", "--from", source.clone(), "--to", target.clone()])
+            let .Migrate(paths) = action else { assert false; return }
+            assert migrate_command(move paths) == 0
+            assert std.sys.Signals.Test.open_count() == 0
+            assert std.sys.Stdio.Capture.stderr_bytes().is_empty()
+        }
+        assert std.sys.Fs.exists(target)?
+        assert std.sys.Fs.read(source)? == before
+        let db = storage.Database.boot(target, .Existing)?
+        defer db.close()?
+    }
+}
+
+test "launcher refuses migration without leaking paths or error details" {
+    provide { std.sys.Host, storage.SQLite, core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let source = dir.join("private source/store.db")?
+        let target = dir.join("private target/occupied.db")?
+        std.sys.Fs.make_dir_all(std.path.parent(source)?)?
+        std.sys.Fs.make_dir_all(std.path.parent(target)?)?
+        launch_test_source(source)?
+        std.sys.write_text(target, "existing target contents")?
+        let before = std.sys.Fs.read(source)?
+        provide { std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Signals.Test, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+            let action = classify(["migrate", "--from", source.clone(), "--to", target.clone()])
+            let .Migrate(paths) = action else { assert false; return }
+            assert migrate_command(move paths) == 1
+            assert std.sys.Stdio.Capture.stderr_bytes() == std.bytes.of_str(
+                "hearthd: migration refused; target was not published\n")
+            assert std.sys.Signals.Test.open_count() == 0
+        }
+        assert std.sys.Fs.read(source)? == before
+        assert std.sys.Fs.read_text(target)? == "existing target contents"
+    }
+}
+
+test "launcher preserves serve flags including create outside migrate" {
+    let action = classify(["--create", "--household-timezone=UTC", "--sqlite-path=:memory:"])
+    let .Serve(args) = action else { assert false; return }
+    assert args.len() == 3
+    assert args[0] == "--create" && args[1] == "--household-timezone=UTC"
+    assert args[2] == "--sqlite-path=:memory:"
+}

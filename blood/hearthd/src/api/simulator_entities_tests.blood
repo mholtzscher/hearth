@@ -1,0 +1,27 @@
+namespace hearthd.api
+
+test "publish resolves SQLite support before decoding and targets only its owner" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.telemetry.Completion.Discard } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("sim.db")?, .Create)?
+        defer db.close()?
+        let path = "entities/$FIRST_ENTITY/publish"
+        assert parse_simulator(mut db, sim_req(.Post, path, "{")) is .Err(e) && e.status == 404
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let run = command_fixture(mut db, at)?
+        let _ = hearthd.core.adapters.record_health(mut db, "custom", run, .Healthy, at, at)?
+        db.batch("UPDATE entity_states SET value_json='true'")?
+        let .Ok(plan) = parse_simulator(mut db, sim_req(.Post, path, "{\"value\":false}")) else { assert false; return }
+        assert plan.adapter_id is .Some(owner) && owner == "custom"
+        assert plan.input is .Publish { entity: _, value: .Some(.State(.Power(false))) }
+        assert parse_simulator(mut db, sim_req(.Post, path, "{}")) is .Ok(p) && p.input is .Publish { entity: _, value: .None }
+        assert parse_simulator(mut db, sim_req(.Post, path, "null")) is .Ok(p) && p.input is .Publish { entity: _, value: .None }
+        assert parse_simulator(mut db, sim_req(.Post, path, "{\"value\":null}")) is .Err(e) && e.status == 400
+        let .Some(row) = hearthd.core.devices.get_entity(mut db, sdk.EntityId.parse(FIRST_ENTITY)?)? else { assert false; return }
+        row.support = .EnumEvent(sdk.EventSupport.new([sdk.EventName.parse("press")?])?)
+        assert sim_publish(row, std.bytes.of_str("{\"value\":\"press\"}")) is .Err(e) && e.status == 400
+        assert sim_publish(row, std.bytes.of_str("{\"name\":\"press\"}")) is .Ok(p) && p.input is .Publish { entity: _, value: .Some(.Event(_)) }
+        assert sim_publish(row, Vec.filled<u8>(65537, 32)) is .Err(e) && e.body.contains("unreadable publish body")
+    }
+}

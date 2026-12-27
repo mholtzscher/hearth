@@ -1,4 +1,14 @@
-adapter_id: music-assistant
-nats_url: nats://127.0.0.1:4222
-server_url: http://127.0.0.1:8095
-token_file: /run/secrets/music_assistant_token
+# Standalone household configuration for one Adapter instance.
+# Household settings and Agent provider credential: see configs/hearthd.example.yaml.
+# Pass --create only when sqlite_path is a fresh path.
+http_addr: 127.0.0.1:8080
+sqlite_path: .data/hearthd.db
+household_timezone: UTC
+household_unit_system: metric
+adapters:
+  - kind: musicassistant
+    adapter_id: music-assistant
+    settings:
+      server_url: http://127.0.0.1:8095
+      # Dedicated non-admin bearer token file; keep the token out of YAML.
+      token_file: /run/secrets/music_assistant_token

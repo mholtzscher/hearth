@@ -1,0 +1,35 @@
+namespace hearthd.core.automations
+
+pub enum Selection { Then, Else, Chosen(str), Default, NoMatch }
+
+priv fn fallback_steps(arm: Option<Vec<Step>>, selected: bool) -> Vec<Step> fails { PathError } {
+    if arm is .Some(steps) {
+        if !selected { fail .WrongSelection }
+        return steps.clone()
+    }
+    if selected { fail .WrongSelection }
+    []
+}
+
+pub fn selected_children(step: Step, selection: Selection) -> Vec<Step> fails { PathError } {
+    match step.body() {
+        .If { then_steps, otherwise, .. } => match selection {
+            .Then => then_steps.clone(),
+            .Else => fallback_steps(otherwise, true)?,
+            .NoMatch => fallback_steps(otherwise, false)?,
+            _ => fail .WrongSelection,
+        },
+        .Choose { branches, fallback } => match selection {
+            .Chosen(id) => {
+                for branch in branches {
+                    if branch.id == id { return branch.steps.clone() }
+                }
+                fail .WrongSelection
+            },
+            .Default => fallback_steps(fallback, true)?,
+            .NoMatch => fallback_steps(fallback, false)?,
+            _ => fail .WrongSelection,
+        },
+        _ => fail .WrongSelection,
+    }
+}

@@ -1,0 +1,59 @@
+namespace hearthd.core.automations
+
+test "save checks nested Command support and disabled child references independently of eligibility" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("step-references.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:01Z")?
+        let site = hearthd.core.devices.garden(mut db, at)?
+        let key = site.entity.as_str()
+        let child = create(mut db, parse_create(household().replace(HOME_TREE, key).replace("true", "false"))?, at)?
+        db.batch("""
+            UPDATE entities SET enabled=0,type_id='hearth.power/v1',support_json='{"state":{},"operations":{"set":{}}}'
+            """)?
+        let command = "{\"id\":\"set\",\"kind\":\"command\",\"entity_id\":\"$key\",\"operation\":\"set\",\"parameters\":{\"value\":true}}"
+        let call = "{\"id\":\"call\",\"kind\":\"sub_automation\",\"automation_id\":\"${child.id}\"}"
+        let text = "{\"name\":\"Test\",\"enabled\":true,\"triggers\":[{\"id\":\"clock\",\"kind\":\"cron\",\"expression\":\"0 7 * * *\"}],\"steps\":[{\"id\":\"fork\",\"kind\":\"if\",\"conditions\":{\"id\":\"ok\",\"kind\":\"trigger\",\"trigger_ids\":[\"clock\"]},\"then\":[$call],\"else\":[$command]}]}"
+        validate_references(mut db, parse_create(text)?)?
+        let dynamic = text.replace("\"parameters\":{\"value\":true}", "\"parameters_expr\":\"vars.args\"")
+        validate_references(mut db, parse_create(dynamic)?)?
+        for bad in [text.replace("\"value\":true", "\"value\":1"), dynamic.replace("\"operation\":\"set\"", "\"operation\":\"stop\""),
+            text.replace(child.id, "aut_01950000-0000-7000-8000-000000000001")] {
+            let d = parse_create(bad)?
+            assert try {
+                validate_references(mut db, d)?
+                false
+            } catch { DefinitionFailure.Invalid(group) => group.first.error is .Invalid, _ => ? }
+        }
+    }
+}
+
+test "choose checks State predicates, reads and fallback destinations even for disabled definitions" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("branches.db")?, .Create)?
+        defer db.close()?
+        let site = hearthd.core.devices.garden(mut db, std.time.parse_rfc3339("2026-01-01T00:00:01Z")?)?
+        let key = site.entity.as_str()
+        let condition = "{\"id\":\"check\",\"kind\":\"entity_state\",\"entity_id\":\"$key\",\"value_pointer\":\"/absent\",\"operator\":\"eq\",\"operand\":true}"
+        let read = "{\"id\":\"read\",\"kind\":\"read_state\",\"entity_id\":\"$key\",\"value_pointer\":\"/absent\"}"
+        let send = r#"{"id":"notify","kind":"notification","destination_id":"ndst_01950000-0000-7000-8000-000000000002","title":"","message":"check"}"#
+        let text = "{\"name\":\"Test\",\"enabled\":false,\"triggers\":[{\"id\":\"clock\",\"kind\":\"cron\",\"expression\":\"0 7 * * *\"}],\"steps\":[{\"id\":\"pick\",\"kind\":\"choose\",\"branches\":[{\"id\":\"one\",\"conditions\":$condition,\"steps\":[$read]}],\"default\":[$send]}]}"
+        validate_references(mut db, parse_create(text)?)?
+        for bad in [text.replace(read, read.replace(key, HOME_TREE)), text.replace(condition, condition.replace(key, HOME_TREE))] {
+            let d = parse_create(bad)?
+            assert try {
+                validate_references(mut db, d)?
+                false
+            } catch { DefinitionFailure.Invalid(group) => group.first.error is .Entity, _ => ? }
+        }
+        let missing = parse_create(text.replace("000000000002", "000000000003"))?
+        assert try {
+            validate_references(mut db, missing)?
+            false
+        } catch { DefinitionFailure.Invalid(group) => group.first.error is .Destination, _ => ? }
+    }
+}

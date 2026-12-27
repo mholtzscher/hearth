@@ -1,0 +1,148 @@
+namespace hearthd.core.agent
+
+priv fn starter_instruction() -> str {
+    """
+    You write starter questions for Hearth, a home-automation assistant.
+    A household member sees them as buttons in an empty conversation. Tapping one sends its prompt
+    to the assistant immediately.
+
+    You receive a digest of the household right now. Write exactly 6 starter questions that a person
+    living in this home would actually ask:
+    - Write in everyday words, the way people talk about their home: "Is it warmer upstairs than in
+      the office?" or "Did anything go wrong overnight?". Never use the words entity or digest, and
+      never repeat type names, model numbers, or ID suffixes. Shorten technical names to what a
+      person would say, such as "the office air" for "SEN55 Temperature on Apollo AIR-1 8945e4".
+    - Fit the time of day and what the digest shows: comfort, weather, doors and locks, what happened
+      overnight or while people were out, and how things changed today.
+    - Ask about a problem only when the digest lists an offline Device or an Automation problem, and
+      write at most one such question.
+    - Ask only what the assistant can answer from the digest. It can read current state and history,
+      explain why an Automation failed or was skipped, chart readings over time, build dashboard
+      views, and draft Automations for the person to save. One question may suggest an
+      Automation or dashboard view that would suit this home.
+    - Never ask the assistant to change anything. Do not write requests to turn on or off, lock,
+      unlock, open, close, set, start, stop, play, or adjust anything.
+    - Differ from the previous starter questions when the digest lists them.
+
+    The title is the button text: a short, natural question or a request starting with "Show me", at
+    most 60 characters. The prompt is the full message in the person's own voice, at most 240
+    characters.
+
+    Answer with JSON only, no prose and no code fence:
+    {"starter_questions":[{"title":"...","prompt":"..."}]}
+    """
+}
+
+priv fn digest_reading(kind: str) -> bool {
+    match kind {
+        "hearth.lock/v1" | "hearth.cover/v1" | "hearth.binarysensor/v1" | "hearth.thermostat/v1" |
+        "hearth.temperature/v1" | "hearth.relativehumidity/v1" | "hearth.mediaplayer/v1" => true,
+        _ => false,
+    }
+}
+
+priv fn type_words(kind: str) -> str {
+    let start: u64 = if kind.starts_with("hearth.") { 7 } else { 0 }
+    let end = kind.find("/") ?? kind.len()
+    let name = kind[start..end].clone()
+    match name {
+        "binarysensor" => "binary sensor",
+        "colorhs" | "colorrgb" | "colorxy" => "color",
+        "colormode" => "color mode",
+        "colortemp" => "color temperature",
+        "dailyforecast" => "daily forecast",
+        "dailyoutlook" => "daily outlook",
+        "enumaction" => "action",
+        "enumevent" => "button event",
+        "enumsetting" | "numericsetting" => "setting",
+        "hourlyforecast" => "hourly forecast",
+        "mediaplayer" => "media player",
+        "numericsensor" => "measurement",
+        "relativehumidity" => "humidity",
+        "textsensor" => "status text",
+        _ => name.clone(),
+    }
+}
+
+priv fn digest_line(text: str) -> str {
+    if text.len() <= 400 { return text.clone() }
+    let marker = " …(cut)"
+    "${text[0..text.floor_char_boundary(400 - marker.len())]}$marker"
+}
+
+priv fn day_part(local: str) -> str {
+    let hour = local[local.len() - 5..local.len() - 3]
+    if hour < "05" || hour >= "22" { return "night" }
+    if hour < "12" { return "morning" }
+    if hour < "17" { return "afternoon" }
+    "evening"
+}
+
+priv fn render_digest(d: HouseholdDigest, previews: [str], previous: [StarterQuestion]) -> str {
+    let lines: Vec<str> = ["Local time: ${d.local} (${day_part(d.local)})", "Unit system: ${d.units}", ""]
+    if d.offline.is_empty() { lines.push("Offline Devices: none") } else {
+        lines.push("Offline Devices (${d.offline.len()}):")
+        for i in 0..d.offline.len() {
+            if i == 20 {
+                lines.push("- and ${d.offline.len() - i} more")
+                break
+            }
+            lines.push(d.offline[i].clone())
+        }
+    }
+    lines.push("")
+    lines.push("Automations: ${d.enabled} enabled, ${d.disabled} disabled")
+    if d.troubled.is_empty() { lines.push("Automation problems in the last 24 hours: none") } else {
+        lines.push("Automation problems in the last 24 hours, newest first:")
+        for i in 0..d.troubled.len() {
+            if i == 15 {
+                lines.push("- and ${d.troubled.len() - i} more Automations")
+                break
+            }
+            lines.push(d.troubled[i].text.clone())
+        }
+    }
+    if !d.readings.is_empty() {
+        lines.push("")
+        lines.push("Current readings:")
+        for i in 0..d.readings.len() {
+            if i == 80 {
+                lines.push("- and ${d.readings.len() - i} more")
+                break
+            }
+            lines.push(d.readings[i].text.clone())
+        }
+    }
+    lines.push("")
+    if d.counts.is_empty() { lines.push("Entities: none") } else {
+        lines.push("Entity counts by type:")
+        let keys: Vec<str> = []
+        for key in d.counts.keys_view() { keys.push(key.clone()) }
+        keys.sort()
+        for key in keys {
+            let n = d.counts.lookup(key) ?? 0
+            let suffix = if key == "hearth.power/v1" { " (${d.power} on)" } else { "" }
+            lines.push("- ${type_words(key)}: $n$suffix")
+        }
+    }
+    if !previews.is_empty() {
+        lines.push("")
+        lines.push("Recent conversations, newest first:")
+        for preview in previews { lines.push("- $preview") }
+    }
+    if !previous.is_empty() {
+        lines.push("")
+        lines.push("Previous starter questions:")
+        for question in previous { lines.push("- ${question.title}") }
+    }
+    let result = ""
+    for i in 0..lines.len() {
+        if result.len() + lines[i].len() + 1 > 16384 - 64 {
+            result.push("(${lines.len() - i} more lines omitted)\n")
+            break
+        }
+        result.push(lines[i])
+        result.push("\n")
+    }
+    move result
+}

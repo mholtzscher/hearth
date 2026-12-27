@@ -1,0 +1,40 @@
+namespace hearthd.telemetry
+
+priv fn instant(ns: i64) -> std.time.Timestamp { std.time.Timestamp { ns } }
+
+priv fn sample() -> Published fails { MappingError } {
+    attempt("ntf_01950000-0000-7000-8000-000000000001", "unknown", .Some("core_restarted"), instant(1), instant(3000001))?
+}
+
+test "untrusted payloads and syntactically valid private codes cannot be reported" {
+    let id = "ntf_01950000-0000-7000-8000-000000000001"
+    for secret in ["provider_secret", "token=abc\nstatus=accepted", "{\"message\":\"private\"}"] {
+        assert (try attempt(id, "unknown", .Some(secret.clone()), instant(0), instant(1))) is .Err(.InvalidMetadata)
+        assert (try attempt(id, secret, .None, instant(0), instant(1))) is .Err(.InvalidMetadata)
+        assert (try attempt(secret, "accepted", .None, instant(0), instant(1))) is .Err(.InvalidMetadata)
+        assert (try run("arn_01950000-0000-7000-8000-000000000001", "aut_01950000-0000-7000-8000-000000000001", .Some(secret.clone()), "failed", .Some("reload_failed"), instant(0), instant(1))) is .Err(.InvalidMetadata)
+        let conversation = "aconv_01950000000070008000000000000001"
+        assert (try agent(secret, "completed", .None, .None, 0, 0, .None, instant(0))) is .Err(.InvalidMetadata)
+        assert (try agent(conversation, "failed", .Some(secret.clone()), .Some("model_call_failed"), 0, 0, .None, instant(0))) is .Err(.InvalidMetadata)
+        assert (try agent(conversation, "failed", .Some("model"), .Some(secret.clone()), 0, 0, .None, instant(0))) is .Err(.InvalidMetadata)
+    }
+}
+
+test "committed duration clamps backwards time and truncates partial milliseconds" {
+    assert elapsed(instant(1), instant(-1)) == 0
+    assert elapsed(instant(-1), instant(1999998)) == 1
+    assert elapsed(instant(std.i64.MIN), instant(std.i64.MAX)) == 18446744073709
+}
+
+test "command outcomes require the committed status and failure pair" {
+    let id = sdk.CommandId.parse("cmd_01950000-0000-7000-8000-000000000001")?
+    let entity = sdk.EntityId.parse("ent_01950000-0000-7000-8000-000000000001")?
+    let at = instant(1)
+    let interrupted = command(id, entity, "interrupted", .Some("core_restarted"), at, .Some(at))?
+    assert fields(interrupted).key == "hearth.commands hearth.status=interrupted hearth.failure_code=core_restarted"
+    let success = command(id, entity, "satisfied", .None, at, .Some(at))?
+    assert fields(success).key == "hearth.commands hearth.status=satisfied"
+    assert (try command(id, entity, "satisfied", .Some("upstream_rejected"), at, .None)) is .Err(.InvalidMetadata)
+    assert (try command(id, entity, "rejected", .Some("provider_rejected"), at, .None)) is .Err(.InvalidMetadata)
+    assert (try command(id, entity, "interrupted", .None, at, .None)) is .Err(.InvalidMetadata)
+}

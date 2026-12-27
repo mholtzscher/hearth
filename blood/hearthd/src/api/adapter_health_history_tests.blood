@@ -1,0 +1,39 @@
+namespace hearthd.api
+
+test "Adapter health pages bind receive order to adapter and resource" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00.123456789Z")?
+        let run = hearthd.core.adapters.activate(mut db, "simulator", "clock", "1", at)?
+        let later = std.time.parse_rfc3339("2026-01-02T00:00:00Z")?
+        let _ = hearthd.core.adapters.report_health(mut db, "simulator", run,
+            sdk.Health { status: .Healthy, source_observed_at: at }, later)?
+        let path = "/v1/adapters/simulator/health/history"
+        let page = list_adapter_health_history(mut db, Target.parse("$path?limit=1")?)
+        assert page.status == 200
+        assert page.body.contains(r#""observed_at":"2026-01-02T00:00:00Z""#)
+        assert page.body.contains(r#""source_observed_at":"2026-01-01T00:00:00.123456789Z""#)
+        assert !page.body.contains("reason")
+        let body = std.json.decode<AdapterTransitions>(page.body)?
+        let token = body.next_cursor ?? ""
+        assert !token.is_empty()
+        let last = list_adapter_health_history(mut db, Target.parse("$path?cursor=$token")?)
+        assert last.body.contains("hearth.awaiting_health") && !last.body.contains("next_cursor")
+        let other = Target.parse("/v1/adapters/other/health/history?cursor=$token")?
+        assert list_adapter_health_history(mut db, other).status == 400
+        assert list_adapters(mut db, Target.parse("/v1/adapters?cursor=$token")?).status == 400
+        assert list_adapter_health_history(mut db, Target.parse("/v1/adapters/other/health/history")?).status == 404
+        let invalid = list_adapter_health_history(mut db, Target.parse("$path?limit=abc")?)
+        assert invalid.status == 422
+        assert invalid.body == r#"{"title":"Unprocessable Entity","status":422,"detail":"validation failed","errors":[{"message":"invalid integer","location":"query.limit","value":"abc"}]}"#
+        let empty = list_adapter_health_history(mut db, Target.parse("$path?limit=")?)
+        assert empty.status == 200 && empty.body.contains("hearth.awaiting_health")
+        let repeated = list_adapter_health_history(mut db, Target.parse("$path?limit=2&limit=abc")?)
+        assert repeated.status == 200 && repeated.body.contains("hearth.awaiting_health")
+        let plus = list_adapter_health_history(mut db, Target.parse("$path?limit=%2B1")?)
+        assert plus.status == 200
+    }
+}

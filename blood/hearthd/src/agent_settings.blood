@@ -1,0 +1,104 @@
+namespace hearthd.config
+
+@derive(Copy, Eq)
+pub enum Provider { OpenAI, OpenCodeGo, Fireworks }
+
+pub struct Agent {
+    pub provider: Provider
+    pub model: str
+    pub base_url: str
+    pub reasoning_effort: str
+    pub service_tier: str
+    pub max_iterations: u64
+    pub history_retention_ns: u64
+    pub starter_questions: bool
+    pub starter_question_refresh_interval_ns: u64
+    pub turn_timeout_ns: u64
+    pub api_key: Secret
+}
+
+priv fn valid_address(addr: str) -> bool {
+    if addr.contains("/") || addr.contains("?") || addr.contains("#") || !addr.contains(":") { return false }
+    let parts = addr.split(":")
+    let port = parts[parts.len() - 1]
+    if !digits(port) { return false }
+    let number = std.num.parse_u64(port) ?? { return false }
+    if number == 0 || number > 65535 { return false }
+    addr.starts_with(":") && parts.len() == 2 || valid_endpoint("http://$addr")
+}
+
+priv fn valid_endpoint(url: str) -> bool {
+    if !url.starts_with("https://") && !url.starts_with("http://") { return false }
+    // std.url.parse normalizes extra slashes. Require an authority in the original input.
+    let start: u64 = if url.starts_with("https://") { 8 } else { 7 }
+    if start == url.len() || url.byte(start) == '/' || url.byte(start) == ':' { return false }
+    for i in 0..url.len() {
+        let c = url.byte(i)
+        if c <= 32 || c == 127 || c == '\\' || c == '?' || c == '#' || c == '@' { return false }
+        if c == '%' && (i + 2 >= url.len() || !std.text.is_ascii_hexdigit(url.byte(i + 1)) ||
+            !std.text.is_ascii_hexdigit(url.byte(i + 2))) { return false }
+    }
+    let parsed = std.url.parse(url) ?? { return false }
+    if parsed.host.is_empty() { return false }
+    if parsed.host.contains(":") { return url.contains("[") && url.contains("]") }
+    for label in parsed.host.split(".") {
+        if label.is_empty() || label.len() > 63 || label.starts_with("-") || label.ends_with("-") { return false }
+        for i in 0..label.len() {
+            let c = label.byte(i)
+            if !letter(c) && !std.text.is_ascii_digit(c) && c != '-' { return false }
+        }
+    }
+    true
+}
+
+priv fn agent_settings(values: Map<str, str>) -> Agent needs { std.sys.Env } fails { Error } {
+    let name = values.lookup("agent-provider") ?? ""
+    let provider: Provider = match name {
+        "" => .OpenAI,
+        "openai" => .OpenAI,
+        "opencode-go" => .OpenCodeGo,
+        "fireworks" => .Fireworks,
+        _ => fail .InvalidAgent,
+    }
+    let model = values.lookup("agent-model") ?? ""
+    let effort = values.lookup("agent-reasoning-effort") ?? ""
+    let tier = values.lookup("agent-service-tier") ?? ""
+    let base = values.lookup("agent-base-url") ?? ""
+    if !base.is_empty() && !valid_endpoint(base) { fail .InvalidAgent }
+    let variable = match provider {
+        .OpenAI => {
+            if model.is_empty() { model = "gpt-5.6-luna" }
+            if model == "gpt-5.6-luna" && effort.is_empty() { effort = "none" }
+            let levels: Vec<str> = ["", "none", "minimal", "low", "medium", "high"]
+            let tiers: Vec<str> = ["", "auto", "default", "flex", "scale", "priority", "fast", "ultrafast"]
+            if !levels.contains(effort) || !tiers.contains(tier) { fail .InvalidAgent }
+            "HEARTH_OPENAI_API_KEY"
+        },
+        .OpenCodeGo => {
+            if model.is_empty() { model = "deepseek-v4.1-flash" }
+            if !tier.is_empty() || !deepseek_effort(effort) { fail .InvalidAgent }
+            "HEARTH_OPENCODE_GO_API_KEY"
+        },
+        .Fireworks => {
+            if model.is_empty() { model = "accounts/fireworks/routers/deepseek-v4p1-flash-1017-ultrafast" }
+            if !tier.is_empty() || (effort != "none" && !deepseek_effort(effort)) { fail .InvalidAgent }
+            "HEARTH_FIREWORKS_API_KEY"
+        },
+    }
+    let iterations = std.num.parse_u64(values.lookup("agent-max-iterations") ?? "0") ?? fail .InvalidAgent
+    if iterations > 9223372036854775807 { fail .InvalidAgent }
+    Agent {
+        provider: provider, model: move model, base_url: move base,
+        reasoning_effort: move effort, service_tier: move tier,
+        max_iterations: if iterations == 0 { 10 } else { iterations },
+        history_retention_ns: interval(values, "agent-history-retention", 2592000, 86400)?,
+        starter_questions: boolean(values.lookup("agent-starter-questions") ?? "true")?,
+        starter_question_refresh_interval_ns: interval(values, "agent-starter-question-refresh-interval", 3600, 300)?,
+        turn_timeout_ns: interval(values, "agent-turn-timeout", 300, 30)?,
+        api_key: environment_secret(variable)?,
+    }
+}
+
+priv fn deepseek_effort(value: str) -> bool {
+    value == "" || value == "low" || value == "high" || value == "max"
+}

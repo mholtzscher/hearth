@@ -1,0 +1,72 @@
+namespace hearthd.tools
+
+@derive(std.Json)
+priv struct AdapterRuntime {
+    status: str,
+    software_name: str,
+    software_version: str,
+}
+
+@derive(std.Json)
+priv struct AdapterHealth {
+    status: str,
+    @std.Json(omit_empty: true) reason_code: Option<str>,
+    source: str,
+    since: str,
+    evidence_at: str,
+    @std.Json(omit_empty: true) source_observed_at: Option<str>,
+    @std.Json(omit_empty: true) runtime: Option<AdapterRuntime>,
+}
+
+@derive(std.Json)
+priv struct AdapterBody {
+    adapter_id: str,
+    health: AdapterHealth,
+    @std.Json(omit_empty: true) retired_at: Option<str>,
+}
+
+priv fn adapter_status(status: hearthd.core.adapters.Status) -> str {
+    match status {
+        .Healthy => "healthy",
+        .Unknown(_) => "unknown",
+        .Unhealthy(_) => "unhealthy",
+    }
+}
+
+priv fn adapter_reason(status: hearthd.core.adapters.Status) -> Option<str> {
+    match status {
+        .Healthy => .None,
+        .Unknown(code) | .Unhealthy(code) => .Some(code.clone()),
+    }
+}
+
+priv fn adapter_source(source: hearthd.core.adapters.HealthSource) -> str {
+    match source { .Core => "core", .Adapter(_) => "adapter" }
+}
+
+priv fn adapter_observation(source: hearthd.core.adapters.HealthSource) -> Option<str> {
+    match source {
+        .Core => .None,
+        .Adapter(at) => .Some(std.time.format_rfc3339(at)),
+    }
+}
+
+priv fn adapter_body(item: hearthd.core.adapters.AdapterInstance) -> AdapterBody {
+    let runtime: Option<AdapterRuntime> = .None
+    if item.runtime is .Some(r) {
+        runtime = .Some(AdapterRuntime {
+            status: if r.ended_at.is_some() { "offline" } else { "online" },
+            software_name: r.software_name.clone(), software_version: r.software_version.clone(),
+        })
+    }
+    let retired_at: Option<str> = .None
+    if item.retired_at is .Some(at) { retired_at = .Some(std.time.format_rfc3339(at)) }
+    let health = AdapterHealth {
+        status: adapter_status(item.health.status), source: adapter_source(item.source),
+        since: std.time.format_rfc3339(item.health.since),
+        evidence_at: std.time.format_rfc3339(item.evidence_at),
+        source_observed_at: adapter_observation(item.source),
+        reason_code: adapter_reason(item.health.status), runtime,
+    }
+    AdapterBody { adapter_id: item.id.clone(), health, retired_at }
+}

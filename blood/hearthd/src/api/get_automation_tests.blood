@@ -1,0 +1,27 @@
+namespace hearthd.api
+
+test "only GET exposes sequence status for enabled definitions" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("rules.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let root = Target.parse("/v1/automations")?
+        let raw = r#"{"variables":{"n":9007199254740993},"name":"Reusable","enabled":false,"triggers":[],"steps":[{"id":"wait","kind":"delay","duration_ms":1}]}"#
+        hearthd.core.automations.seed_references(mut db)?
+        let stage = r#"[{"id":"tree","kind":"sequence","stages":[{"entity_id":"ent_01950000-0000-7000-8000-000000000001","comparisons":[{"value_pointer":"","operator":"gte","operand":4}],"for_seconds":10}]}]"#
+        let rule = raw.replace("[]", stage)
+        for enabled in [true, false] {
+            let saved = create_automation(mut db, root, rule.replace("false", if enabled { "true" } else { "false" }), at)
+            assert saved.status == 201
+            let .Some(path) = saved.location else { fail RequestError.InvalidTarget }
+            let detail = get_automation(mut db, Target.parse(path)?, at)
+            assert detail.status == 200
+            assert detail.body.contains(r#""sequence_statuses":[{"trigger_id":"tree","stage":1}]"#) == enabled
+            assert !list_automations(mut db, root).body.contains("sequence_statuses")
+        }
+        let bad = get_automation(mut db, Target.parse("/v1/automations/no")?, at)
+        assert bad.status == 400 && bad.body.contains("invalid_automation_id")
+    }
+}

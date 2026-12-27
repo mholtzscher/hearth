@@ -1,16 +1,8 @@
 [project]
-languages = ["go", "typescript"]
+languages = ["typescript"]
 
 [rules]
 deny = [
-    "go-sdk-independent",
-    "go-core-independent",
-    "go-companions-independent",
-    "go-transport-isolation",
-    "go-adapters-independent-of-devices",
-    "go-devices-independent-of-automations",
-    "go-domain-independent",
-    "go-devices-transport",
     "sdk-agent-tests-only",
     "sdk-public-entries",
     "retired-dashboard-imports",
@@ -18,42 +10,4 @@ deny = [
 ]
 warn = ["prefer-hearth-controls"]
 
-packs = ["go"]
-# Disable the other Go defaults to keep only the five warnings in the testing guide.
-off = [
-    "go/comment-banner",
-    "go/comment-change-narration",
-    "go/comment-commented-out-code",
-    "go/comment-emoji",
-    "go/comment-empty-label",
-    "go/comment-legacy",
-    "go/comment-restates-code",
-    "go/comment-tracker-reference",
-    "go/comment-vague-todo",
-    "go/deep-nesting",
-    "go/error-string-compare",
-    "go/error-wrap-without-w",
-    "go/exit-in-main",
-    "go/function-size",
-    "go/http-without-timeout",
-    "go/no-blanket-nolint",
-    "go/no-context-background-in-library",
-    "go/no-context-todo",
-    "go/no-discarded-error",
-    "go/no-init-side-effects",
-    "go/no-insecure-tls",
-    "go/no-math-rand-for-secrets",
-    "go/no-panic",
-    "go/no-shell-exec",
-    "go/no-sleep-in-tests",
-    "go/sql-string-building",
-    "go/time-after-in-loop",
-    "go/universal-duplicate-condition",
-    "go/universal-duplicate-map-key",
-    "go/universal-hardcoded-secret",
-    "go/universal-identical-branches",
-    "go/universal-identical-operands",
-    "go/universal-invisible-unicode",
-    "go/universal-self-assignment",
-    "go/universal-unreachable-code",
-]
+packs = []

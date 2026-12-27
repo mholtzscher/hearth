@@ -1,0 +1,70 @@
+namespace hearthd.core.views
+
+priv fn fields(o: sdk.Object, required: Vec<str>, optional: Vec<str>) fails { DefinitionError } {
+    for k in required {
+        if o.lookup(k).is_none() { fail .Schema }
+    }
+    for m in o.members() {
+        if !required.contains(m.key()) && !optional.contains(m.key()) { fail .Schema }
+    }
+}
+
+priv fn obj(o: sdk.Object, k: str) -> sdk.Object fails { DefinitionError } {
+    let .Some(.Object(value)) = o.lookup(k) else { fail .Schema }
+    value.clone()
+}
+
+priv fn text(o: sdk.Object, k: str) -> str fails { DefinitionError } {
+    let .Some(.Text(s)) = o.lookup(k) else { fail .Schema }
+    s.clone()
+}
+
+priv fn optional_text(o: sdk.Object, k: str) -> str fails { DefinitionError } {
+    if o.lookup(k).is_none() { return "" }
+    text(o, k)?
+}
+
+priv fn length(s: str, limit: u64) fails { DefinitionError } {
+    if s.is_empty() { fail .Schema }
+    let count: u64 = 0
+    for c in s.chars() {
+        count += 1
+        if count > limit { fail .Schema }
+    }
+}
+
+priv fn integer(o: sdk.Object, k: str, low: u64, high: u64) fails { DefinitionError } {
+    let .Some(.Number(n)) = o.lookup(k) else { fail .Schema }
+    let count = n.cardinality() ?? fail .Schema
+    if count < low || count > high { fail .Schema }
+}
+
+priv fn items(o: sdk.Object, k: str, low: u64, high: u64) -> Vec<sdk.Value> fails { DefinitionError } {
+    let .Some(.Items(xs)) = o.lookup(k) else { fail .Schema }
+    if xs.len() < low || xs.len() > high { fail .Schema }
+    xs.clone()
+}
+
+priv fn one_of(o: sdk.Object, k: str, choices: Vec<str>) fails { DefinitionError } {
+    if !choices.contains(text(o, k)?) { fail .Schema }
+}
+
+priv fn window(o: sdk.Object, k: str) -> str fails { DefinitionError } {
+    one_of(o, k, ["1h", "6h", "24h", "7d"])?
+    text(o, k)?
+}
+
+priv fn labels(o: sdk.Object) fails { DefinitionError } {
+    for k in ["label", "title"] {
+        if o.lookup(k).is_some() { length(text(o, k)?, 120)? }
+    }
+    if o.lookup("words").is_some() {
+        let words = obj(o, "words")?
+        fields(words, ["true", "false"], [])?
+        length(text(words, "true")?, 40)?
+        length(text(words, "false")?, 40)?
+    }
+    if o.lookup("layout").is_some() { one_of(o, "layout", ["tile", "card"])? }
+    if o.lookup("trend").is_some() { let _ = window(o, "trend")? }
+    if o.lookup("window").is_some() { let _ = window(o, "window")? }
+}

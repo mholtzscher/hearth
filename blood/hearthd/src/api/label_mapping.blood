@@ -1,0 +1,19 @@
+namespace hearthd.api
+
+@derive(std.Json)
+priv struct LabelBody {
+    id: str, name: str, kind: str, created_at: str, updated_at: str,
+}
+
+priv fn label_body(label: hearthd.core.devices.Label) -> LabelBody {
+    LabelBody {
+        id: label.id.clone(), name: label.name.clone(),
+        kind: match label.kind { .Area => "area", .Tag => "tag" },
+        created_at: std.time.format_rfc3339(label.created_at),
+        updated_at: std.time.format_rfc3339(label.updated_at),
+    }
+}
+
+priv fn invalid_label_id() -> Response {
+    problem(400, "label_id must be a canonical Hearth Label ID")
+}

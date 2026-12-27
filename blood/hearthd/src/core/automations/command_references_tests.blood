@@ -1,0 +1,48 @@
+namespace hearthd.core.automations
+
+test "Command references enforce current controls and defer only expression values" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("controls.db")?, .Create)?
+        defer db.close()?
+        let site = hearthd.core.devices.garden(mut db, std.time.parse_rfc3339("2026-01-01T00:00:01Z")?)?
+        let dynamic = ValueBinding.expression("vars.args", false)?
+        db.batch("""
+            UPDATE entities SET enabled=0,type_id='hearth.mediaplayer/v1',
+                support_json='{"state":{},"operations":{"set_playback":{"states":["playing"]}}}'
+            """)?
+        validate_command_reference(mut db, site.entity, "set_playback", dynamic)?
+        validate_command_reference(mut db, site.entity, "set_playback", decode_binding(r#"{"state":"playing"}"#)?)?
+        for bad in [r#"{"state":"paused"}"#, "true", "[]"] {
+            let binding = decode_binding(bad)?
+            assert try {
+                validate_command_reference(mut db, site.entity, "set_playback", binding)?
+                false
+            } catch { DefinitionError.Invalid => true, _ => ? }
+        }
+        assert try {
+            validate_command_reference(mut db, site.entity, "seek", dynamic)?
+            false
+        } catch { DefinitionError.Invalid => true, _ => ? }
+
+        db.batch("""
+            UPDATE entities SET type_id='hearth.enumaction/v1',
+                support_json='{"state":{},"operations":{"trigger":{"values":["blink"]}}}'
+            """)?
+        validate_command_reference(mut db, site.entity, "trigger", dynamic)?
+        validate_command_reference(mut db, site.entity, "trigger", decode_binding(r#"{"name":"blink"}"#)?)?
+        assert try {
+            validate_command_reference(mut db, site.entity, "trigger", decode_binding(r#"{"name":"party"}"#)?)?
+            false
+        } catch { DefinitionError.Invalid => true, _ => ? }
+
+        db.batch("""
+            UPDATE entities SET type_id='hearth.lock/v1',support_json='{"state":{},"operations":{}}'
+            """)?
+        assert try {
+            validate_command_reference(mut db, site.entity, "set", dynamic)?
+            false
+        } catch { DefinitionError.Invalid => true, _ => ? }
+    }
+}

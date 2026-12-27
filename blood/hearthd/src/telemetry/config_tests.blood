@@ -1,0 +1,211 @@
+namespace hearthd.telemetry
+
+priv fn loaded(version: str) -> ExportSettings needs { std.sys.Env, std.sys.Random } fails { ConfigError } {
+    match configuration(version)? {
+        .Some(settings) => settings,
+        .None => fail ConfigError {},
+    }
+}
+
+priv fn header_pairs(headers: Headers) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let entries = headers.entries()
+    for i in 0..headers.len() {
+        out.push((entries[i].name().to_owned(), entries[i].value().to_owned()))
+    }
+    out
+}
+
+test "telemetry is off by default and when disabled" {
+    provide { std.sys.Env.Test, std.sys.Random.Fixed } {
+        assert configuration("0.46.0")?.is_none()
+        std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_ENDPOINT", "   ")
+        assert configuration("0.46.0")?.is_none()
+        std.sys.Env.Test.set("OTEL_SDK_DISABLED", " TRUE ")
+        std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:4318")
+        std.sys.Env.Test.set("OTEL_TRACES_SAMPLER", "bad")
+        assert configuration("0.46.0")?.is_none()
+    }
+}
+
+test "base endpoint defaults signal paths and query" {
+    provide { std.sys.Env.Test, std.sys.Random.Fixed } {
+        std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_ENDPOINT", " http://clickstack:4318/base/?tenant=a ")
+        let settings = loaded("0.46.0")?
+        let .Some(traces) = settings.traces_endpoint() else { assert false; return }
+        let .Some(logs) = settings.logs_endpoint() else { assert false; return }
+        let .Some(metrics) = settings.metrics_endpoint() else { assert false; return }
+        assert traces == "http://clickstack:4318/base/v1/traces?tenant=a"
+        assert metrics == "http://clickstack:4318/base/v1/metrics?tenant=a"
+        assert logs == "http://clickstack:4318/base/v1/logs?tenant=a"
+        assert settings.metric_export_interval_ms() == 60000
+    }
+}
+
+test "explicit endpoints and signal switches override defaults" {
+    provide { std.sys.Env.Test, std.sys.Random.Fixed } {
+        std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_ENDPOINT", "http://base:4318")
+        std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "https://traces.example/custom?x=1")
+        std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", "http://logs.example/logs")
+        std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "https://metrics.example:4443/m")
+        std.sys.Env.Test.set("OTEL_METRIC_EXPORT_INTERVAL", " 1500 ")
+        let settings = loaded("0.46.0")?
+        assert settings.traces_endpoint() == .Some("https://traces.example/custom?x=1")
+        assert settings.logs_endpoint() == .Some("http://logs.example/logs")
+        assert settings.metrics_endpoint() == .Some("https://metrics.example:4443/m")
+        assert settings.metric_export_interval_ms() == 1500
+
+        std.sys.Env.Test.set("OTEL_LOGS_EXPORTER", " none ")
+        std.sys.Env.Test.set("OTEL_METRICS_EXPORTER", "NONE")
+        let reduced = loaded("0.46.0")?
+        assert reduced.logs_endpoint().is_none()
+        assert reduced.metrics_endpoint().is_none()
+        assert reduced.traces_endpoint() == .Some("https://traces.example/custom?x=1")
+    }
+}
+
+test "traces-only endpoint uses localhost defaults" {
+    provide { std.sys.Env.Test, std.sys.Random.Fixed } {
+        std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "http://traces.example:4318")
+        let settings = loaded("0.46.0")?
+        assert settings.traces_endpoint() == .Some("http://traces.example:4318")
+        assert settings.logs_endpoint() == .Some("http://localhost:4318/v1/logs")
+        assert settings.metrics_endpoint() == .Some("http://localhost:4318/v1/metrics")
+    }
+}
+
+test "configuration exposes headers, interval and resource" {
+    provide { std.sys.Env.Test, std.sys.Random.Fixed } {
+        std.sys.Env.Test.set_hostname("node-1")
+        std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_ENDPOINT", "http://collector:4318")
+        std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_HEADERS", "authorization=Bearer%20key%3D1, x-test=a+b")
+        std.sys.Env.Test.set("OTEL_RESOURCE_ATTRIBUTES", "deployment.environment=wanda")
+        std.sys.Env.Test.set("OTEL_TRACES_SAMPLER", "always_off")
+        let settings = loaded("0.46.0")?
+        let headers = settings.headers()
+        assert headers.len() == 2
+        assert headers.entries()[0].name() == "authorization"
+        assert headers.entries()[0].value() == "Bearer key=1"
+        assert headers.entries()[1].name() == "x-test"
+        assert headers.entries()[1].value() == "a+b"
+        let resource = settings.resource()
+        assert lookup_attribute(resource, "service.name") == .Some("hearthd")
+        assert lookup_attribute(resource, "service.version") == .Some("0.46.0")
+        assert lookup_attribute(resource, "host.name") == .Some("node-1")
+        assert lookup_attribute(resource, "deployment.environment") == .Some("wanda")
+        assert !settings.sampler().sample("00000000000000000000000000000000")
+    }
+}
+
+test "malformed enabled settings fail without partial settings" {
+    provide { std.sys.Env.Test, std.sys.Random.Fixed } {
+        std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_ENDPOINT", "http://collector:4318")
+        for bad in [
+            "ftp://collector:4318", "unix:///tmp/otel.sock", "http:///path",
+            "http://collector:0", "http://user@collector", "http://collector/#frag",
+            "http://collector/%zz", "http://collector/a b", "http://collector:4318\\v1",
+            "https://", "http://:4318",
+        ] {
+            std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_ENDPOINT", bad)
+            assert (try configuration("0.46.0")).is_err()
+        }
+
+        std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_ENDPOINT", "http://collector:4318")
+        for bad in ["0", "-1", "NaN", "inf", "1.5", "abc", "9223372036855"] {
+            std.sys.Env.Test.set("OTEL_METRIC_EXPORT_INTERVAL", bad)
+            assert (try configuration("0.46.0")).is_err()
+        }
+        std.sys.Env.Test.set("OTEL_METRIC_EXPORT_INTERVAL", "1")
+        std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_HEADERS", "content-type=text/plain")
+        assert (try configuration("0.46.0")).is_err()
+        std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_HEADERS", "x=ok")
+        std.sys.Env.Test.set("OTEL_RESOURCE_ATTRIBUTES", "missing")
+        assert (try configuration("0.46.0")).is_err()
+        std.sys.Env.Test.set("OTEL_RESOURCE_ATTRIBUTES", "a=b")
+        std.sys.Env.Test.set("OTEL_TRACES_SAMPLER", "unknown")
+        assert (try configuration("0.46.0")).is_err()
+    }
+}
+
+test "configured endpoints and headers satisfy the post boundary" {
+    provide { std.sys.Env.Test, std.sys.Random.Fixed } {
+        std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_ENDPOINT", "http://clickstack:4318/base/?tenant=a")
+        std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_HEADERS", "authorization=Bearer%20one, x-tag=a, X-Tag=b, authorization=Bearer%20two")
+        let settings = loaded("0.46.0")?
+        let headers = settings.headers()
+        assert headers.len() == 2
+        assert headers.entries()[0].name() == "authorization"
+        assert headers.entries()[0].value() == "Bearer two"
+        assert headers.entries()[1].name() == "X-Tag"
+        assert headers.entries()[1].value() == "b"
+        let pairs = header_pairs(headers)
+        let .Some(traces) = settings.traces_endpoint() else { assert false; return }
+        let .Some(logs) = settings.logs_endpoint() else { assert false; return }
+        let .Some(metrics) = settings.metrics_endpoint() else { assert false; return }
+        assert valid_request(traces, pairs, "{}", 1000)
+        assert valid_request(logs, pairs, "{}", 1000)
+        assert valid_request(metrics, pairs, "{}", 1000)
+
+        std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_ENDPOINT", "HTTPS://[::1]:4443/base?x=a%2Fb")
+        std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_HEADERS", "")
+        let explicit = loaded("0.46.0")?
+        let empty: Vec<(str, str)> = []
+        let .Some(explicit_traces) = explicit.traces_endpoint() else { assert false; return }
+        assert explicit_traces == "HTTPS://[::1]:4443/base/v1/traces?x=a%2Fb"
+        assert valid_request(explicit_traces, empty, "", 1)
+        let .Some(explicit_logs) = explicit.logs_endpoint() else { assert false; return }
+        assert valid_request(explicit_logs, empty, "", 1)
+        let .Some(explicit_metrics) = explicit.metrics_endpoint() else { assert false; return }
+        assert valid_request(explicit_metrics, empty, "", 1)
+    }
+}
+
+test "configuration bounds explicit and expanded signal endpoints" {
+    provide { std.sys.Env.Test, std.sys.Random.Fixed } {
+        let base = "http://collector/"
+        while base.len() < 8192 { base.push("a") }
+        assert base.len() == 8192
+        assert valid_endpoint(base)
+        std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_ENDPOINT", base)
+        assert (try configuration("0.46.0")).is_err()
+        std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "http://traces.example/v1/traces")
+        assert (try configuration("0.46.0")).is_err()
+
+        let fitted = "http://collector/"
+        while fitted.len() < 8181 { fitted.push("a") }
+        assert fitted.len() == 8181
+        std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_ENDPOINT", fitted)
+        std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "")
+        let settings = loaded("0.46.0")?
+        let .Some(metrics) = settings.metrics_endpoint() else { assert false; return }
+        assert metrics.len() == 8192
+        let empty: Vec<(str, str)> = []
+        let .Some(traces) = settings.traces_endpoint() else { assert false; return }
+        let .Some(logs) = settings.logs_endpoint() else { assert false; return }
+        assert valid_request(metrics, empty, "", 1000)
+        assert valid_request(traces, empty, "", 1000)
+        assert valid_request(logs, empty, "", 1000)
+
+        let too_long = "http://collector/"
+        while too_long.len() < 8193 { too_long.push("a") }
+        std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_ENDPOINT", "http://collector:4318")
+        std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", too_long)
+        assert (try configuration("0.46.0")).is_err()
+    }
+}
+
+test "invalid enabled export components reject the whole configuration" {
+    provide { std.sys.Env.Test, std.sys.Random.Fixed } {
+        std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_ENDPOINT", "http://collector:4318")
+        std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "http://traces.example/v1/traces")
+        std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", "http://logs.example/v1/logs")
+        std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "ftp://bad")
+        assert (try configuration("0.46.0")).is_err()
+        std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "")
+        std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", "http://logs.example/%zz")
+        assert (try configuration("0.46.0")).is_err()
+        std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", "")
+        std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_HEADERS", "x=ok, authorization=")
+        assert (try configuration("0.46.0")).is_err()
+    }
+}

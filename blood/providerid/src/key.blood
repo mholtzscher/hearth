@@ -1,0 +1,36 @@
+namespace providerid
+
+@derive(Copy)
+pub struct Error {}
+
+pub shareable extern service Native {
+    fn key(text: [u8], mut out: [u8]) -> i32 = "hearth_providerid_key"
+}
+
+priv fn digest(text: str) -> Vec<u8> needs { Native } fails { Error } {
+    let out: Vec<u8> = Vec.filled(32, 0)
+    if Native.key(text, mut out.items.slice_mut(0, 32)) != 1 { fail Error {} }
+    out
+}
+
+pub fn hex(text: str) -> str needs { Native } fails { Error } {
+    std.enc.hex_str(digest(text)?)
+}
+
+/// RFC 4648 with lowercase letters and no padding for public external IDs.
+pub fn base32(text: str) -> str needs { Native } fails { Error } {
+    let alphabet = "abcdefghijklmnopqrstuvwxyz234567"
+    let out = std.bytes.Bytes.with_capacity(52)
+    let bits: u64 = 0
+    let pending: u64 = 0
+    for byte in digest(text)? {
+        pending = (pending << 8) | byte.to_u64()
+        bits += 8
+        while bits >= 5 {
+            bits -= 5
+            out.push_byte(alphabet.byte((pending >> bits) & 31))
+        }
+    }
+    out.push_byte(alphabet.byte((pending & 1) << 4))
+    out.to_str() ?? { fail Error {} }
+}

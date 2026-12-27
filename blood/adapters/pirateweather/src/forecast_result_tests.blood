@@ -1,0 +1,54 @@
+namespace pirateweather
+
+test "fresh hourly result truncates before invalid tail and retains provider text and Celsius" {
+    provide { std.sys.Host } {
+        let catalog = functions()?
+        let call = forecast_call(catalog, "get_hourly_forecast", r#"{"hours":1}"#)?
+        let request = forecast_request(catalog, call.revision(), call)?
+        let body = r#"{"flags":{"units":"si"},"timezone":"UTC","hourly":{"data":[{"time":0,"temperature":0,"apparentTemperature":-1.25,"humidity":0.42,"summary":"","icon":"moon","precipType":"snow"},null]}}"#
+        let result = forecast_result(request, body, "Home", std.time.Timestamp { ns: 123000000 })?
+        let expected = sdk.Object.parse(r#"{"location_name":"Home","retrieved_at":"1970-01-01T00:00:00.123Z","timezone":"UTC","periods":[{"starts_at":"1970-01-01T00:00:00Z","temperature":0,"apparent_temperature":-1.25,"humidity":42,"summary":"","icon":"moon","precipitation_type":"snow"}]}"#)?
+        assert result.object().equivalent(expected)
+        assert hourly_state(provider_document(body)?).is_none()
+    }
+}
+
+test "fresh daily result accepts fewer periods and reports local date with UTC starts" {
+    provide { std.sys.Host } {
+        let catalog = functions()?
+        let call = forecast_call(catalog, "get_daily_forecast", r#"{"days":8}"#)?
+        let request = forecast_request(catalog, call.revision(), call)?
+        let body = r#"{"flags":{"units":"si"},"timezone":"America/New_York","daily":{"data":[{"time":0,"temperatureMin":-3,"temperatureMax":0,"precipProbability":0.5}]}}"#
+        let result = forecast_result(request, body, "Home", std.time.Timestamp { ns: 0 })?
+        let expected = sdk.Object.parse(r#"{"location_name":"Home","retrieved_at":"1970-01-01T00:00:00Z","timezone":"America/New_York","periods":[{"starts_at":"1970-01-01T00:00:00Z","date":"1969-12-31","temperature_min":-3,"temperature_max":0,"precipitation_probability":50}]}"#)?
+        assert result.object().equivalent(expected)
+    }
+}
+
+test "48 hourly State periods survive oversized Function output and ignore the 49th period" {
+    provide { std.sys.Host } {
+        let summary = ""
+        for _ in 0..512 { summary.push("<") }
+        let body = r#"{"flags":{"units":"si"},"timezone":"UTC","hourly":{"data":["#
+        for i in 0..48 { body.push("{\"time\":$i,\"summary\":\"$summary\",\"temperature\":0},") }
+        body.push("null]}}")
+        let root = provider_document(body)?
+        assert hourly_state(root) is .Some(f) && f.periods().len() == 48
+        let catalog = functions()?
+        let call = forecast_call(catalog, "get_hourly_forecast", r#"{"hours":48}"#)?
+        let request = forecast_request(catalog, call.revision(), call)?
+        assert (try forecast_result(request, body, "Home", std.time.Timestamp { ns: 0 })) is .Err(.InvalidResponse)
+    }
+}
+
+test "daily Function orders by instant while State also requires distinct local dates" {
+    provide { std.sys.Host } {
+        let body = r#"{"flags":{"units":"si"},"timezone":"UTC","daily":{"data":[{"time":0,"temperatureMin":0},{"time":1,"temperatureMax":1}]}}"#
+        let catalog = functions()?
+        let call = forecast_call(catalog, "get_daily_forecast", r#"{"days":2}"#)?
+        let request = forecast_request(catalog, call.revision(), call)?
+        let result = forecast_result(request, body, "Home", std.time.Timestamp { ns: 0 })?
+        assert result.object().lookup("periods") is .Some(.Items(items)) && items.len() == 2
+        assert daily_state(provider_document(body)?).is_none()
+    }
+}

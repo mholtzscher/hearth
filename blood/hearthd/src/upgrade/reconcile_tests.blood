@@ -1,0 +1,293 @@
+namespace hearthd.upgrade
+
+priv fn reconcile_marker_present(mut db: hearthd.storage.Database) -> bool
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let present = false
+    db.query("SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='hearth_schema'", []) { row =>
+        let .Integer(count) = row[0] else { return .Err(.InvalidColumn) }
+        present = count == 1
+        .Ok(())
+    }?
+    present
+}
+
+priv fn reconcile_max_order(mut db: hearthd.storage.Database) -> i64
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let order: i64 = 0
+    db.query("SELECT coalesce(max(receive_order),0) FROM health_transitions", []) { row =>
+        let .Integer(value) = row[0] else { return .Err(.InvalidColumn) }
+        order = value
+        .Ok(())
+    }?
+    order
+}
+
+priv fn reconcile_seed_entity(mut db: hearthd.storage.Database, at: std.time.Timestamp) -> sdk.EntityId
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, sdk.IdentityError } {
+    let entity = sdk.EntityId.parse("ent_01950000-0000-7000-8000-000000000001")?
+    db.begin()?
+    db.batch("""
+        INSERT INTO devices(id,kind,name,created_at,updated_at)
+        VALUES('dev_01950000-0000-7000-8000-000000000001','weather','Station','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z');
+        INSERT INTO entities(id,device_id,name,type_id,support_json,created_at,updated_at,enabled)
+        VALUES('ent_01950000-0000-7000-8000-000000000001','dev_01950000-0000-7000-8000-000000000001','Temp',
+          'hearth.numericsensor/v1',
+          '{"state":{"unit":"Cel","quantity_kind":"temperature","minimum":-50,"maximum":60},"operations":{}}',
+          '2026-01-01T00:00:00Z','2026-01-01T00:00:00Z',0);
+        INSERT INTO adapter_bindings(adapter_id,binding_key,device_id,external_device_id,created_at,updated_at)
+        VALUES('one','station','dev_01950000-0000-7000-8000-000000000001','station',
+          '2026-01-01T00:00:00Z','2026-01-01T00:00:00Z');
+        INSERT INTO adapter_entity_mappings(adapter_id,binding_key,entity_key,entity_id,external_entity_id,created_at,updated_at)
+        VALUES('one','station','temp','ent_01950000-0000-7000-8000-000000000001','temp',
+          '2026-01-01T00:00:00Z','2026-01-01T00:00:00Z');
+        """)?
+    hearthd.core.devices.establish_availability(mut db, entity, at)?
+    db.commit()?
+    move entity
+}
+
+priv fn reconcile_available(entity: sdk.EntityId, suffix: str, at: std.time.Timestamp) -> sdk.Availability
+    fails { sdk.IdentityError, sdk.AvailabilityValueError } {
+    let id = sdk.AvailabilityId.parse("avl_01950000-0000-7000-8000-00000000000$suffix")?
+    sdk.Availability.new(move id, [sdk.AvailabilityEntry {
+        entity: entity.clone(), status: .Available, source_observed_at: at,
+    }])?
+}
+
+test "reconcile expires abandoned stale healthy runtime before comparing final availability" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let a = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let b = std.time.parse_rfc3339("2026-01-02T00:00:00Z")?
+        let c = std.time.parse_rfc3339("2026-01-03T00:00:00Z")?
+        let d = std.time.parse_rfc3339("2026-01-04T00:00:00Z")?
+        let e = std.time.parse_rfc3339("2026-01-05T00:00:00Z")?
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+        defer db.close()?
+        let run = hearthd.core.adapters.activate(mut db, "one", "weather", "1", a)?
+        let rev = sdk.HealthRevision.new(
+            hearthd.core.adapters.record_health(mut db, "one", run, .Healthy, b, b)?)?
+        let entity = reconcile_seed_entity(mut db, c)?
+        let _ = hearthd.core.devices.report_availability(
+            mut db, "one", run.clone(), rev, reconcile_available(entity, "1", d)?, d)?
+        let cutoff = reconcile_max_order(mut db)?
+        assert cutoff == 4
+        db.batch("DROP TABLE hearth_schema")?
+        reconcile(mut db, cutoff, e)?
+        assert !reconcile_marker_present(mut db)?
+        let ended = false
+        db.query("""
+            SELECT r.ended_at,r.end_reason,i.active_runtime_id,i.health_status,
+                   i.health_reason_code,i.health_since
+            FROM adapter_runtimes r JOIN adapter_instances i ON i.adapter_id=r.adapter_id
+            WHERE r.runtime_id=?
+            """, [.Text(run)]) { row =>
+            let .Text(ended_at) = row[0] else { return .Err(.InvalidColumn) }
+            let .Text(reason) = row[1] else { return .Err(.InvalidColumn) }
+            let .Text(status) = row[3] else { return .Err(.InvalidColumn) }
+            let .Text(code) = row[4] else { return .Err(.InvalidColumn) }
+            let .Text(since) = row[5] else { return .Err(.InvalidColumn) }
+            ended = ended_at == hearthd.core.storage_time(e)
+                && reason == "hearth.core_restarted" && row[2] is .Null
+                && status == "unhealthy" && code == "hearth.core_restarted"
+                && since == hearthd.core.storage_time(e)
+            .Ok(())
+        }?
+        assert ended
+        db.begin()?
+        db.publish_schema(cutoff)?
+        db.commit()?
+        let rows = hearthd.core.devices.availability_history(mut db, entity, .None, 20)?
+        assert rows.len() == 3
+        assert rows[0].status is .Unavailable("hearth.core_restarted") && rows[0].since == e
+        assert rows[0].source == "adapter_health" && rows[0].source_observed_at is .None
+        assert rows[1].status is .Available && rows[1].since == d && rows[1].source == "entity_report"
+        assert rows[2].status is .Unknown("hearth.awaiting_entity_report")
+        assert rows[2].since == c && rows[2].source == "core"
+        let .Some(current) = hearthd.core.devices.get_entity(mut db, entity)?
+        else { fail hearthd.storage.StorageError.InvalidColumn }
+        assert current.availability.status is .Unavailable("hearth.core_restarted")
+        assert current.availability.since == e && current.source == "adapter_health"
+    }
+}
+
+test "reconcile seeds one baseline when final reason differs and repeats cleanly" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let a = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let b = std.time.parse_rfc3339("2026-01-02T00:00:00Z")?
+        let c = std.time.parse_rfc3339("2026-01-03T00:00:00Z")?
+        let d = std.time.parse_rfc3339("2026-01-04T00:00:00Z")?
+        let e = std.time.parse_rfc3339("2026-01-05T00:00:00Z")?
+        let f = std.time.parse_rfc3339("2026-01-06T00:00:00Z")?
+        let g = std.time.parse_rfc3339("2026-01-07T00:00:00Z")?
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+        defer db.close()?
+        let run = hearthd.core.adapters.activate(mut db, "one", "weather", "1", a)?
+        let rev = sdk.HealthRevision.new(
+            hearthd.core.adapters.record_health(mut db, "one", run, .Healthy, b, b)?)?
+        let entity = reconcile_seed_entity(mut db, c)?
+        let down = sdk.Availability.new(
+            sdk.AvailabilityId.parse("avl_01950000-0000-7000-8000-000000000002")?, [
+            sdk.AvailabilityEntry {
+                entity: entity.clone(),
+                status: .Unavailable(sdk.HealthReason.parse("adapter.down")?),
+                source_observed_at: d,
+            },
+        ])?
+        let _ = hearthd.core.devices.report_availability(
+            mut db, "one", run, rev, down, d)?
+        hearthd.core.adapters.fence(mut db, "one", run, .Stopped, e)?
+        let cutoff = reconcile_max_order(mut db)?
+        assert cutoff == 5
+        db.batch("DROP TABLE hearth_schema")?
+        reconcile(mut db, cutoff, f)?
+        reconcile(mut db, cutoff, g)?
+        assert !reconcile_marker_present(mut db)?
+        let baselines = false
+        db.query("""
+            SELECT count(*), min(observed_at), max(observed_at)
+            FROM health_transitions
+            WHERE resource_kind='entity' AND entity_id=? AND source='core'
+              AND status='unavailable' AND reason_code='hearth.stopped'
+            """, [.Text(entity.as_str().to_owned())]) { row =>
+            let .Integer(count) = row[0] else { return .Err(.InvalidColumn) }
+            let .Text(first) = row[1] else { return .Err(.InvalidColumn) }
+            let .Text(last) = row[2] else { return .Err(.InvalidColumn) }
+            baselines = count == 1 && first == hearthd.core.storage_time(f)
+                && last == hearthd.core.storage_time(f)
+            .Ok(())
+        }?
+        assert baselines
+        db.begin()?
+        db.publish_schema(cutoff)?
+        db.commit()?
+        let rows = hearthd.core.devices.availability_history(mut db, entity, .None, 20)?
+        assert rows.len() == 3
+        assert rows[0].status is .Unavailable("hearth.stopped") && rows[0].since == f
+        assert rows[0].source == "core"
+        assert rows[1].status is .Unavailable("adapter.down") && rows[1].since == d
+        assert rows[1].source == "entity_report"
+        assert rows[2].status is .Unknown("hearth.awaiting_entity_report")
+        assert rows[2].since == c && rows[2].source == "core"
+        let .Some(current) = hearthd.core.devices.get_entity(mut db, entity)?
+        else { fail hearthd.storage.StorageError.InvalidColumn }
+        assert current.availability.status is .Unavailable("hearth.stopped")
+        assert current.availability.since == f && current.source == "adapter_health"
+    }
+}
+
+test "reconcile clean empty and inactive stores make no changes" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let a = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let b = std.time.parse_rfc3339("2026-01-02T00:00:00Z")?
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+        defer db.close()?
+        db.batch("DROP TABLE hearth_schema")?
+        assert (try reconcile(mut db, -1, a)) is .Err(.InvalidInput)
+        assert !reconcile_marker_present(mut db)?
+        reconcile(mut db, 0, a)?
+        assert !reconcile_marker_present(mut db)?
+        let total = false
+        db.query("""
+            SELECT (SELECT count(*) FROM entities),
+                   (SELECT count(*) FROM health_transitions),
+                   (SELECT count(*) FROM adapter_runtimes)
+            """, []) { row =>
+            total = row[0] == .Integer(0) && row[1] == .Integer(0) && row[2] == .Integer(0)
+            .Ok(())
+        }?
+        assert total
+        db.batch("""
+            INSERT INTO adapter_instances(adapter_id, health_status, health_reason_code,
+                health_source, health_since, health_evidence_at, health_source_observed_at,
+                health_revision, retired_at)
+            VALUES('idle','unknown','hearth.awaiting_health','core',
+                '2026-01-01T00:00:00Z','2026-01-01T00:00:00Z',NULL,1,'2026-01-01T00:00:00Z');
+            INSERT INTO health_transitions(resource_kind, adapter_id, status, reason_code,
+                source, observed_at)
+            VALUES('adapter','idle','unknown','hearth.awaiting_health','core',
+                '2026-01-01T00:00:00Z');
+            """)?
+        assert reconcile_max_order(mut db)? == 1
+        reconcile(mut db, 1, b)?
+        assert reconcile_max_order(mut db)? == 1
+        let unchanged = false
+        db.query("""
+            SELECT count(*), max(observed_at) FROM health_transitions
+            WHERE resource_kind='adapter' AND adapter_id='idle' AND reason_code='hearth.awaiting_health'
+            """, []) { row =>
+            unchanged = row[0] == .Integer(1) && row[1] == .Text("2026-01-01T00:00:00Z")
+            .Ok(())
+        }?
+        assert unchanged
+        assert !reconcile_marker_present(mut db)?
+    }
+}
+
+test "reconcile pages bounded persisted entity keys without duplicate baselines" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+        defer db.close()?
+        db.batch("DROP TABLE hearth_schema")?
+        db.batch("""
+            INSERT INTO adapter_instances(adapter_id, health_status, health_reason_code,
+                health_source, health_since, health_evidence_at, health_source_observed_at,
+                health_revision)
+            VALUES('one','healthy',NULL,'core',
+                '2026-01-01T00:00:00Z','2026-01-01T00:00:00Z',NULL,1);
+            WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<205)
+            INSERT INTO devices(id, kind, name, created_at, updated_at)
+            SELECT printf('dev_01950000-0000-7000-8000-%012x', x), 'sensor', 'Device',
+                '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z' FROM n;
+            WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<205)
+            INSERT INTO entities(id, device_id, name, type_id, support_json,
+                created_at, updated_at, enabled)
+            SELECT printf('ent_01950000-0000-7000-8000-%012x', x),
+                printf('dev_01950000-0000-7000-8000-%012x', x), 'Entity',
+                'hearth.binarysensor/v1', '{"state":{},"operations":{}}',
+                '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 1 FROM n;
+            WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<205)
+            INSERT INTO adapter_bindings(adapter_id, binding_key, device_id,
+                external_device_id, created_at, updated_at)
+            SELECT 'one', printf('binding-%03x', x),
+                printf('dev_01950000-0000-7000-8000-%012x', x),
+                printf('device-%03x', x), '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z' FROM n;
+            WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<205)
+            INSERT INTO adapter_entity_mappings(adapter_id, binding_key, entity_key,
+                entity_id, external_entity_id, created_at, updated_at)
+            SELECT 'one', printf('binding-%03x', x), 'level',
+                printf('ent_01950000-0000-7000-8000-%012x', x),
+                printf('external-%03x', x), '2026-01-01T00:00:00Z',
+                '2026-01-01T00:00:00Z' FROM n;
+            """)?
+        reconcile(mut db, 0, at)?
+        assert !reconcile_marker_present(mut db)?
+        let baselines = false
+        db.query("""
+            SELECT count(*), count(DISTINCT entity_id), count(DISTINCT receive_order),
+                   min(observed_at), max(observed_at)
+            FROM health_transitions
+            WHERE resource_kind='entity' AND source='core' AND status='unknown'
+              AND reason_code='hearth.awaiting_entity_report'
+            """, []) { row =>
+            let .Integer(count) = row[0] else { return .Err(.InvalidColumn) }
+            let .Integer(entities) = row[1] else { return .Err(.InvalidColumn) }
+            let .Integer(orders) = row[2] else { return .Err(.InvalidColumn) }
+            let .Text(first) = row[3] else { return .Err(.InvalidColumn) }
+            let .Text(last) = row[4] else { return .Err(.InvalidColumn) }
+            baselines = count == 205 && entities == 205 && orders == 205
+                && first == hearthd.core.storage_time(at)
+                && last == hearthd.core.storage_time(at)
+            .Ok(())
+        }?
+        assert baselines
+    }
+}

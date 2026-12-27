@@ -1,0 +1,24 @@
+namespace hearthd.tools
+
+priv fn write_target(p: Parameters) -> str fails { ToolResult } {
+    if p.lookup("automation_id").is_none() { fail invalid_parameters(.MissingProperty("automation_id")) }
+    let id = p.text("automation_id") ?? fail failure("invalid_automation_id", "automation_id must be a JSON string", "{}")
+    if !hearthd.core.automations.automation_id_valid(id) {
+        fail failure("invalid_automation_id", "automation_id is not canonical", "{}")
+    }
+    move id
+}
+
+priv fn write_revision(p: Parameters) -> i64 fails { ToolResult } {
+    if p.lookup("expected_revision").is_none() { fail invalid_parameters(.MissingProperty("expected_revision")) }
+    let n = p.integer("expected_revision") ?? fail failure("invalid_revision", "expected_revision must be an integer", "{}")
+    if n < 1 { fail failure("invalid_revision", "expected_revision must be at least 1", "{}") }
+    n
+}
+
+priv fn write_definition(p: Parameters) -> hearthd.core.automations.Definition fails { ToolResult } {
+    let text = p.raw("definition") catch { e => fail invalid_parameters(e) }
+    hearthd.core.automations.parse_proposal(text) catch {
+        hearthd.core.automations.DefinitionFailure.Invalid(issues) => fail definition_failure(issues),
+    }
+}

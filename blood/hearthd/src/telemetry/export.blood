@@ -1,0 +1,60 @@
+namespace hearthd.telemetry
+
+/// One running OTLP/HTTP export owner. Closing signals the final flush with a
+/// single absolute monotonic deadline, joins the worker, and releases its share.
+pub linear struct Exporter {
+    priv thread: std.sys.Thread<()>,
+    priv wake: std.sync.Channel<()>,
+    priv deadline: Shared<Atomic<u64>>,
+}
+
+/// Start the one export thread. Call only after configuration is present and
+/// the shutdown signal watcher is open. Failures leave counts disabled and
+/// release the transferred share.
+pub fn Exporter.start(counts: Shared<Mutex<Counts>>, move settings: ExportSettings) -> Exporter
+needs { std.sys.Threads, Collector, std.sys.Clock } fails { std.sys.IoError } {
+    let sampler = settings.sampler()
+    let interval_ns = settings.metric_export_interval_ms() * 1_000_000
+    let headers = export_worker_headers(settings.headers())
+    let deadline = Shared.new_atomic<u64>(0)
+    let wake = std.sync.Channel.new<()>(1)
+    let receiver = wake.with_receiver { rx => rx.share() }
+    let worker = ExportWorker {
+        counts: counts.share(),
+        settings: move settings,
+        headers: move headers,
+        wake: move receiver,
+        deadline: deadline.share(),
+        interval_ns: interval_ns,
+        started_wall_ns: 0,
+        next_metric_ns: 0,
+    }
+    let spawned = std.sys.Thread.spawn(move worker, std.sys.Thread.Options {}, { move worker =>
+        export_run_worker(move worker)
+    })
+    match move spawned {
+        .Ok(thread) => {
+            enable(counts, sampler)
+            Exporter { thread: move thread, wake: move wake, deadline: move deadline }
+        }
+        .Err(failure) => {
+            let std.sys.Thread.SpawnError { arg, error } = move failure
+            export_release_worker(move arg)
+            std.sync.Channel.release(move wake)
+            Shared.release_atomic(move deadline)
+            fail error
+        }
+    }
+}
+
+/// Signal the final flush with one absolute 5s budget, then join and release.
+pub fn Exporter.close(move exporter: Exporter) needs { std.sys.Clock } {
+    let Exporter { thread, wake, deadline } = move exporter
+    let now = std.sys.Clock.now()
+    let budget = now + EXPORT_SHUTDOWN_BUDGET_NS
+    deadline.with { slot => slot.store(budget, .Release) }
+    wake.close()
+    std.sys.Thread.join(move thread)
+    std.sync.Channel.release(move wake)
+    Shared.release_atomic(move deadline)
+}

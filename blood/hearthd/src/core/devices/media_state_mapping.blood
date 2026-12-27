@@ -1,0 +1,88 @@
+namespace hearthd.core.devices
+
+priv fn media_optional_text(doc: std.json.Cursor, keys: Vec<str>, key: str) -> Option<str> fails { MappingError } {
+    if !keys.contains(key) { return .None }
+    .Some(text(doc, key) ?? fail .InvalidState)
+}
+
+/// Retained observations do not depend on today's advertised controls.
+priv fn decode_media_state(s: sdk.MediaSupport, json: str) -> sdk.MediaState fails { MappingError } {
+    let doc = std.json.Cursor.new(json)
+    let keys = members(doc, ["album", "artist", "artwork_url", "duration_seconds", "grouping", "muted",
+        "playback", "position_anchored_at", "position_seconds", "title", "volume_percent"]) ?? fail .InvalidState
+    let raw = text(doc, "playback") ?? fail .InvalidState
+    let playback: sdk.MediaPlayback = if raw == "unknown" { .Unknown } else {
+        .Known(media_target(raw) ?? fail .InvalidState)
+    }
+    let grouping: sdk.MediaGrouping = match text(doc, "grouping") ?? fail .InvalidState {
+        "standalone" => .Standalone,
+        "grouped" => .Grouped,
+        "unknown" => .Unknown,
+        _ => fail .InvalidState,
+    }
+    let muted: Option<bool> = .None
+    if keys.contains("muted") {
+        let field = doc.field("muted") ?? fail .InvalidState
+        muted = .Some(field.as_bool() ?? fail .InvalidState)
+    }
+    let volume: Option<sdk.MediaVolume> = .None
+    if keys.contains("volume_percent") {
+        let n = media_integer(doc, "volume_percent") ?? fail .InvalidState
+        volume = .Some(sdk.MediaVolume.check(n) ?? fail .InvalidState)
+    }
+    let duration: Option<sdk.MediaDuration> = .None
+    if keys.contains("duration_seconds") {
+        let n = media_integer(doc, "duration_seconds") ?? fail .InvalidState
+        duration = .Some(sdk.MediaDuration.check(n) ?? fail .InvalidState)
+    }
+    let position: Option<sdk.MediaPosition> = .None
+    if keys.contains("position_seconds") != keys.contains("position_anchored_at") { fail .InvalidState }
+    if keys.contains("position_seconds") {
+        let n = media_integer(doc, "position_seconds") ?? fail .InvalidState
+        let seconds = sdk.MediaSeconds.check(n) ?? fail .InvalidState
+        let anchor = text(doc, "position_anchored_at") ?? fail .InvalidState
+        position = .Some(sdk.MediaPosition.new(seconds, anchor) ?? fail .InvalidState)
+    }
+    let title = media_optional_text(doc, keys, "title")?
+    let artist = media_optional_text(doc, keys, "artist")?
+    let album = media_optional_text(doc, keys, "album")?
+    let artwork = media_optional_text(doc, keys, "artwork_url")?
+    sdk.MediaState.new(playback, grouping, volume, muted, move title, move artist, move album,
+        duration, move position, move artwork) ?? fail .InvalidState
+}
+
+priv fn encode_media_state(value: sdk.MediaState) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    if value.album() is .Some(album) { w.field_str("album", album) }
+    if value.artist() is .Some(artist) { w.field_str("artist", artist) }
+    if value.artwork() is .Some(url) { w.field_str("artwork_url", url) }
+    if value.duration() is .Some(d) {
+        let seconds: i64 = d
+        w.field("duration_seconds", seconds)
+    }
+    let grouping = match value.grouping() {
+        .Standalone => "standalone",
+        .Grouped => "grouped",
+        .Unknown => "unknown",
+    }
+    w.field_str("grouping", grouping)
+    if value.muted() is .Some(muted) { w.field("muted", muted) }
+    let playback = match value.playback() {
+        .Known(target) => media_target_name(target),
+        .Unknown => "unknown",
+    }
+    w.field_str("playback", playback)
+    if value.position() is .Some(p) {
+        let seconds: i64 = p.seconds()
+        w.field_str("position_anchored_at", p.anchor())
+        w.field("position_seconds", seconds)
+    }
+    if value.title() is .Some(title) { w.field_str("title", title) }
+    if value.volume() is .Some(v) {
+        let percent: i64 = v
+        w.field("volume_percent", percent)
+    }
+    w.end_object()
+    w.finish()
+}

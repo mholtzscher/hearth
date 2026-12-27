@@ -1,0 +1,84 @@
+namespace hearthd
+
+priv linear struct ArtworkTransfer {
+    token: api.Token,
+    tag: str,
+    deadline: u64,
+    handle: transport.Handle,
+}
+
+pub linear struct ArtworkRequests { priv pending: Vec<ArtworkTransfer> }
+
+pub fn ArtworkRequests.new() -> ArtworkRequests {
+    ArtworkRequests { pending: Vec.new_linear<ArtworkTransfer>() }
+}
+
+pub fn ArtworkRequests.start(mut requests: ArtworkRequests, mut server: api.Server, mut db: storage.Database,
+    token: api.Token, entity_id: str)
+    needs { storage.SQLite, core.Digest, api.Http, transport.Https, std.sys.Clock } fails { api.HttpError } {
+    let source = api.get_entity_artwork(mut db, mut server, token, entity_id) catch {
+        api.HttpError.Gone => return
+        _ => ?
+    }
+    let .Some(image) = source else { return }
+    let handle = transport.Handle.new()
+    let deadline = std.sys.Clock.now() + 3000000000
+    if (try transport.Https.start(mut handle, .Artwork, image.url().to_owned(), "", [], core.devices.MAX_ARTWORK_BYTES, 3000)).is_err() {
+        transport.Https.close(move handle)
+        api.artwork_failure(mut server, token, false) catch {
+            api.HttpError.Gone => return
+            _ => ?
+        }
+        return
+    }
+    requests.pending.push_linear(ArtworkTransfer { token, tag: image.tag().to_owned(), deadline, handle: move handle })
+}
+
+priv fn artwork_done(mut server: api.Server, mut item: ArtworkTransfer) -> bool
+    needs { api.Http, transport.Https, std.sys.Clock } fails { api.HttpError } {
+    let _ = server.drained(item.token)?
+    if std.sys.Clock.now() >= item.deadline {
+        api.artwork_failure(mut server, item.token, true)?
+        return true
+    }
+    let result = transport.Https.poll(mut item.handle, 0)
+    let late = std.sys.Clock.now() >= item.deadline
+    if result is .Some(reply) {
+        if late || reply.timed_out || reply.status != 200 || reply.read_error || reply.over_limit {
+            api.artwork_failure(mut server, item.token, late || reply.timed_out)?
+        } else {
+            api.artwork_reply(mut server, item.token, item.tag, reply.body)?
+        }
+        return true
+    }
+    if late { api.artwork_failure(mut server, item.token, true)? }
+    late
+}
+
+priv fn release_artwork(move item: ArtworkTransfer) needs { transport.Https } {
+    let ArtworkTransfer { handle, .. } = move item
+    transport.Https.close(move handle)
+}
+
+pub fn ArtworkRequests.advance(mut requests: ArtworkRequests, mut server: api.Server)
+    needs { api.Http, transport.Https, std.sys.Clock } fails { api.HttpError } {
+    let old = std.mem.replace(mut requests.pending, Vec.new_linear<ArtworkTransfer>())
+    let failure: Option<api.HttpError> = .None
+    Vec.drain_with(move old) { move item =>
+        let done = artwork_done(mut server, mut item) catch {
+            api.HttpError.Gone => true
+            reason => {
+                failure = .Some(reason)
+                true
+            }
+        }
+        if done { release_artwork(move item) }
+        else { requests.pending.push_linear(move item) }
+    }
+    if failure is .Some(reason) { fail reason }
+}
+
+pub fn ArtworkRequests.close(move requests: ArtworkRequests) needs { transport.Https } {
+    let ArtworkRequests { pending } = move requests
+    Vec.drain_with(move pending) { move item => release_artwork(move item) }
+}

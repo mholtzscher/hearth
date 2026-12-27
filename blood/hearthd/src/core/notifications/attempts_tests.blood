@@ -1,0 +1,161 @@
+namespace hearthd.core.notifications
+
+test "a reserved attempt is running until completed" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.telemetry.Completion.Discard } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let path = dir.join("notification.db")?
+        let db = hearthd.storage.Database.boot(path, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T23:59:57.123456789Z")?
+        let run = hearthd.core.adapters.activate(mut db, "discord", "discord", "1", at)?
+        let batch = sdk.Destinations.new([sdk.DestinationSpec.new(sdk.DestinationKey.parse("home")?, "Home")?])?
+        let map = register(mut db, "discord", run, batch)?
+        let id = map.entries()[0].id.clone()
+        let key = reserve_attempt_id()?
+        let admission = start(mut db, key, id, "Title", "Message", at)?
+        assert admission.available && admission.attempt.state is .Running
+        assert admission.attempt.deadline == std.time.parse_rfc3339("2026-01-02T00:00:07.123456789Z")?
+        let conflict = try {
+            let _ = start(mut db, key, id, "Title", "Message", at)?
+            false
+        } catch {
+            Error.AttemptIdConflict => true,
+            _ => ?,
+        }
+        assert conflict
+        let accepted: sdk.SendOutcome = .Accepted(.Some(sdk.ProviderReceipt.parse("receipt")?))
+        let result = complete(mut db, key, accepted, at)?
+        assert result.state is .Terminal { completed_at: _, evidence: .Accepted(.Some("receipt")) }
+        let _ = complete(mut db, key, accepted, at)?
+        let changed = try {
+            let _ = complete(mut db, key, .Accepted(.None), at)?
+            false
+        } catch {
+            Error.CompletionConflict => true,
+            _ => ?,
+        }
+        assert changed
+        let later = try {
+            let _ = complete(mut db, key, accepted, admission.attempt.deadline)?
+            false
+        } catch {
+            Error.CompletionConflict => true,
+            _ => ?,
+        }
+        assert later
+        recover(mut db, at)?
+        let items = list_attempts(mut db, .Some(id.clone()), .None, 50)?
+        assert items.len() == 1 && items[0].id == key
+        assert items[0].state is .Terminal { completed_at: _, evidence: .Accepted(.Some("receipt")) }
+    }
+}
+
+test "failed completion survives reopen as running and only unfinished work is interrupted once" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.telemetry.Completion.Discard } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let path = dir.join("restart.db")?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let later = std.time.parse_rfc3339("2026-01-02T00:00:00Z")?
+        let key = reserve_attempt_id()?
+        let done = reserve_attempt_id()?
+        {
+            let db = hearthd.storage.Database.boot(path, .Create)?
+            defer db.close()?
+            let run = hearthd.core.adapters.activate(mut db, "discord", "discord", "1", at)?
+            let batch = sdk.Destinations.new([sdk.DestinationSpec.new(sdk.DestinationKey.parse("home")?, "Home")?])?
+            let map = register(mut db, "discord", run, batch)?
+            let id = map.entries()[0].id.clone()
+            let _ = start(mut db, done, id, "", "First", at)?
+            let _ = complete(mut db, done, .Rejected(.ProviderForbidden), at)?
+            let _ = start(mut db, key, id, "", "Second", at)?
+            db.batch("""
+                CREATE TEMP TRIGGER refuse_completion AFTER UPDATE ON notification_attempts
+                BEGIN SELECT RAISE(ABORT,'refused'); END;
+                """)?
+            let refused = try {
+                let _ = complete(mut db, key, .Accepted(.None), at)?
+                false
+            } catch {
+                hearthd.storage.StorageError.SQLiteCode(19) => true,
+                _ => ?,
+            }
+            assert refused
+        }
+        let db = hearthd.storage.Database.boot(path, .Existing)?
+        defer db.close()?
+        assert get_attempt(mut db, key)?.state is .Running
+        recover(mut db, later)?
+        recover(mut db, at)?
+        let late = try {
+            let _ = complete(mut db, key, .Accepted(.None), at)?
+            false
+        } catch {
+            Error.CompletionConflict => true,
+            _ => ?,
+        }
+        assert late
+        let interrupted = get_attempt(mut db, key)?
+        if interrupted.state is .Terminal { completed_at, evidence } {
+            assert completed_at == later && evidence is .Unknown(.CoreRestarted)
+        } else { assert false }
+        assert get_attempt(mut db, done)?.state is .Terminal { completed_at: _, evidence: .Rejected(.ProviderForbidden) }
+        let first = list_attempts(mut db, .None, .None, 1)?
+        let position = Position { started_at: first[0].started_at, id: first[0].id.clone() }
+        let second = list_attempts(mut db, .None, .Some(move position), 1)?
+        assert first.len() == 1 && second.len() == 1 && first[0].id > second[0].id
+    }
+}
+
+namespace hearthd.core.notifications
+
+test "terminal SDK outcomes retain public codes and optional receipts" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.telemetry.Completion.Discard } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let path = dir.join("notification.db")?
+        let db = hearthd.storage.Database.boot(path, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T23:59:57.123456789Z")?
+        let run = hearthd.core.adapters.activate(mut db, "discord", "discord", "1", at)?
+        let batch = sdk.Destinations.new([sdk.DestinationSpec.new(sdk.DestinationKey.parse("home")?, "Home")?])?
+        let map = register(mut db, "discord", run, batch)?
+        let id = map.entries()[0].id.clone()
+        let outcomes: Vec<sdk.SendOutcome> = [
+            .Accepted(.None), .Rejected(.DestinationUnknown), .Rejected(.InvalidMessage),
+            .Rejected(.ProviderForbidden), .Rejected(.ProviderRateLimited), .Rejected(.ProviderRejected),
+            .NotSent(.DestinationUnavailable), .NotSent(.AdapterBusy), .NotSent(.DeadlineExpired),
+            .Unknown(.OutcomeTimeout), .Unknown(.InvalidResponse), .Unknown(.TransportError),
+            .Unknown(.CoreRestarted), .Unknown(.ProviderError),
+        ]
+        let codes = [
+            "accepted/", "rejected/destination_unknown", "rejected/invalid_message",
+            "rejected/provider_forbidden", "rejected/provider_rate_limited", "rejected/provider_rejected",
+            "not_sent/destination_unavailable", "not_sent/adapter_busy", "not_sent/deadline_expired",
+            "unknown/outcome_timeout", "unknown/invalid_response", "unknown/transport_error",
+            "unknown/core_restarted", "unknown/provider_error",
+        ]
+        for i in 0..outcomes.len() {
+            let key = reserve_attempt_id()?
+            let _ = start(mut db, key, id, "", "Message", at)?
+            let _ = complete(mut db, key, outcomes[i], at)?
+            let seen = false
+            db.query("SELECT outcome||'/'||reason_code,receipt FROM notification_attempts WHERE id=?", [.Text(key)]) { row =>
+                assert row[0] == .Text(codes[i].clone()) && row[1] == .Text("")
+                seen = true
+                .Ok(())
+            }?
+            assert seen
+        }
+        db.batch("UPDATE notification_attempts SET reason_code='deadline_expired' WHERE outcome='unknown'")?
+        let corrupt = try {
+            let _ = list_attempts(mut db, .None, .None, 50)?
+            false
+        } catch {
+            hearthd.storage.StorageError.InvalidColumn => true,
+            _ => ?,
+        }
+        assert corrupt
+    }
+}

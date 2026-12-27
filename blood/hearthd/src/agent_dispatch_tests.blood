@@ -1,0 +1,70 @@
+namespace hearthd
+
+test "writer persists one read and deferred command result then discards late outcomes during drain" {
+    let counts = telemetry.counters()
+    defer { Shared.release_mutex(move counts) }
+    provide { storage.AdmissionCommit.Live, telemetry.Completion.Recording(counts), std.sys.Host, std.sys.Threads.Live,
+        storage.SQLite, core.Digest, api.Http, transport.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("effects.db")?, .Create)?
+        defer db.close()?
+        let server = api.Server.open("127.0.0.1", 0)?
+        defer server.close()
+        let app = new_application(boot_timers(mut db, "UTC")?)
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let commands = Commands.new()
+        defer finish_commands(move commands)
+        let deliveries = Deliveries.new()
+        defer finish_deliveries(move deliveries)
+        let invocations = Invocations.new()
+        defer finish_invocations(move invocations)
+        let _ = s.start(mut db, settings("one"), "controls", "1", std.sys.Clock.wall()) { move ctx =>
+            provide { std.sys.Clock.Live } { parked_delivery_worker(move ctx) }
+        }?
+        let entity = command_entity(mut db)?
+        db.batch("UPDATE entities SET enabled=0")?
+        let cfg = cycle_settings()?
+        cfg.turn_timeout_ns = 30000000000
+        let turns = AgentTurns.new()
+        defer turns.close(mut server)
+        let starters = StarterClients.new(cfg)
+        defer starters.close()
+        app.catalog = agent_catalog()
+        let c = core.agent.create_conversation(mut db, std.sys.Clock.wall())?
+        let id = core.agent.ConversationId.parse(c.id)?
+        let input = core.agent.parse_turn_input(r#"{"text":"Read and stop"}"#)?
+        let token = disconnected(mut server)?.token
+        enqueue_turn(mut turns, mut server, id, move input, token, false, cfg)
+        let search = r#"{"type":"function_call","call_id":"find","name":"tool_search","arguments":"{\"query\":\"select:execute_entity_command\"}"}"#
+        let args = "{\"entity_id\":\"${entity.as_str()}\",\"operation\":\"stop\",\"parameters\":{}}"
+        let stop = "{\"type\":\"function_call\",\"call_id\":\"stop\",\"name\":\"execute_entity_command\",\"arguments\":${std.json.encode(args)}}"
+        provide { CyclePeer("[$DEVICE_CALL,$search,$stop]") } {
+            for pass in 0..9 {
+                if pass == 7 { app.accepting = false }
+                if pass == 8 { tool_output(mut app, mut server, bridge_answer(1, "stop")) }
+                advance_agent(mut app, mut turns, mut starters, mut server, mut db, mut s, mut commands,
+                    mut deliveries, mut invocations, cfg, tool_assets(), "us")
+                if pass == 3 {
+                    assert app.pending_agent.len() == 1
+                    assert core.agent.list_messages(mut db, c.id)?.len() == 2
+                } else { assert app.pending_agent.is_empty() }
+                if pass == 5 { assert !commands.is_empty() }
+                completions(mut app, mut server, mut db, mut s, mut deliveries, mut commands, mut invocations)
+                if pass == 5 { assert app.pending_agent.len() == 1 && commands.is_empty() }
+            }
+        }
+        assert turns.state(id).is_none() && app.pending_agent.is_empty()
+        let rows = core.agent.list_messages(mut db, c.id)?
+        assert rows.len() == 5
+        assert rows[2].message is .Tool { call_id, content, modeled_failure, .. }
+            && call_id == "a" && !modeled_failure && content.contains("Station")
+        assert rows[4].message is .Tool { call_id, content, modeled_failure, .. }
+            && call_id == "stop" && modeled_failure && content.contains("entity_disabled")
+        assert telemetry.total(counts, "hearth.agent.turns hearth.status=cancelled") == 1
+        s.stop(mut db, std.sys.Clock.wall())?
+        let limit = until_limit()
+        while !s.reap() { assert std.sys.Clock.now() < limit.monotonic_ns }
+    }
+}

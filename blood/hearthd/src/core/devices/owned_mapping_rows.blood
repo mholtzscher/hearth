@@ -1,0 +1,13 @@
+namespace hearthd.core.devices
+
+priv fn owned_mapping_row(row: Vec<hearthd.storage.Value>) -> sdk.OwnedMapping fails { hearthd.storage.StorageError } {
+    let .Text(b) = row[0] else { fail .InvalidColumn }
+    let .Text(d) = row[1] else { fail .InvalidColumn }
+    let .Text(k) = row[2] else { fail .InvalidColumn }
+    let .Text(e) = row[3] else { fail .InvalidColumn }
+    let binding = sdk.BindingKey.parse(b) ?? fail .InvalidColumn
+    let device = sdk.DeviceId.parse(d) ?? fail .InvalidColumn
+    let key = sdk.EntityKey.parse(k) ?? fail .InvalidColumn
+    let entity = sdk.EntityId.parse(e) ?? fail .InvalidColumn
+    sdk.OwnedMapping { binding: move binding, device: move device, key: move key, entity: move entity }
+}

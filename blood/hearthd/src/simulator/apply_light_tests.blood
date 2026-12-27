@@ -1,0 +1,23 @@
+namespace hearthd.simulator
+
+test "scripted brightness replaces a scalar and temperature keeps inactive status" {
+    let brightness = apply_command(.Light(.Brightness), .Light(.Brightness(sdk.Brightness(75))),
+        .Some(.Light(.Brightness(sdk.Brightness(4)))))
+    assert brightness is .Some(.Light(.Brightness(n))) && n == 75
+    let s: sdk.Support = .Light(.Temperature(sdk.ColorTemperatureSupport.new(150, 500, 10)?))
+    let next = apply_command(s, .Light(.Temperature(sdk.Mired(320))),
+        .Some(.Light(.Temperature { active: false, value: sdk.Mired(200) })))
+    let expected: sdk.LightState = .Temperature { active: false, value: sdk.Mired(320) }
+    assert next is .Some(.Light(v)) && v == expected
+    let invalid = apply_command(s, .Light(.Temperature(sdk.Mired(321))), move next)
+    assert invalid is .Some(.Light(actual)) && actual == expected
+}
+
+test "color coordinates leave the scripted color and active flag unchanged" {
+    let xy: sdk.LightState = .Xy { active: true, color: sdk.ColorXy.new(120, 450)? }
+    let hs: sdk.LightState = .Hs { active: false, color: sdk.ColorHs.new(60, 80)? }
+    let rgb: sdk.LightState = .Rgb { active: true, color: sdk.ColorRgb.new(2, 3, 4)? }
+    assert apply_light(.Xy(sdk.ColorXy.new(2000, 3000)?), xy) == xy
+    assert apply_light(.Hs(sdk.ColorHs.new(240, 50)?), hs) == hs
+    assert apply_light(.Rgb(sdk.ColorRgb.new(255, 0, 0)?), rgb) == rgb
+}

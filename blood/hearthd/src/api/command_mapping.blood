@@ -1,0 +1,15 @@
+namespace hearthd.api
+
+priv fn command_body(item: hearthd.core.devices.CommandRecord) -> str {
+    let op = hearthd.core.devices.operation_name(item.operation)
+    let params = hearthd.core.devices.encode_parameters(item.operation)
+    let status = hearthd.core.devices.command_status(item.state)
+    let body = "{\"id\":\"${item.identity.id.as_str()}\",\"entity_id\":\"${item.entity.as_str()}\",\"operation\":\"$op\",\"parameters\":$params,\"status\":\"$status\""
+    body.push(",\"requested_at\":\"${std.time.format_rfc3339(item.requested_at)}\",\"deadline_at\":\"${std.time.format_rfc3339(item.deadline)}\"")
+    if item.accepted_at is .Some(at) { body.push(",\"accepted_at\":\"${std.time.format_rfc3339(at)}\"") }
+    if item.completed_at is .Some(at) { body.push(",\"completed_at\":\"${std.time.format_rfc3339(at)}\"") }
+    if item.state is .Satisfied(obs) { body.push(",\"outcome_observation_id\":\"${obs.as_str()}\"") }
+    if hearthd.core.devices.command_failure_code(item.state) is .Some(code) { body.push(",\"failure_code\":\"$code\"") }
+    body.push("}")
+    move body
+}

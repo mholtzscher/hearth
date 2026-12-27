@@ -1,0 +1,86 @@
+namespace esphome
+
+// A stream of unsolicited frames can keep a peer busy without ever yielding
+// an idle poll. Retire queued deadlines even on those turns.
+priv fn expire_queue(mut queue: Vec<Pending>, now: u64) needs { std.sys.Clock } fails { Offline } {
+    let expired = false
+    for item in queue {
+        if now < item.until { continue }
+        if item.writing { fail .Unreachable }
+        expired = true
+    }
+    if !expired { return }
+    let batch = std.mem.replace(mut queue, Vec.new_linear<Pending>())
+    Vec.drain_with(move batch) { move item =>
+        if now < item.until { queue.push_linear(move item); return }
+        let Pending { reply, .. } = move item
+        let _ = sdk.discard_command(move reply)
+    }
+}
+
+// NativeApi has a single output slot. A received frame proves poll completed
+// the write before parsing. On an idle poll, admitting a ping proves the same
+// thing without resending the command. Busy means the write may still be pending.
+priv fn flushed(mut socket: Connection, event: LinkEvent) -> bool needs { NativeApi } fails { Offline } {
+    if event is .Message(_) { return true }
+    NativeApi.send(mut socket, 7, []) catch {
+        LinkError.Busy => return false,
+        err => fail link_failure(err),
+    }
+    true
+}
+
+priv fn confirm(mut w: Worker, event: LinkEvent) needs { NativeApi, std.sys.Clock } fails { Offline } {
+    let writing = false
+    for item in w.queue { if item.writing { writing = true } }
+    if !writing || !flushed(mut w.socket, event)? { return }
+    let batch = std.mem.replace(mut w.queue, Vec.new_linear<Pending>())
+    Vec.drain_with(move batch) { move item =>
+        if !item.writing { w.queue.push_linear(move item); return }
+        let Pending { reply, key, platform, stop, .. } = move item
+        if stop {
+            w.session.evidence = w.session.evidence.filter { a => a.key != key || a.platform != platform }
+        }
+        if (try sdk.answer(move reply, .Accepted)) is .Ok(.Observe(proof)) {
+            w.session.evidence.push(Attempt { key, platform, proof: proof.clone() })
+        }
+    }
+}
+
+priv fn outstanding(session: Session, item: Pending) -> bool {
+    if item.platform == .Cover { return false }
+    for active in session.evidence {
+        if item.platform == active.platform && item.key == active.key { return true }
+    }
+    false
+}
+
+priv fn dispatch(mut w: Worker) needs { NativeApi, std.sys.Clock, sdk.Turn } fails { Offline } {
+    if w.queue.is_empty_linear() { return }
+    for item in w.queue { if item.writing { return } }
+    let batch = std.mem.replace(mut w.queue, Vec.new_linear<Pending>())
+    let sent = false
+    let failure: Option<Offline> = .None
+    Vec.drain_with(move batch) { move item =>
+        if sdk.Turn.cancelled() || std.sys.Clock.now() >= item.until {
+            let Pending { reply, .. } = move item
+            reject_command(move reply, .EntityUnavailable)
+            return
+        }
+        if !sent && !outstanding(w.session, item) {
+            if item.effect && w.session.lights.lookup(item.key) != .Some(true) {
+                let Pending { reply, .. } = move item
+                reject_command(move reply, .EntityUnavailable)
+                return
+            }
+            sent = true
+            match try NativeApi.send(mut w.socket, item.frame.id, item.frame.data) {
+                .Ok(_) => { item.writing = true },
+                .Err(.Busy) => (),
+                .Err(err) => { failure = .Some(link_failure(err)) },
+            }
+        }
+        w.queue.push_linear(move item)
+    }
+    if failure is .Some(reason) { fail reason }
+}

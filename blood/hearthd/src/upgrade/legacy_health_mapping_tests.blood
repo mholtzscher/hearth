@@ -1,0 +1,75 @@
+namespace hearthd.upgrade
+
+test "health snapshot decoding matches required optional and canonical evidence" {
+    let valid = r#"{"adapter_id":"bridge","changed_at":"2026-10-18T12:00:00.000+00:00","evidence_at":"2026-10-18T12:00:00Z","reason_code":"hearth.awaiting_health","revision":1,"runtime_id":null,"source":"core","status":"unknown"}"#
+    let snapshot = decode_health_snapshot(valid)?
+    assert snapshot.adapter_id == "bridge" && snapshot.runtime_id.is_none()
+        && snapshot.revision == 1 && snapshot.reason_code is .Some("hearth.awaiting_health")
+    let healthy = r#"{"adapter_id":"bridge","changed_at":"2026-10-18T12:00:00Z","evidence_at":"2026-10-18T12:00:00Z","revision":9223372036854775807,"runtime_id":"run_01890f47-7a6b-7c4d-8e9f-0123456789ab","source":"adapter","source_observed_at":"2026-10-18T12:00:00Z","status":"healthy"}"#
+    let ok = decode_health_snapshot(healthy)?
+    assert ok.revision == 9223372036854775807 && ok.reason_code.is_none()
+    let long_reason = "hearth."
+    for _ in 0..129 { long_reason.push("a") }
+    let cases: Vec<str> = [
+        valid.replace("\"revision\":1", "\"revision\":1,\"revision\":2"),
+        valid.replace("\"runtime_id\":null,", ""),
+        valid.replace("\"reason_code\":\"hearth.awaiting_health\"", "\"reason_code\":null"),
+        valid.replace("\"revision\":1", "\"revision\":0"),
+        valid.replace("\"revision\":1", "\"revision\":1.0"),
+        valid.replace("\"revision\":1", "\"revision\":9223372036854775808"),
+        valid.replace("\"revision\":1", "\"revision\":1,\"extra\":true"),
+        valid.replace("12:00:00Z", "13:00:00+01:00"),
+        valid.replace("\"status\":\"unknown\"", "\"status\":\"healthy\""),
+        valid.replace("\"reason_code\":\"hearth.awaiting_health\",", ""),
+        valid.replace("hearth.awaiting_health", long_reason),
+        valid.replace("hearth.awaiting_health", "vendor.offline"),
+        valid.replace("\"runtime_id\":null", "\"runtime_id\":\"run_bad\""),
+        "${valid}{}",
+        "[]",
+        "null",
+        "{}",
+        "",
+        "${valid},",
+        valid.replace("\"adapter_id\":\"bridge\"", "\"adapter_id\":\"Bad\""),
+    ]
+    for bad in cases {
+        assert (try decode_health_snapshot(bad)).is_err()
+    }
+}
+
+test "UTC instants accept equivalent zero offsets and reject zero or nonzero offsets" {
+    let a = parse_utc_instant("2026-11-25T12:00:08.123456Z")?
+    let b = parse_utc_instant("2026-11-25T12:00:08.123456000+00:00")?
+    let c = parse_utc_instant("2026-11-25T12:00:08.123456-00:00")?
+    assert same_instant(a, b) && same_instant(b, c)
+    let long_nanos = parse_utc_instant("2026-11-25T12:00:08.123456789999Z")?
+    let short_nanos = parse_utc_instant("2026-11-25T12:00:08.123456789Z")?
+    assert same_instant(long_nanos, short_nanos)
+    assert (try parse_utc_instant("9999-12-31T23:59:59Z")).is_ok()
+    for bad in ["2026-11-25T12:00:08.123456+01:00", "2026-11-25T12:00:08+01:00",
+        "0001-01-01T00:00:00Z", "0000-01-01T00:00:00Z", "2026-02-29T00:00:00Z",
+        "2026-11-25T12:00:08", "2026-11-25t12:00:08z"] {
+        assert (try parse_utc_instant(bad)).is_err()
+    }
+}
+
+test "retained head trace metadata requires canonical W3C values or empty pair" {
+    assert valid_health_trace("", "")
+    assert valid_health_trace("00-0123456789abcdef0123456789abcdef-0123456789abcdef-01", "vendor=value")
+    assert valid_health_trace("00-0123456789abcdef0123456789abcdef-0123456789abcdef-03", "")
+    let bad_parents: Vec<str> = [
+        "00-0123456789ABCDEF0123456789abcdef-0123456789abcdef-01",
+        "00-00000000000000000000000000000000-0123456789abcdef-01",
+        "00-0123456789abcdef0123456789abcdef-0000000000000000-01",
+        "01-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+        "00-0123456789abcdef0123456789abcdef-0123456789abcdef-04",
+        "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01-extra",
+    ]
+    for parent in bad_parents {
+        assert !valid_health_trace(parent, "")
+    }
+    for state in ["Vendor=value", "vendor=value,", "vendor=value,vendor=other", "vendor", "vendor=bad,", " vendor=value"] {
+        assert !valid_health_trace("00-0123456789abcdef0123456789abcdef-0123456789abcdef-01", state)
+    }
+    assert !valid_health_trace("", "vendor=value")
+}

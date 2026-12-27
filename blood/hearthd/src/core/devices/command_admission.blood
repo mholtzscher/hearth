@@ -1,0 +1,72 @@
+namespace hearthd.core.devices
+
+pub struct CommandTarget {
+    pub support: sdk.Support,
+    pub adapter_id: str,
+    pub runtime_id: Option<str>,
+    pub enabled: bool,
+    pub unhealthy: bool,
+}
+
+pub fn command_target(mut db: hearthd.storage.Database, entity: sdk.EntityId) -> CommandTarget
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, CommandError } {
+    let result: Option<CommandTarget> = .None
+    db.query("""
+        SELECT e.type_id,e.support_json,m.adapter_id,e.enabled,r.runtime_id,i.health_status
+        FROM entities e JOIN adapter_entity_mappings m ON m.entity_id=e.id
+        LEFT JOIN adapter_instances i ON i.adapter_id=m.adapter_id AND i.retired_at IS NULL
+        LEFT JOIN adapter_runtimes r ON r.adapter_id=m.adapter_id AND r.runtime_id=i.active_runtime_id
+          AND r.runtime_id=i.health_runtime_id AND r.ended_at IS NULL
+        WHERE e.id=?
+        """, [.Text(entity.as_str().to_owned())]) { row =>
+        let .Text(kind) = row[0] else { return .Err(.InvalidColumn) }
+        let .Text(raw) = row[1] else { return .Err(.InvalidColumn) }
+        let .Ok(support) = try decode_support(kind, raw) else { return .Err(.InvalidColumn) }
+        let .Text(adapter) = row[2] else { return .Err(.InvalidColumn) }
+        result = .Some(CommandTarget {
+            support: move support, adapter_id: adapter.clone(), enabled: row[3] == .Integer(1),
+            runtime_id: if row[4] is .Text(run) { .Some(run.clone()) } else { .None },
+            unhealthy: row[5] == .Text("unhealthy"),
+        })
+        .Ok(())
+    }?
+    let .Some(target) = result else { fail .EntityNotFound }
+    move target
+}
+
+/// The globally unique runtime identifies the reserved owner too.
+pub fn start_command(mut db: hearthd.storage.Database, identity: CommandIdentity, entity: sdk.EntityId,
+    operation: sdk.Operation, expected_run: Option<str>, requested_at: std.time.Timestamp) -> CommandRecord
+    needs { hearthd.storage.SQLite, hearthd.telemetry.Completion } fails { hearthd.storage.StorageError, CommandError } {
+    let duration = operation.policy().deadline_ms.to_i64() * 1000000
+    if requested_at.ns > std.i64.MAX - duration { fail .InvalidInput }
+    let deadline = std.time.Timestamp { ns: requested_at.ns + duration }
+    db.begin()?
+    defer { if db.transaction_open() { db.rollback()? } }
+    let target = command_target(mut db, entity)?
+    if !target.support.supports(operation) { fail .UnsupportedOperation }
+    let status = if !target.enabled { "entity_disabled" }
+        else if target.unhealthy || expected_run.is_none() || expected_run != target.runtime_id { "adapter_unhealthy" }
+        else { "requested" }
+    let runtime: hearthd.storage.Value = if status == "requested" && expected_run is .Some(run) {
+        .Text(run.clone())
+    } else { .Null }
+    let inserted = false
+    db.query("""
+        INSERT INTO commands(id,correlation_id,entity_id,adapter_id,runtime_id,operation,parameters_json,
+            requested_at,deadline_at,status,completed_at,failure_code)
+        VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,CASE WHEN ?10!='requested' THEN ?8 END,NULLIF(?10,'requested'))
+        ON CONFLICT(id) DO NOTHING RETURNING id
+        """, [.Text(identity.id.as_str().to_owned()), .Text(identity.correlation.as_str().to_owned()),
+            .Text(entity.as_str().to_owned()), .Text(target.adapter_id), move runtime, .Text(operation_name(operation)),
+            .Text(encode_parameters(operation)), .Text(hearthd.core.storage_time(requested_at)),
+            .Text(hearthd.core.storage_time(deadline)), .Text(status)]) { row =>
+        inserted = row.len() == 1
+        .Ok(())
+    }?
+    if !inserted { fail .CommandIdConflict }
+    let item = get_command(mut db, identity.id)?
+    db.commit()?
+    if item.completed_at.is_some() { publish_command(command_report(item)) }
+    move item
+}

@@ -1,0 +1,48 @@
+namespace hearthd.core.automations
+
+// Enumerate only fields belonging to the typed State. The leaf accessors
+// decide which optional fields are present and retain their units.
+priv fn state_object(names: Vec<str>, select: str -> Option<Scalar>) -> Option<Scalar> {
+    let fields: Map<str, Scalar> = Map.new()
+    for name in names {
+        if select("/$name") is .Some(value) { fields.insert(name.clone(), move value) }
+    }
+    .Some(.Object(move fields))
+}
+
+priv fn period_container(pointer: str, count: u64, period: u64 -> Option<Scalar>) -> Option<Scalar> {
+    if pointer.is_empty() || pointer == "/periods" {
+        let items: Vec<Scalar> = []
+        for i in 0..count {
+            let .Some(item) = period(i) else { return .None }
+            items.push(move item)
+        }
+        if !pointer.is_empty() { return .Some(.Array(move items)) }
+        let fields: Map<str, Scalar> = Map.new()
+        fields.insert("periods", .Array(move items))
+        return .Some(.Object(move fields))
+    }
+    let parts = pointer.split("/")
+    if parts.len() != 3 || parts[0] != "" || parts[1] != "periods" { return .None }
+    let i = std.num.parse_u64(parts[2]) ?? return .None
+    if i >= count || "$i" != parts[2] { return .None }
+    period(i)
+}
+
+priv fn series_object(points: Map<sdk.SeriesKey, f64>) -> Scalar {
+    let fields: Map<str, Scalar> = Map.new()
+    for key in points.keys_view() {
+        if point_scalar(points, key) is .Some(value) {
+            fields.insert(key.as_str().to_owned(), move value)
+        }
+    }
+    .Object(move fields)
+}
+
+priv fn outlook_object(date: sdk.Date, values: Map<sdk.SeriesKey, f64>, details: Option<Scalar>) -> Option<Scalar> {
+    let fields: Map<str, Scalar> = Map.new()
+    fields.insert("date", .Text(date.as_str().to_owned()))
+    fields.insert("values", series_object(values))
+    if details is .Some(item) { fields.insert("details", item.clone()) }
+    .Some(.Object(move fields))
+}

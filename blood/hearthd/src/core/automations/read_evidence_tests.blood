@@ -1,0 +1,17 @@
+namespace hearthd.core.automations
+
+test "Go State evidence keeps observed null distinct from policy null and validates the retained age" {
+    let entity = sdk.EntityId.parse("ent_01950000-0000-7000-8000-000000000003")?
+    let step = Step { id: "s", body: .ReadState { entity_id: entity.clone(), value_pointer: "/x", max_age_seconds: .Some(1), on_unusable: .Null } }
+    let raw = r#"{"output":null,"read_at":"2026-01-01T00:00:01.123456789Z","observation":{"observation_id":"obs_01950000-0000-7000-8000-000000000001","observed_at":"2026-01-01T00:00:00.123456789Z"}}"#
+    let e = decode_read_evidence(raw, step)?
+    assert e.reason().is_none() && encode_read_evidence(step, e)? == raw
+    assert (try decode_read_evidence(raw.replace("01.123456789", "01.123456790"), step)).is_err()
+    let missing = r#"{"output":null,"read_at":"2026-01-01T00:00:01Z","unusable_reason":"entity_missing"}"#
+    assert encode_read_evidence(step, decode_read_evidence(missing, step)?)? == missing
+    assert (try decode_read_evidence(missing.replace("null", "false"), step)).is_err()
+    let strict = Step { id: "s", body: .ReadState { entity_id: move entity, value_pointer: "/x", max_age_seconds: .None, on_unusable: .Fail } }
+    assert (try decode_read_evidence(missing, strict)).is_err()
+    let failure = r#"{"value_failure":{"failure_code":"read_state_unusable","state":{"entity_id":"ent_01950000-0000-7000-8000-000000000003","value_pointer":"/x","read_at":"2026-01-01T00:00:01Z","unusable_reason":"state_missing"}}}"#
+    assert encode_read_unusable(strict, decode_read_unusable(failure, strict)?)? == failure
+}

@@ -1,0 +1,52 @@
+namespace hearthd
+
+priv fn agent_expired(turn: AgentTurn) -> bool needs { std.sys.Clock } {
+    std.sys.Clock.now() >= turn.input.deadline.monotonic_ns
+}
+
+pub fn AgentTurn.step(mut turn: AgentTurn, mut db: storage.Database, mut events: Vec<core.agent.TurnEvent>)
+    -> AgentStep needs { storage.SQLite, core.Digest, std.sys.Clock, std.sys.Random, transport.ModelIO } {
+    if turn.phase is .Ended { return .Closed }
+    if agent_expired(turn) { return terminate_agent(mut turn, .Deadline, mut events) }
+    match turn.phase {
+        .Starting => {
+            turn.phase = .Generate
+            events.push(.Started)
+            .Progress
+        },
+        .Generate => begin_generation(mut turn, mut events),
+        .Poll => poll_generation(mut turn, mut db, mut events),
+        .Dispatch => dispatch_agent(mut turn, mut db, mut events),
+        .Waiting => .Pending,
+        .Ended => .Closed,
+    }
+}
+
+priv fn dispatch_agent(mut turn: AgentTurn, mut db: storage.Database, mut events: Vec<core.agent.TurnEvent>)
+    -> AgentStep needs { storage.SQLite, core.Digest, std.sys.Clock, std.sys.Random, transport.ModelIO } {
+    let call = turn.calls[turn.index].clone()
+    events.push(turn.trace.start(call))
+    let decision = turn.agent.decide(mut db, call, turn.units)
+    match move decision {
+        .Immediate(observation) => record_agent(mut turn, mut db, move observation, mut events),
+        .Bridged(request) => {
+            if agent_expired(turn) { return terminate_agent(mut turn, .Deadline, mut events) }
+            turn.phase = .Waiting
+            .Bridge { call_id: call.id, call: move request }
+        },
+    }
+}
+
+/// None denotes an infrastructure failure. A rejected handoff changes nothing.
+pub fn AgentTurn.complete(mut turn: AgentTurn, mut db: storage.Database, call_id: str,
+    result: Option<tools.ToolResult>, mut events: Vec<core.agent.TurnEvent>) -> Option<AgentStep>
+    needs { storage.SQLite, std.sys.Clock, transport.ModelIO } {
+    if !(turn.phase is .Waiting) || turn.calls[turn.index].id != call_id { return .None }
+    if agent_expired(turn) { return .Some(terminate_agent(mut turn, .Deadline, mut events)) }
+    let call = turn.calls[turn.index]
+    let observation = match result {
+        .Some(value) => agent_tool_result(call, value),
+        .None => agent_tool_failure(call),
+    }
+    .Some(record_agent(mut turn, mut db, move observation, mut events))
+}

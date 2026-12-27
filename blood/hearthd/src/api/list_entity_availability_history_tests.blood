@@ -1,0 +1,83 @@
+namespace hearthd.core.devices
+
+priv fn history_response(mut db: hearthd.storage.Database, id: str, query: str)
+    -> hearthd.api.Response needs { hearthd.storage.SQLite } fails { hearthd.api.RequestError } {
+    let target = hearthd.api.Target.parse("/v1/entities/$id/availability/history?$query")?
+    hearthd.api.list_entity_availability_history(mut db, target)
+}
+
+test "availability history pages retain transition since, source times and registration baseline" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("history.db")?, .Create)?
+        defer db.close()?
+        let a = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let b = std.time.parse_rfc3339("2026-01-02T00:00:00.120Z")?
+        let c = std.time.parse_rfc3339("2026-01-03T00:00:00Z")?
+        let d = std.time.parse_rfc3339("2026-01-04T00:00:00Z")?
+        let run = hearthd.core.adapters.activate(mut db, "one", "weather", "1", a)?
+        let rev = sdk.HealthRevision.new(hearthd.core.adapters.record_health(mut db, "one", run, .Healthy, a, a)?)?
+        let entity = seed_entity(mut db, a)?
+        let id = entity.as_str().to_owned()
+        let _ = report_availability(mut db, "one", run, rev, evidence(entity, "1", a)?, b)?
+        let _ = report_availability(mut db, "one", run, rev, evidence(entity, "2", b)?, c)?
+        let current = read_availability(mut db, entity)?
+        assert current.since == b && current.evidence_at == c
+        let _ = hearthd.core.adapters.record_health(mut db, "one", run, .Unhealthy("adapter.down"), c, d)?
+        let first = history_response(mut db, id, "limit=2")?
+        assert first.status == 200 && first.content_type == "application/json"
+        let cursor = std.json.Cursor.new(first.body).field("next_cursor")?.as_str()?
+        let down = "{\"status\":\"unavailable\",\"source\":\"adapter_health\",\"reason\":{\"code\":\"adapter.down\"},\"source_observed_at\":\"2026-01-03T00:00:00Z\",\"observed_at\":\"2026-01-04T00:00:00Z\"}"
+        let up = "{\"status\":\"available\",\"source\":\"entity_report\",\"source_observed_at\":\"2026-01-01T00:00:00Z\",\"observed_at\":\"2026-01-02T00:00:00.12Z\"}"
+        assert first.body == "{\"items\":[$down,$up],\"next_cursor\":\"$cursor\"}"
+        let order = availability_history(mut db, entity, .None, 2)?[1].receive_order
+        assert hearthd.api.decode_cursor(cursor)? == "{\"v\":1,\"resource\":\"entity_availability\",\"parent_id\":\"$id\",\"receive_order\":$order}"
+        let _ = hearthd.core.adapters.record_health(mut db, "one", run, .Healthy, d, d)?
+        let last = history_response(mut db, id, "limit=1&cursor=$cursor")?
+        assert last.status == 200
+        assert last.body == "{\"items\":[{\"status\":\"unknown\",\"source\":\"core\",\"reason\":{\"code\":\"hearth.awaiting_entity_report\"},\"observed_at\":\"2026-01-01T00:00:00Z\"}]}"
+        let exhausted = hearthd.api.encode_cursor("{\"v\":1,\"resource\":\"entity_availability\",\"parent_id\":\"$id\",\"receive_order\":1}")?
+        assert history_response(mut db, id, "cursor=$exhausted")?.body == "{\"items\":[]}"
+        let other = "ent_01950000-0000-7000-8000-000000000002"
+        assert history_response(mut db, other, "cursor=$cursor")?.status == 400
+    }
+}
+
+test "availability history distinguishes invalid ID, limit and cursor from a missing Entity" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("missing.db")?, .Create)?
+        defer db.close()?
+        let id = "ent_01950000-0000-7000-8000-000000000001"
+        let missing = history_response(mut db, id, "limit=200")?
+        assert missing.status == 404 && missing.body == hearthd.api.problem(404, "entity not found").body
+        assert history_response(mut db, "invalid", "")?.status == 400
+        let bad_limit = history_response(mut db, id, "limit=abc")?
+        assert bad_limit.status == 422
+        assert bad_limit.body == r#"{"title":"Unprocessable Entity","status":422,"detail":"validation failed","errors":[{"message":"invalid integer","location":"query.limit","value":"abc"}]}"#
+        assert history_response(mut db, id, "limit=0")?.status == 422
+        assert history_response(mut db, id, "limit=201")?.status == 422
+        assert history_response(mut db, "invalid", "limit=abc")?.body == bad_limit.body
+        let empty = history_response(mut db, id, "limit=")?
+        assert empty.status == 404 && empty.body == hearthd.api.problem(404, "entity not found").body
+        let repeated = history_response(mut db, id, "limit=1&limit=0")?
+        assert repeated.status == 404
+        let escaped = history_response(mut db, id, "limit=1&%6cimit=201")?
+        assert escaped.status == 404
+        let plus = history_response(mut db, id, "limit=%2B1")?
+        assert plus.status == 404
+        for fields in [
+            "\"v\":1,\"resource\":\"entity_events\",\"receive_order\":1",
+            "\"v\":2,\"resource\":\"entity_availability\",\"receive_order\":1",
+            "\"v\":1,\"resource\":\"entity_availability\",\"receive_order\":0",
+            "\"v\":1,\"resource\":\"entity_availability\",\"receive_order\":1,\"extra\":1",
+        ] {
+            let cursor = hearthd.api.encode_cursor("{\"parent_id\":\"$id\",$fields}")?
+            let bad = history_response(mut db, id, "cursor=$cursor")?
+            assert bad.status == 400 && bad.body == hearthd.api.problem(400, "invalid cursor").body
+        }
+        assert history_response(mut db, id, "cursor=bad!")?.status == 400
+    }
+}

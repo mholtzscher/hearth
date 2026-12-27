@@ -1,0 +1,93 @@
+namespace hearthd.api
+
+priv const HISTORY_PATH: str = "/v1/entities/ent_01890f47-7a6b-7c4d-8e9f-0123456789ab/state/history"
+priv const POSITION: str = r#"{"v":1,"resource":"entity_state_history","parent_id":"ent_01890f47-7a6b-7c4d-8e9f-0123456789ab","receive_order":9,"filter":"all"}"#
+
+test "history emits canonical State, scoped cursor and distinct rejected and null values" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("history.db")?, .Create)?
+        defer db.close()?
+        hearthd.core.devices.seed_history(mut db)?
+        let defaults = list_entity_state_history(mut db, Target.parse(HISTORY_PATH)?)
+        assert defaults.status == 200 && !defaults.body.contains("rejected")
+        let first = list_entity_state_history(mut db, Target.parse("$HISTORY_PATH?disposition=all&units=canonical&limit=2")?)
+        let cursor = encode_cursor(POSITION)?
+        assert first.status == 200
+        let rejected = r#"{"observation_id":"obs_01890f47-7a6b-7c4d-8e9f-0123456789ad","disposition":"rejected","rejection_code":"invalid_value","adapter_received_at":"2026-08-25T11:00:00Z","observed_at":"2026-08-25T11:00:01.1Z"}"#
+        let unchanged = r#"{"observation_id":"obs_01890f47-7a6b-7c4d-8e9f-0123456789ac","value":null,"disposition":"unchanged","adapter_received_at":"2026-08-25T09:00:00Z","observed_at":"2026-08-25T09:00:01Z"}"#
+        assert first.body == "{\"items\":[$rejected,$unchanged],\"next_cursor\":\"$cursor\"}"
+        let last = list_entity_state_history(mut db, Target.parse("$HISTORY_PATH?cursor=$cursor&disposition=all")?)
+        assert last.body == r#"{"items":[{"observation_id":"obs_01890f47-7a6b-7c4d-8e9f-0123456789ab","value":4,"disposition":"applied","adapter_received_at":"2026-08-25T10:00:00.123456789Z","source_updated_at":"2026-08-25T09:59:00.123456789Z","observed_at":"2026-08-25T10:00:01.123456789Z"}]}"#
+        assert list_entity_state_history(mut db, Target.parse("$HISTORY_PATH?cursor=$cursor")?).status == 400
+    }
+}
+
+test "invalid history requests and foreign cursors fail before an unknown Entity lookup" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("missing.db")?, .Create)?
+        defer db.close()?
+        assert list_entity_state_history(mut db, Target.parse(HISTORY_PATH)?).status == 404
+        assert list_entity_state_history(mut db, Target.parse("/v1/entities/bad/state/history")?).status == 400
+        let empty_limit = list_entity_state_history(mut db, Target.parse("$HISTORY_PATH?limit=")?)
+        assert empty_limit.status == 404 && empty_limit.body == problem(404, "entity not found").body
+        let plus_limit = list_entity_state_history(mut db, Target.parse("$HISTORY_PATH?limit=%2B1")?)
+        assert plus_limit.status == 404
+        let repeated_limit = list_entity_state_history(mut db, Target.parse("$HISTORY_PATH?limit=1&limit=2")?)
+        assert repeated_limit.status == 404
+        let escaped_limit = list_entity_state_history(mut db, Target.parse("$HISTORY_PATH?limit=1&%6cimit=201")?)
+        assert escaped_limit.status == 404
+        for query in ["disposition=recent","cursor=!", "units=other"] {
+            assert list_entity_state_history(mut db, Target.parse("$HISTORY_PATH?$query")?).status == 400
+        }
+        let invalid_limit = list_entity_state_history(mut db, Target.parse("$HISTORY_PATH?limit=abc")?)
+        assert invalid_limit.status == 422
+        assert invalid_limit.body == r#"{"title":"Unprocessable Entity","status":422,"detail":"validation failed","errors":[{"message":"invalid integer","location":"query.limit","value":"abc"}]}"#
+        let low_limit = list_entity_state_history(mut db, Target.parse("$HISTORY_PATH?limit=0")?)
+        assert low_limit.status == 422 && low_limit.body.contains(r#""message":"expected number >= 1","location":"query.limit","value":0"#)
+        let negative_limit = list_entity_state_history(mut db, Target.parse("$HISTORY_PATH?limit=-1")?)
+        assert negative_limit.status == 422 && negative_limit.body.contains(r#""message":"expected number >= 1","location":"query.limit","value":-1"#)
+        let high_limit = list_entity_state_history(mut db, Target.parse("$HISTORY_PATH?limit=201")?)
+        assert high_limit.status == 422 && high_limit.body.contains(r#""message":"expected number <= 200","location":"query.limit","value":201"#)
+        let overflow_limit = list_entity_state_history(mut db, Target.parse("$HISTORY_PATH?limit=18446744073709551616")?)
+        assert overflow_limit.status == 422
+        assert overflow_limit.body.contains(r#""message":"invalid integer","location":"query.limit","value":"18446744073709551616""#)
+        let invalid_id = list_entity_state_history(mut db, Target.parse("/v1/entities/not-an-entity-id/state/history?limit=abc")?)
+        assert invalid_id.status == 422 && invalid_id.body == invalid_limit.body
+        for invalid in [POSITION.replace("9ab", "9af"), POSITION.replace("history", "events"),
+            POSITION.replace(":9,", ":0,"), POSITION.replace(":1,", ":2,"),
+            POSITION.replace("}", ",\"extra\":true}"), POSITION.replace("}", ",\"v\":1}")] {
+            let token = encode_cursor(invalid)?
+            assert list_entity_state_history(mut db, Target.parse("$HISTORY_PATH?disposition=all&cursor=$token")?).status == 400
+        }
+    }
+}
+
+test "retained readings survive narrower bounds and removed outlook series" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("bounds.db")?, .Create)?
+        defer db.close()?
+        hearthd.core.devices.seed_history(mut db)?
+        db.batch("""
+            UPDATE entities SET support_json=json_set(support_json,'$.state.maximum',3)
+            """)?
+        let target = Target.parse("$HISTORY_PATH?disposition=applied")?
+        assert list_entity_state_history(mut db, target).body.contains("\"value\":4")
+        db.batch("""
+            UPDATE entities SET type_id='hearth.dailyoutlook/v1',
+                support_json='{"state":{"series":[{"detail":{"maximum":1000000,"minimum":0,"name":"Count","quantity_kind":"allergen_concentration","unit":"/m³"},"key":"tree_pollen","maximum":5,"minimum":1,"name":"Tree Pollen","quantity_kind":"category_level","scale":{"bands":[{"concern":"normal","from":1,"words":"Low"},{"concern":"elevated","from":2,"words":"Moderate"},{"concern":"elevated","from":3,"words":"High"},{"concern":"high","from":4,"words":"Very high"},{"concern":"high","from":5,"words":"Extreme"}],"kind":"category"},"unit":"1"}]},"operations":{}}';
+            UPDATE observations SET state_value_json='{"periods":[{"date":"2026-05-01","details":{"grass_pollen":0},"values":{"grass_pollen":3}}]}'
+                WHERE disposition='applied'
+            """)?
+        let result = list_entity_state_history(mut db, target)
+        assert result.status == 200
+        assert result.body.contains(r#""value":{"periods":[{"date":"2026-05-01","details":{"grass_pollen":0},"values":{"grass_pollen":3}}]}"#)
+        db.batch("UPDATE observations SET state_value_json='true' WHERE disposition='applied'")?
+        assert list_entity_state_history(mut db, target).status == 500
+    }
+}

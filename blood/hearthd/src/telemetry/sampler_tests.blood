@@ -1,0 +1,69 @@
+namespace hearthd.telemetry
+
+test "standard sampler names and defaults resolve" {
+    provide { std.sys.Env.Test } {
+        let fallback = configured_sampler()?
+        assert fallback.parent_based()
+        assert fallback.sample("00000000-0000-0000-0000-000000000000")
+
+        std.sys.Env.Test.set("OTEL_TRACES_SAMPLER", " ALWAYS_OFF ")
+        let off = configured_sampler()?
+        assert !off.parent_based()
+        assert !off.sample("00000000-0000-0000-0000-000000000000")
+
+        std.sys.Env.Test.set("OTEL_TRACES_SAMPLER", "always_on")
+        std.sys.Env.Test.set("OTEL_TRACES_SAMPLER_ARG", "not-a-number")
+        assert configured_sampler()?.sample("00000000-0000-0000-0000-000000000000")
+
+        std.sys.Env.Test.set("OTEL_TRACES_SAMPLER", "parentbased_always_off")
+        let parent_off = configured_sampler()?
+        assert parent_off.parent_based()
+        assert !parent_off.sample("00000000-0000-0000-0000-000000000000")
+
+        std.sys.Env.Test.set("OTEL_TRACES_SAMPLER", "PARENTBASED_ALWAYS_ON")
+        let parent_on = configured_sampler()?
+        assert parent_on.parent_based()
+        assert parent_on.sample("00000000-0000-0000-0000-000000000000")
+    }
+}
+
+test "ratio samplers default to one and respect trace ID boundaries" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("OTEL_TRACES_SAMPLER", "traceidratio")
+        let all = configured_sampler()?
+        assert !all.parent_based()
+        assert all.sample("00000000000000000000000000000000")
+        assert all.sample("ffffffffffffffffffffffffffffffff")
+
+        std.sys.Env.Test.set("OTEL_TRACES_SAMPLER_ARG", "0.5")
+        let half = configured_sampler()?
+        assert half.sample("00000000000000007fffffffffffffff")
+        assert half.sample("00000000-0000-0000-7fff-ffffffffffff")
+        assert !half.sample("00000000000000008000000000000000")
+        assert !half.sample("00000000-0000-0000-0000-8000000000000000")
+        assert !half.sample("not-a-trace-id")
+
+        std.sys.Env.Test.set("OTEL_TRACES_SAMPLER", "parentbased_traceidratio")
+        std.sys.Env.Test.set("OTEL_TRACES_SAMPLER_ARG", "0")
+        let parent_zero = configured_sampler()?
+        assert parent_zero.parent_based()
+        assert !parent_zero.sample("00000000000000000000000000000000")
+
+        std.sys.Env.Test.set("OTEL_TRACES_SAMPLER_ARG", "1")
+        assert configured_sampler()?.sample("ffffffffffffffffffffffffffffffff")
+    }
+}
+
+test "unsupported samplers and invalid ratios fail" {
+    provide { std.sys.Env.Test } {
+        for name in ["parentbased", "always", "traceid_ratio", "maybe"] {
+            std.sys.Env.Test.set("OTEL_TRACES_SAMPLER", name)
+            assert (try configured_sampler()).is_err()
+        }
+        std.sys.Env.Test.set("OTEL_TRACES_SAMPLER", "traceidratio")
+        for arg in ["-0.01", "1.01", "NaN", "inf", "-inf", "abc", "1e999"] {
+            std.sys.Env.Test.set("OTEL_TRACES_SAMPLER_ARG", arg)
+            assert (try configured_sampler()).is_err()
+        }
+    }
+}

@@ -1,0 +1,39 @@
+namespace hearthd.core.agent
+
+// HTTP uses message_id and created_at from storage, even for a suffix of the transcript.
+pub struct TranscriptRow {
+    pub message_id: i64
+    pub created_at: std.time.Timestamp
+    pub body: TranscriptBody
+}
+
+pub enum TranscriptBody {
+    User { content: str, context: Option<Context>, answer: Option<Answer> },
+    Assistant { content: str, calls: Vec<ToolCall> },
+    Tool { content: str, tool_call_id: str, tool_name: str, artifact: Option<Artifact> },
+}
+
+@derive(std.Json)
+priv struct SelectedView { definition: std.json.Value }
+
+priv fn visible_context(context: Option<Context>) -> Option<Context> {
+    if context is .Some(.View(raw)) {
+        let .Ok(draft) = try std.json.decode<SelectedView>(std.json.encode(raw)) else { return .None }
+        if (try hearthd.core.views.read_definition(std.json.encode(draft.definition))).is_err() { return .None }
+    }
+    context.clone()
+}
+
+pub fn transcript_row(row: StoredMessage) -> TranscriptRow {
+    let body: TranscriptBody = match row.message {
+        .User { text, context, answer, .. } => .User {
+            content: text.clone(), context: visible_context(context), answer: answer.clone(),
+        },
+        .Assistant(response) => .Assistant { content: response.text.clone(), calls: response.calls.clone() },
+        .Tool { call_id, name, content, .. } => .Tool {
+            content: content.clone(), tool_call_id: call_id.clone(), tool_name: name.clone(),
+            artifact: project_artifact(row.message, true),
+        },
+    }
+    TranscriptRow { message_id: row.id, created_at: row.created_at, body: move body }
+}

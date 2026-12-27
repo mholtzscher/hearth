@@ -1,0 +1,80 @@
+namespace hearthd.core.automations
+
+pub struct Trigger { pub id: str, pub body: TriggerBody }
+
+pub enum TriggerBody {
+    Observation { rule: ObservationRule },
+    EntityEvent { rule: EventRule },
+    Sequence { rule: SequenceRule },
+    Cron { schedule: Schedule },
+}
+
+pub fn Trigger.new(move id: str, move body: TriggerBody) -> Trigger fails { DefinitionError } {
+    let _ = sdk.EntityKey.parse(id) ?? fail .Invalid
+    Trigger { id: move id, body: move body }
+}
+
+pub struct EventRule { pub entity_id: sdk.EntityId, pub event_name: sdk.EventName }
+
+pub struct ObservationRule {
+    pub entity_id: sdk.EntityId,
+    priv dispositions: Vec<Disposition>,
+    priv previous_comparisons: Vec<ScalarComparison>,
+    priv comparisons: Vec<ScalarComparison>,
+    // Exact decimal spelling belongs to its immutable comparison list.
+    priv previous_numbers: Vec<Option<str>>,
+    priv numbers: Vec<Option<str>>,
+}
+
+pub fn ObservationRule.new(move entity_id: sdk.EntityId, move dispositions: Vec<Disposition>,
+    move previous_comparisons: Vec<ScalarComparison>, move comparisons: Vec<ScalarComparison>) -> ObservationRule fails { DefinitionError } {
+    if dispositions.is_empty() || dispositions.len() > 2 { fail .Invalid }
+    if dispositions.len() == 2 && dispositions[0] == dispositions[1] { fail .Invalid }
+    if previous_comparisons.len() > 8 || comparisons.len() > 8 { fail .Invalid }
+    ObservationRule {
+        entity_id: move entity_id, dispositions: move dispositions,
+        previous_comparisons: move previous_comparisons, comparisons: move comparisons,
+        previous_numbers: [], numbers: [],
+    }
+}
+
+pub fn ObservationRule.dispositions(r: ObservationRule) -> [Disposition] { r.dispositions.view_of() }
+pub fn ObservationRule.previous_comparisons(r: ObservationRule) -> [ScalarComparison] { r.previous_comparisons.view_of() }
+pub fn ObservationRule.comparisons(r: ObservationRule) -> [ScalarComparison] { r.comparisons.view_of() }
+
+pub struct SequenceStage {
+    pub entity_id: sdk.EntityId,
+    priv comparisons: Vec<ScalarComparison>,
+    priv numbers: Vec<Option<str>>,
+    priv for_seconds: i64,
+}
+
+pub struct SequenceRule {
+    priv stages: Vec<SequenceStage>,
+    priv within_seconds: Option<i64>,
+}
+
+priv fn check_sequence_seconds(seconds: i64) fails { DefinitionError } {
+    if seconds < 1 || seconds > 2592000 { fail .Invalid }
+}
+
+pub fn SequenceStage.new(move entity_id: sdk.EntityId, move comparisons: Vec<ScalarComparison>,
+    for_seconds: i64) -> SequenceStage fails { DefinitionError } {
+    check_sequence_seconds(for_seconds)?
+    if comparisons.is_empty() || comparisons.len() > 8 { fail .Invalid }
+    SequenceStage { entity_id: move entity_id, comparisons: move comparisons, for_seconds, numbers: [] }
+}
+
+pub fn SequenceRule.new(move stages: Vec<SequenceStage>, within_seconds: Option<i64>) -> SequenceRule fails { DefinitionError } {
+    if stages.is_empty() || stages.len() > 8 { fail .Invalid }
+    if within_seconds is .Some(seconds) {
+        if stages.len() == 1 { fail .Invalid }
+        check_sequence_seconds(seconds)?
+    }
+    SequenceRule { stages: move stages, within_seconds }
+}
+
+pub fn SequenceStage.comparisons(s: SequenceStage) -> [ScalarComparison] { s.comparisons.view_of() }
+pub fn SequenceStage.for_seconds(s: SequenceStage) -> i64 { s.for_seconds }
+pub fn SequenceRule.stages(r: SequenceRule) -> [SequenceStage] { r.stages.view_of() }
+pub fn SequenceRule.within_seconds(r: SequenceRule) -> Option<i64> { r.within_seconds }

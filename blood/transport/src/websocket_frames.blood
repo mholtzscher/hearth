@@ -1,0 +1,20 @@
+namespace transport;
+
+// A UTF-8 scalar can cross both curl read boundaries and frame boundaries.
+priv fn socket_text(mut message: std.bytes.Bytes, chunk: [u8], left: u64, final: bool) -> SocketEvent {
+    let available = 16777216 - message.len()
+    if chunk.len() > available || left > available - chunk.len() { return .Failed(.Oversized) }
+    message.push_bytes(chunk)
+    if !final { return .Pending }
+    let text = message.to_str() catch { std.Malformed {} => { return .Failed(.Invalid) } }
+    message.clear()
+    .Text(text)
+}
+
+priv fn valid_close(chunk: [u8]) -> bool {
+    if chunk.len() == 0 { return true }
+    if chunk.len() < 2 || chunk.len() > 125 { return false }
+    let code = chunk[0].to_u64() * 256 + chunk[1].to_u64()
+    if code < 1000 || (code >= 1004 && code <= 1006) || (code > 1014 && code < 3000) || code >= 5000 { return false }
+    (try std.bytes.validate_utf8(chunk[2..chunk.len()])).is_ok()
+}

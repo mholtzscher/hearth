@@ -1,0 +1,33 @@
+namespace hearthd.core.agent
+
+// Private provider state for replay. Never derive Json for Message or Response.
+pub enum Continuation { Responses(str), GoChat(str) }
+
+@derive(std.Json)
+priv struct ChatRole { role: str }
+
+priv fn valid_continuation(c: Continuation) -> bool {
+    match c {
+        .Responses(raw) => {
+            // Go marshals a nil output slice as null on a silent completion.
+            if raw.trim() == "null" { return true }
+            let .Ok(.List(items)) = try std.json.Value.parse(raw) else { return false }
+            for i in 0..items.len() {
+                if !(items[i] is .Object { .. }) { return false }
+            }
+            true
+        },
+        .GoChat(raw) => {
+            let .Ok(chat) = try std.json.decode<ChatRole>(raw) else { return false }
+            chat.role == "assistant"
+        },
+    }
+}
+
+pub fn Continuation.matches(c: Continuation, provider: hearthd.config.Provider) -> bool {
+    match provider {
+        .OpenAI => c is .Responses(_),
+        .OpenCodeGo | .Fireworks => c is .GoChat(_),
+    }
+}
+

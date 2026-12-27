@@ -1,9 +1,27 @@
-adapter_id: homekit
-nats_url: nats://127.0.0.1:4222
-core_url: http://127.0.0.1:8080
-data_dir: /var/lib/hearth-adapter-homekit
-bridge_name: Hearth
-listen_port: 21063
-interfaces: []
-resync_interval: 60s
-temperature_display_unit: celsius
+# Standalone household configuration for the HomeKit bridge Adapter.
+# Copy to a private file and pass it with --config. Use --create only when
+# sqlite_path does not name an existing database.
+http_addr: 127.0.0.1:8080
+sqlite_path: .data/hearthd.db
+household_timezone: UTC
+household_unit_system: metric
+adapters:
+  - kind: homekit
+    adapter_id: homekit
+    settings:
+      # Private bridge directory: keep it accessible only to this bridge (mode 0700).
+      # It holds pairing keys, setup credentials, bridge.json, and accessory identities.
+      # Back it up as a unit while the bridge is stopped and restore it only into this
+      # single bridge instance. Do not replace it to reset pairing; use reset_pairing.
+      data_dir: /var/lib/hearth-adapter-homekit
+      bridge_name: Hearth
+      listen_port: 21063
+      interfaces: []
+      resync_interval: 60s
+      temperature_display_unit: celsius
+# The household agent always starts and needs its selected provider credential in
+# the process environment; this example selects OpenAI and needs HEARTH_OPENAI_API_KEY.
+agent:
+  provider: openai
+  model: gpt-5.6-luna
+  reasoning_effort: none

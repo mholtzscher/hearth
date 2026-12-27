@@ -1,0 +1,43 @@
+namespace hearthd.telemetry
+
+priv const CONVERSATION: str = "aconv_01950000000070008000000000000001"
+
+priv fn tick(ns: i64) -> std.time.Timestamp { std.time.Timestamp { ns } }
+
+test "agent report requires terminal metadata and fixed failure stages" {
+    let completed = agent(CONVERSATION, "completed", .None, .None, 300, 30, .None, tick(1))?
+    assert fields(completed).line ==
+        "level=INFO event=agent.turn_completed conversation_id=$CONVERSATION status=completed input_tokens=300 output_tokens=30"
+    assert fields(completed).key == "hearth.agent.turns hearth.status=completed"
+    let cancelled = agent(CONVERSATION, "cancelled", .None, .None, 0, 0, .Some(tick(1000000)), tick(2500001))?
+    assert fields(cancelled).line ==
+        "level=INFO event=agent.turn_completed conversation_id=$CONVERSATION status=cancelled duration_ms=1 input_tokens=0 output_tokens=0"
+    assert fields(cancelled).key == "hearth.agent.turns hearth.status=cancelled"
+    let failed = agent(CONVERSATION, "failed", .Some("deadline"), .Some("turn_deadline_exceeded"),
+        7, 2, .Some(tick(0)), tick(1500000000))?
+    assert fields(failed).line ==
+        "level=INFO event=agent.turn_completed conversation_id=$CONVERSATION status=failed stage=deadline failure_code=turn_deadline_exceeded duration_ms=1500 input_tokens=7 output_tokens=2"
+    assert fields(failed).key == "hearth.agent.turns hearth.status=failed hearth.failure_code=turn_deadline_exceeded"
+    assert (try agent(CONVERSATION, "completed", .Some("model"), .None, 0, 0, .None, tick(0))) is .Err(.InvalidMetadata)
+    assert (try agent(CONVERSATION, "completed", .None, .Some("model_call_failed"), 0, 0, .None, tick(0))) is .Err(.InvalidMetadata)
+    assert (try agent(CONVERSATION, "cancelled", .Some("model"), .Some("model_call_failed"), 0, 0, .None, tick(0))) is .Err(.InvalidMetadata)
+    assert (try agent(CONVERSATION, "failed", .None, .Some("model_call_failed"), 0, 0, .None, tick(0))) is .Err(.InvalidMetadata)
+    assert (try agent(CONVERSATION, "failed", .Some("model"), .None, 0, 0, .None, tick(0))) is .Err(.InvalidMetadata)
+    assert (try agent(CONVERSATION, "failed", .Some("deadline"), .Some("turn_failed"), 0, 0, .None, tick(0))) is .Err(.InvalidMetadata)
+    assert (try agent(CONVERSATION, "failed", .Some("model"), .Some("tool_call_failed"), 0, 0, .None, tick(0))) is .Err(.InvalidMetadata)
+    assert (try agent(CONVERSATION, "failed", .Some("tool"), .Some("model_call_failed"), 0, 0, .None, tick(0))) is .Err(.InvalidMetadata)
+    assert (try agent(CONVERSATION, "failed", .Some("history"), .Some("model_call_failed"), 0, 0, .None, tick(0))) is .Err(.InvalidMetadata)
+    assert (try agent(CONVERSATION, "failed", .Some("runner"), .Some("model_response_invalid"), 0, 0, .None, tick(0))) is .Err(.InvalidMetadata)
+    assert (try agent("aconv_short", "completed", .None, .None, 0, 0, .None, tick(0))) is .Err(.InvalidMetadata)
+    assert (try agent("aconv_01950000000070008000000000000G", "completed", .None, .None, 0, 0, .None, tick(0))) is .Err(.InvalidMetadata)
+}
+
+test "agent report rejects untrusted text in every field" {
+    for secret in ["private", "token=abc\nstatus=completed", "{\"error\":\"secret\"}"] {
+        assert (try agent(secret, "completed", .None, .None, 0, 0, .None, tick(0))) is .Err(.InvalidMetadata)
+        assert (try agent(CONVERSATION, secret, .None, .None, 0, 0, .None, tick(0))) is .Err(.InvalidMetadata)
+        assert (try agent(CONVERSATION, "failed", .Some(secret.clone()), .Some("model_call_failed"), 0, 0, .None, tick(0))) is .Err(.InvalidMetadata)
+        assert (try agent(CONVERSATION, "failed", .Some("model"), .Some(secret.clone()), 0, 0, .None, tick(0))) is .Err(.InvalidMetadata)
+        assert (try agent(CONVERSATION, secret, .Some(secret.clone()), .Some(secret.clone()), 0, 0, .None, tick(0))) is .Err(.InvalidMetadata)
+    }
+}

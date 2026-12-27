@@ -1,0 +1,36 @@
+namespace hearthd.core.automations
+
+test "only omitted fallbacks admit no match" {
+    let path = RunPath.new(path_fixture(false)?)
+    assert (try path.advance(0, "outer", .If, .Selected(.Else))).is_err()
+    path.advance(0, "outer", .If, .Selected(.NoMatch))?
+    path.advance(1, "tail", .Delay, .Succeeded)?
+    let nested = RunPath.new(path_fixture(false)?)
+    nested.advance(0, "outer", .If, .Selected(.Then))?
+    assert (try nested.advance(1, "pick", .Choose, .Selected(.Default))).is_err()
+    nested.advance(1, "pick", .Choose, .Selected(.NoMatch))?
+    nested.advance(2, "inner", .Delay, .Succeeded)?
+}
+
+test "choose rejects unknown ids and mismatched arm families before default" {
+    let path = RunPath.new(path_fixture(true)?)
+    assert (try path.advance(0, "outer", .If, .Selected(.NoMatch))).is_err()
+    assert (try path.advance(0, "outer", .If, .Selected(.Default))).is_err()
+    path.advance(0, "outer", .If, .Selected(.Then))?
+    for selection in [Selection.Then, Selection.NoMatch, Selection.Chosen("missing")] {
+        assert (try path.advance(1, "pick", .Choose, .Selected(selection.clone()))).is_err()
+    }
+    path.advance(1, "pick", .Choose, .Selected(.Default))?
+    path.advance(2, "defaulted", .Delay, .Failed)?
+    assert path.status() == .Failed && path.current().is_none()
+}
+
+test "explicit empty arms are invalid before traversal" {
+    let d = path_fixture(true)?
+    let json = encode_steps(d.steps())
+    for id in ["other", "defaulted", "leaf"] {
+        let item = "{\"id\":\"$id\",\"kind\":\"delay\",\"duration_ms\":1}"
+        assert json.contains(item)
+        assert (try decode_steps(json.replace(item, ""))).is_err()
+    }
+}

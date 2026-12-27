@@ -139,10 +139,6 @@ export const appRoutes: RouteObject[] = [
                 lazy: lazyPage(() => import("./pages/notifications-page.tsx")),
               },
               {
-                path: "nats",
-                lazy: lazyPage(() => import("./pages/nats-page.tsx")),
-              },
-              {
                 path: "device-facts",
                 lazy: lazyPage(() => import("./pages/device-facts-page.tsx")),
               },

@@ -1,0 +1,31 @@
+namespace pirateweather
+
+priv fn functions() -> sdk.Catalog fails { WeatherError } {
+    sdk.Catalog.new([forecast_spec(.Hourly)?, forecast_spec(.Daily)?]) ?? fail .InvalidMapping
+}
+
+priv struct ForecastRequest {
+    kind: sdk.ForecastSupport
+    count: u64
+    output: sdk.ObjectSchema
+}
+
+@derive(Copy)
+priv enum ForecastRefusal { Unavailable, CatalogChanged, InvalidArguments }
+
+priv fn forecast_request(catalog: sdk.Catalog, revision: sdk.Revision, call: sdk.Call)
+    -> ForecastRequest fails { ForecastRefusal } {
+    let .Some(spec) = catalog.lookup(call.key()) else { fail .Unavailable }
+    if !call.compatible(revision, catalog) { fail .CatalogChanged }
+    let kind: sdk.ForecastSupport = match spec.key().as_str() {
+        "get_hourly_forecast" => .Hourly
+        "get_daily_forecast" => .Daily
+        _ => fail .Unavailable
+    }
+    let key = if kind == .Daily { "days" } else { "hours" }
+    let args = call.arguments().object()
+    let .Some(.Number(n)) = args.lookup(key) else { fail .InvalidArguments }
+    let count = n.cardinality() ?? fail .InvalidArguments
+    if count == 0 || count > kind.limit() { fail .InvalidArguments }
+    ForecastRequest { kind, count, output: spec.output().to_owned() }
+}

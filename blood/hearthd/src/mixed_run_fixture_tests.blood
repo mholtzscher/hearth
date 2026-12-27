@@ -1,0 +1,27 @@
+namespace hearthd
+
+priv fn check_mixed_history(mut db: storage.Database, automation: str, active: str, revision: sdk.Revision,
+    destination: sdk.DestinationId) needs { storage.SQLite } fails { storage.StorageError } {
+    check_rows(mut db, "SELECT count(*) FROM adapter_function_invocations", 1)?
+    check_rows(mut db, "SELECT count(*) FROM notification_attempts", 1)?
+    check_rows(mut db, "SELECT count(*) FROM automation_step_executions", 2)?
+    check_rows(mut db, """
+        SELECT count(*) FROM automation_history h
+        JOIN automation_step_executions f ON f.run_id=h.id
+        JOIN adapter_function_invocations i ON i.id=json_extract(f.evidence_json,'$.invocation_id')
+        JOIN automation_step_executions n ON n.run_id=h.id
+        JOIN notification_attempts a ON a.id=json_extract(n.evidence_json,'$.attempt_id')
+        WHERE h.automation_id='$automation' AND h.definition_revision=1 AND h.run_source='manual' AND h.run_status='succeeded'
+          AND f.step_id='weather' AND f.sequence=0 AND f.kind='function' AND f.phase='succeeded'
+          AND i.adapter_id='one' AND i.runtime_id='$active' AND i.function_key='forecast'
+          AND i.catalog_revision='${revision.as_str()}' AND i.status='succeeded'
+          AND i.arguments_json='{"hours":2}' AND i.result_json='{"temperature":21}'
+          AND f.evidence_json=json_object('inputs',json_object('arguments',json(i.arguments_json)),
+              'output',json(i.result_json),'invocation_id',i.id,'catalog_revision',i.catalog_revision,'invocation_outcome',i.status)
+          AND n.step_id='notify' AND n.sequence=1 AND n.kind='notification' AND n.phase='succeeded'
+          AND a.destination_id='${destination.as_str()}' AND a.adapter_id=i.adapter_id AND a.runtime_id=i.runtime_id
+          AND a.local_key='room' AND a.title='Forecast' AND a.message='Outside: 21' AND a.outcome='accepted'
+          AND n.evidence_json=json_object('inputs',json_object('message',a.message,'title',a.title),
+              'attempt_id',a.id,'outcome',a.outcome)
+        """, 1)?
+}

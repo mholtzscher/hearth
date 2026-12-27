@@ -1,0 +1,41 @@
+namespace hearthd.tools
+
+@derive(std.Json)
+priv struct CommandCursor {
+    v: i64, resource: str, requested_at: str, id: str,
+    @std.Json(omit_empty: true) entity_id: str = "",
+    @std.Json(omit_empty: true) status: str = "",
+}
+
+priv fn command_entity_filter(scope: CommandScope) -> str {
+    if scope.entity is .Some(id) { return id.as_str().to_owned() }
+    ""
+}
+
+priv fn command_token(item: hearthd.core.devices.CommandRecord, scope: CommandScope) -> str fails { ParameterError } {
+    let at = std.time.format_rfc3339(item.requested_at)
+    let id = item.identity.id.as_str()
+    if scope.scoped {
+        let entity = item.entity.as_str()
+        return encode_cursor("{\"v\":1,\"resource\":\"entity_commands\",\"entity_id\":\"$entity\",\"requested_at\":\"$at\",\"id\":\"$id\"}")?
+    }
+    encode_cursor(std.json.encode(CommandCursor { v: 1, resource: "commands", requested_at: at,
+        id: id.to_owned(), entity_id: command_entity_filter(scope), status: scope.status.clone() }))?
+}
+
+priv fn command_position(token: str, scope: CommandScope)
+    -> hearthd.core.devices.CommandPosition fails { ParameterError } {
+    let text = decode_cursor(token)?
+    let fields = Parameters.parse(text)?
+    let resource = if scope.scoped { "entity_commands" } else { "commands" }
+    if scope.scoped { fields.only(["v", "resource", "requested_at", "id", "entity_id"])? }
+    else { fields.only(["v", "resource", "requested_at", "id", "entity_id", "status"])? }
+    let key = std.json.decode<CommandCursor>(text) ?? fail .ConstraintViolation("cursor")
+    let at = std.time.parse_rfc3339(key.requested_at) ?? fail .ConstraintViolation("cursor")
+    if key.v != 1 || key.resource != resource || key.entity_id != command_entity_filter(scope) ||
+        key.status != scope.status || std.time.format_rfc3339(at) != key.requested_at {
+        fail .ConstraintViolation("cursor")
+    }
+    let id = sdk.CommandId.parse(key.id) ?? fail .ConstraintViolation("cursor")
+    hearthd.core.devices.CommandPosition { requested_at: at, id }
+}

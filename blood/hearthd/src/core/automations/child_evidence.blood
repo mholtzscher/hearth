@@ -1,0 +1,44 @@
+namespace hearthd.core.automations
+
+priv fn child_json(child: RunId) -> str {
+    "{\"child_run_id\":\"${child.as_str()}\"}"
+}
+
+priv fn stopped_child_json(child: RunId) -> str {
+    "{\"child_run_id\":\"${child.as_str()}\",\"reason_code\":\"core_stopping\"}"
+}
+
+priv fn rejection_json(reason: str, skip: Option<str>) -> str {
+    let field = if skip is .Some(id) { ",\"skip_id\":\"$id\"" } else { "" }
+    "{\"reason_code\":\"$reason\"$field}"
+}
+
+priv fn child_failure_json(child: RunId, reason: str, status: str, code: str) -> str {
+    "{\"child_run_id\":\"${child.as_str()}\",\"reason_code\":\"$reason\",\"child_status\":\"$status\",\"child_failure_code\":${std.json.encode(code)}}"
+}
+
+// Replay only committed control decisions, never Conditions or effects.
+priv fn prior_transition(kind: StepKind, row: Vec<hearthd.storage.Value>) -> StepTransition
+    fails { hearthd.storage.StorageError } {
+    if kind != .If && kind != .Choose { return .Succeeded }
+    match history_text(row, 3)? {
+        "then" => .Selected(.Then),
+        "else" => .Selected(.Else),
+        "branch" => .Selected(.Chosen(history_text(row, 4)?)),
+        "default" => .Selected(.Default),
+        "no_match" => .Selected(.NoMatch),
+        _ => fail .InvalidColumn,
+    }
+}
+
+priv fn prior_step(mut path: RunPath, row: Vec<hearthd.storage.Value>) fails { hearthd.storage.StorageError } {
+    let .Some(step) = path.current() else { fail .InvalidColumn }
+    let kind = step.kind()
+    if history_number(row, 0)? != path.sequence().to_i64() || history_text(row, 2)? != kind.as_str() {
+        fail .InvalidColumn
+    }
+    let id = history_text(row, 1)?
+    let transition = prior_transition(kind, row)?
+    let index = path.sequence()
+    path.advance(index, id, kind, transition) ?? fail .InvalidColumn
+}

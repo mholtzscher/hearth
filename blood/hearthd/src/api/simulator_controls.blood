@@ -1,0 +1,72 @@
+namespace hearthd.api
+
+pub struct SimulatorPlan {
+    pub adapter_id: Option<str> = .None,
+    pub input: hearthd.simulator.Input,
+}
+
+priv fn sim_error(status: i32, message: str) -> Response {
+    json(status, "{\"error\":${std.json.encode(message)}}\n")
+}
+
+priv fn sim_missing() -> Response { sim_error(404, "unknown scripted Entity") }
+
+priv fn sim_route(status: i32) -> Result<SimulatorPlan, Response> {
+    let body = if status == 405 { "Method Not Allowed\n" } else { "404 page not found\n" }
+    .Err(Response { status, content_type: "text/plain; charset=utf-8", body })
+}
+
+pub fn parse_simulator(mut db: hearthd.storage.Database, request: Request)
+    -> Result<SimulatorPlan, Response> needs { hearthd.storage.SQLite } {
+    let t = Target.parse(request.target) ?? return sim_route(404)
+    let s = t.segments
+    if s.len() < 3 || s[0] != "v1" || s[1] != "sim" { return sim_route(404) }
+    let get = request.method == .Get || request.method == .Head
+    if s.len() == 3 && s[2] == "entities" {
+        if !get { return sim_route(405) }
+        return .Ok(SimulatorPlan { input: .Entities })
+    }
+    if s.len() == 5 && s[2] == "entities" && !s[3].is_empty() {
+        if s[4] != "pause" && s[4] != "resume" && s[4] != "publish" { return sim_route(404) }
+        if request.method != .Post { return sim_route(405) }
+        let id = sdk.EntityId.parse(s[3]) ?? return .Err(sim_missing())
+        if s[4] == "pause" { return .Ok(SimulatorPlan { input: .Pause(move id) }) }
+        if s[4] == "resume" { return .Ok(SimulatorPlan { input: .Resume(move id) }) }
+        let row = hearthd.core.devices.get_entity(mut db, id) ?? return .Err(sim_error(500, "internal error"))
+        let .Some(entity) = move row else { return .Err(sim_missing()) }
+        return sim_publish(entity, request.body)
+    }
+    if s[2] != "notifications" && s[2] != "functions" { return sim_route(404) }
+    let notices = s[2] == "notifications"
+    if s.len() == 4 {
+        if notices && s[3] == "requests" {
+            if !get { return sim_route(405) }
+            return sim_query(t)
+        }
+        if notices && s[3] == "destinations" {
+            if !get { return sim_route(405) }
+            return .Ok(SimulatorPlan { input: .Destinations })
+        }
+        if !notices && s[3] == "invocations" {
+            if !get { return sim_route(405) }
+            return .Ok(SimulatorPlan { input: .Invocations })
+        }
+    }
+    if s.len() != 6 || s[4].is_empty() { return sim_route(404) }
+    if notices && s[3] == "destinations" && s[5] == "behavior" {
+        if request.method != .Put { return sim_route(405) }
+        return sim_behavior(s[4], request.body)
+    }
+    if s[5] != "release" { return sim_route(404) }
+    if notices && s[3] == "requests" {
+        if request.method != .Post { return sim_route(405) }
+        let id = sdk.AttemptId.parse(s[4]) ?? return .Err(sim_error(404, "unknown notification attempt"))
+        return .Ok(SimulatorPlan { input: .ReleaseAttempt(move id) })
+    }
+    if !notices && s[3] == "invocations" {
+        if request.method != .Post { return sim_route(405) }
+        let id = sdk.InvocationId.parse(s[4]) ?? return .Err(sim_error(404, "unknown scripted function invocation"))
+        return .Ok(SimulatorPlan { input: .ReleaseInvocation(move id) })
+    }
+    sim_route(404)
+}

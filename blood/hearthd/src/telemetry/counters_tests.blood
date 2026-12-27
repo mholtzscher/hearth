@@ -1,0 +1,26 @@
+namespace hearthd.telemetry
+
+pub fn total(counts: Shared<Mutex<Counts>>, key: str) -> u64 {
+    counts.with { lock => lock.with { state => state.totals.get(key) ?? 0 } }
+}
+
+pub fn cardinality(counts: Shared<Mutex<Counts>>) -> u64 {
+    counts.with { lock => lock.with { state => state.totals.len() } }
+}
+
+pub fn skipped_count(counts: Shared<Mutex<Counts>>) -> u64 {
+    counts.with { lock => lock.with { state => state.skips } }
+}
+
+test "identities and elapsed times never split counters" {
+    let counts = counters()
+    defer { Shared.release_mutex(move counts) }
+    provide { Completion.Recording(counts) } {
+        Completion.publish(sample()?)
+        Completion.publish(attempt("ntf_01950000-0000-7000-8000-000000000002", "unknown", .Some("core_restarted"), instant(0), instant(0))?)
+        Completion.skipped()
+    }
+    assert cardinality(counts) == 1
+    assert total(counts, "hearth.notification.attempts hearth.status=unknown hearth.reason_code=core_restarted") == 2
+    assert skipped_count(counts) == 1
+}

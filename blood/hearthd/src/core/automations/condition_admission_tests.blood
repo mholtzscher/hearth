@@ -1,0 +1,25 @@
+namespace hearthd.core.automations
+
+test "false State retains matched trigger and condition snapshot in a single Skip" {
+    provide { hearthd.telemetry.Completion.Discard, std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("condition.db")?, .Create)?
+        defer db.close()?
+        let site = hearthd.core.devices.garden(mut db, timer_at(0))?
+        provide { hearthd.storage.AdmissionCommit.Live } {
+            let leaf = snapshot_leaf("check", site.entity.as_str(), "", "5")
+            let raw = household().replace(HOME_TREE, site.entity.as_str()).replace("\"steps\":", "\"conditions\":$leaf,\"steps\":")
+            let _ = create(mut db, parse_create(raw)?, timer_at(0))?
+            let fact = hearthd.core.devices.report_tree(mut db, site, "1", 4.0)?
+            let at = fact.body().emitted_at()
+            assert admit(mut db, move fact, at)?.is_empty()
+            expect_count(mut db, """
+                SELECT count(*) FROM automation_history WHERE skip_source='device_fact' AND skip_reason='conditions_false'
+                AND condition_mode='evaluated' AND condition_bypassed=0 AND condition_result='false'
+                AND json_extract(condition_decision_json,'$.snapshot.operand')=5
+                AND json_extract(skip_matched_triggers_json,'$[0].id')='tree-high'
+                """, 1)?
+        }
+    }
+}

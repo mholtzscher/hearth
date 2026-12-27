@@ -1,0 +1,28 @@
+namespace hearthd.config
+
+priv fn coordinate(doc: yaml.Doc, fields: Map<str, yaml.NodeId>, key: str, bound: f64) -> f64 fails { Error } {
+    let node = fields.lookup(key) ?? fail .InvalidAdapter
+    if doc.scalar_style(node) != .Plain { fail .InvalidAdapter }
+    let n = std.num.parse_f64(scalar(doc, node)?) ?? fail .InvalidAdapter
+    if !(n >= -bound && n <= bound) { fail .InvalidAdapter }
+    n
+}
+
+@derive(Copy)
+priv enum Forecast { AccuWeather, PirateWeather }
+
+priv fn weather(doc: yaml.Doc, node: yaml.NodeId, kind: Forecast) -> Settings needs { std.sys.Env, std.sys.Fs } fails { Error } {
+    let fields = mapping(doc, node, ["api_key_env", "api_key_file", "location", "poll_interval"])?
+    let location = mapping(doc, fields.lookup("location") ?? fail .InvalidAdapter, ["name", "latitude", "longitude"])?
+    let ns: u64 = match kind { .AccuWeather => 3_600_000_000_000, .PirateWeather => 900_000_000_000 }
+    if fields.lookup("poll_interval") is .Some(poll) { ns = duration_ns(scalar(doc, poll)?)? }
+    if ns < 900000000000 || ns > 86400000000000 { fail .InvalidAdapter }
+    let name = label(doc, location, 128, "name")?
+    let latitude = coordinate(doc, location, "latitude", 90.0)?
+    let longitude = coordinate(doc, location, "longitude", 180.0)?
+    let api_key = reference(doc, fields, "api_key")?
+    match kind {
+        .AccuWeather => .AccuWeather { name, latitude, longitude, poll_interval_ns: ns, api_key },
+        .PirateWeather => .PirateWeather { name, latitude, longitude, poll_interval_ns: ns, api_key },
+    }
+}

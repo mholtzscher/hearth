@@ -1,0 +1,42 @@
+namespace hearthd.tools
+
+priv fn history_query(p: Parameters, entity: sdk.EntityId) -> hearthd.core.devices.HistoryQuery
+    fails { ParameterError, hearthd.core.devices.HistoryRequestError } {
+    p.only(["entity_id", "range", "select_field", "result", "units"])?
+    if p.source.len() > 1048576 { fail hearthd.core.devices.HistoryRequestError.InvalidBody }
+    hearthd.core.devices.parse_history_options(entity, p.raw("range")?,
+        p.text("select_field")?, p.raw("result")?)?
+}
+
+pub fn query_entity_state_history(mut db: hearthd.storage.Database, p: Parameters, household: str)
+    -> ToolResult needs { hearthd.storage.SQLite, std.sys.Clock } {
+    let system = match try read_system(p, household) {
+        .Ok(value) => move value,
+        .Err(err) => return invalid_parameters(err),
+    }
+    let entity = match try history_entity(p) { .Ok(v) => v, .Err(err) => return history_argument_error(err) }
+    let query = history_query(p, entity) catch {
+        // The schema path ends at the map; metric names are caller supplied.
+        hearthd.core.devices.HistoryRequestError.InvalidMetricOperation =>
+            return argument_failure(std.json.encode(Diagnostic { code: "constraint_violation", path: "/result/metrics" })),
+        hearthd.core.devices.HistoryRequestError.InvalidDuration => return history_invalid("invalid bucket duration"),
+        hearthd.core.devices.HistoryRequestError.InvalidBody | ParameterError.InvalidJson |
+        ParameterError.ItemTypeMismatch(_, _) | ParameterError.TypeMismatch(_) | ParameterError.MissingProperty(_) |
+        ParameterError.UnknownProperty(_) | ParameterError.ConstraintViolation(_) =>
+            return history_invalid("invalid history query"),
+    }
+    let answer = hearthd.core.devices.query_history(mut db, query, std.sys.Clock.wall()) catch {
+        hearthd.core.devices.HistoryQueryError.EntityNotFound => return history_missing(),
+        hearthd.core.devices.HistoryQueryError.UnsupportedSource => return failure("unsupported_source", "history query failed", "{}"),
+        hearthd.core.devices.HistoryQueryError.InvalidQuery(_) => return failure("invalid_query", "history query failed", "{}"),
+        hearthd.core.devices.HistoryQueryError.ValueType(_) => return failure("value_type", "history query failed", "{}"),
+        hearthd.core.devices.HistoryQueryError.QueryLimit(_) => return failure("query_limit", "history query failed", "{}"),
+        hearthd.storage.StorageError.SQLiteCode(9) => return failure("query_canceled", "query canceled", "{}"),
+        hearthd.storage.StorageError.Create(_) | hearthd.storage.StorageError.InvalidInput |
+        hearthd.storage.StorageError.SQLiteCode(_) | hearthd.storage.StorageError.Parameters |
+        hearthd.storage.StorageError.InvalidColumn | hearthd.storage.StorageError.Configuration => return internal_error(),
+    }
+    let found = hearthd.core.devices.get_entity(mut db, query.entity) ?? return internal_error()
+    let .Some(item) = found else { return history_missing() }
+    history_answer(answer, item, query.field, system)
+}

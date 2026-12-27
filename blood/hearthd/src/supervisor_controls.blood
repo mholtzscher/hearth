@@ -1,0 +1,25 @@
+namespace hearthd
+
+/// Preserve configured start order across reaping.
+pub fn Supervisor.active_simulators(s: Supervisor) -> Vec<str> {
+    let ids: Vec<str> = []
+    for slot in s.slots.view_linear() {
+        if slot.worker.controls_enabled() { ids.push(slot.adapter_id.clone()) }
+    }
+    ids
+}
+
+pub fn Supervisor.submit_control(mut s: Supervisor, adapter_id: str, move input: hearthd.simulator.Input, until: sdk.Deadline)
+-> hearthd.simulator.ControlPending needs { std.sys.Clock } fails { hearthd.simulator.AdmissionError } {
+    if s.stopping { fail .Closed }
+    for i in 0..s.slots.len_linear() {
+        if s.slots[i].adapter_id != adapter_id { continue }
+        if s.slots[i].worker.check(std.sys.Clock.now()) is .Some(reason) {
+            // Retain the fence for the next durable supervisor check.
+            s.slots[i].pending = .Some(reason)
+            fail .Closed
+        }
+        return s.slots[i].worker.submit_control(move input, until)?
+    }
+    fail .Closed
+}

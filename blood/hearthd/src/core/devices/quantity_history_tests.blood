@@ -1,0 +1,43 @@
+namespace hearthd.core.devices
+
+test "thermostat history converts after aggregation while preserving canonical extrema and gaps" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("units.db")?, .Create)?
+        defer db.close()?
+        seed_history(mut db)?
+        db.execute("UPDATE entities SET type_id='hearth.thermostat/v1',support_json=?", [.Text(CLIMATE_EXAMPLE)])?
+        db.batch("""
+            INSERT INTO observation_rollups VALUES
+            ('ent_01890f47-7a6b-7c4d-8e9f-0123456789ab','/current_temperature',0,2,0,0,'40000',19000,21000),
+            ('ent_01890f47-7a6b-7c4d-8e9f-0123456789ab','/target_temperature',0,1,0,0,'15000',15000,15000);
+            """)?
+        let q = summary_query(sdk.EntityId.parse("ent_01890f47-7a6b-7c4d-8e9f-0123456789ab")?)
+        q.field = "/current_temperature"
+        let result = query_history(mut db, q, q.range.end)?
+        assert result.unit == "mCel" && result.kind is .Some(.Temperature)
+        let us = result.display(.US)?
+        assert us.unit == "[degF]" && us.label == "°F" && us.fraction_digits == 1
+        let .Bucketed { buckets, .. } = us.data else { assert false; return }
+        assert buckets[0].metrics.lookup("mean") == .Some(.Real(68.0))
+        assert buckets[1].metrics.lookup("high") == .Some(.Null)
+        let .Bucketed { buckets: original, .. } = result.data else { assert false; return }
+        assert original[0].metrics.lookup("high") == .Some(.Integer(21000))
+        q.bucket_ns = .None
+        let metric = query_history(mut db, q, q.range.end)?.display(.Metric)?
+        assert metric.unit == "Cel" && metric.label == "°C"
+        let .Overall(values) = metric.data else { assert false; return }
+        assert values.lookup("low") == .Some(.Real(19.0))
+    }
+}
+
+test "result budget uses legacy decimal and scientific notation cutoffs" {
+    assert history_real_size(1000000.0, true) == 5
+    assert history_real_size(1000000.0, false) == 7
+    assert history_real_size(-0.0000125, true) == 9
+    assert history_real_size(-0.0000125, false) == 10
+    assert history_real_size(0.0000001, false) == 4
+    assert history_real_size(1.25e21, false) == 8
+    assert history_real_size(3.3333333333333335, true) == 18
+}

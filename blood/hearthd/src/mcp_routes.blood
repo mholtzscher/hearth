@@ -1,0 +1,45 @@
+namespace hearthd
+
+priv fn route_mcp(mut app: Application, mut server: api.Server, mut db: storage.Database,
+    mut supervisor: Supervisor, mut commands: Commands, mut deliveries: Deliveries, mut invocations: Invocations,
+    request: api.Request, units: str, ready: bool)
+    needs { telemetry.Completion, storage.AdmissionCommit, core.Digest, api.Http, storage.SQLite,
+        std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { api.HttpError } {
+    let token = request.token
+    let action = read_mcp(mut server, request, app.catalog)?
+    dispatch_mcp(mut app, mut server, mut db, mut supervisor, mut commands, mut deliveries,
+        mut invocations, token, move action, units, ready)?
+}
+
+priv fn dispatch_mcp(mut app: Application, mut server: api.Server, mut db: storage.Database,
+    mut supervisor: Supervisor, mut commands: Commands, mut deliveries: Deliveries, mut invocations: Invocations,
+    token: api.Token, move action: mcp.Action, units: str, ready: bool)
+    needs { telemetry.Completion, storage.AdmissionCommit, core.Digest, api.Http, storage.SQLite,
+        std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { api.HttpError } {
+    match move action {
+        .Batch(batch) => {
+            if !ready { return server.reply(token, 503, "text/plain; charset=utf-8", "unavailable\n")? }
+            start_batch(mut app, mut server, token, move batch)?
+        },
+        .Immediate(reply) => deliver_mcp(mut app, mut server, token, move reply)?,
+        .Call(rpc) => {
+            let .Some(tool) = tools.Tool.parse(rpc.name) else {
+                return deliver_mcp(mut app, mut server, token, mcp.invalid_params(rpc, "unknown tool ${std.json.encode(rpc.name)}"))?
+            }
+            let call = match try tools.Call.parse(tool, rpc.arguments) {
+                .Ok(value) => move value,
+                .Err(reason) => {
+                    let result = tools.invalid_parameters(reason)
+                    return deliver_mcp(mut app, mut server, token, mcp.tool_reply(rpc, result.text(), result.is_error()))?
+                },
+            }
+            let target = ToolTarget.Mcp { token, request: move rpc }
+            let queued: Vec<core.automations.Launch> = []
+            let immediate = dispatch_tool(mut app.sessions, mut db, mut supervisor, mut commands, mut deliveries,
+                mut invocations, call, move target, units, ready) { move launch => queued.push(move launch) }
+            for launch in move queued { enqueue_launch(mut app.runs, move launch) }
+            let .Some(outcome) = move immediate else { return }
+            tool_output(mut app, mut server, move outcome)
+        },
+    }
+}

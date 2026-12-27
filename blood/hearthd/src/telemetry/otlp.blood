@@ -1,0 +1,167 @@
+namespace hearthd.telemetry
+
+priv const SCOPE_NAME: str = "hearthd.telemetry"
+
+priv fn encode_logs(resource: Resource, records: [LogRecord]) -> str {
+    if records.len() == 0 { return "" }
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.key("resourceLogs")
+    w.begin_array()
+    w.begin_object()
+    write_resource(mut w, resource)
+    w.key("scopeLogs")
+    w.begin_array()
+    w.begin_object()
+    write_scope(mut w)
+    w.key("logRecords")
+    w.begin_array()
+    for record in records {
+        w.begin_object()
+        w.field_str("timeUnixNano", "${record.time_ns}")
+        w.field_i64("severityNumber", severity_number(record.level))
+        w.field_str("severityText", severity_text(record.level))
+        w.key("attributes")
+        w.begin_array()
+        write_key_value(mut w, "event", record.event)
+        for item in record.attributes { write_label(mut w, item) }
+        w.end_array()
+        if record.context is .Some(context) {
+            w.field_str("traceId", context.trace_id())
+            w.field_str("spanId", context.span_id())
+            let flags: i64 = if context.sampled() { 1 } else { 0 }
+            w.field_i64("flags", flags)
+        }
+        w.end_object()
+    }
+    w.end_array()
+    w.end_object()
+    w.end_array()
+    w.end_object()
+    w.end_array()
+    w.end_object()
+    w.finish()
+}
+
+priv fn encode_traces(resource: Resource, records: [Span]) -> str {
+    let emitted: u64 = 0
+    for record in records {
+        if record.context.sampled() { emitted += 1 }
+    }
+    if emitted == 0 { return "" }
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.key("resourceSpans")
+    w.begin_array()
+    w.begin_object()
+    write_resource(mut w, resource)
+    w.key("scopeSpans")
+    w.begin_array()
+    w.begin_object()
+    write_scope(mut w)
+    w.key("spans")
+    w.begin_array()
+    for record in records {
+        if !record.context.sampled() { continue }
+        w.begin_object()
+        w.field_str("traceId", record.context.trace_id())
+        w.field_str("spanId", record.context.span_id())
+        if record.parent is .Some(parent) {
+            w.field_str("parentSpanId", parent.span_id())
+        }
+        w.field_str("name", record.name)
+        w.field_i64("kind", span_kind(record.kind))
+        w.field_str("startTimeUnixNano", "${record.start_ns}")
+        w.field_str("endTimeUnixNano", "${record.end_ns}")
+        write_attributes(mut w, record.attributes)
+        if record.failed {
+            w.key("status")
+            w.begin_object()
+            w.field_i64("code", 2)
+            w.end_object()
+        }
+        w.field_i64("flags", 1)
+        w.end_object()
+    }
+    w.end_array()
+    w.end_object()
+    w.end_array()
+    w.end_object()
+    w.end_array()
+    w.end_object()
+    w.finish()
+}
+
+priv fn write_resource(mut w: std.json.Writer, resource: Resource) {
+    w.key("resource")
+    w.begin_object()
+    w.key("attributes")
+    w.begin_array()
+    for item in resource.items { write_key_value(mut w, item.key, item.value) }
+    w.end_array()
+    w.end_object()
+}
+
+priv fn write_scope(mut w: std.json.Writer) {
+    w.key("scope")
+    w.begin_object()
+    w.field_str("name", SCOPE_NAME)
+    w.end_object()
+}
+
+priv fn write_attributes(mut w: std.json.Writer, labels: [Label]) {
+    w.key("attributes")
+    w.begin_array()
+    for item in labels { write_label(mut w, item) }
+    w.end_array()
+}
+
+priv fn write_key_value(mut w: std.json.Writer, key: str, value: str) {
+    w.begin_object()
+    w.field_str("key", key)
+    w.key("value")
+    w.begin_object()
+    w.field_str("stringValue", value)
+    w.end_object()
+    w.end_object()
+}
+
+priv fn write_label(mut w: std.json.Writer, item: Label) {
+    w.begin_object()
+    w.field_str("key", item.key)
+    w.key("value")
+    w.begin_object()
+    match item.value {
+        .Text(text) => w.field_str("stringValue", text),
+        .Int(number) => w.field_str("intValue", "${number}"),
+        .Bool(flag) => w.field_bool("boolValue", flag),
+    }
+    w.end_object()
+    w.end_object()
+}
+
+priv fn severity_number(level: Severity) -> i64 {
+    match level {
+        .Debug => 5,
+        .Info => 9,
+        .Warn => 13,
+        .Error => 17,
+    }
+}
+
+priv fn severity_text(level: Severity) -> str {
+    match level {
+        .Debug => "DEBUG",
+        .Info => "INFO",
+        .Warn => "WARN",
+        .Error => "ERROR",
+    }
+}
+
+priv fn span_kind(kind: SpanKind) -> i64 {
+    match kind {
+        .Internal => 1,
+        .Server => 2,
+        .Client => 3,
+    }
+}

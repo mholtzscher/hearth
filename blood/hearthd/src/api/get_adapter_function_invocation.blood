@@ -1,0 +1,18 @@
+namespace hearthd.api
+
+pub fn get_invocation(mut db: hearthd.storage.Database, target: Target) -> Response needs { hearthd.storage.SQLite } {
+    if target.segments.len() != 3 { return problem(404, "not found") }
+    let id = sdk.InvocationId.parse(target.segments[2]) ?? return invalid_function_input()
+    let item = hearthd.core.adapters.get_invocation(mut db, id) catch {
+        hearthd.core.adapters.InvocationError.NotFound =>
+            return function_problem(404, "Not Found", "invocation_not_found", "function invocation not found"),
+        hearthd.core.adapters.InvocationError.InvalidArguments | hearthd.core.adapters.InvocationError.CatalogChanged
+        | hearthd.core.adapters.InvocationError.AdapterUnavailable | hearthd.core.adapters.InvocationError.DeadlineExpired
+        | hearthd.core.adapters.InvocationError.IdConflict | hearthd.core.adapters.InvocationError.InvalidFilter
+        | hearthd.core.adapters.InvocationError.AdapterNotFound | hearthd.core.adapters.InvocationError.Indeterminate
+        | hearthd.storage.StorageError.Create(_) | hearthd.storage.StorageError.InvalidInput
+        | hearthd.storage.StorageError.SQLiteCode(_) | hearthd.storage.StorageError.Parameters
+        | hearthd.storage.StorageError.InvalidColumn | hearthd.storage.StorageError.Configuration => return discovery_error(.Storage),
+    }
+    json(200, invocation_body(item))
+}

@@ -1,0 +1,15 @@
+namespace hearthd.core.automations
+
+// get_invocation validates the stored descriptor, deadline and checked outcome.
+priv fn invocation_proof(f: FunctionEffect, revision: sdk.Revision, row: hearthd.core.adapters.Invocation)
+    -> Proof needs { hearthd.core.Digest } fails { ExecutionError, hearthd.core.DigestError } {
+    if f.id != row.id || f.adapter_id != row.adapter_id || f.key != row.descriptor.key() ||
+        revision != row.revision || f.fingerprint != hearthd.core.adapters.fingerprint(row.descriptor)? ||
+        f.arguments.normalized() != row.arguments.object().normalized() { fail .Conflict }
+    let .Some(done) = row.completion else { fail .Pending }
+    if done.at.ns >= row.deadline.ns && (done.outcome is .Succeeded(_) || done.outcome is .Failed(_)) {
+        fail ExecutionError.Conflict
+    }
+    .Function(revision.clone(), done.outcome.clone())
+}
+

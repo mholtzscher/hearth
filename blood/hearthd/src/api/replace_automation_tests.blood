@@ -1,0 +1,25 @@
+namespace hearthd.api
+
+test "replacement rejects malformed envelopes without echoing payloads" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("rules.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let root = Target.parse("/v1/automations")?
+        let raw = r#"{"variables":{"n":9007199254740993},"name":"Reusable","enabled":false,"triggers":[],"steps":[{"id":"wait","kind":"delay","duration_ms":1}]}"#
+        let saved = create_automation(mut db, root, raw, at)
+        let .Some(path) = saved.location else { fail RequestError.InvalidTarget }
+        for body in [r#"{"unknown":"private"}"#, r#"{"expected_revision":1,"expected_revision":1}"#] {
+            let bad = replace_automation(mut db, put_rule(path, body), at)
+            assert bad.status == 400 && bad.body.contains("invalid_request_body") && !bad.body.contains("private")
+        }
+        let trailing = replace_automation(mut db, put_rule(path, "{} trailing"), at)
+        assert trailing.status == 422 && trailing.body.contains("validation failed") && trailing.body.contains("\"location\":\"body\"")
+        assert replace_automation(mut db, put_rule(path, "{}"), at).body.contains("invalid_revision")
+        assert replace_automation(mut db, put_rule(path, "{\"expected_revision\":1}"), at).body.contains("invalid_definition")
+        let bad = replace_automation(mut db, put_rule(path, r#"{"expected_revision":1,"definition":{"name":"private"}}"#), at)
+        assert bad.status == 400 && bad.body.contains("invalid_automation") && !bad.body.contains("private")
+    }
+}

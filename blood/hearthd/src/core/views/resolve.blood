@@ -1,0 +1,50 @@
+namespace hearthd.core.views
+
+// Device cards require only existence. get_device owns a separate transaction.
+priv fn require_device(mut db: hearthd.storage.Database, id: sdk.DeviceId)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, BindingError } {
+    let found = false
+    db.query("SELECT 1 FROM devices WHERE id=?", [.Text(id.as_str().to_owned())]) { _ =>
+        found = true
+        .Ok(())
+    }?
+    if !found { fail BindingError.Device }
+}
+
+/// Strict save/present validation on the caller's snapshot. Retained documents
+/// remain readable without resolving their references against current support.
+pub fn validate_bindings(mut db: hearthd.storage.Database, definition: Definition)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, BindingError } {
+    let checked: Set<sdk.DeviceId> = Set.new()
+    for ref in definition.references() {
+        if ref is .Device(id) && checked.insert(id.clone()) { require_device(mut db, id)? }
+    }
+    let entities: Map<sdk.EntityId, hearthd.core.devices.EntityRead> = Map.new()
+    let axes: Map<str, str> = Map.new()
+    for ref in definition.references() {
+        let .Entity(b) = ref else { continue }
+        if !entities.contains(b.id) {
+            let .Some(item) = hearthd.core.devices.get_entity(mut db, b.id)? else { fail BindingError.Entity }
+            entities.insert(b.id.clone(), move item)
+        }
+        let .Some(entity) = entities.get_view(b.id) else { fail BindingError.Entity }
+        let unit = binding_unit(b, entity.support)?
+        if b.component == "Ranking" || b.component == "TimeSeries" {
+            if axes.get_view(b.element) is .Some(previous) && previous != unit {
+                if b.component == "Ranking" { fail BindingError.Ranking }
+                fail BindingError.Series
+            }
+            axes.insert(b.element.clone(), move unit)
+        }
+    }
+    for ref in definition.references() {
+        let .Entity(b) = ref else { continue }
+        let .Some(anchor) = b.same_device_as else { continue }
+        let .Some(power) = entities.get_view(anchor) else { fail BindingError.Entity }
+        let .Some(item) = entities.get_view(b.id) else { fail BindingError.Entity }
+        if item.device_id != power.device_id {
+            if b.component == "ToggleTile" { fail BindingError.Toggle }
+            fail BindingError.Purifier
+        }
+    }
+}

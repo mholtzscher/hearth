@@ -1,0 +1,28 @@
+namespace hearthd.api
+
+priv fn device_fields(mut w: std.json.Writer, item: hearthd.core.devices.DeviceRead) {
+    w.field_str("adapter_name", item.adapter_name)
+    w.field("name_override", item.name_override)
+    w.field_str("id", item.id.as_str())
+    w.field_str("kind", item.kind)
+    w.field_str("name", item.name_override ?? item.adapter_name)
+    if item.area is .Some(area) {
+        w.key("area")
+        w.begin_object()
+        w.field_str("id", area.id)
+        w.field_str("name", area.name)
+        w.end_object()
+    } else {
+        let absent: Option<str> = .None
+        w.field("area", absent)
+    }
+    w.key("tags")
+    w.begin_array()
+    for tag in item.tags {
+        w.begin_object()
+        w.field_str("id", tag.id)
+        w.field_str("name", tag.name)
+        w.end_object()
+    }
+    w.end_array()
+}

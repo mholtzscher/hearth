@@ -1,0 +1,40 @@
+namespace hearthd.tools
+
+test "MCP history separates exact detail from scoped tied-time summaries" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest, hearthd.telemetry.Completion.Discard } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("tools.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let run = hearthd.core.adapters.activate(mut db, "bridge", "bridge", "1", at)?
+        let doc = r#"{"key":"inspect","description":"Inspect","input_schema":{"type":"object"},"output_schema":{"type":"object"},"timeout_ms":1000}"#
+        let catalog = sdk.Catalog.new([hearthd.core.adapters.decode_descriptor(doc.replace("inspect", "status"))?,
+            hearthd.core.adapters.decode_descriptor(doc)?])?
+        let revision = hearthd.core.adapters.register_catalog(mut db, "bridge", run, catalog, at)?
+        let rev = revision.as_str()
+        let f = hearthd.core.adapters.get_function(mut db, "bridge", sdk.FunctionKey.parse("inspect")?)?
+        let args = sdk.Object.parse(r#"{"n":9007199254740993,"tiny":1e-10000}"#)?
+        let result = sdk.Object.parse(r#"{"value":9007199254740993.0001}"#)?
+        let first = sdk.InvocationId.parse("afi_01999999-0000-7000-8000-000000000001")?
+        let second = sdk.InvocationId.parse("afi_01999999-0000-7000-8000-000000000002")?
+        let call = hearthd.core.adapters.start_invocation(mut db, first, f, args, at, std.sys.Clock.now())?
+        let _ = hearthd.core.adapters.complete_invocation(mut db, call.call, call.call.result(move result), at)?
+        let detail = Parameters.parse("{\"invocation_id\":\"${first.as_str()}\"}")?
+        let identity = "\"adapter_id\":\"bridge\",\"function_key\":\"inspect\",\"catalog_revision\":\"$rev\""
+        let success_row = "{\"invocation_id\":\"${first.as_str()}\",$identity,\"status\":\"succeeded\",\"started_at\":\"2026-01-01T00:00:00Z\",\"completed_at\":\"2026-01-01T00:00:00Z\""
+        let evidence = r#","arguments":{"n":9007199254740993,"tiny":1e-10000},"deadline":"2026-01-01T00:00:01Z","result":{"value":9007199254740993.0001}}"#
+        assert get_adapter_function_invocation(mut db, detail).text() == "$success_row$evidence"
+        let _ = hearthd.core.adapters.start_invocation(mut db, second, f, args, at, std.sys.Clock.now())?
+        let request = Parameters.parse(r#"{"adapter_id":"bridge","function_key":"inspect","limit":1}"#)?
+        let page = list_adapter_function_invocations(mut db, request)
+        let token = Parameters.parse(page.text().to_owned())?.text("next_cursor")?
+        assert page.text() == "{\"items\":[{\"invocation_id\":\"${second.as_str()}\",$identity,\"status\":\"running\",\"started_at\":\"2026-01-01T00:00:00Z\",\"completed_at\":null}],\"next_cursor\":\"$token\"}"
+        let resume = Parameters.parse("{\"adapter_id\":\"bridge\",\"function_key\":\"inspect\",\"cursor\":\"$token\"}")?
+        assert list_adapter_function_invocations(mut db, resume).text() == "{\"items\":[$success_row}]}"
+        let wrong = Parameters.parse("{\"adapter_id\":\"bridge\",\"cursor\":\"$token\"}")?
+        assert list_adapter_function_invocations(mut db, wrong).text().contains("invalid_input")
+        db.execute("UPDATE adapter_function_invocations SET result_json='[]' WHERE status='succeeded'", [])?
+        assert get_adapter_function_invocation(mut db, detail).text() == internal_error().text()
+    }
+}

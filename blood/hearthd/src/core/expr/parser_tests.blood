@@ -1,0 +1,106 @@
+namespace hearthd.core.expr
+
+test "comparison chains share their middle operand and power binds right before unary minus" {
+    let chain = Program.compile("1 < vars.n <= 3", false)?
+    let result = node(chain, root(chain))
+    assert result.token.text == "&&"
+    assert node(chain, result.children[0]).children[1] == node(chain, result.children[1]).children[0]
+    let p = Program.compile("-2 ^ 3 ** 4", false)?
+    let neg = node(p, root(p))
+    assert neg.form is .Unary
+    let power = node(p, neg.children[0])
+    assert power.token.text == "^"
+    assert node(p, power.children[1]).token.text == "**"
+}
+
+test "native lookup, predicate, sequence, conversion and pipeline forms" {
+    for s in [
+        "vars[vars.key]", "steps.forecast?.output ?? []", "vars.items?.[0].x", "{(vars.key): run.id}",
+        "let target = 2; {value: target ** 3}", "map(filter([{rain:true, temperature:4}], {.rain}), {.temperature})",
+        "all([1,2], {# > 0})", "map([5,7], {#index + #})", "map(map([1], {#}), {#})",
+        "all([1], {all([1], {all([1], {true})})})", "int('2') + float('2.5')", "::upper('hello')",
+        "split('a,b', ',')", "1..3", "sort([3,1,2])", "fromJSON('{\"value\": 2}')",
+        "[1,2,3][:2] | filter(# > 1) | map(# * 2) | sum()", "reduce([1,2], {#acc + #}, 0)",
+        "if trigger.kind == 'manual' { 1; 2 } else { 3 }", "vars.x not in [1,2]", "1; 2; 3;",
+        "vars.x ?: false", "nil ?? nil ?? 1", "/* café */ ::map([1], {let x = #; x})",
+    ] {
+        let program = Program.compile(s, false)?
+        assert program.source() == s
+    }
+}
+
+test "source and syntax tree bounds are inclusive" {
+    let text = "1"
+    while text.len() < 4096 { text.push(" ") }
+    let _ = Program.compile(text, false)?
+    text.push(" ")
+    let large = rejected(text, false)
+    assert large.code == "expression_limit" && !large.located
+    let array = "["
+    for i in 0..255 { array.push("1,") }
+    let p = Program.compile("${array}]", false)?
+    assert root(p) == 255
+    assert rejected("${array}1]", false).code == "expression_limit"
+}
+
+test "malformed and deeply nested sources return bounded diagnostics" {
+    for s in ["", " \t"] { assert rejected(s, false).code == "expression_value_invalid" }
+    for s in ["(", "[", "vars[", "all([], {", "/*", "1 +", "let x = 1;", "{a:}", "vars?.", "1 ? 2"] {
+        assert rejected(s, false).code == "expression_type"
+    }
+    let deep = ""
+    for i in 0..100 { deep.push("(") }
+    assert rejected("${deep}1", false).code == "expression_type"
+    let close = ""
+    while deep.len() < 2000 { deep.push("(") }
+    while close.len() < 2000 { close.push(")") }
+    let p = Program.compile("${deep}1${close}", false)?
+    assert node(p, root(p)).integer == 1
+    while deep.len() < 4096 { deep.push("(") }
+    assert rejected(deep, false).located
+}
+
+test "optional access keeps dynamic keys inside the chain and records open slice bounds" {
+    let p = Program.compile("steps.forecast?.[vars.key].hours[:3]", false)?
+    let chain = node(p, root(p))
+    assert chain.form is .Chain
+    let slice = node(p, chain.children[0])
+    assert slice.form is .Slice && slice.open_start && !slice.optional
+    let member = node(p, slice.children[0])
+    assert member.form is .Member && !member.optional
+    let lookup = node(p, member.children[0])
+    assert lookup.form is .Optional && lookup.optional
+    assert node(p, lookup.children[1]).token.text == "key"
+}
+
+test "every truncated prefix produces either a program or a bounded UTF-8 diagnostic" {
+    let diagnostics: u64 = 0
+    for s in [
+        "let résumé = '私'; trigger?.data[vars.key] ?? résumé",
+        "filter([1, 2], {# > 0}) | map({# + #index})",
+        "/*λ*/ {('a'): [`,`, '🙂', 3.4e-8]}",
+        "if vars.x { upper('é') } else { 'other' }",
+    ] {
+        for i in 0..s.len() {
+            if !s.is_char_boundary(i) { continue }
+            let prefix = s[0..i].clone()
+            let result = try Program.compile(prefix, false)
+            if result is .Err(e) {
+                diagnostics += 1
+                assert e.start <= e.end && e.end <= i
+                assert prefix.is_char_boundary(e.start) && prefix.is_char_boundary(e.end)
+            }
+        }
+    }
+    assert diagnostics > 0
+}
+
+test "coalescing binds on the right operand before addition and pipes prepend arguments" {
+    let p = Program.compile("1 + vars.n ?? 0 | max(10)", false)?
+    let call_node = node(p, root(p))
+    assert call_node.form is .Call && call_node.token.text == "max"
+    assert node(p, call_node.children[1]).integer == 10
+    let sum = node(p, call_node.children[0])
+    assert sum.token.text == "+"
+    assert node(p, sum.children[1]).token.text == "??"
+}

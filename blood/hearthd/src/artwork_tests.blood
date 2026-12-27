@@ -1,0 +1,119 @@
+namespace hearthd
+
+priv layer ImagePeer(mode: str): transport.Https needs { transport.Https } {
+    fn start(mut handle: transport.Handle, method: transport.Method, url: str, bearer: str, json: [u8], max_bytes: u64, timeout_ms: u64)
+        fails { transport.StartError } {
+        assert mode != "cached"
+        assert method is .Artwork && url == "http://fixture.invalid/art"
+        assert bearer.is_empty() && json.len() == 0 && max_bytes == 524288 && timeout_ms == 3000
+        if mode == "fail" { fail transport.StartError {} }
+    }
+    fn poll(mut handle: transport.Handle, max_wait_ms: u64) -> Option<transport.Response> {
+        assert max_wait_ms == 0
+        if mode == "pending" { return .None }
+        .Some(transport.Response { status: if mode == "redirect" { 302 } else { 200 },
+            body: std.bytes.of_str("RIFF1234WEBPVP"), read_error: mode == "read", over_limit: mode == "large",
+            timed_out: mode == "timeout", retry_after: "" })
+    }
+    fn close(move handle: transport.Handle) { transport.cancel(move handle) }
+}
+
+priv const SPEAKER: str = "ent_01950000-0000-7000-8000-000000000001"
+
+test "artwork revalidates current State before starting transfers and returns only validated bytes" {
+    provide { std.sys.Host, std.sys.Threads.Live, api.Http, storage.SQLite, core.Digest, transport.Live } {
+        let guard = std.sys.ignore_sigpipe_scoped()?
+        defer guard.restore()
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("image.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let run = core.adapters.activate(mut db, "custom", "monitor", "1", at)?
+        let _ = core.adapters.record_health(mut db, "custom", run, .Healthy, at, at)?
+        api.artwork_fixture(mut db)?
+        let s = api.Server.open("127.0.0.1", 0)?
+        defer s.close()
+        for mode in ["cached", "ok", "fail", "redirect", "read", "large", "timeout", "missing", "bad"] {
+            provide { ImagePeer(mode) } {
+                let requests = ArtworkRequests.new()
+                defer requests.close()
+                let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(s.bound_port()), .None)?
+                defer std.sys.Net.close_quiet(move fd)
+                if mode == "missing" { db.batch("DELETE FROM entity_states")? }
+                let id = if mode == "bad" { "bad" } else { SPEAKER }
+                let tag = if mode == "cached" { "W/\"85a7afc3d31d76e6\"" } else { "\"other\"" }
+                std.sys.Net.send(fd, "GET /v1/entities/$id/artwork?v=http://ignored HTTP/1.1\r\nHost: localhost\r\nIf-None-Match: $tag\r\n\r\n")?
+                let r = request(mut s)?
+                let target = api.Target.parse(r.target)?
+                requests.start(mut s, mut db, r.token, target.segments[2])?
+                requests.advance(mut s)?
+                assert requests.pending.is_empty()
+                let text = response(mut s, fd)?
+                if mode == "cached" || mode == "ok" {
+                    assert text.contains("Cache-Control: private, max-age=3600") && text.contains("ETag: \"85a7afc3d31d76e6\"")
+                    if mode == "cached" { assert text.starts_with("HTTP/1.1 304") && text.ends_with("\r\n\r\n") }
+                    else {
+                        assert text.starts_with("HTTP/1.1 200") && text.ends_with("RIFF1234WEBPVP")
+                        assert text.contains("Content-Type: image/webp") && text.contains("X-Content-Type-Options: nosniff")
+                        assert text.contains("Content-Security-Policy: default-src 'none'")
+                    }
+                } else if mode == "missing" { assert text.starts_with("HTTP/1.1 404") }
+                else if mode == "bad" { assert text.starts_with("HTTP/1.1 400") }
+                else if mode == "timeout" { assert text.starts_with("HTTP/1.1 504") && text.contains("artwork fetch timed out") }
+                else { assert text.starts_with("HTTP/1.1 502") && text.contains("artwork unavailable") }
+            }
+        }
+    }
+}
+
+test "pending artwork releases disconnected clients and times out at three seconds" {
+    provide { std.sys.Host, std.sys.Threads.Live, api.Http, storage.SQLite, core.Digest, transport.Live } {
+        let guard = std.sys.ignore_sigpipe_scoped()?
+        defer guard.restore()
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("deadline.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let run = core.adapters.activate(mut db, "custom", "monitor", "1", at)?
+        let _ = core.adapters.record_health(mut db, "custom", run, .Healthy, at, at)?
+        api.artwork_fixture(mut db)?
+        let s = api.Server.open("127.0.0.1", 0)?
+        defer s.close()
+        let message = wire("GET", "/v1/entities/$SPEAKER/artwork", "", "")
+        provide { ImagePeer("pending") } {
+            let requests = ArtworkRequests.new()
+            defer requests.close()
+            {
+                let peer = std.sys.Net.connect(std.sys.SocketAddr.localhost(s.bound_port()), .None)?
+                defer std.sys.Net.close_quiet(move peer)
+                std.sys.Net.send(peer, message)?
+                let r = request(mut s)?
+                requests.start(mut s, mut db, r.token, SPEAKER)?
+                requests.advance(mut s)?
+                assert requests.pending.len() == 1
+            }
+            let until = std.sys.Clock.now() + 2000000000
+            while !requests.pending.is_empty() {
+                assert std.sys.Clock.now() < until
+                s.step()?
+                requests.advance(mut s)?
+            }
+            let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(s.bound_port()), .None)?
+            defer std.sys.Net.close_quiet(move fd)
+            std.sys.Net.send(fd, message)?
+            let r = request(mut s)?
+            provide { std.sys.Clock.Test } {
+                requests.start(mut s, mut db, r.token, SPEAKER)?
+                std.sys.Clock.Test.advance(std.time.nanos(2999999999))
+                requests.advance(mut s)?
+                assert requests.pending.len() == 1
+                std.sys.Clock.Test.advance(std.time.nanos(1))
+                requests.advance(mut s)?
+                assert requests.pending.is_empty()
+            }
+            assert response(mut s, fd)?.starts_with("HTTP/1.1 504")
+        }
+    }
+}

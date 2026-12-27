@@ -1,0 +1,54 @@
+namespace hearthd.api
+
+priv fn contract_wire(method: str, path: str) -> str {
+    "$method $path HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n"
+}
+
+priv fn contract_request(mut s: Server) -> Request needs { Http, std.sys.Clock } fails { HttpError } {
+    let until = std.sys.Clock.now() + 2000000000
+    loop {
+        s.step()?
+        if s.next()? is .Some(r) { return r }
+        assert std.sys.Clock.now() < until
+    }
+}
+
+priv fn contract_response(mut s: Server, fd: std.os.Fd) -> str needs { Http, std.sys.Clock, std.sys.Net } fails { HttpError, std.sys.IoError, std.Malformed } {
+    std.sys.Net.set_nonblocking(fd, true)?
+    let buf = std.bytes.Bytes.new()
+    let until = std.sys.Clock.now() + 2000000000
+    loop {
+        s.step()?
+        assert std.sys.Clock.now() < until
+        let n = std.sys.Net.recv_upto(fd, mut buf, 8192) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => continue
+            std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path }
+        }
+        if n == 0 { return buf.to_str()? }
+    }
+}
+
+test "check_route emits ordinary JSON missing errors with empty HEAD reply" {
+    provide { std.sys.Host, std.sys.Threads.Live, Http } {
+        let s = Server.open("127.0.0.1", 0)?
+        defer s.close()
+        for method in ["GET", "OPTIONS", "POST", "HEAD"] {
+            let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(s.bound_port()), .None)?
+            defer std.sys.Net.close_quiet(move fd)
+            std.sys.Net.send(fd, contract_wire(method, "/v1/no-such-route"))?
+            let r = contract_request(mut s)?
+            let target = Target.parse(r.target)?
+            assert !s.check_route(mut r, target)?
+            let reply = contract_response(mut s, fd)?
+            assert reply.starts_with("HTTP/1.1 404")
+            assert !reply.contains("Allow:")
+            if method == "HEAD" {
+                assert !reply.contains("Content-Type:")
+                assert std.text.split_once(reply, "\r\n\r\n")?.after.is_empty()
+            } else {
+                assert reply.contains("Content-Type: application/json\r\n")
+                assert reply.ends_with("{\"message\":\"Not Found\"}\n")
+            }
+        }
+    }
+}

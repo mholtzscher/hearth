@@ -1,0 +1,203 @@
+namespace hearthd
+
+@derive(std.Json)
+priv struct MigrationSequenceFixture {
+    adapter_id: str,
+    confirmed_at: str,
+    deadline: str,
+    due_at: str,
+    entity_id: str,
+    fact_ids: Vec<str>,
+    goose: i64,
+    history_automation_id: str,
+    last_receive_order: i64,
+    run_id: str,
+    runtime_id: str,
+    schedule_highwater_at: str,
+    sequence_automation_id: str,
+    skip_id: str,
+    source: str,
+    started_at: str,
+    stopped_at: str,
+    trigger_id: str,
+}
+
+priv fn migration_sequence_fixture() -> MigrationSequenceFixture needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let raw = std.sys.Fs.read_text("tests/migration/sequences.json")?
+    std.json.decode<MigrationSequenceFixture>(raw) ?? fail std.Malformed { at: 0 }
+}
+
+priv fn migration_sequence_time(text: str) -> std.time.Timestamp fails { hearthd.storage.StorageError } {
+    std.time.parse_rfc3339(text) ?? fail .InvalidColumn
+}
+
+priv fn migration_sequence_minute(at: std.time.Timestamp) -> std.time.Timestamp {
+    std.time.Timestamp { ns: at.ns - (at.ns % 60_000_000_000) }
+}
+
+priv fn migration_sequence_key(fixture: MigrationSequenceFixture) -> hearthd.core.automations.SequenceKey {
+    hearthd.core.automations.SequenceKey {
+        automation_id: fixture.sequence_automation_id.clone(),
+        revision: 1,
+        trigger_id: fixture.trigger_id.clone(),
+    }
+}
+
+priv fn build_migration_sequence_source(path: str)
+    needs { std.sys.Fs, hearthd.storage.SQLite }
+    fails { std.sys.IoError, std.Malformed, hearthd.storage.StorageError } {
+    hearthd.storage.create_exclusive(path)?
+    let db = hearthd.storage.Database.open(path, .ReadWrite)?
+    defer db.close()?
+    db.batch(std.sys.Fs.read_text("tests/migration/goose36.sql")?)?
+    db.batch(std.sys.Fs.read_text("tests/migration/sequences.sql")?)?
+}
+
+/// Convert the stopped v0.46 capture through the production migration entry
+/// point at the stable clock used by startup recovery.
+priv fn prepare_migrated_sequences(dir: std.r#test.TempDir, fixture: MigrationSequenceFixture) -> str
+    needs { std.sys.Fs, hearthd.storage.SQLite, hearthd.core.Digest }
+    fails { std.sys.IoError, std.Malformed, hearthd.storage.StorageError } {
+    let source = dir.join("sequences-source.db")?
+    build_migration_sequence_source(source)?
+    let target = dir.join("sequences-migrated.db")?
+    let at = std.time.Timestamp { ns: migration_sequence_time(fixture.stopped_at)?.ns + 1_000_000_000 }
+    hearthd.upgrade.migrate(source, target, at)?
+    move target
+}
+
+priv fn migration_sequence_expect_row(mut db: hearthd.storage.Database, sql: str,
+    params: Vec<hearthd.storage.Value>, expected: Vec<hearthd.storage.Value>)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let found = false
+    db.query(sql, params) { row =>
+        assert !found
+        assert row == expected
+        found = true
+        .Ok(())
+    }?
+    assert found
+}
+
+priv fn migration_sequence_expect_count(mut db: hearthd.storage.Database, sql: str,
+    params: Vec<hearthd.storage.Value>, expected: i64)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    migration_sequence_expect_row(mut db, sql, params, [.Integer(expected)])?
+}
+
+priv fn assert_retained_sequence_history(mut db: hearthd.storage.Database, fixture: MigrationSequenceFixture)
+    needs { hearthd.storage.SQLite }
+    fails { hearthd.storage.StorageError, hearthd.core.automations.HistoryError } {
+    assert fixture.fact_ids.len() == 3
+    migration_sequence_expect_count(mut db, "SELECT count(*) FROM automation_history", [], 2)?
+    migration_sequence_expect_count(mut db, "SELECT count(*) FROM automation_step_executions", [], 1)?
+    migration_sequence_expect_row(mut db, """
+        SELECT automation_id, kind, fact_id, fact_family, fact_entity_id, fact_variant,
+               fact_value_json, fact_previous_value_json, run_source, run_status, skip_source, skip_reason
+        FROM automation_history WHERE id=?
+        """, [.Text(fixture.run_id.clone())],
+        [.Text(fixture.history_automation_id.clone()), .Text("run"), .Text(fixture.fact_ids[1].clone()),
+         .Text("observation"), .Text(fixture.entity_id.clone()), .Text("applied"),
+         .Text("true"), .Text("false"), .Text("device_fact"), .Text("succeeded"), .Null, .Null])?
+    migration_sequence_expect_row(mut db, """
+        SELECT automation_id, kind, fact_id, fact_family, fact_entity_id, fact_variant,
+               fact_value_json, fact_previous_value_json, run_source, run_status, skip_source, skip_reason
+        FROM automation_history WHERE id=?
+        """, [.Text(fixture.skip_id.clone())],
+        [.Text(fixture.history_automation_id.clone()), .Text("skip"), .Text(fixture.fact_ids[2].clone()),
+         .Text("observation"), .Text(fixture.entity_id.clone()), .Text("applied"),
+         .Text("false"), .Text("true"), .Null, .Null, .Text("device_fact"), .Text("automation_busy")])?
+    migration_sequence_expect_row(mut db, """
+        SELECT step_id, kind, phase FROM automation_step_executions WHERE run_id=?
+        """, [.Text(fixture.run_id.clone())], [.Text("wait"), .Text("delay"), .Text("succeeded")])?
+
+    let page = hearthd.core.automations.list_history(mut db, fixture.history_automation_id,
+        .Some(.All), .None, 10)?
+    assert page.items.len() == 2 && !page.more
+    assert page.counts is .Some(counts) && counts.all == 2 && counts.completed == 1 &&
+        counts.skipped == 1 && counts.problems == 1 && counts.running == 0
+
+    let run_entry = hearthd.core.automations.get_history(mut db,
+        fixture.history_automation_id, fixture.run_id)?
+    assert run_entry.summary.kind is .Run(.Succeeded)
+    assert run_entry.summary.source is .DeviceFact(_)
+    assert run_entry.summary.conditions is .NotConfigured
+    assert run_entry.summary.started_at is .Some(_) && run_entry.summary.completed_at is .Some(_)
+    assert run_entry.summary.failure_code is .None
+    match run_entry.detail {
+        .Run(run) => {
+            assert run.matched_trigger_ids.len() == 1 && run.matched_trigger_ids[0] == "changed"
+            assert run.executions.len() == 1
+            assert run.executions[0].control.id == "wait" && run.executions[0].control.sequence == 0
+            assert run.executions[0].phase is .Succeeded
+        },
+        _ => assert false,
+    }
+
+    let skip_entry = hearthd.core.automations.get_history(mut db,
+        fixture.history_automation_id, fixture.skip_id)?
+    assert skip_entry.summary.kind is .Skip(.Busy)
+    assert skip_entry.summary.source is .DeviceFact(_)
+    assert skip_entry.summary.conditions is .NotConfigured
+    assert skip_entry.summary.started_at is .None && skip_entry.summary.completed_at is .None
+    match skip_entry.detail {
+        .Skip(triggers) => assert triggers.len() == 1 && triggers[0].id == "changed",
+        _ => assert false,
+    }
+}
+
+test "v046 sequence capture migrates matching sequences.json oracle" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let fixture = migration_sequence_fixture()?
+        assert fixture.goose == 36 && fixture.source == "synthetic v0.46.0"
+        let target = prepare_migrated_sequences(dir, fixture)?
+        let db = hearthd.storage.Database.boot(target, .Existing)?
+        defer db.close()?
+
+        migration_sequence_expect_row(mut db, "SELECT legacy_receive_order FROM hearth_schema", [],
+            [.Integer(5)])?
+        let confirmed = migration_sequence_time(fixture.confirmed_at)?
+        let started = migration_sequence_time(fixture.started_at)?
+        let due = migration_sequence_time(fixture.due_at)?
+        let deadline = migration_sequence_time(fixture.deadline)?
+        let schedule = migration_sequence_time(fixture.schedule_highwater_at)?
+        let state = hearthd.core.automations.load_sequence(mut db, migration_sequence_key(fixture))?
+        let p = state.progress()
+        assert p.phase is .Timing(timer) && timer.started_at.ns == started.ns && timer.due_at.ns == due.ns
+        assert p.activated_at.ns == confirmed.ns
+        assert p.cursor == fixture.last_receive_order
+        assert p.deadline is .Some(end) && end.ns == deadline.ns
+        assert p.completed.len() == 1
+        let first = p.completed[0]
+        assert first.timer.started_at.ns == confirmed.ns - 15_000_000_000
+        assert first.timer.due_at.ns == confirmed.ns && first.confirmed_at.ns == confirmed.ns
+
+        migration_sequence_expect_row(mut db, """
+            SELECT activated_at, started_at, due_at, deadline, last_receive_order, rearming
+            FROM automation_sequences WHERE automation_id=? AND revision=1 AND trigger_id=?
+            """, [.Text(fixture.sequence_automation_id.clone()), .Text(fixture.trigger_id.clone())],
+            [.Text(hearthd.core.storage_time(confirmed)), .Text(hearthd.core.storage_time(started)),
+             .Text(hearthd.core.storage_time(due)), .Text(hearthd.core.storage_time(deadline)),
+             .Integer(fixture.last_receive_order), .Integer(0)])?
+        migration_sequence_expect_count(mut db, """
+            SELECT count(*) FROM automation_sequences
+            WHERE json_array_length(completed_json)=1
+              AND json_extract(completed_json,'$[0].confirmed_at')=?
+              AND json_extract(completed_json,'$[0].due_at')=?
+            """, [.Text(fixture.confirmed_at.clone()), .Text(fixture.confirmed_at.clone())], 1)?
+
+        let mark = hearthd.core.automations.schedule_watermark(mut db)?
+        assert mark is .Some(minute) && minute.at().ns == schedule.ns
+        migration_sequence_expect_row(mut db,
+            "SELECT highwater_at FROM automation_schedule_watermarks WHERE id='global'", [],
+            [.Text(hearthd.core.storage_time(schedule))])?
+
+        assert_retained_sequence_history(mut db, fixture)?
+        migration_sequence_expect_count(mut db,
+            "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='automation_fact_receipts'", [], 0)?
+        migration_sequence_expect_row(mut db, "PRAGMA integrity_check", [], [.Text("ok")])?
+        migration_sequence_expect_count(mut db, "SELECT count(*) FROM pragma_foreign_key_check", [], 0)?
+    }
+}

@@ -1,0 +1,33 @@
+namespace hearthd
+
+test "restart marks an unfinished Invocation unknown once without replay" {
+    provide { telemetry.Completion.Discard, std.sys.Host, storage.SQLite, core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let path = dir.join("restart.db")?
+        let id = core.adapters.reserve_invocation_id()?
+        {
+            let db = storage.Database.boot(path, .Create)?
+            defer db.close()?
+            let at = std.sys.Clock.wall()
+            let run = core.adapters.activate(mut db, "one", "controls", "1", at)?
+            let catalog = core.adapters.writer_catalog("Inspect")?
+            let _ = core.adapters.register_catalog(mut db, "one", run, catalog, at)?
+            let f = core.adapters.get_function(mut db, "one", sdk.FunctionKey.parse("inspect")?)?
+            let _ = core.adapters.start_invocation(mut db, id, f, sdk.Object.parse("{}")?, at, std.sys.Clock.now())?
+            assert core.adapters.get_invocation(mut db, id)?.completion.is_none()
+        }
+        let completed: Option<std.time.Timestamp> = .None
+        for _ in 0..2 {
+            let db = storage.Database.boot(path, .Existing)?
+            defer db.close()?
+            assert recover_application(mut db, "UTC").is_some()
+            let item = core.adapters.get_invocation(mut db, id)?
+            let .Some(done) = item.completion else { assert false; return }
+            assert done.outcome is .Unknown(code) && code.as_str() == "core_restarted"
+            if completed is .Some(first) { assert first == done.at }
+            completed = .Some(done.at)
+            check_rows(mut db, "SELECT count(*) FROM adapter_function_invocations", 1)?
+        }
+    }
+}

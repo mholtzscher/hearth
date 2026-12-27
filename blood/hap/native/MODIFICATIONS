@@ -1,0 +1,11 @@
+Hearth uses edgelink-hap 0.1.1 and mdns-sd 0.23.1 under their MIT options.
+See each package's LICENSE-MIT for copyright and permission notices.
+
+edgelink-hap: PATCHES.md describes the upstream fork of hap-rs. Hearth
+additionally patches listener lifecycle and external mDNS management
+(lifecycle.patch), and managed characteristic access and notifications
+(managed.patch).
+
+mdns-sd: Hearth adds interface selection and a joinable daemon thread, and
+retains duplicate MAC keys during TXT decoding so ESPHome discovery can
+reject ambiguous identities (mdns.patch).

@@ -1,0 +1,41 @@
+namespace hearthd.core.automations
+
+pub struct Automation {
+    pub id: str,
+    pub revision: i64,
+    pub definition: Definition,
+}
+
+pub fn create(mut db: hearthd.storage.Database, move definition: Definition, at: std.time.Timestamp) -> Automation
+    needs { hearthd.storage.SQLite, hearthd.core.Digest, std.sys.Random, std.sys.Clock }
+    fails { hearthd.storage.StorageError, DefinitionFailure, std.os.Errno } {
+    let id = "aut_${std.Uuid.v7()?}"
+    let now = hearthd.core.storage_time(at)
+    db.batch("BEGIN IMMEDIATE")?
+    let committed = false
+    defer { if !committed { db.rollback()? } }
+    validate_references(mut db, definition)?
+    db.execute("INSERT INTO automation_definition_revisions(automation_id,revision,definition_json) VALUES (?,1,?)",
+        [.Text(id.clone()), .Text(encode_definition(definition))])?
+    db.execute("INSERT INTO automations(id,revision,created_at,updated_at) VALUES (?1,1,?2,?2)",
+        [.Text(id.clone()), .Text(now)])?
+    let .Some(record) = read_head(mut db, id)? else { fail .InvalidColumn }
+    db.commit()?
+    committed = true
+    record.automation
+}
+
+pub fn enabled(mut db: hearthd.storage.Database) -> Vec<Automation>
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let results: Vec<Automation> = []
+    db.query("${head_query()} ORDER BY a.id", []) { row =>
+        match try record_from_row(row) {
+            .Ok(record) => {
+                if record.automation.definition.enabled() { results.push(record.automation) }
+                .Ok(())
+            },
+            .Err(e) => .Err(e),
+        }
+    }?
+    move results
+}

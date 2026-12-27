@@ -1,0 +1,63 @@
+namespace hearthd.core.devices
+
+priv fn media_integer(doc: std.json.Cursor, key: str) -> i64 fails { MappingError } {
+    let field = doc.field(key) ?? fail .InvalidParameters
+    field.as_i64() ?? fail .InvalidParameters
+}
+
+priv fn media_parameters(action: sdk.MediaAction, doc: OperationFields) -> sdk.MediaOperation fails { MappingError } {
+    match action {
+        .SetPlayback => {
+            parameter_require(doc, ["state"])?
+            .SetPlayback(media_target(parameter_string(doc, "state")?)?)
+        },
+        .SetMuted => {
+            parameter_require(doc, ["muted"])?
+            .SetMuted(parameter_flag(doc, "muted")?)
+        },
+        .SetVolume => {
+            parameter_require(doc, ["percent"])?
+            .SetVolume(sdk.MediaVolume.check(parameter_integer(doc, "percent")?) ?? fail .InvalidParameters)
+        },
+        .Seek => {
+            parameter_require(doc, ["position_seconds"])?
+            .Seek(sdk.MediaSeconds.check(parameter_integer(doc, "position_seconds")?) ?? fail .InvalidParameters)
+        },
+        .NextTrack => {
+            parameter_require(doc, [])?
+            .NextTrack
+        },
+        .PreviousTrack => {
+            parameter_require(doc, [])?
+            .PreviousTrack
+        },
+    }
+}
+
+priv fn decode_media_operation(s: sdk.MediaSupport, operation: str, parameters: str)
+    -> sdk.MediaOperation fails { MappingError } {
+    let op = decode_operation(.Media(s.clone()), operation, parameters)?
+    let .Media(value) = move op else { fail .InvalidParameters }
+    value
+}
+
+priv fn encode_media_parameters(op: sdk.MediaOperation) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    match op {
+        .SetPlayback(target) => w.field_str("state", media_target_name(target)),
+        .SetMuted(value) => w.field("muted", value),
+        .SetVolume(value) => {
+            let percent: i64 = value
+            w.field("percent", percent)
+        },
+        .Seek(value) => {
+            let seconds: i64 = value
+            w.field("position_seconds", seconds)
+        },
+        .NextTrack => (),
+        .PreviousTrack => (),
+    }
+    w.end_object()
+    w.finish()
+}

@@ -1,0 +1,51 @@
+namespace hearthd.core.automations
+
+test "manual and child histories need no live parent and cannot claim trigger matches" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("child.db")?, .Create)?
+        defer db.close()?
+        seed_history(mut db)?
+        db.batch("""
+            UPDATE automation_history SET run_source='manual',fact_id=NULL,fact_entity_id=NULL,fact_family=NULL,
+                fact_variant=NULL,fact_causation_id=NULL,fact_emitted_at=NULL,fact_value_json=NULL;
+            """)?
+        assert rejected_history(mut db, HISTORY_RUN)?
+        db.batch("UPDATE automation_history SET run_matched_trigger_ids_json='[]'")?
+        assert get_history(mut db, HISTORY_PARENT, HISTORY_RUN)?.summary.source is .Manual
+        db.batch("""
+            UPDATE automation_history SET run_source='invocation',parent_step_id='invoke',
+                parent_automation_id='aut_01950000-0000-7000-8000-000000000080',
+                parent_run_id='arn_01950000-0000-7000-8000-000000000081';
+            """)?
+        let child = get_history(mut db, HISTORY_PARENT, HISTORY_RUN)?
+        let .Invocation(parent) = child.summary.source else { fail NotFound {} }
+        assert parent.step_id == "invoke" && parent.run_id.as_str().ends_with("081")
+    }
+}
+
+test "schedule and sequence Skips check trigger kind and pinned duration" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("temporal.db")?, .Create)?
+        defer db.close()?
+        seed_history(mut db)?
+        seed_busy_skip(mut db)?
+        db.batch("""
+            UPDATE automation_history SET skip_source='schedule',fact_id=NULL,fact_entity_id=NULL,fact_family=NULL,
+                fact_variant=NULL,fact_causation_id=NULL,fact_emitted_at=NULL,fact_value_json=NULL,fact_previous_value_json=NULL,
+                skip_matched_triggers_json='[{"id":"daily","kind":"cron","expression":"0 10 * * *"}]' WHERE kind='skip';
+            """)?
+        assert get_history(mut db, HISTORY_PARENT, HISTORY_SKIP)?.summary.source is .Schedule
+        db.batch("""
+            UPDATE automation_history SET skip_source='sequence',
+                skip_matched_triggers_json='[{"id":"hold","kind":"sequence","stages":[{"entity_id":"ent_01950000-0000-7000-8000-000000000001","comparisons":[{"value_pointer":"","operator":"eq","operand":4}],"for_seconds":10}]}]',
+                sequence_evidence_json='{"trigger_id":"hold","stages":[{"started_at":"2026-10-11T09:59:50Z","due_at":"2026-10-11T10:00:00Z","confirmed_at":"2026-10-11T10:00:00Z"}]}' WHERE kind='skip';
+            """)?
+        assert get_history(mut db, HISTORY_PARENT, HISTORY_SKIP)?.summary.source is .Sequence(_)
+        db.batch("UPDATE automation_history SET skip_matched_triggers_json=json_set(skip_matched_triggers_json,'$[0].stages[0].for_seconds',9) WHERE kind='skip'")?
+        assert rejected_history(mut db, HISTORY_SKIP)?
+    }
+}

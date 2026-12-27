@@ -1,0 +1,129 @@
+namespace hearthd.core.automations
+
+pub fn sweep_history(mut db: hearthd.storage.Database, at: std.time.Timestamp)
+needs { hearthd.telemetry.Completion, hearthd.storage.SQLite } fails { hearthd.storage.StorageError, ExecutionError } {
+    let expired = execution_fixture(mut db, "10", household())?
+    let _ = execution_fixture(mut db, "11", household())?
+    interrupt_running(mut db, .Text(expired.as_str().to_owned()), "core_stopping", at)?
+}
+
+namespace hearthd
+
+priv layer SweepClock(tick: u64, instant: std.time.Timestamp): std.sys.Clock {
+    fn now() -> u64 { tick }
+    fn wall() -> std.time.Timestamp { instant }
+    fn zone_offset(t: std.time.Timestamp) -> i64 { 0 }
+    fn sleep(d: std.time.Duration) { assert false }
+}
+
+priv fn prune_turn(mut sweep: Sweep, mut db: storage.Database, accepting: bool,
+    observations_ns: u64, history_ns: u64) -> Pruning
+needs { storage.SQLite, std.sys.Clock, std.sys.Stdio } {
+    writer_prune_turn(mut sweep, mut db, accepting, observations_ns, history_ns, 86_400_000_000_000) { [] }
+}
+
+priv fn turn(mut sweep: Sweep, mut db: storage.Database, tick: u64, at: std.time.Timestamp, accepting: bool)
+    -> Pruning needs { storage.SQLite, std.sys.Stdio } {
+    provide { SweepClock(tick, at) } {
+        prune_turn(mut sweep, mut db, accepting, 691_200_000_000_000, 777_600_000_000_000)
+    }
+}
+
+priv fn evidence(mut db: storage.Database, observations: i64, history: i64)
+needs { storage.SQLite } fails { storage.StorageError } {
+    assert !db.transaction_open()
+    db.query("SELECT (SELECT count(*) FROM observations), (SELECT count(*) FROM automation_history)", []) { row =>
+        assert row == [.Integer(observations), .Integer(history)]
+        .Ok(())
+    }?
+}
+
+priv fn seed_sweep(mut db: storage.Database) needs { storage.SQLite } fails { storage.StorageError } {
+    db.batch("""
+        WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<34)
+        INSERT INTO observations(observation_id,adapter_id,entity_id,disposition,rejection_code,adapter_received_at,observed_at)
+        SELECT printf('obs_01950000-0000-7000-8000-%012d',i),'one','ent_01950000-0000-7000-8000-000000000001',
+            'rejected','unknown_entity','2026-01-01T00:00:00.000000000Z',
+            CASE WHEN i=34 THEN '2026-01-03T00:00:00.000000000Z' ELSE '2026-01-01T00:00:00.000000000Z' END
+        FROM seq
+        """)?
+}
+
+test "startup shares a fixed sweep across bounded turns and waits one hour from completion" {
+    provide { telemetry.Completion.Discard, std.sys.Host, storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("sweep.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-11T00:00:00Z")?
+        let later = std.time.parse_rfc3339("2026-01-12T00:00:00Z")?
+        seed_sweep(mut db)?
+        core.automations.sweep_history(mut db, at)?
+        let sweep: Sweep = .Startup
+        assert turn(mut sweep, mut db, 0, at, false) == .Idle
+        evidence(mut db, 34, 2)?
+        assert turn(mut sweep, mut db, 0, at, true) == .Worked
+        evidence(mut db, 2, 2)?
+        assert turn(mut sweep, mut db, 1, later, false) == .Idle
+        evidence(mut db, 2, 2)?
+        assert turn(mut sweep, mut db, 2, later, true) == .Worked
+        evidence(mut db, 2, 1)?
+        assert turn(mut sweep, mut db, 7_200_000_000_000, later, true) == .Worked
+        evidence(mut db, 1, 1)?
+        assert turn(mut sweep, mut db, 10_799_999_999_999, later, true) == .Idle
+        assert turn(mut sweep, mut db, 10_800_000_000_000, later, true) == .Worked
+        evidence(mut db, 0, 1)?
+    }
+}
+
+test "a rolled back owner yields until next sweep and an open transaction stops the writer" {
+    provide { telemetry.Completion.Discard, std.sys.Host, storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("fault.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-11T00:00:00Z")?
+        seed_sweep(mut db)?
+        core.automations.sweep_history(mut db, at)?
+        db.batch("CREATE TRIGGER block BEFORE DELETE ON observations BEGIN SELECT RAISE(ABORT,'private'); END;")?
+        let sweep: Sweep = .Startup
+        provide { std.sys.Stdio.Capture } {
+            assert turn(mut sweep, mut db, 0, at, true) == .Worked
+            db.batch("DROP TRIGGER block")?
+            assert turn(mut sweep, mut db, 1, at, true) == .Worked
+            assert turn(mut sweep, mut db, 2, at, true) == .Idle
+            evidence(mut db, 34, 1)?
+            assert std.sys.Stdio.Capture.stderr_bytes() == std.bytes.of_str("hearthd: event=core.history_prune_failed error_code=history_prune_failed module=devices\n")
+            db.begin()?
+            assert turn(mut sweep, mut db, 3_600_000_000_001, at, true) == .StopWriter
+            db.rollback()?
+        }
+        assert valid_retention(std.i64.MAX.to_u64())
+        assert !valid_retention(std.i64.MAX.to_u64() + 1)
+    }
+}
+
+test "a pending shutdown signal prevents startup pruning in the Core loop" {
+    provide { telemetry.Completion.Discard, telemetry.Traffic.Discard, telemetry.Vitals.Discard, std.sys.Host, storage.SQLite, storage.AdmissionCommit.Live, core.Digest, api.Http, api.Assets, ProviderLive, std.sys.Threads.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let path = dir.join("drain.db")?
+        let db = storage.Database.boot(path, .Create)?
+        defer db.close()?
+        seed_sweep(mut db)?
+        let server = api.Server.open("127.0.0.1", 0)?
+        defer server.close()
+        db.batch("UPDATE observations SET observed_at='1800-01-01T00:00:00.000000000Z'")?
+        provide { std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Signals.Test, std.sys.Clock.Fixed } {
+            std.sys.Env.Test.set("HEARTH_OPENAI_API_KEY", "synthetic")
+            std.sys.Env.Test.set("HEARTHD_SQLITE_PATH", path)
+            std.sys.Env.Test.set("HEARTHD_HOUSEHOLD_TIMEZONE", "UTC")
+            let cfg = config.load(std.os.args())?
+            let watcher = std.sys.Signals.open([.Int, .Term])?
+            defer watcher.close()?
+            std.sys.Signals.Test.inject(.Term)
+            assert run(mut db, mut server, watcher, move cfg) == 0
+            evidence(mut db, 34, 0)?
+        }
+    }
+}

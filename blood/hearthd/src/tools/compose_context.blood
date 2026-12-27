@@ -1,0 +1,94 @@
+namespace hearthd.tools
+
+@derive(std.Json)
+priv struct EditDocument {
+    schema_version: u64
+    catalog_version: str
+    title: str
+    spec: EditSpec
+}
+
+@derive(std.Json)
+priv struct EditSpec {
+    root: str
+    elements: Map<str, EditCard>
+}
+
+@derive(std.Json)
+priv struct EditCard {
+    r#type: str
+    props: Map<str, std.json.Value>
+    @std.Json(omit_empty: true) children: Vec<str> = []
+}
+
+priv fn edit_problem(path: str, message: str) -> hearthd.core.views.ComposeError {
+    .Argument { path: path.clone(), reason: message.clone() }
+}
+
+priv fn chart_window(mut card: EditCard, window: str, path: str) fails { hearthd.core.views.ComposeError } {
+    match card.r#type {
+        "TimeInRange" => card.props.insert("window", .Str(window.clone()))
+        "Ranking" => card.props.insert("range", .Str(window.clone()))
+        "TimeSeries" => {
+            if card.props.contains("compare") { fail edit_problem(path, "a TimeSeries with compare keeps its 24h window") }
+            let .Some(raw) = card.props.get_view("series") else { fail .Definition(.Schema) }
+            let rows = std.json.decode<Vec<Map<str, std.json.Value>>>(std.json.encode(raw)) ?? fail .Definition(.Schema)
+            for row in mut rows {
+                let .Some(value) = row.get_view("source") else { fail .Definition(.Schema) }
+                let source = std.json.decode<Map<str, std.json.Value>>(std.json.encode(value)) ?? fail .Definition(.Schema)
+                source.insert("window", .Str(window.clone()))
+                row.insert("source", std.json.Value.parse(std.json.encode(source)) ?? fail .Definition(.Schema))
+            }
+            card.props.insert("series", std.json.Value.parse(std.json.encode(rows)) ?? fail .Definition(.Schema))
+        }
+        _ => fail edit_problem(path, "choose a TimeSeries or TimeInRange or Ranking card key from the selected draft")
+    }
+}
+
+priv fn forecast_periods(mut card: EditCard, n: u64, path: str) fails { hearthd.core.views.ComposeError } {
+    if card.r#type == "Outlook" {
+        if n > 8 { fail edit_problem("$path/periods", "outlooks show 3 to 8 days") }
+    } else if card.r#type == "Forecast" {
+        let .Some(source) = card.props.get_view("source") else { fail .Definition(.Schema) }
+        let kind = view_text(source, "entity_type")
+        if kind == "hearth.hourlyforecast/v1" && n < 6 { fail edit_problem("$path/periods", "hourly forecasts show 6 to 48 periods") }
+        if kind == "hearth.dailyforecast/v1" && n > 8 { fail edit_problem("$path/periods", "daily forecasts show 3 to 8 periods") }
+    } else { fail edit_problem("$path/card_id", "choose a Forecast or Outlook card key from the selected draft") }
+    card.props.insert("periods", std.json.Value.parse("$n") ?? fail .Definition(.Schema))
+}
+
+priv fn edit_view(selected: std.json.Value, args: std.json.Value) -> hearthd.core.views.Definition fails { hearthd.core.views.ComposeError } {
+    let invalid = "the selected draft is not valid; open it in the dashboard editor"
+    let .Some(definition) = member(selected, "definition") else { fail edit_problem("/changes", invalid) }
+    let current = hearthd.core.views.parse_definition(std.json.encode(definition)) ?? fail edit_problem("/changes", invalid)
+    let doc = std.json.decode<EditDocument>(current.normalized()) ?? fail edit_problem("/changes", invalid)
+    let .Some(.List(changes)) = member(args, "changes") else { fail .Definition(.Schema) }
+    let applied: Set<str> = Set.new()
+    for i in 0..changes.len() {
+        let change = changes[i]
+        let path = "/changes/$i"
+        let op = view_text(change, "op")
+        let id = view_text(change, "card_id")
+        if !applied.insert("$op:$id") { fail edit_problem(path, "an edit may change each property only once") }
+        if op == "set_title" {
+            doc.title = view_text(change, "title")
+            continue
+        }
+        let .Some(card) = doc.spec.elements.remove(id) else {
+            if op == "set_forecast_periods" { fail edit_problem("$path/card_id", "choose a Forecast or Outlook card key from the selected draft") }
+            fail edit_problem("$path/card_id", "choose a TimeSeries or TimeInRange or Ranking card key from the selected draft")
+        }
+        if op == "set_chart_window" {
+            chart_window(mut card, view_text(change, "window"), "$path/card_id")?
+        } else {
+            let .Some(value) = member(change, "periods") else { fail .Definition(.Schema) }
+            let .Some(n) = view_number(value) else { fail .Definition(.Schema) }
+            forecast_periods(mut card, n.to_u64(), path)?
+        }
+        doc.spec.elements.insert(id.clone(), move card)
+    }
+    match try hearthd.core.views.parse_definition(std.json.encode(doc)) {
+        .Ok(d) => d
+        .Err(e) => fail .Definition(e)
+    }
+}

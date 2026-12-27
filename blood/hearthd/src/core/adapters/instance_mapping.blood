@@ -1,0 +1,40 @@
+namespace hearthd.core.adapters
+
+priv fn evidence_time(value: hearthd.storage.Value) -> std.time.Timestamp fails { hearthd.storage.StorageError } {
+    let .Text(text) = value else { fail .InvalidColumn }
+    let .Ok(at) = try std.time.parse_rfc3339(text) else { fail .InvalidColumn }
+    at
+}
+
+priv fn optional_time(value: hearthd.storage.Value) -> Option<std.time.Timestamp> fails { hearthd.storage.StorageError } {
+    if value is .Null { return .None }
+    .Some(evidence_time(value)?)
+}
+
+priv fn source_from_row(source: hearthd.storage.Value, observed: hearthd.storage.Value)
+    -> HealthSource fails { hearthd.storage.StorageError } {
+    match source {
+        .Text("core") if observed is .Null => .Core,
+        .Text("adapter") => .Adapter(evidence_time(observed)?),
+        _ => fail .InvalidColumn,
+    }
+}
+
+// SQLite checks health pairs and software fields. Verify generation identity,
+// runtime lifecycle and RFC3339 timestamps across the outer join.
+priv fn instance_from_row(row: Vec<hearthd.storage.Value>) -> AdapterInstance fails { hearthd.storage.StorageError } {
+    let health = health_from_row(row)?
+    let .Text(id) = row[6] else { fail .InvalidColumn }
+    let runtime: Option<RuntimeEvidence> = .None
+    if health.generation is .Some(run) {
+        if !valid_runtime(run) { fail .InvalidColumn }
+        let .Text(name) = row[11] else { fail .InvalidColumn }
+        let .Text(version) = row[12] else { fail .InvalidColumn }
+        let ended_at = optional_time(row[14])?
+        if health.online == ended_at.is_some() { fail .InvalidColumn }
+        runtime = .Some(RuntimeEvidence { id: run.clone(), software_name: name.clone(),
+            software_version: version.clone(), claimed_at: evidence_time(row[13])?, ended_at })
+    }
+    AdapterInstance { id: id.clone(), health: move health, source: source_from_row(row[7], row[8])?,
+        evidence_at: evidence_time(row[9])?, runtime: move runtime, retired_at: optional_time(row[10])? }
+}

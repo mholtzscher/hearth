@@ -1,0 +1,53 @@
+namespace hearthd.tools
+
+// Preserve number lexemes and arbitrary fields while editing a private tree.
+priv enum DraftNode { Fields(Map<str, DraftNode>), Items(Vec<DraftNode>), Scalar(std.json.Value) }
+
+priv fn draft_node(value: std.json.Value) -> DraftNode {
+    match value {
+        .Object { keys, values } => {
+            let fields: Map<str, DraftNode> = Map.new()
+            for i in 0..keys.len() { fields.insert(keys[i].clone(), draft_node(values[i])) }
+            .Fields(move fields)
+        },
+        .List(items) => {
+            let list: Vec<DraftNode> = []
+            for i in 0..items.len() { list.push(draft_node(items[i])) }
+            .Items(move list)
+        },
+        _ => .Scalar(value.clone()),
+    }
+}
+
+priv fn draft_text(node: DraftNode, key: str) -> str {
+    let .Fields(fields) = node else { return "" }
+    let .Some(.Scalar(.Str(s))) = fields.get_view(key) else { return "" }
+    s.clone()
+}
+
+priv fn write_node(node: DraftNode, mut out: str) {
+    match node {
+        .Scalar(value) => out.push(std.json.encode(value)),
+        .Items(items) => {
+            out.push("[")
+            for i in 0..items.len() {
+                if i > 0 { out.push(",") }
+                write_node(items[i], mut out)
+            }
+            out.push("]")
+        },
+        .Fields(fields) => {
+            let names: Vec<str> = []
+            for key in fields.keys_view() { names.push(key.clone()) }
+            names.sort()
+            out.push("{")
+            for i in 0..names.len() {
+                if i > 0 { out.push(",") }
+                out.push(std.json.encode(names[i]))
+                out.push(":")
+                if fields.get_view(names[i]) is .Some(child) { write_node(child, mut out) }
+            }
+            out.push("}")
+        },
+    }
+}

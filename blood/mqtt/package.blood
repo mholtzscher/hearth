@@ -1,0 +1,7 @@
+Package {
+    name: "mqtt",
+    ffi: Ffi {
+        symbols: ["hearth_mqtt_*"],
+        common: Link { c_sources: ["native/subscriber.c"], libs: ["mosquitto", "pthread"] },
+    },
+}

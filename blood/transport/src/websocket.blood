@@ -1,0 +1,105 @@
+namespace transport;
+
+@derive(Copy)
+pub enum SocketStartError { InvalidEndpoint, InvalidTimeout, Unsupported, Unavailable }
+@derive(Copy)
+pub enum SocketFailure { Binary, Invalid, Oversized, Disconnected, Timeout }
+@derive(Copy)
+pub enum SocketDispatch { Before, Possible }
+pub enum SocketEvent { Pending, Open, Sent, Text(str), Closed, Failed(SocketFailure) }
+
+pub linear struct Socket {
+    priv id: u64,
+    priv scratch: Vec<u8>,
+    priv message: std.bytes.Bytes,
+    priv writing: bool = false,
+    priv ended: bool = false,
+    priv dispatch: SocketDispatch = .Before,
+}
+
+/// For substitute layers. The live layer cannot send through an inert socket.
+pub fn Socket.inert() -> Socket {
+    Socket { id: 0, scratch: [], message: std.bytes.Bytes.new() }
+}
+
+priv shareable extern service SocketNative {
+    fn start(url: [u8], timeout: u64) -> u64 = "hearth_ws_start";
+    fn queue(id: u64, text: [u8]) -> u64 = "hearth_ws_queue";
+    fn poll(id: u64, wait: u64, mut chunk: [u8], mut info: [u64]) -> u64 = "hearth_ws_poll";
+    fn reply_close(id: u64) = "hearth_ws_reply_close";
+    fn close(id: u64) = "hearth_ws_close";
+}
+
+@derive(Copy)
+pub struct SendRejected {}
+
+/// Start queues the upgrade. After Open, queue one text message at a time.
+/// A rejected send never dispatches or changes the previous dispatch state.
+/// Dispatch describes the last accepted send: Before until first polled,
+/// Possible thereafter, including on failure. Sent is local completion only.
+/// Poll advances once and waits at most min(wait_ms, 100) on would-block.
+/// Check cancellation and send deadlines between polls. Closed and Failed
+/// are terminal. Always close to synchronously cancel and release the session.
+pub shareable service WebSocket {
+    fn start(url: str, timeout_ms: u64) -> Socket fails { SocketStartError };
+    fn send(mut socket: Socket, text: str) fails { SendRejected };
+    fn poll(mut socket: Socket, wait_ms: u64) -> SocketEvent;
+    fn dispatch(socket: Socket) -> SocketDispatch;
+    fn close(move socket: Socket);
+}
+
+priv layer SocketCurl: WebSocket needs { SocketNative } {
+    fn start(url: str, timeout_ms: u64) -> Socket fails { SocketStartError } {
+        if url.len() > 8192 { fail .InvalidEndpoint }
+        if timeout_ms == 0 || timeout_ms > 2147483647 { fail .InvalidTimeout }
+        let id = SocketNative.start(std.bytes.of_str(url), timeout_ms)
+        if id == 1 { fail .InvalidEndpoint }
+        if id == 2 { fail .Unsupported }
+        if id <= 3 { fail .Unavailable }
+        Socket { id, scratch: Vec.filled<u8>(65536, 0), message: std.bytes.Bytes.new() }
+    }
+
+    fn send(mut socket: Socket, text: str) fails { SendRejected } {
+        if socket.ended || socket.writing || text.len() > 16777216 { fail SendRejected {} }
+        if SocketNative.queue(socket.id, std.bytes.of_str(text)) == 0 { fail SendRejected {} }
+        socket.writing = true
+        socket.dispatch = .Before
+    }
+
+    fn dispatch(socket: Socket) -> SocketDispatch { socket.dispatch }
+
+    fn poll(mut socket: Socket, wait_ms: u64) -> SocketEvent {
+        if socket.ended { return .Closed }
+        let info = Vec.filled<u64>(2, 0)
+        if socket.writing { socket.dispatch = .Possible }
+        let code = SocketNative.poll(socket.id, std.num.min(wait_ms, 100), mut socket.scratch, mut info)
+        if code == 0 { return .Pending }
+        if code == 1 { return .Open }
+        if code == 2 {
+            socket.writing = false
+            return .Sent
+        }
+        let chunk = socket.scratch.view_of()[0..info[0]]
+        if code == 3 || code == 4 {
+            let event = socket_text(mut socket.message, chunk, info[1], code == 4)
+            if event is .Failed(_) { socket.ended = true }
+            return event
+        }
+        socket.ended = true
+        if code == 5 && valid_close(chunk) {
+            SocketNative.reply_close(socket.id)
+            return .Closed
+        }
+        if code == 6 { return .Failed(.Binary) }
+        if code == 9 { return .Failed(.Timeout) }
+        if code == 8 { return .Failed(.Disconnected) }
+        .Failed(.Invalid)
+    }
+
+    fn close(move socket: Socket) {
+        let Socket { id, .. } = move socket
+        SocketNative.close(id)
+    }
+}
+
+pub bundle WebSocketLive = { SocketNative, SocketCurl }

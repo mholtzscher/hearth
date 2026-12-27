@@ -1,0 +1,23 @@
+namespace hearthd.core.expr
+
+test "decimal tokens preserve integer bounds and reject nonzero underflow" {
+    assert decimal_number("-9223372036854775808", true)? is .Integer(n) && n == std.i64.MIN
+    assert decimal_number("9007199254740993.0", true)? is .Real(x) && x == 9007199254740992.0
+    for text in ["9223372036854775808", "-9223372036854775809", "1e-400", "1e309"] {
+        assert (try decimal_number(text, true)) is .Err(.InvalidValue)
+    }
+}
+
+test "native literals accept radix and separators without rounding" {
+    assert literal_number("0x7fff_ffff_ffff_ffff")? is .Integer(n) && n == std.i64.MAX
+    assert literal_number("9_007_199_254_740_993")? is .Integer(x) && x == 9007199254740993
+}
+
+
+test "real output size follows Go decimal and exponent cutoffs" {
+    for text in ["1", "1000", "0.000001", "1e-7", "1e+21", "9223372036854776000"] {
+        let x = std.num.parse_f64(text)?
+        let v: Value = .Real(x)
+        assert fragment_size(v)? == text.len()
+    }
+}

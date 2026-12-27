@@ -1,0 +1,73 @@
+namespace pirateweather
+
+priv enum Temperatures {
+    Hourly(Option<f64>, Option<f64>)
+    Daily(sdk.Date, Option<f64>, Option<f64>)
+}
+
+priv struct Period {
+    start: sdk.ForecastStart
+    conditions: Weather
+    temperatures: Temperatures
+}
+
+priv struct Forecast {
+    timezone: str
+    periods: Vec<Period>
+}
+
+// Map years outside the nanosecond range into 1800..2199 by complete
+// Gregorian cycles. Restore the original year after formatting.
+priv fn forecast_time(seconds: i64) -> str {
+    let cycle: i64 = 12622780800
+    let shift = (seconds + 5364662400 + 5 * cycle) / cycle - 5
+    let at = seconds - shift * cycle
+    let stamp = std.time.format_rfc3339(std.time.Timestamp { ns: at * 1000000000 })
+    let year = (std.num.parse_i64(stamp[0..4]) ?? 0) + shift * 400
+    let padded = std.text.show(10000 + year)
+    "${padded[1..]}${stamp[4..]}"
+}
+
+priv fn january_days(year: i64) -> i64 {
+    let y = year - 1
+    y * 365 + y / 4 - y / 100 + y / 400
+}
+
+priv fn forecast_offset(zone: zones.Zone, seconds: i64) -> i64 {
+    let at = std.num.max(seconds, -9223372036)
+    // Future TZif rules depend on weekday and leap status. The 28 years
+    // after 2100 cover every combination beyond recorded transitions.
+    if at > 9223372036 {
+        let date = forecast_time(at)
+        let year = std.num.parse_i64(date[0..4]) ?? return 0
+        let jan = january_days(year)
+        let length = january_days(year + 1) - jan
+        for i in 2101..2129 {
+            let candidate = i.to_i64()
+            let start = january_days(candidate)
+            if (jan - start) % 7 == 0 && january_days(candidate + 1) - start == length {
+                at -= (jan - start) * 86400
+                break
+            }
+        }
+    }
+    zone.offset(std.time.Timestamp { ns: at * 1000000000 })
+}
+
+priv fn period(doc: std.json.Cursor, kind: sdk.ForecastSupport, zone: zones.Zone, seconds: i64)
+    -> Period fails { WeatherError } {
+    let start = sdk.ForecastStart.parse(forecast_time(seconds)) ?? fail .InvalidResponse
+    let conditions = weather(doc)
+    let daily = kind == .Daily
+    let first = if daily { temperature(doc, "temperatureMin") } else { temperature(doc, "temperature") }
+    let second = if daily { temperature(doc, "temperatureMax") } else { temperature(doc, "apparentTemperature") }
+    if conditions.measurements.is_empty() && first.is_none() && second.is_none() { fail .InvalidResponse }
+    let temperatures: Temperatures = if daily {
+        let local_seconds = seconds + forecast_offset(zone, seconds)
+        if local_seconds > 253402300799 { fail .InvalidResponse }
+        let local = forecast_time(local_seconds)
+        let date = sdk.Date.parse(local[0..10].clone()) ?? fail .InvalidResponse
+        .Daily(move date, first, second)
+    } else { .Hourly(first, second) }
+    Period { start: move start, conditions: move conditions, temperatures: move temperatures }
+}

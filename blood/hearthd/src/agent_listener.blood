@@ -1,0 +1,53 @@
+namespace hearthd
+
+priv const AGENT_FRAMES: u64 = 64
+priv const AGENT_BYTES: u64 = 4_194_304
+priv const AGENT_WRITE_NS: u64 = 10_000_000_000
+
+priv struct AgentWriter {
+    queue: Vec<Option<api.AgentFrame>> = []
+    head: u64 = 0
+    count: u64 = 0
+    bytes: u64 = 0
+    terminal: bool = false
+    since: Option<u64>
+}
+
+priv fn enqueue_agent_frame(mut w: AgentWriter, event: core.agent.TurnEvent, now: u64) -> bool {
+    if w.terminal { return true }
+    if w.count == AGENT_FRAMES { return false }
+    let frame = api.AgentFrame.new(event)
+    let bytes = frame.len()
+    if bytes > AGENT_BYTES - w.bytes { return false }
+    if w.queue.is_empty() { w.queue = Vec.filled<Option<api.AgentFrame>>(AGENT_FRAMES, .None) }
+    let slot = (w.head + w.count) % AGENT_FRAMES
+    w.queue[slot] = .Some(move frame)
+    w.bytes += bytes
+    w.count += 1
+    if w.since.is_none() { w.since = .Some(now) }
+    w.terminal = event is .Finished { .. } || event is .Failed(_)
+    true
+}
+
+// Bound the entire uninterrupted backlog, including partial chunks.
+priv fn poll_agent_writer(mut w: AgentWriter, mut server: api.Server, token: api.Token, now: u64)
+    -> bool needs { api.Http } fails { api.HttpError } {
+    if w.since is .Some(start) {
+        if now - start >= AGENT_WRITE_NS { return false }
+    }
+    if !server.drained(token)? { return true }
+    if w.count == 0 {
+        w.since = .None
+        return !w.terminal
+    }
+    let index = w.head
+    let .Some(item) = std.mem.take(mut w.queue[index]) else { fail .Invalid }
+    if item.advance(mut server, token)? {
+        w.head = (index + 1) % AGENT_FRAMES
+        w.count -= 1
+        w.bytes -= item.len()
+    } else {
+        w.queue[index] = .Some(move item)
+    }
+    true
+}

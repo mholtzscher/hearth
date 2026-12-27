@@ -1,0 +1,59 @@
+namespace hearthd.core.automations.sequence
+
+pub fn Sequence.restart(mut s: Sequence, startup: std.time.Timestamp) {
+    if !s.expire(startup) && s.position.phase is .Timing(_) { s.position.phase = .Waiting }
+}
+
+test "restart drops overdue timer and preserves prefix cursor and original window" {
+    let s = Sequence.restore([1, 2], .Some(10), sec(0), Progress.initial(sec(0)))?
+    assert send(mut s, 1, 1, 1, true, .None)? is .Save
+    assert s.advance(sec(2), sec(2), yes(1))? is .Save
+    assert send(mut s, 2, 3, 3, true, .None)? is .Save
+    let restored = Sequence.restore([1, 2], .Some(10), sec(0), s.progress().to_owned())?
+    restored.restart(sec(6))
+    assert restored.progress().completed.len() == 1
+    assert restored.progress().cursor == 2
+    assert (restored.next_due() ?? sec(0)).ns == sec(12).ns
+    assert send(mut restored, 3, 7, 7, true, .None)? is .Save
+    assert restored.advance(sec(9), sec(12), yes(3))? is .Save
+    assert restored.progress().completed.is_empty()
+    assert restored.progress().activated_at.ns == sec(12).ns
+    assert restored.next_due().is_none()
+}
+
+test "invalid definition and malformed retained timer fail before cleanup" {
+    assert (try Sequence.restore([1], .Some(1), sec(0), Progress.initial(sec(0)))).is_err()
+    let p = Progress.initial(sec(0))
+    p.cursor = 1
+    p.phase = .Timing(Timer { started_at: sec(1), due_at: sec(3) })
+    assert (try Sequence.restore([1], .None, sec(0), move p)).is_err()
+}
+
+test "startup cutoff and missing receive order cannot start a discarded timer" {
+    let s = Sequence.restore([2], .None, sec(0), Progress.initial(sec(0)))?
+    assert send(mut s, 1, 1, 1, true, .None)? is .Save
+    s.restart(sec(4))
+    let report = Report {
+        observation: sdk.ObservationId.parse("obs_01950000-0000-7000-8000-000000000002")?,
+        emitted_at: sec(4), receive_order: .Some(2),
+        evidence: .Some(Evidence { stage: 1, matches: true, first: .None }),
+    }
+    assert s.observe(report, sec(5), sec(4))? is .Save
+    assert s.next_due().is_none()
+    report.receive_order = .None
+    report.emitted_at = sec(5)
+    assert s.observe(report, sec(5), sec(4))? is .Unchanged
+    assert s.next_due().is_none()
+}
+
+test "deadline wins a tie and delayed cleanup activates at the original deadline" {
+    let s = Sequence.restore([1, 2], .Some(3), sec(0), Progress.initial(sec(0)))?
+    assert send(mut s, 1, 1, 1, true, .None)? is .Save
+    assert s.advance(sec(2), sec(2), yes(1))? is .Save
+    assert send(mut s, 2, 3, 3, true, .None)? is .Save
+    assert (s.next_due() ?? sec(0)).ns == sec(5).ns
+    assert s.predicate(sec(5)) == 1
+    assert send(mut s, 3, 6, 8, true, .None)? is .Save
+    assert s.progress().activated_at.ns == sec(5).ns
+    assert (s.next_due() ?? sec(0)).ns == sec(7).ns
+}

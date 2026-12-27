@@ -1,0 +1,125 @@
+namespace hearthd.core.expr
+
+priv fn expr_text(value: str) -> str {
+    let out = "'"
+    let copied: u64 = 0
+    let i: u64 = 0
+    while i < value.len() {
+        let b = value.byte(i)
+        let escaped: str = if b == '\\' { "\\\\" } else if b == '\'' { "\\'" } else if b == '\n' { "\\n" } else if b == '\r' { "\\r" } else if b == '\t' { "\\t" } else if b == 11 { "\\v" } else if b == 12 { "\\f" } else { "" }
+        if escaped.len() > 0 {
+            if i > copied { out.push(value[copied..i]) }
+            out.push(escaped)
+            i += 1
+            copied = i
+        } else {
+            i += 1
+        }
+    }
+    if copied < value.len() { out.push(value[copied..value.len()]) }
+    out.push("'")
+    out
+}
+
+priv fn literal_matches(subject: str, pattern: str) -> bool fails { EvalError } {
+    let source = "${expr_text(subject)} matches ${expr_text(pattern)}"
+    let program = Program.compile(source, false) ?? fail .InvalidValue
+    match program.evaluate(Environment.new(Map.new())?)? {
+        .Boolean(value) => value,
+        _ => fail .Runtime,
+    }
+}
+
+priv fn variable_matches(subject: str, pattern: str) -> bool fails { EvalError } {
+    let source = "${expr_text(subject)} matches vars.pattern"
+    let program = Program.compile(source, false) ?? fail .InvalidValue
+    let vars: Map<str, Value> = Map.new()
+    vars.insert("pattern", .Text(pattern.clone()))
+    let roots: Map<str, Value> = Map.new()
+    roots.insert("vars", .Object(move vars))
+    match program.evaluate(Environment.new(roots)?)? {
+        .Boolean(value) => value,
+        _ => fail .Runtime,
+    }
+}
+
+priv fn expect_matches(subject: str, pattern: str, expected: bool) fails { EvalError } {
+    let literal = literal_matches(subject, pattern)?
+    assert literal == expected
+    let variable = variable_matches(subject, pattern)?
+    assert variable == expected
+}
+
+test "matches supports Go quoted literals through literal and variable patterns" {
+    expect_matches("\\w", r"^\Q\w\E$", true)?
+    expect_matches(".*+?()|[]{}^$\\", r"^\Q.*+?()|[]{}^$\\E$", true)?
+    expect_matches("Café Étage", r"^\QCafé Étage\E$", true)?
+    expect_matches("a_b#c-d", r"^\Qa_b#c-d\E$", true)?
+    expect_matches("(?u)[x]", r"^\Q(?u)[x]\E$", true)?
+    expect_matches("a\\b", r"^\Qa\b", true)?
+    expect_matches("", r"^\Q\E$", true)?
+}
+
+test "matches searches anywhere unless anchored" {
+    assert pattern_matches("room 42", "[0-9]{2}")?
+    assert !pattern_matches("room 42", "^[0-9]+")?
+    assert pattern_matches("É", "^.$")?
+    assert pattern_matches("AbC", "(?i)abc")?
+    assert pattern_matches("++", r"\++")?
+    assert pattern_matches("?!", "[?!+]+?")?
+    assert pattern_matches("", "")?
+    assert !pattern_matches("a", "a{1000}")?
+}
+
+test "matches applies Go ASCII Perl classes and boundaries" {
+    expect_matches("Salon", r"^\w+$", true)?
+    expect_matches("Étage", r"^\w+$", false)?
+    expect_matches("É", r"^\W+$", true)?
+    expect_matches("42", r"^\d+$", true)?
+    expect_matches("٤٢", r"^\d+$", false)?
+    expect_matches("٤٢", r"^\D+$", true)?
+    expect_matches(" \t", r"^\s+$", true)?
+    expect_matches("\u{a0}", r"^\s+$", false)?
+    expect_matches("\u{a0}", r"^\S+$", true)?
+    expect_matches("\u{0b}", r"^\s+$", false)?
+    expect_matches("\u{0b}", r"^\S+$", true)?
+    expect_matches("\u{0c}\r", r"^\s+$", true)?
+    expect_matches("\u{0c}\r", r"^\S+$", false)?
+    expect_matches("Salon Élégant", r"\bSalon\b", true)?
+    expect_matches("Café", r"\bCafé\b", false)?
+    expect_matches("Étage", r"^\BÉtage$", true)?
+    expect_matches("Salon", r"^Sal\Bon$", true)?
+    expect_matches("SalonÉtage", r"^Salon\bÉtage$", true)?
+    expect_matches("salon-2", r"^[\w-]+$", true)?
+    expect_matches("salle-é", r"^[\w-]+$", false)?
+    expect_matches("Étage", r"^[^\W]+$", false)?
+    expect_matches("Salon", r"^[^\W]+$", true)?
+    expect_matches("Chambre42", r"^[[:alpha:]\d]+$", true)?
+    expect_matches("Étage", r"^[[:alpha:]]+$", false)?
+    expect_matches("٤٢", r"^[[:digit:]]+$", false)?
+    expect_matches("Кухня", r"^\p{L}+$", true)?
+    expect_matches("2é", r"^.\p{L}$", true)?
+    expect_matches("éК", r"^[aé][^aé]$", true)?
+    expect_matches("\\w", r"^\\w$", true)?
+    expect_matches("K", r"(?i)^\w+$", true)?
+    expect_matches("ſ", r"(?i)^\w+$", true)?
+    expect_matches("É", r"(?i)^\W+$", true)?
+    expect_matches("K", r"(?i)^\W+$", false)?
+    expect_matches("ſ", r"(?i)^\W+$", false)?
+    expect_matches("Kſ", r"(?i)^[\w]+$", true)?
+    expect_matches("É", r"(?i)^[\w]+$", false)?
+    expect_matches("K", r"(?i)^[^\w]+$", false)?
+}
+
+test "dynamic patterns reject malformed expressions and extensions unavailable in Go" {
+    for pattern in ["[", "(?!x)", "(?=x)", "(?u)a", "(?x)a", "a{1001}", "a{2,1001}", "a++", "a*+", "a{2}+", "a+??", r"(a)\1", r"[\b]", r"[\B]", r"[[:alpha:]\b]"] {
+        assert (try pattern_matches("aa", pattern)) is .Err(.Runtime)
+        assert (try Program.compile("'aa' matches ${expr_text(pattern)}", false)) is .Err(_)
+        let program = Program.compile("'aa' matches vars.pattern", false)?
+        let vars: Map<str, Value> = Map.new()
+        vars.insert("pattern", .Text(pattern.clone()))
+        let roots: Map<str, Value> = Map.new()
+        roots.insert("vars", .Object(move vars))
+        assert (try program.evaluate(Environment.new(roots)?)) is .Err(.Runtime)
+    }
+}

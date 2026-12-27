@@ -1,0 +1,110 @@
+namespace hearthd.core.devices
+
+@derive(Copy)
+pub enum HistoryFilter { Updates, All, Applied, Unchanged, Rejected }
+@derive(Copy)
+pub enum HistoryError { InvalidPage, EntityNotFound }
+
+pub enum HistoryEvidence {
+    Applied(HistoryValue),
+    Unchanged(HistoryValue),
+    Rejected(sdk.RejectionCode),
+}
+
+pub struct HistoryEntry {
+    pub id: sdk.ObservationId
+    pub order: i64
+    pub evidence: HistoryEvidence
+    pub received: std.time.Timestamp
+    pub updated: Option<std.time.Timestamp>
+    pub observed: std.time.Timestamp
+}
+
+pub struct HistoryPage { pub items: Vec<HistoryEntry>, pub next: Option<i64> }
+
+priv fn history_text(row: Vec<hearthd.storage.Value>, i: u64) -> str fails { hearthd.storage.StorageError } {
+    let .Text(text) = row[i] else { fail .InvalidColumn }
+    text.clone()
+}
+
+priv fn history_time(row: Vec<hearthd.storage.Value>, i: u64) -> std.time.Timestamp fails { hearthd.storage.StorageError } {
+    let .Ok(at) = try std.time.parse_rfc3339(history_text(row, i)?) else { fail .InvalidColumn }
+    at
+}
+
+priv fn history_evidence(row: Vec<hearthd.storage.Value>, support: sdk.Support)
+    -> HistoryEvidence fails { hearthd.storage.StorageError } {
+    let disposition = history_text(row, 4)?
+    if disposition == "rejected" {
+        let code: sdk.RejectionCode = match history_text(row, 5)? {
+            "unknown_entity" => .UnknownEntity,
+            "wrong_adapter" => .WrongAdapter,
+            "entity_disabled" => .Disabled,
+            "invalid_value" => .UnsupportedValue,
+            "stale_runtime" => .StaleRuntime,
+            _ => fail .InvalidColumn,
+        }
+        return .Rejected(code)
+    }
+    let value = retained_value(support, history_text(row, 6)?)?
+    match disposition {
+        "applied" => .Applied(move value),
+        "unchanged" => .Unchanged(move value),
+        _ => fail .InvalidColumn,
+    }
+}
+
+priv fn history_from_row(row: Vec<hearthd.storage.Value>, support: sdk.Support)
+    -> HistoryEntry fails { hearthd.storage.StorageError } {
+    let .Integer(order) = row[2] else { fail .InvalidColumn }
+    if order < 1 { fail .InvalidColumn }
+    let .Ok(id) = try sdk.ObservationId.parse(history_text(row, 3)?) else { fail .InvalidColumn }
+    let updated: Option<std.time.Timestamp> = if row[8] is .Null { .None } else { .Some(history_time(row, 8)?) }
+    HistoryEntry {
+        id: move id, order, evidence: history_evidence(row, support)?,
+        received: history_time(row, 7)?, updated, observed: history_time(row, 9)?,
+    }
+}
+
+/// The left join distinguishes an empty page from an unknown Entity in one snapshot.
+pub fn state_history(mut db: hearthd.storage.Database, entity: sdk.EntityId, filter: HistoryFilter,
+    before: Option<i64>, limit: u64) -> HistoryPage needs { hearthd.storage.SQLite }
+    fails { HistoryError, hearthd.storage.StorageError } {
+    let boundary = before ?? std.i64.MAX
+    if boundary < 1 || limit < 1 || limit > 200 { fail HistoryError.InvalidPage }
+    let sql = """
+        SELECT e.type_id,e.support_json,o.receive_order,o.observation_id,o.disposition,
+               o.rejection_code,o.state_value_json,o.adapter_received_at,o.source_updated_at,o.observed_at
+        FROM entities e LEFT JOIN observations o ON o.entity_id=e.id AND o.receive_order < ?
+        """
+    sql.push(match filter {
+        .All => "",
+        .Updates => " AND o.disposition IN ('applied','unchanged')",
+        .Applied => " AND o.disposition='applied'",
+        .Unchanged => " AND o.disposition='unchanged'",
+        .Rejected => " AND o.disposition='rejected'",
+    })
+    sql.push(" WHERE e.id=? ORDER BY o.receive_order DESC LIMIT ?")
+    let items: Vec<HistoryEntry> = []
+    let support: Option<sdk.Support> = .None
+    db.query(sql, [.Integer(boundary), .Text(entity.as_str().to_owned()), .Integer(limit.to_i64() + 1)]) { row =>
+        if support.is_none() {
+            let .Text(kind) = row[0] else { return .Err(.InvalidColumn) }
+            let .Text(raw) = row[1] else { return .Err(.InvalidColumn) }
+            let .Ok(parsed) = try decode_support(kind, raw) else { return .Err(.InvalidColumn) }
+            support = .Some(move parsed)
+        }
+        if row[2] is .Null { return .Ok(()) }
+        let .Some(descriptor) = support else { return .Err(.InvalidColumn) }
+        let .Ok(item) = try history_from_row(row, descriptor) else { return .Err(.InvalidColumn) }
+        items.push(move item)
+        .Ok(())
+    }?
+    if support.is_none() { fail HistoryError.EntityNotFound }
+    let next: Option<i64> = .None
+    if items.len() > limit {
+        let _ = items.pop() ?? fail hearthd.storage.StorageError.InvalidColumn
+        next = .Some(items[limit - 1].order)
+    }
+    HistoryPage { items: move items, next }
+}

@@ -1,0 +1,141 @@
+namespace sdk
+
+@derive(Eq, Hash)
+pub struct InvocationId { priv text: str }
+
+pub fn InvocationId.parse(text: str) -> InvocationId fails { IdentityError } {
+    check_id(text, "afi_")?
+    InvocationId { text: text.clone() }
+}
+
+pub fn InvocationId.as_str(value: InvocationId) -> view str { value.text }
+
+@derive(Copy, Eq)
+pub enum CallError { InvalidInput, InvalidReason }
+
+pub struct Call {
+    priv id: InvocationId
+    priv revision: Revision
+    priv spec: FunctionSpec
+    priv arguments: CheckedObject
+    priv until: Deadline
+}
+
+pub fn Call.id(s: Call) -> view InvocationId { s.id }
+pub fn Call.revision(s: Call) -> view Revision { s.revision }
+pub fn Call.spec(s: Call) -> view FunctionSpec { s.spec }
+pub fn Call.arguments(s: Call) -> view CheckedObject { s.arguments }
+pub fn Call.until(s: Call) -> Deadline { s.until }
+
+pub fn Call.key(c: Call) -> view FunctionKey { c.spec.key() }
+pub fn Call.output(c: Call) -> view ObjectSchema { c.spec.output() }
+
+// Numeric equivalence is weaker than exact schema identity.
+priv fn checked_against(value: CheckedObject, schema: ObjectSchema) -> bool {
+    value.contract.source.normalized() == schema.document().normalized() && schema.accepts(value.object())
+}
+
+pub fn Call.new(move id: InvocationId, move revision: Revision, move spec: FunctionSpec,
+    move arguments: CheckedObject, until: Deadline) -> Call fails { CallError } {
+    if !checked_against(arguments, spec.input()) { fail .InvalidInput }
+    Call { id: move id, revision: move revision, spec: move spec, arguments: move arguments, until }
+}
+
+pub fn Call.compatible(c: Call, revision: Revision, catalog: Catalog) -> bool {
+    if c.revision != revision { return false }
+    let .Some(s) = catalog.lookup(c.key()) else { return false }
+    c.spec.same_descriptor(s)
+}
+
+priv fn call_reason(text: str) -> str fails { CallError } {
+    if text.is_empty() || text.len() > 128 { fail .InvalidReason }
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if std.text.is_ascii_lower(c) || std.text.is_ascii_digit(c) { continue }
+        if i == 0 || (c != '_' && c != '.' && c != '-') { fail .InvalidReason }
+    }
+    text.clone()
+}
+
+pub struct CallFailure { priv code: str }
+
+pub fn CallFailure.parse(text: str) -> CallFailure fails { CallError } {
+    CallFailure { code: call_reason(text)? }
+}
+
+pub fn CallFailure.as_str(reason: CallFailure) -> view str { reason.code }
+
+pub struct NoCall { priv code: str }
+
+pub fn NoCall.parse(text: str) -> NoCall fails { CallError } {
+    NoCall { code: call_reason(text)? }
+}
+
+pub fn NoCall.adapter_busy() -> NoCall { NoCall { code: "adapter_busy" } }
+pub fn NoCall.adapter_unavailable() -> NoCall { NoCall { code: "adapter_unavailable" } }
+pub fn NoCall.deadline_expired() -> NoCall { NoCall { code: "deadline_expired" } }
+pub fn NoCall.catalog_changed() -> NoCall { NoCall { code: "catalog_changed" } }
+pub fn NoCall.function_unavailable() -> NoCall { NoCall { code: "function_unavailable" } }
+
+pub fn NoCall.as_str(reason: NoCall) -> view str { reason.code }
+
+pub struct CallUncertainty { priv code: str }
+
+pub fn CallUncertainty.parse(text: str) -> CallUncertainty fails { CallError } {
+    CallUncertainty { code: call_reason(text)? }
+}
+
+pub fn CallUncertainty.outcome_timeout() -> CallUncertainty { CallUncertainty { code: "outcome_timeout" } }
+pub fn CallUncertainty.transport_error() -> CallUncertainty { CallUncertainty { code: "transport_error" } }
+pub fn CallUncertainty.invalid_response() -> CallUncertainty { CallUncertainty { code: "invalid_response" } }
+pub fn CallUncertainty.core_restarted() -> CallUncertainty { CallUncertainty { code: "core_restarted" } }
+pub fn CallUncertainty.provider_error() -> CallUncertainty { CallUncertainty { code: "provider_error" } }
+
+pub fn CallUncertainty.as_str(reason: CallUncertainty) -> view str { reason.code }
+
+pub enum CallOutcome {
+    Succeeded(CheckedObject)
+    Failed(CallFailure)
+    NotExecuted(NoCall)
+    Unknown(CallUncertainty)
+}
+
+priv fn invalid_response() -> CallOutcome {
+    .Unknown(CallUncertainty.invalid_response())
+}
+
+pub fn Call.result(c: Call, move value: Object) -> CallOutcome {
+    let .Ok(checked) = try c.output().check(move value) else { return invalid_response() }
+    .Succeeded(move checked)
+}
+
+priv fn normalize_outcome(output: ObjectSchema, move outcome: CallOutcome) -> CallOutcome {
+    if outcome is .Succeeded(value) && !checked_against(value, output) { return invalid_response() }
+    move outcome
+}
+
+/// The reply owner must apply this to every adapter outcome using the original call.
+pub fn Call.normalize(c: Call, move outcome: CallOutcome) -> CallOutcome {
+    normalize_outcome(c.output(), move outcome)
+}
+
+pub linear struct CallReply {
+    priv sink: std.sync.Sink<Published<CallOutcome>>,
+    priv until: Deadline,
+    priv output: ObjectSchema,
+}
+
+pub fn call(move request: Call, move sink: std.sync.Sink<Published<CallOutcome>>) -> AdapterWork {
+    let reply = CallReply { sink: move sink, until: request.until(), output: request.output().to_owned() }
+    .Function { request: move request, reply: move reply }
+}
+
+pub fn finish_call(move reply: CallReply, move result: CallOutcome) -> Delivery needs { std.sys.Clock } {
+    let CallReply { sink, until, output } = move reply
+    publish(move sink, until, .Answered(normalize_outcome(output, move result)))
+}
+
+pub fn discard_call(move reply: CallReply) -> Delivery needs { std.sys.Clock } {
+    let CallReply { sink, until, output: _ } = move reply
+    publish(move sink, until, .Abandoned)
+}

@@ -1,0 +1,17 @@
+namespace hearthd.simulator
+
+priv fn apply_light(op: sdk.LightOperation, state: sdk.LightState) -> sdk.LightState {
+    match op {
+        .Brightness(n) => {
+            if state is .Brightness(_) { return .Brightness(n) }
+        },
+        .Temperature(n) => {
+            if state is .Temperature { active, value: _ } { return .Temperature { active, value: n } }
+        },
+        // Coordinate parameters have no value member.
+        .Hs(_) => (),
+        .Rgb(_) => (),
+        .Xy(_) => (),
+    }
+    state
+}

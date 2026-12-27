@@ -1,0 +1,109 @@
+namespace hearthd.api
+
+priv fn method_for(raw: str) -> Option<Method> {
+    if raw == "get" { return .Some(.Get) }
+    if raw == "post" { return .Some(.Post) }
+    if raw == "put" { return .Some(.Put) }
+    if raw == "patch" { return .Some(.Patch) }
+    if raw == "delete" { return .Some(.Delete) }
+    if raw == "head" { return .Some(.Head) }
+    if raw == "options" { return .Some(.Options) }
+    .None
+}
+
+priv fn canonical_template(raw: str) -> str {
+    let out = ""
+    let path = raw[1..raw.len()].clone()
+    for part in path.split("/") {
+        out.push("/")
+        if part.starts_with("{") && part.ends_with("}") {
+            out.push(":")
+            out.push(part[1..part.len() - 1].clone())
+        } else {
+            out.push(part)
+        }
+    }
+    out
+}
+
+priv fn concrete_request(raw: str) -> str {
+    let out = ""
+    let path = raw[1..raw.len()].clone()
+    for part in path.split("/") {
+        out.push("/")
+        if part.starts_with("{") && part.ends_with("}") {
+            out.push("SENTINEL%3Fquery%3Dsecret")
+        } else {
+            out.push(part)
+        }
+    }
+    out
+}
+
+test "every OpenAPI operation reports its canonical route and redacts path data" {
+    provide { std.sys.Host } {
+        let raw = std.sys.Fs.read_text("hearthd/assets/openapi.json")?
+        let paths = std.json.Cursor.new(raw).field("paths") ?? { assert false; return }
+        let count: u64 = 0
+        let seen: Vec<Operation> = []
+        loop {
+            let .Some(path_field) = paths.next_field() ?? { assert false; return } else { break }
+            let path = path_field.key_str() ?? { assert false; return }
+            let methods = path_field.value
+            loop {
+                let .Some(method_field) = methods.next_field() ?? { assert false; return } else { break }
+                let method_key = method_field.key_str() ?? { assert false; return }
+                let .Some(method) = method_for(method_key) else { assert false; return }
+                let operation_id = method_field.value.field("operationId")?.as_str() ?? { assert false; return }
+                assert !operation_id.is_empty()
+                let canonical = canonical_template(path)
+                let request = concrete_request(path)
+                let target = Target.parse("$request?token=SENTINEL_QUERY")?
+                let .Matched(op) = resolve(target.segments, method) else { assert false; return }
+                assert op.route() == canonical
+                let .Some(shown) = trace_route(target, method) else { assert false; return }
+                assert shown == canonical
+                assert !shown.contains("SENTINEL") && !shown.contains("?")
+                assert !shown.contains("{") && !shown.contains("}")
+                if !seen.contains(op) { seen.push(op) }
+                count += 1
+            }
+        }
+        assert count == 54
+        assert seen.len() == 54
+        assert Operation.ExecuteEntityCommand.route() == "/v1/entities/:entity_id/commands"
+    }
+}
+
+test "non-OpenAPI routes stay bounded and probes create no route" {
+    for path in ["/healthz", "/readyz", "/healthz?check=1", "/readyz?token=SENTINEL"] {
+        let target = Target.parse(path)?
+        assert trace_route(target, .Get).is_none()
+        assert trace_route(target, .Post).is_none()
+    }
+    let methods: [Method] = [.Get, .Post, .Put, .Patch, .Delete, .Head, .Options]
+    for method in methods {
+        let target = Target.parse("/mcp?token=SENTINEL")?
+        assert trace_route(target, method) == .Some("/mcp")
+    }
+    let stream = Target.parse("/v1/agent/conversations/SENTINEL%3Ftoken%3Dsecret/messages/stream?q=SENTINEL")?
+    assert trace_route(stream, .Post) == .Some("/v1/agent/conversations/:id/messages/stream")
+    assert trace_route(stream, .Get) == .Some("/v1/agent/conversations/:id/messages/stream")
+    let facts = Target.parse("/v1/debug/device-facts/stream?token=SENTINEL")?
+    assert trace_route(facts, .Get) == .Some("/v1/debug/device-facts/stream")
+    assert trace_route(facts, .Post) == .Some("/v1/debug/device-facts/stream")
+    let openapi = Target.parse("/openapi.json?token=SENTINEL")?
+    assert trace_route(openapi, .Get) == .Some("/openapi.json")
+    let schema = Target.parse("/schemas/SENTINEL%3Ftoken%3Dsecret?q=SENTINEL")?
+    assert trace_route(schema, .Get) == .Some("/schemas/:name")
+    let collection = Target.parse("/v1/entities?token=SENTINEL")?
+    assert trace_route(collection, .Delete) == .Some("/v1/entities")
+    assert trace_route(collection, .Options) == .Some("/v1/entities")
+    for path in ["/", "/missing", "/mcp/extra", "/v1/missing/SENTINEL?token=SENTINEL",
+                 "/v1/entities//commands", "/v1/entities/SENTINEL%3Ftoken%3Dsecret/unknown",
+                 "/v1/agent/conversations//messages/stream", "/schemas/SENTINEL/extra"] {
+        let target = Target.parse(path)?
+        let route = trace_route(target, .Get)
+        assert route == .Some("/*")
+    }
+}

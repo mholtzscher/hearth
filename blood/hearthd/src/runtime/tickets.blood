@@ -1,0 +1,231 @@
+namespace hearthd.runtime
+
+pub type CommandToken = u64 where self > 0
+
+priv const WORK_QUEUE_CAPACITY: u64 = 16
+
+/// One queue per instance generation. Only tickets cross the worker FIFO.
+priv linear struct WorkQueue { priv fifo: std.sync.Channel<Ticket>, priv generation: sdk.Generation }
+pub linear struct Reader { priv rx: std.sync.Receiver<Ticket> }
+priv enum Ticket {
+    Notification { request: sdk.Send, sink: std.sync.Sink<sdk.Published<sdk.SendOutcome>>, claim: Shared<Atomic<u64>> }
+    Command { request: sdk.Command, token: CommandToken, sink: std.sync.Sink<sdk.Published<sdk.CommandAnswer>>, claim: Shared<Atomic<u64>> }
+    Function { request: sdk.Call, sink: std.sync.Sink<sdk.Published<sdk.CallOutcome>>, claim: Shared<Atomic<u64>> }
+}
+
+priv fn capacity() -> u64 { WORK_QUEUE_CAPACITY }
+
+/// The new cell is the correlation key: no provider-supplied ID can redirect a result.
+pub linear struct Pending<T: std.Portable> {
+    priv claim: Shared<Atomic<u64>>,
+    priv cell: std.sync.Channel<sdk.Published<T>>,
+    priv owner: std.sync.Receiver<sdk.Published<T>>,
+    priv generation: sdk.Generation,
+    priv until: sdk.Deadline,
+}
+
+@derive(Copy)
+pub enum AdmissionError { Busy, Closed, Expired }
+pub enum Collection<T: std.Portable> {
+    Waiting(Pending<T>),
+    Answer { value: T, submitted_ns: u64, submitted_at: std.time.Timestamp },
+    Discarded, Stopped, Expired, Fenced, UnstartedExpired, Unavailable,
+}
+
+priv fn WorkQueue.new(generation: sdk.Generation) -> WorkQueue {
+    WorkQueue { fifo: std.sync.Channel.new<Ticket>(capacity()), generation }
+}
+
+priv fn new_work_queue(generation: sdk.Generation) -> WorkQueue {
+    WorkQueue.new(generation)
+}
+
+priv fn reader(queue: WorkQueue) -> Reader {
+    queue.fifo.with_receiver { rx => Reader { rx: rx.share() } }
+}
+
+priv fn release(move reader: Reader) {
+    let Reader { rx } = move reader
+    std.sync.Receiver.release(move rx)
+}
+
+priv fn drop_ticket(move ticket: Ticket) {
+    match move ticket {
+        .Notification { request: _, sink, claim } => abandon(move sink, move claim)
+        .Command { request: _, token: _, sink, claim } => abandon(move sink, move claim)
+        .Function { request: _, sink, claim } => abandon(move sink, move claim)
+    }
+}
+
+priv fn abandon<T: std.Portable>(move sink: std.sync.Sink<sdk.Published<T>>, move claim: Shared<Atomic<u64>>) {
+    Shared.release_atomic(move claim)
+    std.sync.Sink.release(move sink)
+}
+
+priv fn admit(queue: WorkQueue, move request: sdk.Send) -> Pending<sdk.SendOutcome> needs { std.sys.Clock } fails { AdmissionError } {
+    let until = request.until()
+    if until.expired() { fail .Expired }
+    let cell = std.sync.Channel.new<sdk.Published<sdk.SendOutcome>>(1)
+    let owner = cell.with_receiver { rx => rx.share() }
+    let claim = Shared.new_atomic<u64>(0)
+    let ticket: Ticket = .Notification { request: move request, sink: cell.sink(), claim: claim.share() }
+    publish_ticket(queue, move ticket, move cell, move owner, move claim, until)?
+}
+
+priv fn admit_command(queue: WorkQueue, move request: sdk.Command, token: CommandToken) -> Pending<sdk.CommandAnswer> needs { std.sys.Clock } fails { AdmissionError } {
+    if request.generation() != queue.generation { fail .Closed }
+    let until = request.until()
+    if until.expired() { fail .Expired }
+    let cell = std.sync.Channel.new<sdk.Published<sdk.CommandAnswer>>(1)
+    let owner = cell.with_receiver { rx => rx.share() }
+    let claim = Shared.new_atomic<u64>(0)
+    let ticket: Ticket = .Command { request: move request, token, sink: cell.sink(), claim: claim.share() }
+    publish_ticket(queue, move ticket, move cell, move owner, move claim, until)?
+}
+
+priv fn admit_call(queue: WorkQueue, move request: sdk.Call) -> Pending<sdk.CallOutcome> needs { std.sys.Clock } fails { AdmissionError } {
+    let until = request.until()
+    if until.expired() { fail .Expired }
+    let cell = std.sync.Channel.new<sdk.Published<sdk.CallOutcome>>(1)
+    let owner = cell.with_receiver { rx => rx.share() }
+    let claim = Shared.new_atomic<u64>(0)
+    let ticket: Ticket = .Function { request: move request, sink: cell.sink(), claim: claim.share() }
+    publish_ticket(queue, move ticket, move cell, move owner, move claim, until)?
+}
+
+/// Keep a receiver alive through collection; the last receiver closes the cell.
+priv fn publish_ticket<T: std.Portable>(queue: WorkQueue, move ticket: Ticket, move cell: std.sync.Channel<sdk.Published<T>>,
+    move owner: std.sync.Receiver<sdk.Published<T>>, move claim: Shared<Atomic<u64>>, until: sdk.Deadline) -> Pending<T> fails { AdmissionError } {
+    let sent = queue.fifo.try_send(move ticket)
+    match move sent {
+        .Ok(_) => Pending<T> { claim: move claim, owner: move owner, cell: move cell, generation: queue.generation, until }
+        .Err(reason) => {
+            Shared.release_atomic(move claim)
+            std.sync.Receiver.release(move owner)
+            std.sync.Channel.release(move cell)
+            match move reason {
+                .Full { item } => {
+                    drop_ticket(move item)
+                    fail .Busy
+                }
+                .Closed { item } => {
+                    drop_ticket(move item)
+                    fail .Closed
+                }
+            }
+        }
+    }
+}
+
+// Exactly two contenders, each tries once. Zero grants either handoff
+// or cancellation; losing cancellation means work may have begun.
+priv fn win(claim: Shared<Atomic<u64>>) -> bool {
+    claim.with { value => value.fetch_add(1, .AcqRel) == 0 }
+}
+
+priv fn claimable(stopped: bool, until: sdk.Deadline, claim: Shared<Atomic<u64>>, cancelled: () -> bool) -> bool needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    if stopped || until.expired_at(now) { return false }
+    if !win(claim) { return false }
+    let after = std.sys.Clock.now()
+    !cancelled() && !until.expired_at(after)
+}
+
+priv fn receive_with(reader: Reader, until: sdk.Deadline, dequeued: () -> bool, cancelled: () -> bool) -> sdk.AdapterWork needs { std.sys.Clock } fails { sdk.ReceiveError } {
+    loop {
+        let now = std.sys.Clock.now()
+        if until.expired_at(now) { fail .Timeout }
+        let next = reader.rx.recv_timeout(until.remaining_ns_at(now))
+        match move next {
+            .Err(.Timeout) => fail .Timeout
+            .Err(.Closed) => fail .Closed
+            .Ok(ticket) => {
+                let stopped = dequeued()
+                match move ticket {
+                    .Notification { request, sink, claim } => {
+                        if !claimable(stopped, request.until(), claim, cancelled) {
+                            abandon(move sink, move claim)
+                            continue
+                        }
+                        Shared.release_atomic(move claim)
+                        return sdk.notification(move request, move sink)
+                    }
+                    .Command { request, token, sink, claim } => {
+                        if !claimable(stopped, request.until(), claim, cancelled) {
+                            abandon(move sink, move claim)
+                            continue
+                        }
+                        Shared.release_atomic(move claim)
+                        return sdk.command(move request, token, move sink)
+                    }
+                    .Function { request, sink, claim } => {
+                        if !claimable(stopped, request.until(), claim, cancelled) {
+                            abandon(move sink, move claim)
+                            continue
+                        }
+                        Shared.release_atomic(move claim)
+                        return sdk.call(move request, move sink)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A missing route and a mismatched generation both invalidate a reply,
+/// including a timely one that is already waiting in the cell.
+pub fn Pending.fence<T: std.Portable>(move pending: Pending<T>) -> Collection<T> {
+    if release_pending(move pending) { .Unavailable } else { .Fenced }
+}
+
+priv fn release_pending<T: std.Portable>(move pending: Pending<T>) -> bool {
+    let Pending { claim, cell, owner, generation: _, until: _ } = move pending
+    let prevented = win(claim)
+    Shared.release_atomic(move claim)
+    cell.close()
+    std.sync.Receiver.release(move owner)
+    std.sync.Channel.release(move cell)
+    prevented
+}
+
+/// A poll never blocks the writer. Only Waiting transfers the reservation back.
+priv fn collect<T: std.Portable + std.Clone>(move pending: Pending<T>, active: sdk.Generation) -> Collection<T> needs { std.sys.Clock } {
+    if active != pending.generation {
+        return Pending.fence(move pending)
+    }
+    // Publication enforces the cutoff. Sample time before polling so an
+    // expired reservation gets a final read of any timely submission.
+    let expired = pending.until.expired()
+    let result = pending.owner.try_recv()
+    if expired && result.is_err() {
+        return if release_pending(move pending) { .UnstartedExpired } else { .Expired }
+    }
+    match move result {
+        .Err(.Empty) => .Waiting(move pending)
+        .Err(.Closed) => {
+            if release_pending(move pending) { .Unavailable } else { .Stopped }
+        }
+        .Ok(published) => {
+            let _ = release_pending(move pending)
+            // Blood 0.0.23 treats this non-linear match payload as borrowed.
+            completed(published.clone())
+        }
+    }
+}
+
+/// Stop admission while allowing remaining work to be received.
+priv fn close(queue: WorkQueue) { queue.fifo.close() }
+
+priv fn drain(move queue: WorkQueue) {
+    let WorkQueue { fifo, generation: _ } = move queue
+    std.sync.Channel.close_drain(move fifo) { move ticket => drop_ticket(move ticket) }
+}
+
+priv fn completed<T: std.Portable>(move published: sdk.Published<T>) -> Collection<T> {
+    let submitted_ns = published.submitted_ns()
+    let submitted_at = published.submitted_at()
+    match move published.into_outcome() {
+        .Answered(answer) => .Answer { value: move answer, submitted_ns, submitted_at }
+        .Abandoned => .Discarded
+    }
+}

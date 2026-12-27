@@ -1,0 +1,151 @@
+namespace esphome
+
+test "hello accepts the legacy API floor and ignores unknown fields" {
+    let data: Vec<u8> = [8, 1, 16, 10, 34, 1, 65, 120, 5]
+    let .Hello(s) = decode_message(2, data) ?? .Ignored else { assert false; return }
+    assert s.compatible() && s.name == "A"
+}
+
+// Synthetic wire fixtures from ESPHome 2026.10.2 api.proto (Native API 1.19).
+priv fn incoming(id: u16, data: Vec<u8>) -> Incoming {
+    decode_message(id, data) ?? { assert false; return .Ignored }
+}
+
+priv fn entity_fixture(id: u16, data: Vec<u8>) -> EntityInfo {
+    let .Entity(info) = incoming(id, data) else {
+        assert false
+        return EntityInfo { platform: .Other, upstream_type: "" }
+    }
+    info
+}
+
+priv fn state_fixture(id: u16, data: Vec<u8>) -> StateUpdate {
+    let .State(state) = incoming(id, data) else {
+        assert false
+        return StateUpdate { key: 0, device_id: 0, missing: true, value: .Switch(false) }
+    }
+    state
+}
+
+test "control and identity responses stay distinct" {
+    let .Hello(old) = incoming(2, [8, 1, 16, 9]) else { assert false; return }
+    assert !old.compatible()
+    assert incoming(4, [8, 1]) is .Authentication { invalid_password: true }
+    assert incoming(5, []) is .Disconnect
+    assert incoming(6, []) is .Disconnected
+    assert incoming(7, []) is .Ping
+    assert incoming(8, []) is .Pong
+    assert incoming(19, []) is .Done
+    assert incoming(65535, [255]) is .Ignored
+    let .DeviceInfo(device) = incoming(10, [18, 1, 65, 26, 1, 66, 34, 1, 67, 50, 1, 68, 56, 1,
+        66, 1, 69, 74, 1, 70, 98, 1, 71, 106, 1, 72]) else { assert false; return }
+    assert device.name == "A" && device.mac == "B" && device.esphome_version == "C"
+    assert device.model == "D" && device.has_deep_sleep
+    assert device.project_name == "E" && device.project_version == "F"
+    assert device.manufacturer == "G" && device.friendly_name == "H"
+}
+
+test "inventory retains unmapped identity including the services name exception" {
+    let button = entity_fixture(61, [21, 7, 0, 0, 0, 26, 1, 65, 48, 1, 56, 1, 66, 1, 66, 72, 2])
+    assert button.platform == .Other && button.upstream_type == "button"
+    assert button.key == 7 && button.name == "A" && button.device_id == 2
+    assert button.disabled_by_default && button.category == 1 && button.device_class == "B"
+    let service = entity_fixture(41, [10, 1, 67, 26, 0])
+    assert service.name == "C" && service.upstream_type == "services"
+    let ids: Vec<u16> = [14, 43, 55, 63, 94, 97, 100, 103, 107, 109, 112, 116, 132, 135, 148]
+    for id in ids { assert entity_fixture(id, []).platform == .Other }
+}
+
+test "inventory distinguishes platform-specific flags and nested device IDs" {
+    let sensor = entity_fixture(16, [50, 1, 65, 56, 2, 74, 1, 66, 96, 1, 112, 3])
+    assert sensor.platform == .Sensor && sensor.accuracy_decimals == 2 && sensor.unit == "A"
+    assert sensor.disabled_by_default && sensor.device_class == "B" && sensor.device_id == 3
+    let binary = entity_fixture(12, [42, 1, 65, 72, 2])
+    assert binary.platform == .BinarySensor && binary.device_class == "A" && binary.category == 2
+    assert entity_fixture(17, [48, 1]).assumed_state
+    assert entity_fixture(18, [72, 1]).device_id == 1
+    let cover = entity_fixture(13, [40, 1, 48, 1, 96, 1])
+    assert cover.assumed_state && cover.supports_position && cover.supports_stop
+    let lock = entity_fixture(58, [64, 1, 80, 1])
+    assert lock.requires_code && lock.assumed_state
+}
+
+test "inventory appends packed and unpacked light modes and exact option strings" {
+    let light = entity_fixture(15, [98, 2, 1, 35, 96, 3, 90, 1, 65, 90, 1, 66, 128, 1, 2])
+    let modes: Vec<i32> = [1, 35, 3]
+    let effects: Vec<str> = ["A", "B"]
+    assert light.color_modes == modes && light.effects == effects && light.device_id == 2
+    let options: Vec<str> = [" A", ""]
+    assert entity_fixture(52, [50, 2, 32, 65, 50, 0]).options == options
+    let setting = entity_fixture(49, [53, 0, 0, 128, 191, 61, 0, 0, 128, 63, 69, 205, 204, 76, 62, 90, 1, 65])
+    let .Some(number) = setting.number else { assert false; return }
+    assert setting.unit == "A" && number.minimum == -1.0 && number.maximum == 1.0 && number.step == 0.2
+}
+
+test "climate combines legacy flags with ordered capabilities" {
+    let info = entity_fixture(46, [216, 1, 4, 40, 1, 48, 0, 58, 2, 0, 1, 96, 1, 104, 2,
+        122, 1, 65, 176, 1, 1, 184, 1, 1, 208, 1, 2, 224, 1, 1, 85, 0, 0, 0, 63])
+    let .Some(c) = info.climate else { assert false; return }
+    assert c.current_temperature && c.two_point_target && c.requires_two_point && c.activity
+    assert info.device_id == 2 && c.target_humidity && c.current_humidity && c.temperature_unit == "[degF]"
+    assert c.modes[0] == "off" && c.modes[1] == "heat_cool" && c.target_temperature_step == 0.5
+    assert c.standard_fan_modes[0] == "auto" && c.custom_fan_modes[0] == "A"
+    let .Some(flags) = entity_fixture(46, [216, 1, 59]).climate else { assert false; return }
+    assert flags.current_temperature && flags.two_point_target && !flags.requires_two_point
+    assert flags.current_humidity && flags.target_humidity && flags.activity && flags.temperature_unit == "Cel"
+}
+
+test "state preserves the wire decimal, last scalar, empty text and unknown fields" {
+    let s = state_fixture(25, [13, 9, 0, 0, 0, 21, 0, 0, 0, 63, 152, 6, 185, 96, 21, 205, 204, 76, 62])
+    let .Sensor(x) = s.value else { assert false; return }
+    assert s.key == 9 && !s.missing && x == 0.2
+    assert decimal(21.538067) == 21.538067 && decimal(-23.9) == -23.9 && decimal(1572.0) == 1572.0
+    assert state_fixture(27, []).value is .TextSensor("")
+    assert state_fixture(53, [18, 2, 32, 65]).value is .Select(" A")
+    assert state_fixture(50, [24, 1]).missing
+    assert state_fixture(21, [16, 1]).value is .BinarySensor(true)
+    let relay = state_fixture(26, [24, 3, 32, 1])
+    assert relay.device_id == 3 && relay.missing && relay.value is .Switch(false)
+}
+
+test "light RGB amplitude and brightness are independent" {
+    let state = state_fixture(24, [16, 1, 29, 0, 0, 0, 63, 37, 0, 0, 128, 63, 53, 0, 0, 0, 63,
+        74, 1, 65, 85, 205, 204, 76, 62, 88, 35, 112, 3])
+    let .Light(light) = state.value else { assert false; return }
+    assert light.on && light.color_mode == 35 && light.effect == "A" && state.device_id == 3
+    assert light.brightness == 0.5 && light.color_brightness == 0.2
+    assert light.rgb.red == 1.0 && light.rgb.green == 0.0 && light.rgb.blue == 0.5
+}
+
+test "cover and lock report unrepresentable states as missing" {
+    let .Cover { position, operation } = state_fixture(22, [29, 0, 0, 0, 63, 40, 1]).value else { assert false; return }
+    assert position == 0.5 && operation == "opening"
+    assert state_fixture(22, [40, 99]).missing
+    assert state_fixture(59, []).value is .Lock("unknown")
+    assert state_fixture(59, [16, 3]).value is .Lock("jammed")
+    assert state_fixture(59, [16, 7]).missing
+}
+
+test "climate preserves zero readings, drops nonfinite readings and ambiguous fan ON" {
+    let state = state_fixture(47, [16, 3, 37, 0, 0, 192, 127, 45, 0, 0, 192, 191, 53, 0, 0, 128, 127,
+        64, 4, 72, 0, 90, 1, 65, 128, 1, 2, 136, 1, 1])
+    let .Climate(c) = state.value else { assert false; return }
+    assert state.missing && state.device_id == 2 && c.mode == "heat" && c.activity == .Some("idle")
+    assert c.target_temperature.is_none() && c.target_temperature_high.is_none()
+    assert c.current_temperature == .Some(0.0) && c.target_temperature_low == .Some(-1.5)
+    assert c.standard_fan_mode.is_none() && c.custom_fan_mode == .Some("A")
+}
+
+priv fn malformed(id: u16, data: Vec<u8>) {
+    assert (try decode_message(id, data)) is .Err(InvalidMessage {})
+}
+
+test "reject truncated, invalid UTF-8, illegal tag, negative light mode and malformed packed data" {
+    malformed(25, [13, 1, 2])
+    malformed(27, [18, 1, 255])
+    malformed(10, [0])
+    malformed(2, [8, 128])
+    malformed(24, [88, 255, 255, 255, 255, 255, 255, 255, 255, 255, 1])
+    malformed(15, [98, 1, 128])
+    malformed(19, [250, 1, 4, 1])
+}

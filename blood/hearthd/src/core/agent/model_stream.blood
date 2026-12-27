@@ -1,0 +1,94 @@
+namespace hearthd.core.agent
+
+pub struct Preparing { pub id: str, pub name: str }
+
+pub struct ModelStream {
+    priv provider: hearthd.config.Provider
+    priv line: std.bytes.Bytes = std.bytes.Bytes.new()
+    priv cr: bool = false
+    priv data: str = ""
+    priv error_event: bool = false
+    priv chat: Chat = Chat {}
+    priv result: Option<Response> = .None
+    priv failure: Option<ModelError> = .None
+    priv done: bool = false
+}
+
+pub fn ModelStream.new(provider: hearthd.config.Provider) -> ModelStream {
+    ModelStream { provider }
+}
+
+pub fn ModelStream.done(s: ModelStream) -> bool { s.done }
+
+@derive(std.Json)
+priv struct EventKind {
+    r#type: str = ""
+    error: Option<std.json.Value> = .None
+}
+
+priv fn dispatch_event(mut s: ModelStream, mut events: Vec<Preparing>) fails { ModelError } {
+    let data = std.mem.take(mut s.data)
+    let error_event = s.error_event
+    s.error_event = false
+    if data.is_empty() { return }
+    if error_event { fail .ProviderStreamError }
+    if data.trim() == "[DONE]" {
+        s.done = true
+        return
+    }
+    let event = std.json.decode<EventKind>(data) ?? fail .MalformedResponse
+    if event.error.is_some() || event.r#type == "error" { fail .ProviderStreamError }
+    if s.provider == .OpenAI {
+        match event.r#type {
+            "response.output_item.added" => added_item(data, mut events)?,
+            "response.completed" => {
+                s.result = .Some(completed_response(data)?)
+                s.done = true
+            },
+            "response.failed" | "response.incomplete" => fail .ResponseIncomplete,
+            "" => fail .MalformedResponse,
+            _ => (),
+        }
+    } else {
+        chat_chunk(mut s.chat, data, mut events)?
+    }
+}
+
+priv fn stream_line(mut s: ModelStream, mut events: Vec<Preparing>) fails { ModelError } {
+    let line = s.line.to_str() ?? fail .MalformedResponse
+    s.line.clear()
+    if line.is_empty() { return dispatch_event(mut s, mut events)? }
+    if line.starts_with("event:") { s.error_event = line[6..].trim() == "error" }
+    if line.starts_with("data:") || line == "data" {
+        if !s.data.is_empty() { s.data.push("\n") }
+        if line.starts_with("data: ") { s.data.push(line[6..]) }
+        else if line.len() > 5 { s.data.push(line[5..]) }
+    }
+}
+
+// Keep complete lines as bytes until their delimiter, including split UTF-8.
+pub fn ModelStream.feed(mut s: ModelStream, chunk: [u8], mut events: Vec<Preparing>) fails { ModelError } {
+    if s.failure is .Some(reason) { fail reason }
+    for byte in chunk {
+        if s.done { break }
+        let skip = s.cr && byte == '\n'
+        s.cr = byte == '\r'
+        if skip { continue }
+        if s.cr || byte == '\n' {
+            if (try stream_line(mut s, mut events)) is .Err(reason) {
+                s.failure = .Some(reason)
+                s.done = true
+                fail reason
+            }
+        } else { s.line.push_byte(byte) }
+    }
+}
+
+pub fn ModelStream.finish(move s: ModelStream, has_artifacts: bool) -> Response fails { ModelError } {
+    if s.failure is .Some(reason) { fail reason }
+    let result = if s.provider == .OpenAI {
+        s.result ?? fail .ResponseIncomplete
+    } else { chat_response(s.chat)? }
+    if !has_artifacts && result.text.is_empty() && result.calls.is_empty() { fail .EmptyResponse }
+    move result
+}

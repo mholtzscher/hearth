@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""Compare Blood with expr_cases.json captured independently from Hearth v0.46.0 Go Expr."""
+from decimal import Decimal
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+TARGET = Path("hearthd/src/core/expr/expression_examples_tests.blood")
+
+
+def unique(pairs):
+    value = dict(pairs)
+    if len(value) != len(pairs):
+        raise ValueError("duplicate JSON member")
+    return value
+
+
+class Number(str):
+    """Keep the oracle's number lexeme separate from a JSON string."""
+
+
+def flatten(root):
+    nodes = []
+
+    def visit(name, value):
+        payload, count = "", 0
+        if isinstance(value, Number):
+            kind, payload = "number", str(value)
+        elif isinstance(value, str):
+            kind, payload = "text", value
+        elif value is None:
+            kind = "null"
+        elif isinstance(value, bool):
+            kind = "true" if value else "false"
+        elif isinstance(value, (dict, list)):
+            kind = "object" if isinstance(value, dict) else "array"
+            count = len(value)
+        else:
+            raise ValueError(type(value))
+        nodes.append(dict(name=name, kind=kind, payload=payload, count=count))
+        if isinstance(value, dict):
+            for key, child in value.items():
+                visit(key, child)
+        elif isinstance(value, list):
+            for child in value:
+                visit("", child)
+
+    visit("", root)
+    return nodes
+
+
+def parse(text, number=Decimal):
+    return json.loads(text, object_pairs_hook=unique, parse_int=number, parse_float=number)
+
+
+def native(work):
+    shutil.copytree(ROOT / "blood", work / "blood", ignore=shutil.ignore_patterns(".blood", "cache"))
+    shutil.copyfile(ROOT / "blood/tests/expression_examples.blood", work / "blood" / TARGET)
+    (work / "scripts").mkdir()
+    shutil.copy2(ROOT / "scripts/test-blood", work / "scripts/test-blood")
+    for name in ("mise.toml", "mise.lock"):
+        (work / name).symlink_to((ROOT / name).resolve())
+    env = dict(os.environ, HEARTH_EXPR_DIR=str(work), MISE_OFFLINE="1",
+               MISE_AUTO_INSTALL="0", MISE_TASK_RUN_AUTO_INSTALL="0")
+    command = ["mise", "run", "--skip-tools", "blood-test", "--", str(TARGET),
+               "--timeout", "30", "--json"]
+    with subprocess.Popen(command, cwd=work, env=env, stdout=subprocess.PIPE,
+                          text=True, start_new_session=True) as proc:
+        try:
+            output, _ = proc.communicate(timeout=180)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.communicate()
+            raise SystemExit("native expression test exceeded 180 seconds")
+    if proc.returncode:
+        raise SystemExit(output or f"native test exited {proc.returncode}")
+    verdict = parse(output)
+    if (verdict["requested_engine"] != "native" or verdict["ok"] is not True or verdict["passed"] != 1 or verdict["executed"] != 1
+            or any(verdict[k] != 0 for k in ("cached", "failed", "refused", "omitted", "skipped"))):
+        raise SystemExit(f"incomplete native verdict: {verdict}")
+
+
+def equal(a, b):
+    # Object order and decimal spelling are immaterial. Python equates true with 1.
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, dict):
+        return a.keys() == b.keys() and all(equal(a[k], b[k]) for k in a)
+    if isinstance(a, list):
+        return len(a) == len(b) and all(equal(x, y) for x, y in zip(a, b))
+    return a == b
+
+
+def matches(case, raw):
+    phase, _, detail = raw.partition(" ")
+    if phase != case["phase"]:
+        return False
+    if phase == "ok":
+        return equal(parse(detail), case["result"])
+    span = [str(case[k]) for k in ("start", "end") if k in case]
+    return detail.split() == [case["error_code"], *span]
+
+
+def main():
+    data = (ROOT / "blood/tests/expr_cases.json").read_bytes()
+    if hashlib.sha256(data).hexdigest() != "2b5ebe8f0b60c5a02f3db051d3c855f483f026de9f66d0fb54ac8433d4b23799":
+        raise SystemExit("unexpected Go Expr capture digest")
+    cases = parse(data)
+    if len(cases) != 153:
+        raise SystemExit("incomplete expression corpus")
+    failures = 0
+    with tempfile.TemporaryDirectory(dir=ROOT) as directory:
+        work = Path(directory)
+        for i, case in enumerate(parse(data, Number)):
+            row = dict(source=case["source"], initial=case["initial"])
+            for key in ("run", "trigger", "vars", "steps"):
+                row[key + "_data"] = flatten(case[key])
+            (work / f"{i}.json").write_text(json.dumps(row, ensure_ascii=False), "utf-8")
+        native(work)
+        for i, case in enumerate(cases):
+            raw = (work / f"{i}.out").read_text("utf-8")
+            if not matches(case, raw):
+                failures += 1
+                want = {k: case[k] for k in ("phase", "result", "error_code", "start", "end") if k in case}
+                print(f"{i} {case['source'][:80]!r}: expected {want}, got {raw!r}", file=sys.stderr)
+    print(f"native: 1 executed, 0 cached; {len(cases) - failures}/{len(cases)} expression cases matched")
+    return int(bool(failures))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

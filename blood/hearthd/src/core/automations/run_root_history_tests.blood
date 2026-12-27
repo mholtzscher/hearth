@@ -1,0 +1,58 @@
+namespace hearthd.core.automations
+
+test "manual roots retain bypassed Run identity" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("sources.db")?, .Create)?
+        defer db.close()?
+        let at = timer_at(1)
+        let site = hearthd.core.devices.garden(mut db, at)?
+        let leaf = snapshot_leaf("check", site.entity.as_str(), "", "5")
+        let raw = household().replace(HOME_TREE, site.entity.as_str()).replace("\"steps\":", "\"conditions\":$leaf,\"steps\":")
+        let parent = create(mut db, parse_create(raw)?, at)?
+        db.begin()?
+        let run = RunId.parse("arn_01950000-0000-7000-8000-000000000001")?
+        let bypass = decide_conditions(mut db, parent.definition.conditions(), at, true, false)?
+        insert_run(mut db, parent, .Manual, at, run, bypass)?
+        db.commit()?
+        let roots = read_run_roots(mut db, run)?
+        assert roots.trigger.normalized() == r#"{"kind":"manual","matched_trigger_ids":[]}"#
+        assert roots.run.normalized() == "{\"automation_id\":\"${parent.id}\",\"id\":\"${run.as_str()}\",\"revision\":1,\"started_at\":\"1970-01-01T00:00:01Z\"}"
+    }
+}
+
+test "observation roots keep admitted revision and null presence after enabled replacement and State change" {
+    provide { hearthd.telemetry.Completion.Discard, std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest, hearthd.storage.AdmissionCommit.Live } {
+        for prior in [false, true] {
+            let dir = std.r#test.TempDir.new()?
+            defer dir.close()?
+            let db = hearthd.storage.Database.boot(dir.join("reading.db")?, .Create)?
+            defer db.close()?
+            let site = hearthd.core.devices.garden(mut db, timer_at(0))?
+            let raw = household().replace(HOME_TREE, site.entity.as_str())
+            let record = create(mut db, parse_create(raw)?, timer_at(1))?
+            if prior {
+                let seed = hearthd.core.devices.report_tree(mut db, site, "1", 2.0)?
+                let at = seed.body().emitted_at()
+                assert admit(mut db, move seed, at)?.is_empty()
+                db.batch("UPDATE entity_states SET value_json='null'")?
+            }
+            let fact = hearthd.core.devices.report_tree(mut db, site, "2", 4.0)?
+            let emitted = fact.body().emitted_at()
+            let id = fact.body().fact_id().as_str().to_owned()
+            let runs = admit(mut db, move fact, emitted)?
+            assert runs.len() == 1
+            let saved = replace(mut db, record.id, 1, parse_create(raw.replace("tree-high", "new-trigger"))?, emitted)?
+            assert saved.automation.revision == 2 && saved.automation.definition.enabled()
+            let next = hearthd.core.devices.report_tree(mut db, site, "3", 1.0)?
+            let later = next.body().emitted_at()
+            assert admit(mut db, move next, later)?.is_empty()
+            let roots = read_run_roots(mut db, runs[0].run)?
+            let time = std.time.format_rfc3339(emitted)
+            assert roots.run.normalized() == "{\"automation_id\":\"${record.id}\",\"id\":\"${runs[0].run.as_str()}\",\"revision\":1,\"started_at\":\"$time\"}"
+            let previous = if prior { "\"previous_value\":null," } else { "" }
+            assert roots.trigger.normalized() == "{\"fact\":{\"disposition\":\"applied\",\"emitted_at\":\"$time\",\"entity_id\":\"${site.entity.as_str()}\",\"fact_id\":\"$id\",\"family\":\"observation\",\"observation_id\":\"obs_01950000-0000-7000-8000-000000000002\",${previous}\"value\":4},\"kind\":\"device_fact\",\"matched_trigger_ids\":[\"tree-high\"]}"
+        }
+    }
+}

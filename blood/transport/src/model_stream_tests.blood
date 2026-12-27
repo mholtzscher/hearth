@@ -1,0 +1,89 @@
+namespace transport;
+
+test "model rejects injected session before queuing" {
+    provide { Live } {
+        let stream = ModelIO.start("https://example.invalid/", "token", .Fireworks("bad\r\nOther: x"), [], 1000) catch {
+            StartError {} => return
+        }
+        ModelIO.close(move stream)
+        assert false
+    }
+}
+
+test "model drains each byte before Done while peer withholds suffix" {
+    provide { Live, std.sys.Host } {
+        check_model_headers("", .None)?
+        check_model_headers("X-ShOuLd-ReTrY:\t true \t\r\nx-should-retry: false\r\n", .Some(true))?
+        check_model_headers("x-should-retry: false\r\n", .Some(false))?
+        check_model_headers("X-Should-Retry: True\r\nX-Should-Retry: true\r\n", .None)?
+        check_model_headers("X-Should-Retry:\r\nX-Should-Retry: false\r\n", .None)?
+    }
+}
+
+priv fn check_model_headers(headers: str, expected_hint: Option<bool>) needs { ModelIO, std.sys.Net, std.sys.Clock } fails { std.sys.IoError, std.Malformed, StartError } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+    defer std.sys.Net.close_quiet(move listener)
+    let port = std.sys.Net.local_port(listener)?
+    let stream = ModelIO.start("http://127.0.0.1:$port/", "token", .OpenCodeGo("conv"), std.bytes.of_str("{}"), 5000)?
+    defer ModelIO.close(move stream)
+    let until = std.sys.Clock.now() + 5000000000
+    std.sys.Net.set_nonblocking(listener, true)?
+    let peer = loop {
+        assert std.sys.Clock.now() < until
+        assert ModelIO.poll(mut stream) is .Pending
+        let fd = std.sys.Net.accept(listener) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => continue
+            std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path }
+        }
+        break move fd
+    }
+    defer std.sys.Net.close_quiet(move peer)
+    std.sys.Net.set_nonblocking(peer, true)?
+    let buf = std.bytes.Bytes.new()
+    loop {
+        assert std.sys.Clock.now() < until
+        assert ModelIO.poll(mut stream) is .Pending
+        let n = std.sys.Net.recv_upto(peer, mut buf, 8192) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => continue
+            std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path }
+        }
+        assert n > 0
+        if buf.to_str()?.ends_with("\r\n\r\n{}") { break }
+    }
+    let request = buf.to_str()?
+    assert request.contains("X-Opencode-Session: conv\r\n")
+    assert !request.contains("X-Session-Affinity:")
+    assert request.contains("User-Agent: hearth/1.0\r\n")
+    assert request.contains("Accept: text/event-stream\r\n")
+    assert request.contains("Content-Type: application/json\r\n")
+    std.sys.Net.send(peer, "HTTP/1.1 103 Early Hints\r\nX-Should-Retry: true\r\n\r\nHTTP/1.1 200 OK\r\n${headers}Content-Length: 2\r\nRetry-After: 3\r\nRetry-After-Ms: 12\r\n\r\na")?
+    for expected in ["a", "b"] {
+        loop {
+            assert std.sys.Clock.now() < until
+            match ModelIO.poll(mut stream) {
+                .Pending => continue,
+                .Chunk { status, bytes } => {
+                    assert status == 200
+                    assert std.text.from_utf8(bytes)? == expected
+                    break
+                },
+                .Done(_) => { assert false },
+            }
+        }
+        if expected == "a" { std.sys.Net.send(peer, "b")? }
+    }
+    let .Done(end) = ModelIO.poll(mut stream) else { assert false; return }
+    assert end.status == 200 && !end.read_error && !end.timed_out && !end.over_limit
+    assert end.should_retry == expected_hint
+    assert end.retry_after == "3" && end.retry_after_ms == "12"
+}
+
+test "live model layer rejects inert streams without a native request" {
+    provide { Live } {
+        let stream = ModelStream.inert()
+        defer ModelIO.close(move stream)
+        let .Done(end) = ModelIO.poll(mut stream) else { assert false; return }
+        assert end.should_retry.is_none()
+        assert end.status == 0 && end.read_error
+    }
+}

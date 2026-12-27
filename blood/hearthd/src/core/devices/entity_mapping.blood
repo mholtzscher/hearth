@@ -1,0 +1,57 @@
+namespace hearthd.core.devices
+
+priv fn entity_text(value: hearthd.storage.Value) -> str fails { hearthd.storage.StorageError } {
+    let .Text(text) = value else { fail .InvalidColumn }
+    text.clone()
+}
+
+priv fn entity_time(value: hearthd.storage.Value) -> Option<std.time.Timestamp> fails { hearthd.storage.StorageError } {
+    if value is .Null { .None } else { .Some(instant(value)?) }
+}
+
+// Fixed control shapes have no mutable bounds or series membership.
+priv fn control_value(support: sdk.Support, raw: str) -> ControlValue fails { hearthd.storage.StorageError } {
+    let state = decode_state(support, raw) ?? fail .InvalidColumn
+    match state {
+        .Power(on) => .Power(on),
+        .Cover(cover) => .Cover(cover),
+        _ => fail .InvalidColumn,
+    }
+}
+
+// Read the persisted anchor independently of today's bounds and series set.
+priv fn entity_value(support: sdk.Support, raw: str) -> HistoryValue fails { hearthd.storage.StorageError } {
+    let value = retained_value(support, raw)?
+    if value is .Null { fail .InvalidColumn }
+    value
+}
+
+priv fn map_entity(row: Vec<hearthd.storage.Value>) -> EntityRead fails { hearthd.storage.StorageError } {
+    let id = sdk.EntityId.parse(entity_text(row[0])?) ?? fail .InvalidColumn
+    let device_id = sdk.DeviceId.parse(entity_text(row[1])?) ?? fail .InvalidColumn
+    let support = decode_support(entity_text(row[6])?, entity_text(row[7])?) ?? fail .InvalidColumn
+    let state: Option<EntityValue> = .None
+    if !(row[8] is .Null) {
+        let observation_id = sdk.ObservationId.parse(entity_text(row[8])?) ?? fail .InvalidColumn
+        let .Integer(order) = row[13] else { fail .InvalidColumn }
+        if order < 1 { fail .InvalidColumn }
+        state = .Some(EntityValue {
+            observation_id: move observation_id, value: entity_value(support, entity_text(row[9])?)?,
+            adapter_received_at: instant(row[10])?, source_updated_at: entity_time(row[11])?,
+            observed_at: instant(row[12])?, receive_order: order,
+        })
+    }
+    let area: Option<EntityArea> = .None
+    if !(row[20] is .Null) {
+        area = .Some(EntityArea { id: entity_text(row[20])?, name: entity_text(row[21])?, source: entity_text(row[22])? })
+    }
+    EntityRead {
+        id: move id, device_id: move device_id, adapter_id: entity_text(row[2])?, adapter_name: entity_text(row[3])?,
+        name_override: if row[4] is .Null { .None } else { .Some(entity_text(row[4])?) },
+        enabled: row[5] == .Integer(1), support: move support, state: move state,
+        availability: EffectiveAvailability {
+            status: pair(row[14], row[15])?, since: instant(row[16])?, evidence_at: instant(row[17])?,
+        },
+        source: entity_text(row[18])?, source_observed_at: entity_time(row[19])?, area: move area, tags: [],
+    }
+}

@@ -1,0 +1,287 @@
+namespace hearthd.telemetry
+
+priv fn publish_sampler() -> Sampler {
+    Sampler { mode: .Always, parent_based: false, ratio: 1.0 }
+}
+
+priv fn parent_never_sampler() -> Sampler {
+    Sampler { mode: .Never, parent_based: true, ratio: 0.0 }
+}
+
+priv fn live_log(time_ns: u64) -> LogRecord {
+    let attributes: Vec<Label> = []
+    log_record(time_ns, .Info, "saturated.log", attributes, .None)
+}
+
+priv fn reporter_point(points: [Point], name: str) -> Option<Point> {
+    for item in points {
+        if item.name == name { return .Some(item.clone()) }
+    }
+    .None
+}
+
+test "live emits one line and increment per publication" {
+    let counts = counters()
+    defer { Shared.release_mutex(move counts) }
+    let record = sample()?
+    provide { Completion.Discard } { Completion.publish(record) }
+    provide { std.sys.Stdio.Capture, std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        provide { Completion.Live(counts) } {
+            Completion.publish(record)
+            Completion.publish(record)
+            Completion.skipped()
+        }
+        let line = fields(record).line
+        assert std.sys.Stdio.Capture.stderr_bytes() == std.bytes.of_str(
+            "$line\n$line\nlevel=WARN event=completion.report_skipped error_code=completion_report_skipped\n")
+    }
+    assert total(counts, fields(record).key) == 2
+    assert skipped_count(counts) == 1
+    let disabled = take_batch(counts, true)
+    assert disabled.logs.len() == 0
+    assert disabled.spans.len() == 0
+    assert disabled.points.len() == 0
+}
+
+test "live enabled records typed completion log span counter and correlated stderr" {
+    let counts = counters()
+    defer { Shared.release_mutex(move counts) }
+    let .Some(parent) = parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01") else {
+        assert false
+        return
+    }
+    let record = attempt("ntf_01950000-0000-7000-8000-000000000002", "unknown",
+        .Some("core_restarted"), std.time.Timestamp { ns: 0 }, std.time.Timestamp { ns: 3000001 })?
+    let identity = completion_identity(record)
+    enable(counts, publish_sampler())
+    provide { std.sys.Stdio.Capture, std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        provide { Completion.Live(counts) } {
+            Completion.correlate(identity, .Some(parent))
+            Completion.publish(record)
+        }
+        let line = fields(record).line
+        let batch = take_batch(counts, true)
+        assert batch.logs.len() == 1
+        assert batch.spans.len() == 1
+        assert batch.points.len() == 1
+        assert batch.logs[0].level == .Info
+        assert batch.logs[0].event == "notification.attempt_completed"
+        assert batch.logs[0].attributes.len() == 4
+        let .Some(log_context) = batch.logs[0].context else {
+            assert false
+            return
+        }
+        assert batch.spans[0].name == "notifications.attempt"
+        assert batch.spans[0].kind == .Internal
+        assert !batch.spans[0].failed
+        assert batch.spans[0].context == log_context
+        assert log_context.sampled()
+        assert log_context.trace_id() == parent.trace_id()
+        assert log_context.span_id() != parent.span_id()
+        let .Some(span_parent) = batch.spans[0].parent else {
+            assert false
+            return
+        }
+        assert span_parent == parent
+        let .Some(counter) = reporter_point(batch.points, "hearth.notification.attempts") else {
+            assert false
+            return
+        }
+        assert counter.unit == "{attempt}"
+        assert counter.kind == .Counter
+        assert counter.value == 1
+        assert counter.attributes.len() == 2
+        assert counter.attributes[0].key == "hearth.status"
+        assert counter.attributes[1].key == "hearth.reason_code"
+        assert std.sys.Stdio.Capture.stderr_bytes() == std.bytes.of_str(
+            "${line} trace_id=${log_context.trace_id()} span_id=${log_context.span_id()}\n")
+    }
+    assert parent_count(counts) == 0
+    assert total(counts, fields(record).key) == 1
+    assert cardinality(counts) == 1
+}
+
+test "live completion pops a correlated parent once and keeps failures non-error" {
+    let counts = counters()
+    defer { Shared.release_mutex(move counts) }
+    let .Some(parent) = parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01") else {
+        assert false
+        return
+    }
+    let record = run("arn_01950000-0000-7000-8000-000000000003",
+        "aut_01950000-0000-7000-8000-000000000004", .None, "failed", .Some("automation_busy"),
+        std.time.Timestamp { ns: 0 }, std.time.Timestamp { ns: 2000000 })?
+    let identity = completion_identity(record)
+    enable(counts, publish_sampler())
+    provide { std.sys.Stdio.Capture, std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        provide { Completion.Live(counts) } {
+            Completion.correlate(identity, .Some(parent))
+            Completion.publish(record)
+            Completion.publish(record)
+        }
+        let line = fields(record).line
+        let batch = take_batch(counts, true)
+        assert batch.logs.len() == 2
+        assert batch.spans.len() == 2
+        assert batch.logs[0].level == .Info && batch.logs[1].level == .Info
+        assert !batch.spans[0].failed && !batch.spans[1].failed
+        let .Some(first_context) = batch.logs[0].context else {
+            assert false
+            return
+        }
+        let .Some(second_context) = batch.logs[1].context else {
+            assert false
+            return
+        }
+        assert batch.spans[0].context == first_context
+        assert batch.spans[1].context == second_context
+        assert batch.spans[0].name == "automations.run"
+        assert batch.spans[1].name == "automations.run"
+        let .Some(span_parent) = batch.spans[0].parent else {
+            assert false
+            return
+        }
+        assert span_parent == parent
+        assert batch.spans[1].parent.is_none()
+        assert first_context.sampled() && second_context.sampled()
+        assert first_context.trace_id() == parent.trace_id()
+        assert first_context.span_id() != parent.span_id()
+        assert second_context.trace_id() != parent.trace_id()
+        assert std.sys.Stdio.Capture.stderr_bytes() == std.bytes.of_str(
+            "${line} trace_id=${first_context.trace_id()} span_id=${first_context.span_id()}\n${line} trace_id=${second_context.trace_id()} span_id=${second_context.span_id()}\n")
+    }
+    assert parent_count(counts) == 0
+    assert total(counts, fields(record).key) == 2
+}
+
+test "unsampled completions keep stderr and log context but queue no spans" {
+    let counts = counters()
+    defer { Shared.release_mutex(move counts) }
+    let .Some(parent) = parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00") else {
+        assert false
+        return
+    }
+    let correlated = attempt("ntf_01950000-0000-7000-8000-000000000002", "unknown",
+        .Some("core_restarted"), std.time.Timestamp { ns: 0 }, std.time.Timestamp { ns: 3000001 })?
+    let root = attempt("ntf_01950000-0000-7000-8000-000000000003", "accepted", .None,
+        std.time.Timestamp { ns: 0 }, std.time.Timestamp { ns: 1000000 })?
+    enable(counts, parent_never_sampler())
+    provide { std.sys.Stdio.Capture, std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        provide { Completion.Live(counts) } {
+            Completion.correlate(completion_identity(correlated), .Some(parent))
+            Completion.publish(correlated)
+            Completion.publish(root)
+        }
+        let correlated_line = fields(correlated).line
+        let root_line = fields(root).line
+        let batch = take_batch(counts, true)
+        assert batch.logs.len() == 2
+        assert batch.spans.len() == 0
+        assert batch.points.len() == 2
+        let .Some(first_context) = batch.logs[0].context else {
+            assert false
+            return
+        }
+        let .Some(second_context) = batch.logs[1].context else {
+            assert false
+            return
+        }
+        assert !first_context.sampled() && !second_context.sampled()
+        assert first_context.trace_id() == parent.trace_id()
+        assert first_context.span_id() != parent.span_id()
+        assert second_context.trace_id() != parent.trace_id()
+        assert second_context.trace_id().len() == 32
+        assert second_context.span_id().len() == 16
+        assert std.sys.Stdio.Capture.stderr_bytes() == std.bytes.of_str(
+            "${correlated_line} trace_id=${first_context.trace_id()} span_id=${first_context.span_id()}\n${root_line} trace_id=${second_context.trace_id()} span_id=${second_context.span_id()}\n")
+    }
+    assert parent_count(counts) == 0
+    assert total(counts, fields(correlated).key) == 1
+    assert total(counts, fields(root).key) == 1
+}
+
+test "skipped logs queue a warn diagnostic and count saturation drops" {
+    let counts = counters()
+    defer { Shared.release_mutex(move counts) }
+    enable(counts, publish_sampler())
+    provide { std.sys.Stdio.Capture, std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        provide { Completion.Live(counts) } {
+            Completion.skipped()
+        }
+        assert std.sys.Stdio.Capture.stderr_bytes() == std.bytes.of_str(
+            "level=WARN event=completion.report_skipped error_code=completion_report_skipped\n")
+        let batch = take_batch(counts, false)
+        assert batch.logs.len() == 1
+        assert batch.logs[0].level == .Warn
+        assert batch.logs[0].event == "completion.report_skipped"
+        assert batch.logs[0].context.is_none()
+        assert batch.logs[0].attributes.len() == 1
+        assert batch.logs[0].attributes[0].key == "error_code"
+        match batch.logs[0].attributes[0].value {
+            .Text(text) => assert text == "completion_report_skipped",
+            _ => assert false,
+        }
+    }
+    assert skipped_count(counts) == 1
+    assert cardinality(counts) == 0
+
+    let saturated = counters()
+    defer { Shared.release_mutex(move saturated) }
+    enable(saturated, publish_sampler())
+    provide { std.sys.Stdio.Capture, std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        provide { Completion.Live(saturated) } {
+            for _ in 0..258 { Completion.skipped() }
+        }
+    }
+    assert skipped_count(saturated) == 258
+    assert total(saturated, "hearth.telemetry.dropped") == 2
+    let dropped = take_batch(saturated, true)
+    assert dropped.logs.len() == 256
+    let .Some(point) = reporter_point(dropped.points, "hearth.telemetry.dropped") else {
+        assert false
+        return
+    }
+    assert point.value == 2 && point.kind == .Counter
+}
+
+test "live completion increments once and keeps typed metrics when log queue is saturated" {
+    let counts = counters()
+    defer { Shared.release_mutex(move counts) }
+    enable(counts, publish_sampler())
+    for i in 0..256 {
+        queue_log(counts, live_log(i))
+    }
+    let record = attempt("ntf_01950000-0000-7000-8000-000000000002", "unknown",
+        .Some("core_restarted"), std.time.Timestamp { ns: 0 }, std.time.Timestamp { ns: 3000001 })?
+    provide { std.sys.Stdio.Capture, std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        provide { Completion.Live(counts) } {
+            Completion.publish(record)
+        }
+        let line = fields(record).line
+        let output = std.text.from_utf8_slice(std.sys.Stdio.Capture.stderr_bytes())?
+        assert output.starts_with("${line} trace_id=")
+        assert output.ends_with("\n")
+    }
+    assert total(counts, fields(record).key) == 1
+    assert total(counts, "hearth.telemetry.dropped") == 1
+    let pending = take_batch(counts, false)
+    assert pending.logs.len() == 256
+    assert pending.logs[0].time_ns == 0
+    assert pending.logs[255].time_ns == 255
+    assert pending.spans.len() == 1
+    assert pending.spans[0].name == "notifications.attempt"
+    let metrics = take_batch(counts, true)
+    assert metrics.logs.len() == 0
+    assert metrics.spans.len() == 0
+    let .Some(dropped) = reporter_point(metrics.points, "hearth.telemetry.dropped") else {
+        assert false
+        return
+    }
+    assert dropped.value == 1
+    let .Some(completion) = reporter_point(metrics.points, "hearth.notification.attempts") else {
+        assert false
+        return
+    }
+    assert completion.value == 1 && completion.unit == "{attempt}"
+    assert total(counts, fields(record).key) == 1
+}

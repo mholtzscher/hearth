@@ -1,0 +1,16 @@
+namespace hearthd.api
+
+/// GET /v1/entities/{entity_id}. The caller supplies Config.household_unit_system
+/// for display values.
+pub fn get_entity(mut db: hearthd.storage.Database, target: Target, household: str) -> Response needs { hearthd.storage.SQLite } {
+    let path = target.segments
+    if path.len() != 3 || path[0] != "v1" || path[1] != "entities" { return problem(404, "not found") }
+    let .Ok(id) = try sdk.EntityId.parse(path[2]) else {
+        return problem(400, "entity_id must be a canonical Hearth Entity ID")
+    }
+    let .Ok(result) = try hearthd.core.devices.get_entity(mut db, id) else { return problem(500, "internal error") }
+    let .Some(item) = result else { return problem(404, "entity not found") }
+    let w = std.json.Writer.new()
+    if (try write_entity(mut w, item, household, true)).is_err() { return problem(500, "internal error") }
+    json(200, w.finish())
+}

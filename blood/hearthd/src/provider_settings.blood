@@ -1,0 +1,50 @@
+namespace hearthd.config
+
+priv fn setting(doc: yaml.Doc, fields: Map<str, yaml.NodeId>, key: str, fallback: str) -> str fails { Error } {
+    let .Some(node) = fields.lookup(key) else { return fallback.clone() }
+    scalar(doc, node)?
+}
+
+priv fn setting_flag(doc: yaml.Doc, fields: Map<str, yaml.NodeId>, key: str) -> bool fails { Error } {
+    let .Some(node) = fields.lookup(key) else { return false }
+    let value = scalar(doc, node)?
+    if doc.scalar_style(node) != .Plain { fail .InvalidAdapter }
+    match value {
+        "true" => true
+        "false" => false
+        _ => fail .InvalidAdapter
+    }
+}
+
+priv fn port_number(text: str) -> u16 fails { Error } {
+    if !digits(text) { fail .InvalidAdapter }
+    let n = std.num.parse_u64(text) ?? fail .InvalidAdapter
+    if n == 0 || n > 65535 { fail .InvalidAdapter }
+    n.to_u16()
+}
+
+priv fn setting_port(doc: yaml.Doc, fields: Map<str, yaml.NodeId>, key: str) -> Option<u16> fails { Error } {
+    let .Some(node) = fields.lookup(key) else { return .None }
+    let value = scalar(doc, node)?
+    if doc.scalar_style(node) != .Plain { fail .InvalidAdapter }
+    .Some(port_number(value)?)
+}
+
+priv fn setting_rows(doc: yaml.Doc, fields: Map<str, yaml.NodeId>, key: str) -> Vec<yaml.NodeId> fails { Error } {
+    let .Some(node) = fields.lookup(key) else { return [] }
+    plain_node(doc, node)?
+    if doc.kind(node) != .Seq { fail .InvalidYaml }
+    let rows: Vec<yaml.NodeId> = []
+    let next = doc.first_child(node)
+    while next is .Some(item) {
+        rows.push(item)
+        next = doc.next_child(node, item)
+    }
+    rows
+}
+
+priv fn setting_list(doc: yaml.Doc, fields: Map<str, yaml.NodeId>, key: str) -> Vec<str> fails { Error } {
+    let values: Vec<str> = []
+    for row in setting_rows(doc, fields, key)? { values.push(scalar(doc, row)?) }
+    values
+}

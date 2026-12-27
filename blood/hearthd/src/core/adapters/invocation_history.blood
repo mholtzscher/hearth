@@ -1,0 +1,73 @@
+namespace hearthd.core.adapters
+
+pub struct InvocationCursor {
+    pub adapter_id: str
+    pub function_key: Option<sdk.FunctionKey>
+    pub started_at: std.time.Timestamp
+    pub id: sdk.InvocationId
+}
+
+pub struct InvocationPage { pub items: Vec<Invocation>, pub next: Option<InvocationCursor> }
+
+pub fn list_invocations(mut db: hearthd.storage.Database, adapter_id: str, key: Option<sdk.FunctionKey>,
+    before: Option<InvocationCursor>, limit: u64) -> InvocationPage needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, InvocationError } {
+    if limit > 200 || (try sdk.FunctionKey.parse(adapter_id)).is_err() { fail .InvalidFilter }
+    let size: u64 = if limit == 0 { 50 } else { limit }
+    let exists = false
+    db.query("SELECT 1 FROM adapter_instances WHERE adapter_id=?", [.Text(adapter_id.clone())]) { _ =>
+        exists = true
+        .Ok(())
+    }?
+    if !exists { fail .AdapterNotFound }
+    let sql = "SELECT ${invocation_columns()} FROM adapter_function_invocations WHERE adapter_id=?"
+    let params: Vec<hearthd.storage.Value> = [.Text(adapter_id.clone())]
+    if key is .Some(filter) {
+        sql.push(" AND function_key=?")
+        params.push(.Text(filter.as_str().to_owned()))
+    }
+    if before is .Some(cursor) {
+        if cursor.adapter_id != adapter_id || cursor.function_key != key { fail .InvalidFilter }
+        sql.push(" AND (started_at,id)<(?,?)")
+        params.push(.Text(hearthd.core.storage_time(cursor.started_at)))
+        params.push(.Text(cursor.id.as_str().to_owned()))
+    }
+    sql.push(" ORDER BY started_at DESC,id DESC LIMIT ?")
+    params.push(.Integer(size.to_i64() + 1))
+    let items: Vec<Invocation> = []
+    let more = false
+    db.query(sql, params) { row =>
+        if items.len() == size {
+            more = true
+            return .Ok(())
+        }
+        let .Ok(item) = try invocation_from_row(row) else { return .Err(.InvalidColumn) }
+        items.push(move item)
+        .Ok(())
+    }?
+    let next: Option<InvocationCursor> = .None
+    if more {
+        let last = items[size - 1]
+        next = .Some(InvocationCursor { adapter_id: adapter_id.clone(), function_key: key.clone(),
+            started_at: last.started_at, id: last.id.clone() })
+    }
+    InvocationPage { items: move items, next: move next }
+}
+
+/// One writer turn; retain running calls and the exact 30-day boundary.
+pub fn prune_invocations(mut db: hearthd.storage.Database, now: std.time.Timestamp, limit: u64) -> u64 needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    if limit == 0 || limit > 500 { fail .InvalidInput }
+    let age: i64 = 2_592_000_000_000_000
+    if now.ns < std.i64.MIN + age { return 0 }
+    let cutoff = std.time.Timestamp { ns: now.ns - age }
+    let count: u64 = 0
+    db.query("""
+        DELETE FROM adapter_function_invocations WHERE id IN (
+            SELECT id FROM adapter_function_invocations WHERE status!='running' AND completed_at<?
+            ORDER BY completed_at,id LIMIT ?
+        ) RETURNING id
+        """, [.Text(hearthd.core.storage_time(cutoff)), .Integer(limit.to_i64())]) { _ =>
+        count += 1
+        .Ok(())
+    }?
+    count
+}

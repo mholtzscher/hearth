@@ -1,0 +1,25 @@
+namespace hearthd.core.automations
+
+pub fn reset_timers_in_transaction(mut db: hearthd.storage.Database, startup: std.time.Timestamp)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let keys = sequence_keys(mut db, "SELECT automation_id,revision,trigger_id FROM automation_sequences", [])?
+    for key in keys {
+        let _ = load_sequence(mut db, key)?
+    }
+    db.execute("UPDATE automation_sequences SET started_at=NULL,due_at=NULL WHERE due_at IS NOT NULL", [])?
+    db.execute("""
+        UPDATE automation_sequences SET activated_at=deadline,completed_json='[]',deadline=NULL,last_receive_order=NULL
+        WHERE deadline<=?
+        """, [.Text(hearthd.core.storage_time(startup))])?
+}
+
+pub fn recover_timers(mut db: hearthd.storage.Database, startup: std.time.Timestamp)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    db.begin()?
+    let committed = false
+    defer { if !committed { db.rollback()? } }
+    reset_timers_in_transaction(mut db, startup)?
+    activate_schedule_in_transaction(mut db, startup)?
+    db.commit()?
+    committed = true
+}

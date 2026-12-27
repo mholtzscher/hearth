@@ -1,0 +1,138 @@
+namespace hearthd.core.automations
+
+@derive(Copy)
+pub enum ScheduleError { InvalidRule, InvalidMinute, InvalidZone }
+
+pub struct Schedule {
+    priv text: str,
+    priv minutes: u64,
+    priv hours: u64,
+    priv weekdays: u64,
+}
+
+priv fn cron_number(s: str) -> u64 fails { ScheduleError } {
+    if s.is_empty() { fail .InvalidRule }
+    for i in 0..s.len() {
+        if s.byte(i) < '0' || s.byte(i) > '9' { fail .InvalidRule }
+    }
+    let n = std.num.parse_u64(s) ?? fail .InvalidRule
+    if n > 9223372036854775807 { fail .InvalidRule }
+    n
+}
+
+priv fn cron_value(s: str, limit: u64) -> u64 fails { ScheduleError } {
+    if limit == 6 && s.len() == 3 {
+        let names = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"]
+        for day in 0..7 {
+            let same = true
+            for i in 0..3 {
+                let c = s.byte(i)
+                if c >= 'A' && c <= 'Z' { c += 32 }
+                if c != names[day].byte(i) { same = false }
+            }
+            if same { return day }
+        }
+    }
+    let n = cron_number(s)?
+    if n > limit { fail .InvalidRule }
+    n
+}
+
+priv fn cron_field(field: str, limit: u64) -> u64 fails { ScheduleError } {
+    let mask: u64 = 0
+    for component in field.split(",") {
+        let parts = component.split("/")
+        if parts.is_empty() || parts.len() > 2 { fail .InvalidRule }
+        let step = if parts.len() == 2 { cron_number(parts[1])? } else { 1 }
+        if step == 0 { fail .InvalidRule }
+        let lo: u64 = 0
+        let hi = limit
+        if parts[0] != "*" {
+            let bounds = parts[0].split("-")
+            if bounds.is_empty() || bounds.len() > 2 { fail .InvalidRule }
+            lo = cron_value(bounds[0], limit)?
+            if bounds.len() == 2 {
+                hi = cron_value(bounds[1], limit)?
+            } else if parts.len() == 1 { hi = lo }
+        }
+        if hi < lo { fail .InvalidRule }
+        for n in lo..=hi {
+            if (n - lo) % step == 0 { mask = mask | (1 << n) }
+        }
+    }
+    if mask == 0 { fail .InvalidRule }
+    mask
+}
+
+priv fn cron_space(c: u32) -> bool {
+    (c >= 9 && c <= 13) || c == 32 || c == 133 || c == 160 || c == 5760 ||
+        (c >= 8192 && c <= 8202) || c == 8232 || c == 8233 || c == 8239 || c == 8287 || c == 12288
+}
+
+pub fn Schedule.parse(expression: str) -> Schedule fails { ScheduleError } {
+    if expression.len() > 512 { fail .InvalidRule }
+    let fields: Vec<str> = []
+    let start: u64 = 0
+    for i in 0..expression.len() {
+        if !expression.is_char_boundary(i) { continue }
+        if cron_space(std.text.decode_char(expression, i).c) {
+            if start < i { fields.push(expression[start..i].clone()) }
+            start = i + 1
+            while !expression.is_char_boundary(start) { start += 1 }
+        }
+    }
+    if start < expression.len() { fields.push(expression[start..expression.len()].clone()) }
+    if fields.len() != 5 || fields[2] != "*" || fields[3] != "*" { fail .InvalidRule }
+    Schedule {
+        text: std.text.join(fields, " "),
+        minutes: cron_field(fields[0], 59)?,
+        hours: cron_field(fields[1], 23)?,
+        weekdays: cron_field(fields[4], 6)?,
+    }
+}
+
+pub fn Schedule.expression(s: Schedule) -> view str { s.text }
+
+pub fn Schedule.matches(s: Schedule, local: LocalClock) -> bool {
+    local.second == 0 && (s.minutes & (1 << local.minute)) != 0 &&
+        (s.hours & (1 << local.hour)) != 0 && (s.weekdays & (1 << local.weekday)) != 0
+}
+
+priv const MINUTE_NS: i64 = 60000000000
+
+@derive(Copy)
+pub struct ScheduleMinute { priv start: std.time.Timestamp }
+
+pub fn ScheduleMinute.parse(at: std.time.Timestamp) -> ScheduleMinute fails { ScheduleError } {
+    if at.ns % MINUTE_NS != 0 { fail ScheduleError.InvalidMinute }
+    ScheduleMinute { start: at }
+}
+
+pub fn ScheduleMinute.at(m: ScheduleMinute) -> std.time.Timestamp { m.start }
+
+priv fn sampled_minute(at: std.time.Timestamp) -> ScheduleMinute fails { ScheduleError } {
+    // Earliest representable complete minute in a signed nanosecond timestamp.
+    if at.ns < -9223372020000000000 { fail .InvalidMinute }
+    let n = at.ns / MINUTE_NS
+    if at.ns % MINUTE_NS < 0 { n -= 1 }
+    ScheduleMinute { start: std.time.Timestamp { ns: n * MINUTE_NS } }
+}
+
+pub fn ScheduleMinute.activate(previous: Option<ScheduleMinute>, at: std.time.Timestamp) -> ScheduleMinute fails { ScheduleError } {
+    let current = sampled_minute(at)?
+    if previous is .Some(last) {
+        if last.start.ns > current.start.ns { return last }
+    }
+    current
+}
+
+/// Commit the returned minute with its admission outcomes, even when none matched.
+pub fn ScheduleMinute.due(last: ScheduleMinute, at: std.time.Timestamp) -> Option<ScheduleMinute> fails { ScheduleError } {
+    let current = sampled_minute(at)?
+    if current.start.ns <= last.start.ns { return .None }
+    .Some(current)
+}
+
+pub fn ScheduleMinute.eligible(m: ScheduleMinute, enabled: bool, updated: std.time.Timestamp) -> bool {
+    enabled && m.start.ns > updated.ns
+}

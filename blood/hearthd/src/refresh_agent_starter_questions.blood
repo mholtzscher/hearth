@@ -1,0 +1,18 @@
+namespace hearthd
+
+/// Pass the checked POST token. None means the response belongs to the refresh.
+pub fn StarterClients.manual(mut c: StarterClients, token: api.Token, ready: bool) -> Option<api.Response>
+    needs { std.sys.Clock } {
+    if api.check_agent_refresh(c.refresh.read(), ready && !c.stopped) is .Some(reply) {
+        return .Some(move reply)
+    }
+    // A held server slot owns one token. Reuse an ID only after Core detaches it.
+    for id in c.callers.keys_view() {
+        if c.callers.lookup(id) == .Some(token) { return .None }
+    }
+    let id: u64 = 0
+    while c.callers.contains(id) { id += 1 }
+    c.refresh.manual(id) catch { reason => return .Some(api.agent_refresh_error(reason)) }
+    c.callers.insert(id, token)
+    .None
+}

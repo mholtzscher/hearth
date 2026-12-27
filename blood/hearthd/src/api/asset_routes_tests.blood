@@ -1,0 +1,34 @@
+namespace hearthd.api
+
+test "fixed public documents and schemas resolve with query parameters" {
+    assert asset_request(Target.parse("/openapi.json")?) is .Some(.Document { document: .OpenApiJson })
+    assert asset_request(Target.parse("/openapi.json?cache=1")?) is .Some(.Document { document: .OpenApiJson })
+    assert asset_request(Target.parse("/openapi-3.0.json?raw=1")?) is .Some(.Document { document: .OpenApi30Json })
+    assert asset_request(Target.parse("/openapi.yaml")?) is .Some(.Document { document: .OpenApiYaml })
+    assert asset_request(Target.parse("/openapi-3.0.yaml?raw=1")?) is .Some(.Document { document: .OpenApi30Yaml })
+    assert asset_request(Target.parse("/docs")?) is .Some(.Document { document: .Docs })
+    assert asset_request(Target.parse("/docs?view=1")?) is .Some(.Document { document: .Docs })
+    assert asset_request(Target.parse("/schemas")?) is .Some(.Schemas)
+    assert asset_request(Target.parse("/schemas?x=1")?) is .Some(.Schemas)
+    for path in ["/schemas/AutomationDefinition", "/schemas/AutomationDefinition.json", "/schemas/AutomationDefinition?x=1"] {
+        let .Some(.Schema { name }) = asset_request(Target.parse(path)?) else { assert false; return }
+        assert name == "AutomationDefinition"
+    }
+    for path in ["/schemas/missing", "/schemas/missing.json?cache=1"] {
+        let .Some(.Schema { name }) = asset_request(Target.parse(path)?) else { assert false; return }
+        assert name == "missing"
+    }
+    assert asset_request(Target.parse("/schemas/")?) is .Some(.UnknownSchema)
+    assert asset_request(Target.parse("/schemas/Name/extra")?) is .Some(.UnknownSchema)
+}
+
+test "navigation, public files, protected paths and lookalikes stay out of asset routing" {
+    for path in ["/", "/devices/one", "/devices/abc?tab=events", "/index.html", "/assets/test.bin",
+            "/missing.js", "/v1/missing", "/api/missing", "/mcp", "/mcp.json",
+            "/agent/system_prompt.md", "/healthz", "/readyz", "/schemasfoo", "/schemasx/ErrorModel",
+            "/docs/", "/docs/extra", "/openapi", "/openapi.json/", "/openapi.json/extra",
+            "/openapi-3.0.json/extra", "/openapi.yaml/extra", "/x/openapi.json",
+            "//", "/a/%2e%2e", "/a%00b", "/a%5cb", "/%761"] {
+        assert asset_request(Target.parse(path)?).is_none()
+    }
+}

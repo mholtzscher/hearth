@@ -1,0 +1,62 @@
+namespace hearthd.core.automations
+
+/// Caller drains Notifications first. A null scope is reserved for startup.
+priv fn interrupt_running(mut db: hearthd.storage.Database, scope: hearthd.storage.Value, reason: str, at: std.time.Timestamp)
+    needs { hearthd.telemetry.Completion, hearthd.storage.SQLite } fails { hearthd.storage.StorageError, ExecutionError } {
+    let reports = RunReports.new()
+    db.begin()?
+    defer { if db.transaction_open() { db.rollback()? } }
+    let params: Vec<hearthd.storage.Value> = [.Text(hearthd.core.storage_time(at)), .Text(reason.clone()), scope.clone()]
+    db.execute("""
+        UPDATE automation_step_executions SET phase='interrupted',completed_at=?1,
+            evidence_json=json_set(evidence_json,'$.reason_code',?2)
+        WHERE phase='running' AND (?3 IS NULL OR run_id=?3)
+          AND EXISTS (SELECT 1 FROM automation_history h WHERE h.id=run_id AND h.kind='run' AND h.run_status='running')
+        """, params)?
+    let _ = update_terminal_runs(mut reports, mut db, """
+        UPDATE automation_history SET run_status='interrupted',run_completed_at=?1,run_failure_code=?2
+        WHERE kind='run' AND run_status='running' AND (?3 IS NULL OR id=?3)
+        """, params)?
+    commit_execution(mut db, move reports)?
+}
+
+/// After notifications.recover, interrupt even an unfinished execution whose
+/// reserved Attempt was never created. No Attempt is started or reconciled.
+pub fn recover(mut db: hearthd.storage.Database, at: std.time.Timestamp)
+    needs { hearthd.telemetry.Completion, hearthd.storage.SQLite } fails { hearthd.storage.StorageError, ExecutionError } {
+    interrupt_running(mut db, .Null, "core_restarted", at)?
+}
+
+pub fn executor_fault(mut db: hearthd.storage.Database, run: RunId, at: std.time.Timestamp)
+    needs { hearthd.telemetry.Completion, hearthd.storage.SQLite } fails { hearthd.storage.StorageError, ExecutionError } {
+    interrupt_running(mut db, .Text(run.text.clone()), "executor_fault", at)?
+}
+
+/// One fresh transaction for this admission's attempted IDs only. A missing
+/// row is a resolved rollback; any write/verification failure remains visible.
+pub fn cleanup_unlaunched(mut db: hearthd.storage.Database, runs: [RunId], at: std.time.Timestamp)
+    needs { hearthd.telemetry.Completion, hearthd.storage.SQLite, std.sys.Clock } fails { hearthd.storage.StorageError, ExecutionError } {
+    if db.transaction_open() { fail .Unresolved }
+    let start = std.sys.Clock.now()
+    let now = hearthd.core.storage_time(at)
+    let reports = RunReports.new()
+    try {
+        db.arm_write_budget(start + 5_000_000_000)?
+        defer db.clear_write_budget()
+        db.begin()?
+        defer { if db.transaction_open() { db.rollback()? } }
+        for run in runs {
+            if std.sys.Clock.now() - start >= 5000000000 { fail .Unresolved }
+            let _ = update_terminal_runs(mut reports, mut db, """
+                UPDATE automation_history SET run_status='interrupted',run_completed_at=?,run_failure_code='executor_fault'
+                WHERE id=? AND kind='run' AND run_status='running'
+                  AND NOT EXISTS (SELECT 1 FROM automation_step_executions WHERE run_id=automation_history.id)
+                """, [.Text(now.clone()), .Text(run.text.clone())])?
+        }
+        if std.sys.Clock.now() - start >= 5000000000 { fail .Unresolved }
+        commit_execution(mut db, move reports)?
+    } catch {
+        hearthd.storage.StorageError.SQLiteCode(9) => fail .Unresolved,
+        _ => ?,
+    }
+}

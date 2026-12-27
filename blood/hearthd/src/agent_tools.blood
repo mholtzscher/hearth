@@ -1,0 +1,47 @@
+namespace hearthd
+
+pub struct AgentTools {
+    priv inventory: core.agent.ToolInventory
+    priv selected: Option<core.agent.Context>
+    priv compose_schema: str
+}
+
+// prepare_turn_input expands drafts into text. Only the separately admitted
+// user row authorizes this turn; historical drafts never grant edit access.
+pub fn AgentTools.new(assets: api.AgentAssets, catalog: str, user: core.agent.Message,
+    history: [core.agent.Message]) -> AgentTools fails { core.agent.ModelError } {
+    let .User { context, .. } = user else { fail .InvalidHistory }
+    let guide = core.agent.Guidance.new(assets.system_prompt, assets.automation_skill)?
+    let names: Vec<str> = []
+    for tool in tools.bridged() { names.push(tool.name()) }
+    let proposal: Option<core.agent.ModelTool> = .None
+    if context is .Some(.Automation(_)) {
+        let entries = std.json.decode<Vec<Map<str, std.json.Value>>>(catalog) ?? fail .InvalidTool
+        for entry in entries {
+            if entry.get_view("name") is .Some(.Str(name)) && name == "present_automation" {
+                proposal = .Some(tools.automation_changes_tool(assets.proposal_schema))
+                break
+            }
+        }
+    }
+    let inventory = core.agent.ToolInventory.new(catalog, names, core.agent.ask_user_model_tool(),
+        tools.compose_view_tool(assets.compose_schema), move proposal, move guide)?
+    inventory.restore(history)
+    AgentTools { inventory, selected: context.clone(), compose_schema: assets.compose_schema.clone() }
+}
+
+pub fn AgentTools.visible(agent: AgentTools) -> [core.agent.ModelTool] {
+    agent.inventory.visible()
+}
+
+pub fn AgentTools.guidance(agent: AgentTools) -> str { agent.inventory.guidance() }
+
+// Invoke in model order after durable result insertion, before the next call.
+pub fn AgentTools.adopt(mut agent: AgentTools, observation: AgentObservation) {
+    if observation.message is .Tool { name, modeled_failure, .. } && !modeled_failure {
+        if name == "tool_search" { agent.inventory.restore([observation.message.clone()]) }
+        if name == "propose_automation_changes" && observation.next.is_some() {
+            agent.selected = observation.next.clone()
+        }
+    }
+}

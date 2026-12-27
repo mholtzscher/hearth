@@ -1,0 +1,19 @@
+namespace sdk
+
+/// Count Unicode scalars and require at least one within the limit.
+priv fn bounded_nonempty(text: str, limit: u64) -> bool {
+    let n: u64 = 0
+    for _ in text.chars() {
+        n += 1
+        if n > limit { return false }
+    }
+    n > 0
+}
+
+/// True when the text is empty or consists only of Unicode whitespace.
+priv fn blank(text: str) -> bool {
+    for c in text.chars() {
+        if !std.text.is_whitespace(c) { return false }
+    }
+    true
+}

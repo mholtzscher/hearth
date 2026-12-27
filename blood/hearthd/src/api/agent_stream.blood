@@ -1,0 +1,40 @@
+namespace hearthd.api
+
+// Disabled Agent routes remain unmounted. Call only after JSON preflight.
+pub fn begin_agent_stream(mut server: Server, token: Token) needs { Http } fails { HttpError } {
+    server.header(token, "Cache-Control", "no-cache")?
+    server.header(token, "Connection", "keep-alive")?
+    server.header(token, "X-Accel-Buffering", "no")?
+    server.begin(token, 200, "text/event-stream")?
+}
+
+// Hold one frame per listener. A disconnect detaches only that listener.
+pub struct AgentFrame {
+    priv data: str
+    priv offset: u64 = 0
+}
+
+pub fn AgentFrame.new(event: hearthd.core.agent.TurnEvent) -> AgentFrame {
+    AgentFrame { data: agent_frame(event) }
+}
+
+/// Total encoded bytes, including any chunks already handed to the socket.
+pub fn AgentFrame.len(frame: AgentFrame) -> u64 { frame.data.len() }
+
+priv fn chunk_end(data: str, offset: u64) -> u64 {
+    data.floor_char_boundary(std.num.min(data.len(), offset + 1048576))
+}
+
+// Retry false on a later poll. After the terminal frame, call Server.end.
+pub fn AgentFrame.advance(mut pending: AgentFrame, mut server: Server, token: Token) -> bool needs { Http } fails { HttpError } {
+    if pending.offset == pending.data.len() { return true }
+    if !server.drained(token)? { return false }
+    let end = chunk_end(pending.data, pending.offset)
+    match try server.chunk(token, pending.data[pending.offset..end]) {
+        .Ok(_) => (),
+        .Err(.Backpressure) => { return false },
+        .Err(err) => { fail err },
+    }
+    pending.offset = end
+    end == pending.data.len()
+}

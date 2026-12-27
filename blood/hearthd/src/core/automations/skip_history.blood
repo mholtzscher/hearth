@@ -1,0 +1,17 @@
+namespace hearthd.core.automations
+
+priv fn skip_triggers(text: str, source: HistorySource) -> Vec<Trigger> fails { hearthd.storage.StorageError } {
+    let doc = std.json.Cursor.new(text)
+    let triggers: Vec<Trigger> = []
+    let ids: Vec<str> = []
+    loop {
+        let .Some(item) = doc.next_elem() ?? fail .InvalidColumn else { break }
+        let raw = raw_value(item) ?? fail .InvalidColumn
+        let t = decode_trigger(raw) ?? fail .InvalidColumn
+        if ids.len() == 32 || ids.contains(t.id) { fail .InvalidColumn }
+        ids.push(t.id.clone())
+        triggers.push(move t)
+    }
+    check_history_matches(source, triggers.view_of(), ids)?
+    move triggers
+}

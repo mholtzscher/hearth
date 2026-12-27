@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+"""Verify controlled admissions, then kill an isolated writer at the Devices commit."""
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+
+ROOT = Path(__file__).resolve().parents[1]
+BLOOD = ROOT / "blood"
+
+
+def verify_fixture(target, env):
+    # A nonempty target selects scripts/test-blood's native-only exec branch.
+    result = subprocess.run(
+        ["mise", "run", "--skip-tools", "--output", "interleave", "--quiet",
+         "blood-test", "--", target, "--timeout", "20", "--json"],
+        cwd=ROOT, env=env, stdout=subprocess.PIPE, timeout=300,
+    )
+    if result.returncode:
+        raise SystemExit(f"{target}: focused task exited {result.returncode}")
+    try:
+        verdict = json.loads(result.stdout)
+    except ValueError:
+        raise SystemExit(f"{target}: expected a Blood JSON verdict") from None
+    if (not isinstance(verdict, dict) or verdict.get("ok") is not True
+            or type(verdict.get("passed")) is not int or verdict["passed"] <= 0
+            or any(verdict.get(key) != 0 for key in ("failed", "refused", "omitted", "skipped"))):
+        raise SystemExit(f"{target}: expected passes without failures, refusals, omissions or skips")
+    print(f"{target}: {verdict['passed']} passed", flush=True)
+
+
+def main():
+    env = os.environ.copy()
+    env.pop("BLOOD_DB", None)
+    env["BLOOD_OFFLINE"] = "1"
+    verify_fixture("hearthd/src/household_tests.blood", env)
+    verify_fixture("hearthd/src/core/automations/uncertainty_tests.blood", env)
+
+    entry = BLOOD / "tests/cut.blood"
+    if not entry.is_file():
+        raise SystemExit("Missing instrumented child: blood/tests/cut.blood")
+    with tempfile.TemporaryDirectory(prefix="hearth-cut-build-") as directory:
+        root = Path(directory).resolve()
+        release = root / "hearthd"
+        subprocess.run(
+            [ROOT / "scripts/blood-build", "--output", release],
+            cwd=root, env=env, check=True,
+        )
+        child = root / "cut"
+        subprocess.run(
+            [ROOT / "scripts/blood-build", "--cut", "--output", child],
+            cwd=root, env=env, check=True,
+        )
+        subprocess.run(
+            [sys.executable, "-B", BLOOD / "tests/interrupted.py", child, release],
+            cwd=root, env=env, check=True, timeout=90,
+        )
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,49 @@
+namespace hearthd
+
+@derive(Copy)
+pub enum RunFault {
+    Prepare, TransactionOpen, Stopping, Admission(core.automations.AdmissionError),
+    Command(CommandPersistenceError), Invocation(InvocationFailure), Execution(hearthd.core.automations.ExecutionError), Storage(hearthd.storage.StorageError),
+    Delivery(DeliveryFailure), WriteTimeout,
+}
+
+@derive(Copy)
+pub enum RunOutcome {
+    Succeeded, Failed, Interrupted(RunFault),
+    Unresolved { cause: RunFault, cleanup: Option<RunFault> },
+}
+
+pub struct RunResult { pub run: hearthd.core.automations.RunId, pub outcome: RunOutcome }
+
+pub fn Runs.command(mut owner: Runs, result: CommandResult) -> bool needs { std.sys.Clock } {
+    let .Some(reply) = owner.effects.command(result) else { return false }
+    let .Some(cursor) = owner.pending.remove(reply.run.as_str()) else { return false }
+    if result is .PersistenceFailed { cause, .. } {
+        owner.ready.push(.Cleanup(move reply.run, .Command(cause), write_budget()))
+    } else {
+        owner.ready.push(.Resume(move cursor, .Receipt(move reply.receipt), write_budget()))
+    }
+    true
+}
+
+pub fn Runs.delivery(mut owner: Runs, result: DeliveryResult) -> bool needs { std.sys.Clock } {
+    let .Some(reply) = owner.effects.delivery(result) else { return false }
+    let .Some(cursor) = owner.pending.remove(reply.run.as_str()) else { return false }
+    if result is .PersistenceFailed { cause, .. } {
+        owner.ready.push(.Cleanup(move reply.run, .Delivery(cause), write_budget()))
+    } else {
+        owner.ready.push(.Resume(move cursor, .Receipt(move reply.receipt), write_budget()))
+    }
+    true
+}
+
+pub fn Runs.invocation(mut owner: Runs, result: InvocationResult) -> bool needs { std.sys.Clock } {
+    let .Some(reply) = owner.effects.invocation(result) else { return false }
+    let .Some(cursor) = owner.pending.remove(reply.run.as_str()) else { return false }
+    if result is .PersistenceFailed { cause, .. } {
+        owner.ready.push(.Cleanup(move reply.run, .Invocation(cause), write_budget()))
+    } else {
+        owner.ready.push(.Resume(move cursor, .Receipt(move reply.receipt), write_budget()))
+    }
+    true
+}

@@ -1,0 +1,19 @@
+#!/usr/bin/env python3
+"""Run the compiler and search paths verified by blood-native."""
+import json
+import os
+from pathlib import Path
+import platform
+import sys
+
+prefix = Path(__file__).resolve().parents[1] / ".data/blood-native"
+try:
+    state = json.loads((prefix / "state.json").read_text())
+    if state["platform"] != f"{platform.system()}-{platform.machine()}":
+        sys.exit("blood-cc: native libraries are for another platform; run scripts/blood-native")
+    os.environ["CPATH"] = os.pathsep.join([str(prefix / "include"), *state["includes"]])
+    os.environ["LIBRARY_PATH"] = os.pathsep.join([str(prefix / "lib"), *state["libs"]])
+    compiler = state["compiler"]
+    os.execv(compiler, [compiler, *sys.argv[1:]])
+except (OSError, ValueError, KeyError, TypeError) as error:
+    sys.exit(f"blood-cc: run scripts/blood-native to restore the toolchain: {error}")

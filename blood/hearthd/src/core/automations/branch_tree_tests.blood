@@ -1,0 +1,46 @@
+namespace hearthd.core.automations
+
+test "Choose replays one structured State across alternatives with exact selected numbers" {
+    provide { hearthd.telemetry.Completion.Discard, std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("watering.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-10-03T12:00:00Z")?
+        let empty = sdk.Object.parse("{}")?
+        let values = BindingSnapshot.new(empty.clone(), empty.clone(), empty.clone(), move empty)?
+        let site = hearthd.core.devices.garden(mut db, at)?
+        let fact = hearthd.core.devices.report_tree(mut db, site, "1", 4.0)?
+        let _ = hearthd.core.devices.DeviceFact.consume(move fact)
+        let key = site.entity.as_str()
+        let dry = snapshot_leaf("dry", key, "/garden", r#"{"zones":[]}"#)
+        let ready = snapshot_leaf("ready", key, "/garden", r#"{"zones":[{"moisture":42,"sample":9007199254740993},null],"enabled":true}"#)
+        let raw = r#"[{"id":"watering","kind":"choose","branches":[{"id":"idle","conditions":DRY,"steps":[{"id":"wait","kind":"delay","duration_ms":1}]},{"id":"water","conditions":READY,"steps":[{"id":"soak","kind":"delay","duration_ms":5000}]}]}]"#
+        let steps = decode_steps(raw.replace("DRY", dry).replace("READY", ready))?
+        db.batch("""
+            BEGIN;
+            UPDATE entity_states SET observed_at='2026-10-03T11:59:59.000000000Z',
+                value_json='{"garden":{"zones":[{"sample":9007199254740993,"moisture":4.20e1},null],"enabled":true}}'
+            """)?
+        let decision = evaluate_branch(mut db, steps[0], [], values, at)?
+        db.batch("ROLLBACK")?
+        let stored = decision.json()
+        let selected = r#""selected_value":{"enabled":true,"zones":[{"moisture":4.20e1,"sample":9007199254740993},null]}"#
+        assert stored.split(selected).len() == 3
+        let replay = decode_branch_decision(steps[0], [], at, stored)?
+        assert replay.json() == stored
+        let .Selected(.Chosen(id)) = replay.transition() else { fail PathError.WrongSelection }
+        assert id == "water"
+        // The first root remains false even with this edit. Only snapshot
+        // consistency can reject two distinct readings of the same pointer.
+        let parts = stored.split("\"branch_id\":\"water\"")
+        assert parts.len() == 2
+        for altered in [parts[0].replace("4.20e1", "41"), parts[0].replace("11:59:59Z", "12:00:00Z")] {
+            let bad = "$altered\"branch_id\":\"water\"${parts[1]}"
+            assert bad != stored && (try decode_branch_decision(steps[0], [], at, bad)).is_err()
+        }
+        for bad in [stored.replace("9007199254740993", "9007199254740992"), stored.replace(selected, "\"selected_value\":[]")] {
+            assert (try decode_branch_decision(steps[0], [], at, bad)).is_err()
+        }
+    }
+}

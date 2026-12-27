@@ -1,0 +1,268 @@
+namespace hearthd.core.automations
+
+// Bounded rejection-only schema scan. A real document/node/array/map/depth
+// bound stops all further work; ordinary structural issues accumulate.
+priv struct DiagnosticScan {
+    priv first: Option<DefinitionDiagnostic>,
+    priv rest: Vec<DefinitionDiagnostic>,
+    priv stopped: bool,
+    priv condition_nodes: u64,
+    priv step_nodes: u64,
+    priv effects: u64,
+}
+
+priv struct DiagnosticObject {
+    priv keys: Vec<str>,
+    priv raws: Vec<str>,
+    priv duplicate: bool,
+}
+
+priv fn scan_new() -> DiagnosticScan {
+    DiagnosticScan {
+        first: .None, rest: [], stopped: false, condition_nodes: 0, step_nodes: 0, effects: 0,
+    }
+}
+
+priv fn scan_push(mut scan: DiagnosticScan, move issue: DefinitionDiagnostic) {
+    if scan.stopped { return }
+    if scan.first.is_none() { scan.first = .Some(move issue) }
+    else { scan.rest.push(move issue) }
+}
+
+priv fn scan_abort(mut scan: DiagnosticScan, move issue: DefinitionDiagnostic) {
+    if scan.stopped { return }
+    if scan.first.is_none() { scan.first = .Some(move issue) }
+    else { scan.rest.push(move issue) }
+    scan.stopped = true
+}
+
+priv fn scan_finish(move scan: DiagnosticScan) -> Option<DefinitionIssues> {
+    let .Some(first) = scan.first else { return .None }
+    .Some(DefinitionIssues { first: move first, rest: move scan.rest })
+}
+
+priv fn diagnostic_raw(cursor: std.json.Cursor) -> Option<str> {
+    let bytes = cursor.raw() ?? return .None
+    let text = std.text.from_utf8_slice(bytes) ?? return .None
+    .Some(text)
+}
+
+priv fn raw_is_object(cursor: std.json.Cursor) -> bool {
+    let raw = diagnostic_raw(cursor) ?? return false
+    raw.trim().starts_with("{")
+}
+
+priv fn raw_is_array(cursor: std.json.Cursor) -> bool {
+    let raw = diagnostic_raw(cursor) ?? return false
+    raw.trim().starts_with("[")
+}
+
+priv fn rune_count(text: str) -> u64 {
+    let count: u64 = 0
+    for _ in text.chars() { count += 1 }
+    count
+}
+
+priv fn valid_range(text: str, min: u64, max: u64) -> bool {
+    let n = rune_count(text)
+    n >= min && n <= max
+}
+
+// JSON Schema pattern \S uses Go's ASCII whitespace class.
+priv fn expression_has_content(text: str) -> bool {
+    for c in text.chars() {
+        if c != 0x09 && c != 0x0A && c != 0x0C && c != 0x0D && c != 0x20 { return true }
+    }
+    false
+}
+
+priv fn expression_schema_valid(text: str) -> bool {
+    valid_range(text, 1, 4096) && expression_has_content(text)
+}
+
+priv fn slug_valid(text: str) -> bool {
+    (try sdk.EntityKey.parse(text)).is_ok()
+}
+
+priv fn destination_valid(text: str) -> bool {
+    (try sdk.DestinationId.parse(text)).is_ok()
+}
+
+priv fn automation_valid(text: str) -> bool {
+    if text.len() != 40 || !text.starts_with("aut_") { return false }
+    (try sdk.EntityId.parse("ent_${text[4..40]}")).is_ok()
+}
+
+priv fn fingerprint_valid(text: str) -> bool {
+    step_fingerprint(text)
+}
+
+priv fn read_object_view(cursor: std.json.Cursor) -> Option<DiagnosticObject> {
+    let fields = cursor
+    let object = DiagnosticObject { keys: [], raws: [], duplicate: false }
+    loop {
+        let next_field = fields.next_field() ?? return .None
+        let .Some(field) = next_field else { break }
+        let key = field.key_str() ?? return .None
+        let raw = diagnostic_raw(field.value) ?? return .None
+        if object.keys.contains(key) {
+            object.duplicate = true
+        } else {
+            object.keys.push(key.clone())
+            object.raws.push(move raw)
+        }
+    }
+    .Some(object)
+}
+
+priv fn object_has(object: DiagnosticObject, key: str) -> bool {
+    for i in 0..object.keys.len() {
+        if object.keys[i] == key { return true }
+    }
+    false
+}
+
+priv fn object_field(object: DiagnosticObject, key: str) -> Option<str> {
+    for i in 0..object.keys.len() {
+        if object.keys[i] == key {
+            return .Some(object.raws[i].clone())
+        }
+    }
+    .None
+}
+
+priv fn object_text(object: DiagnosticObject, key: str) -> str {
+    let .Some(raw_raw) = object_field(object, key) else { return "" }
+    let cursor = std.json.Cursor.new(raw_raw)
+    cursor.as_str() ?? ""
+}
+
+priv fn object_begin(mut scan: DiagnosticScan, object: DiagnosticObject, path: str, required: Vec<str>) {
+    if scan.stopped { return }
+    for key in required {
+        if !object_has(object, key) {
+            scan_push(mut scan, issue_with_code("$path/$key", "missing_property"))
+        }
+    }
+}
+
+priv fn object_end(mut scan: DiagnosticScan, object: DiagnosticObject, path: str, allowed: Vec<str>) {
+    if scan.stopped { return }
+    let unknown = false
+    for i in 0..object.keys.len() {
+        if !allowed.contains(object.keys[i]) { unknown = true }
+    }
+    if unknown {
+        let issue = issue_with_code(path, "unknown_property")
+        issue.allowed = allowed.clone()
+        issue.allowed.sort()
+        scan_push(mut scan, move issue)
+    }
+    if object.duplicate {
+        scan_push(mut scan, invalid_at(path))
+    }
+}
+
+priv fn check_string_range(mut scan: DiagnosticScan, object: DiagnosticObject, key: str, path: str, min: u64, max: u64) {
+    if scan.stopped { return }
+    let .Some(cursor_raw) = object_field(object, key) else { return }
+    let cursor = std.json.Cursor.new(cursor_raw)
+    let text = cursor.as_str() ?? {
+        scan_push(mut scan, invalid_at(path))
+        return
+    }
+    if !valid_range(text, min, max) { scan_push(mut scan, invalid_at(path)) }
+}
+
+priv fn check_expression_field(mut scan: DiagnosticScan, object: DiagnosticObject, key: str, path: str) {
+    if scan.stopped { return }
+    let .Some(cursor_raw) = object_field(object, key) else { return }
+    let cursor = std.json.Cursor.new(cursor_raw)
+    let text = cursor.as_str() ?? {
+        scan_push(mut scan, invalid_at(path))
+        return
+    }
+    if !expression_schema_valid(text) { scan_push(mut scan, invalid_at(path)) }
+}
+
+priv fn check_boolean_field(mut scan: DiagnosticScan, object: DiagnosticObject, key: str, path: str) {
+    if scan.stopped { return }
+    let .Some(cursor_raw) = object_field(object, key) else { return }
+    let cursor = std.json.Cursor.new(cursor_raw)
+    let .Some(raw) = diagnostic_raw(cursor) else {
+        scan_push(mut scan, invalid_at(path))
+        return
+    }
+    let text = raw.trim()
+    if text != "true" && text != "false" { scan_push(mut scan, invalid_at(path)) }
+}
+
+priv fn check_integer_field(mut scan: DiagnosticScan, object: DiagnosticObject, key: str, path: str, min: u64, max: u64) {
+    if scan.stopped { return }
+    let .Some(cursor_raw) = object_field(object, key) else { return }
+    let cursor = std.json.Cursor.new(cursor_raw)
+    let .Some(raw) = diagnostic_raw(cursor) else {
+        scan_push(mut scan, invalid_at(path))
+        return
+    }
+    let value = std.json.decode<u64>(raw.trim()) ?? {
+        scan_push(mut scan, invalid_at(path))
+        return
+    }
+    if value < min || value > max { scan_push(mut scan, invalid_at(path)) }
+}
+
+priv fn check_enum_field(mut scan: DiagnosticScan, object: DiagnosticObject, key: str, path: str, allowed: Vec<str>) {
+    if scan.stopped { return }
+    let .Some(cursor_raw) = object_field(object, key) else { return }
+    let cursor = std.json.Cursor.new(cursor_raw)
+    let text = cursor.as_str() ?? {
+        scan_push(mut scan, invalid_at(path))
+        return
+    }
+    if !allowed.contains(text) { scan_push(mut scan, invalid_at(path)) }
+}
+
+priv fn check_slug_field(mut scan: DiagnosticScan, object: DiagnosticObject, key: str, path: str) {
+    if scan.stopped { return }
+    let .Some(cursor_raw) = object_field(object, key) else { return }
+    let cursor = std.json.Cursor.new(cursor_raw)
+    let text = cursor.as_str() ?? {
+        scan_push(mut scan, invalid_at(path))
+        return
+    }
+    if !slug_valid(text) { scan_push(mut scan, invalid_at(path)) }
+}
+
+priv fn check_destination_field(mut scan: DiagnosticScan, object: DiagnosticObject, key: str, path: str) {
+    if scan.stopped { return }
+    let .Some(cursor_raw) = object_field(object, key) else { return }
+    let cursor = std.json.Cursor.new(cursor_raw)
+    let text = cursor.as_str() ?? {
+        scan_push(mut scan, invalid_at(path))
+        return
+    }
+    if !destination_valid(text) { scan_push(mut scan, invalid_at(path)) }
+}
+
+priv fn check_automation_field(mut scan: DiagnosticScan, object: DiagnosticObject, key: str, path: str) {
+    if scan.stopped { return }
+    let .Some(cursor_raw) = object_field(object, key) else { return }
+    let cursor = std.json.Cursor.new(cursor_raw)
+    let text = cursor.as_str() ?? {
+        scan_push(mut scan, invalid_at(path))
+        return
+    }
+    if !automation_valid(text) { scan_push(mut scan, invalid_at(path)) }
+}
+
+priv fn check_fingerprint_field(mut scan: DiagnosticScan, object: DiagnosticObject, key: str, path: str) {
+    if scan.stopped { return }
+    let .Some(cursor_raw) = object_field(object, key) else { return }
+    let cursor = std.json.Cursor.new(cursor_raw)
+    let text = cursor.as_str() ?? {
+        scan_push(mut scan, invalid_at(path))
+        return
+    }
+    if !fingerprint_valid(text) { scan_push(mut scan, invalid_at(path)) }
+}

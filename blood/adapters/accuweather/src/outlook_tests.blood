@@ -1,0 +1,19 @@
+namespace accuweather
+
+test "Mold omission clears only the new snapshot and never substitutes zero or tomorrow's reading" {
+    let tree = r#"{"Name":"Tree","Category":"High","CategoryValue":4,"Value":120}"#
+    let mold = r#"{"Name":"Mold","Category":"Moderate","CategoryValue":2,"Value":250}"#
+    let full = snapshots(response_with("$tree,$mold"), received())?
+    assert number(full[6]) == .Some(2.0) && number(full[7]) == .Some(250.0)
+    let body = response_with(tree).replace("]}]}", "]},{\"Date\":\"2026-05-02T07:00:00-04:00\",\"AirAndPollen\":[$mold]}]}")
+    let partial = snapshots(body, received())?
+    assert partial[6].value.is_none() && partial[7].value.is_none()
+    let .Some(.DailyOutlook(outlook)) = partial[9].value else { assert false; return }
+    let periods = outlook.periods()
+    let key = sdk.SeriesKey.parse("mold")?
+    assert periods.len() == 2 && periods[1].date().as_str() == "2026-05-02"
+    assert !periods[0].values().contains(key) && !periods[0].details().contains(key)
+    assert periods[1].values().get(key)? == 2.0 && periods[1].details().get(key)? == 250.0
+    let restored = snapshots(response_with(mold), received())?
+    assert number(restored[6]) == .Some(2.0) && restored[0].value.is_none()
+}

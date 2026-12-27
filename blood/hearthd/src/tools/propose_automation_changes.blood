@@ -1,0 +1,56 @@
+namespace hearthd.tools
+
+pub fn automation_changes_tool(schema: str) -> hearthd.core.agent.ModelTool {
+    hearthd.core.agent.ModelTool {
+        name: "propose_automation_changes",
+        description: "Add small edits to this turn's selected Automation draft. Give a short summary for the person and ordered changes targeting stable IDs. Each successful proposal becomes the draft for the next call this turn. On success, tell the person the change was added to their draft and to save when it looks right. Failed calls leave it unchanged. Never saves or runs it.",
+        input_schema: schema.clone(),
+    }
+}
+
+// Adopt next only after committing this tool observation.
+pub struct AutomationProposal {
+    pub result: ToolResult
+    pub next: hearthd.core.agent.Context
+}
+
+priv fn reject_change(message: str) -> ToolResult {
+    ToolResult { failed: true, content: message.clone() }
+}
+
+priv fn proposal_summary(p: Parameters) -> str fails { ToolResult } {
+    let bad = reject_change("Expected a summary of 1–240 characters and a changes array.")
+    if p.keys.len() != 2 || !(p.lookup("changes") is .Some(.List(_))) { fail bad }
+    let summary = p.text("summary") ?? fail bad
+    if summary.trim().is_empty() { fail bad }
+    let count: u64 = 0
+    for _ in summary.chars() {
+        count += 1
+        if count > 240 { fail bad }
+    }
+    move summary
+}
+
+pub fn propose_automation_changes(mut db: hearthd.storage.Database, context: hearthd.core.agent.Context, p: Parameters)
+    -> AutomationProposal needs { hearthd.storage.SQLite, hearthd.core.Digest, std.sys.Clock, std.sys.Random } fails { ToolResult } {
+    let summary = proposal_summary(p)?
+    let .Some(changes) = p.lookup("changes") else { fail internal_error() }
+    let .Automation(value) = context else { fail reject_change("invalid draft definition") }
+    let draft = selected_draft(value)?
+    let text = apply_changes(draft.definition_json, changes) catch { e => fail reject_change(e.code) }
+    let input = draft_presentation(draft, text)
+    let _ = hearthd.core.automations.present_automation(mut db, input) catch {
+        hearthd.core.automations.PresentationError.InvalidDefinition(issues) => fail definition_failure(issues),
+        hearthd.core.automations.PresentationError.NotFound => fail missing_automation(),
+        hearthd.core.automations.PresentationError.InvalidArguments => fail failure("invalid_automation", "invalid automation request", "{}"),
+        _ => fail internal_error(),
+    }
+    let uuid = std.Uuid.v7() ?? fail internal_error()
+    let hash = hearthd.core.sha256_hex(draft.definition_json) ?? fail internal_error()
+    let base = draft_base(draft, hash)
+    let artifact = "{\"kind\":\"hearth.automation_changes\",\"artifact_id\":\"aart_$uuid\",\"schema_version\":1,\"base\":$base,"
+    artifact.push("\"summary\":${std.json.encode(summary)},\"changes\":${std.json.encode(changes)},\"definition_json\":${std.json.encode(text)}}")
+    if artifact.len() > 1048576 { fail reject_change("Automation change proposal exceeds 1 MiB. Propose fewer changes.") }
+    let next = next_draft(value.clone(), move text)?
+    AutomationProposal { result: success_json(move artifact), next: move next }
+}

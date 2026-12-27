@@ -1,0 +1,52 @@
+namespace hearthd.core.devices
+
+@derive(Copy)
+pub enum EventFilter { All, Accepted, Rejected }
+pub enum EventEvidence { Accepted(sdk.EventName), Rejected(sdk.EventRejection) }
+pub struct EventHistoryEntry {
+    pub id: sdk.EventId
+    pub order: i64
+    pub adapter_id: str
+    pub runtime_id: str
+    pub correlation: sdk.CorrelationId
+    pub evidence: EventEvidence
+    pub emitted_at: std.time.Timestamp
+    pub received_at: std.time.Timestamp
+    pub recorded_at: std.time.Timestamp
+}
+
+pub struct EventPage { pub items: Vec<EventHistoryEntry>, pub next: Option<i64> }
+
+pub fn list_entity_events(mut db: hearthd.storage.Database, entity: sdk.EntityId, filter: EventFilter,
+    before: Option<i64>, limit: u64) -> EventPage needs { hearthd.storage.SQLite }
+    fails { HistoryError, hearthd.storage.StorageError } {
+    let boundary = before ?? std.i64.MAX
+    if boundary < 1 || limit < 1 || limit > 200 { fail HistoryError.InvalidPage }
+    let sql = """
+        SELECT o.receive_order,o.event_id,o.adapter_id,o.runtime_id,o.correlation_id,o.disposition,
+               o.rejection_code,o.name,o.emitted_at,o.received_at,o.recorded_at
+        FROM entities e LEFT JOIN entity_events o ON o.entity_id=e.id AND o.receive_order < ?
+        """
+    sql.push(match filter {
+        .All => "",
+        .Accepted => " AND o.disposition='accepted'",
+        .Rejected => " AND o.disposition='rejected'",
+    })
+    sql.push(" WHERE e.id=? ORDER BY o.receive_order DESC LIMIT ?")
+    let items: Vec<EventHistoryEntry> = []
+    let found = false
+    db.query(sql, [.Integer(boundary), .Text(entity.as_str().to_owned()), .Integer(limit.to_i64() + 1)]) { row =>
+        found = true
+        if row[0] is .Null { return .Ok(()) }
+        let .Ok(item) = try event_from_row(row) else { return .Err(.InvalidColumn) }
+        items.push(move item)
+        .Ok(())
+    }?
+    if !found { fail HistoryError.EntityNotFound }
+    let next: Option<i64> = .None
+    if items.len() > limit {
+        let _ = items.pop() ?? fail hearthd.storage.StorageError.InvalidColumn
+        next = .Some(items[limit - 1].order)
+    }
+    EventPage { items: move items, next }
+}

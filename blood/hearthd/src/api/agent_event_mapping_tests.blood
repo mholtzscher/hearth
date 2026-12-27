@@ -1,0 +1,50 @@
+namespace hearthd.api
+
+test "agent SSE has one JSON line, string arguments and optional fields" {
+    let prep = hearthd.core.agent.Preparing { id: "q", name: "ask_user" }
+    assert agent_frame(.Preparing(prep)) == "event: tool.preparing\ndata: {\"type\":\"tool.preparing\",\"call_id\":\"q\",\"name\":\"ask_user\"}\n\n"
+    let call = hearthd.core.agent.ToolCall { id: "q", name: "ask_user", arguments: "{\"q\":\"茶\"}" }
+    assert agent_frame(.ToolStarted(call)) == "event: tool.started\ndata: {\"type\":\"tool.started\",\"call_id\":\"q\",\"name\":\"ask_user\",\"arguments\":\"{\\\"q\\\":\\\"茶\\\"}\"}\n\n"
+    assert agent_frame(.Finished { reply: "茶\n☕", tool_calls: [] }) == "event: turn.finished\ndata: {\"type\":\"turn.finished\",\"reply\":\"茶\\n☕\"}\n\n"
+    assert agent_frame(.Finished { reply: "", tool_calls: ["ask_user"] }) == "event: turn.finished\ndata: {\"type\":\"turn.finished\",\"tool_calls\":[\"ask_user\"]}\n\n"
+}
+
+test "transport failure exposes only the durable warning followed by an opaque failure" {
+    let trace = hearthd.core.agent.TurnTrace.new()
+    let row = hearthd.core.agent.StoredMessage {
+        id: 9, created_at: std.time.parse_rfc3339("2026-01-01T00:00:00Z")?,
+        message: .Tool { call_id: "f", name: "read", content: hearthd.core.agent.FAILED_TOOL_OUTCOME, modeled_failure: false },
+    }
+    let events = trace.record(row)
+    assert events.len() == 1
+    assert agent_frame(events[0]) == "event: tool.finished\ndata: {\"type\":\"tool.finished\",\"call_id\":\"f\",\"name\":\"read\",\"result\":\"error: agent tool call failed; effect outcome unknown. Do not automatically repeat this call. Inspect durable evidence before deciding what happened.\"}\n\n"
+    assert agent_frame(.Failed(.Failed)) == "event: turn.failed\ndata: {\"type\":\"turn.failed\",\"error\":\"agent turn failed\"}\n\n"
+    assert turn_failure_text(.Deadline) == "agent turn timed out"
+    assert turn_failure_text(.Cancelled) == "agent turn canceled"
+    assert turn_failure_text(.Continues) == "agent turn continues in the background"
+    assert turn_failure_text(.AdmissionClosed) == "agent admission is unavailable"
+}
+
+test "both automation formats share one presentation event and views retain their definition" {
+    let definition = std.json.Value.parse("{}")?
+    assert agent_frame(.Presented { call_id: "v", artifact: .View { artifact_id: "a", definition } }) == "event: view.presented\ndata: {\"type\":\"view.presented\",\"call_id\":\"v\",\"artifact\":{\"kind\":\"hearth.view\",\"artifact_id\":\"a\",\"definition\":{}}}\n\n"
+    for kind in ["hearth.automation", "hearth.automation_changes"] {
+        let raw = "{\"kind\":\"$kind\"}"
+        let value = std.json.Value.parse(raw)?
+        let item: hearthd.core.agent.Artifact = if kind == "hearth.automation" { .Automation(value) } else { .Changes(value) }
+        assert agent_frame(.Presented { call_id: "t", artifact: item }) == "event: automation.presented\ndata: {\"type\":\"automation.presented\",\"call_id\":\"t\",\"artifact\":$raw}\n\n"
+    }
+}
+
+test "serialized tool preview clips a split rune and leaves history intact" {
+    let prefix = ""
+    for i in 0..3999 { prefix.push("x") }
+    let trace = hearthd.core.agent.TurnTrace.new()
+    let row = hearthd.core.agent.StoredMessage {
+        id: 3, created_at: std.time.parse_rfc3339("2026-01-01T00:00:00Z")?,
+        message: .Tool { call_id: "c", name: "read", content: "${prefix}界tail", modeled_failure: true },
+    }
+    let events = trace.record(row)
+    assert agent_frame(events[0]) == "event: tool.finished\ndata: {\"type\":\"tool.finished\",\"call_id\":\"c\",\"name\":\"read\",\"result\":\"${prefix}…[truncated]\"}\n\n"
+    assert row.message is .Tool { content, .. } && content.ends_with("界tail")
+}

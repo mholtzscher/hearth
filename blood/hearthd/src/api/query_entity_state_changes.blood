@@ -1,0 +1,126 @@
+namespace hearthd.api
+
+@derive(Copy)
+priv enum ChangeInputError { Invalid, Bucket, Duration }
+
+priv fn change_object(body: [u8], keys: Vec<str>) -> Map<str,str> fails { ChangeInputError } {
+    let fields: Map<str,str> = Map.new()
+    let cursor = std.json.Cursor.new(body)
+    loop {
+        let .Some(field) = cursor.next_field() ?? fail .Invalid else { break }
+        let key = field.key_str() ?? fail .Invalid
+        if !keys.contains(key) || fields.contains(key) { fail .Invalid }
+        let raw = std.text.from_utf8_slice(field.value.raw() ?? fail .Invalid) ?? fail .Invalid
+        if raw == "null" { fail .Invalid }
+        fields.insert(move key, move raw)
+    }
+    if !cursor.at_end() { fail .Invalid }
+    move fields
+}
+
+priv fn change_string(fields: Map<str,str>, key: str) -> str fails { ChangeInputError } {
+    let raw = fields.get(key) ?? fail .Invalid
+    std.json.decode<str>(raw) ?? fail .Invalid
+}
+
+priv fn change_width(raw: str) -> Option<i64> fails { ChangeInputError } {
+    let result = change_object(raw, ["kind", "bucket"])?
+    let kind = change_string(result, "kind")?
+    if kind != "timeline" && kind != "summary" { fail .Invalid }
+    let .Some(value) = result.lookup("bucket") else {
+        if kind == "summary" { fail .Bucket }
+        return .None
+    }
+    let bucket = change_object(value, ["duration", "alignment"])?
+    if change_string(bucket, "alignment")? != "range_start" { fail .Invalid }
+    let duration = change_string(bucket, "duration")?
+    if kind == "timeline" { fail .Bucket }
+    .Some(change_duration(duration)?)
+}
+
+priv fn change_input(entity: sdk.EntityId, body: [u8]) -> hearthd.core.devices.ChangeQuery fails { ChangeInputError } {
+    std.bytes.validate_utf8(body) ?? fail .Invalid
+    if !paired_surrogates(body) { fail .Invalid }
+    let fields = change_object(body, ["range", "select_field", "result"])?
+    let field = change_string(fields, "select_field")?
+    if !hearthd.core.devices.change_field_valid(field) { fail .Invalid }
+    let raw = fields.get("range") ?? fail .Invalid
+    let window = change_object(raw, ["from", "to"])?
+    let start = std.time.parse_rfc3339(change_string(window, "from")?) ?? fail .Invalid
+    let end = std.time.parse_rfc3339(change_string(window, "to")?) ?? fail .Invalid
+    let width = change_width(fields.get("result") ?? fail .Invalid)?
+    hearthd.core.devices.ChangeQuery { entity: entity.clone(), field: move field, start, end, bucket_ns: width }
+}
+
+/// POST /v1/entities/{entity_id}/state/changes after method and path dispatch.
+pub fn query_entity_state_changes(mut db: hearthd.storage.Database, target: Target, content_type: Option<str>,
+    body: [u8], now: std.time.Timestamp) -> Response needs { hearthd.storage.SQLite } {
+    if target.segments.len() != 5 { return problem(404, "not found") }
+    if body.len() > 1048576 { return problem(413, "request body is too large limit=1048576 bytes") }
+    if body.is_empty() { return problem(400, "request body is required") }
+    let header = content_type ?? ""
+    let media = std.text.splitn(header, ";", 2)
+    if std.text.ascii_lower_str(media[0].trim()) != "application/json" {
+        return change_problem(415, "invalid_query", "Expected application/json.", "")
+    }
+    let entity = sdk.EntityId.parse(target.segments[2]) ?? return change_problem(400, "invalid_query", "Invalid Entity ID.", "")
+    let q = change_input(entity, body) catch {
+        ChangeInputError.Invalid => return change_problem(400, "invalid_query", "Invalid query body.", ""),
+        ChangeInputError.Bucket => return change_problem(400, "invalid_query", "Invalid query body.", "result.bucket"),
+        ChangeInputError.Duration => return change_problem(400, "invalid_query", "Invalid bucket duration.", "result.bucket.duration"),
+    }
+    match try hearthd.core.devices.query_state_changes(mut db, q, now) {
+        .Err(reason) => change_failure(reason),
+        .Ok(answer) => change_response(q, answer),
+    }
+}
+
+priv fn change_duration(value: str) -> i64 fails { ChangeInputError } {
+    if value == "0" || value == "+0" || value == "-0" { return 0 }
+    let i: u64 = if value.starts_with("+") || value.starts_with("-") { 1 } else { 0 }
+    if i == value.len() { fail .Duration }
+    let negative = value.starts_with("-")
+    let limit = std.i64.MAX.to_u64() + if negative { 1 } else { 0 }
+    let total: u64 = 0
+    while i < value.len() {
+        let start = i
+        while i < value.len() && std.text.is_ascii_digit(value.byte(i)) { i += 1 }
+        let integer = i > start
+        let count: u64 = if integer { std.num.parse_u64(value[start..i]) ?? fail .Duration } else { 0 }
+        if i < value.len() && value.byte(i) == '.' { i += 1 }
+        let point = i
+        while i < value.len() && std.text.is_ascii_digit(value.byte(i)) { i += 1 }
+        if !integer && point == i { fail .Duration }
+        let unit = i
+        while i < value.len() && !std.text.is_ascii_digit(value.byte(i)) && value.byte(i) != '.' { i += 1 }
+        let scale: u64 = match value[unit..i] {
+            "h" => 3_600_000_000_000,
+            "m" => 60_000_000_000,
+            "s" => 1_000_000_000,
+            "ms" => 1_000_000,
+            "us" => 1000,
+            "µs" => 1000,
+            "μs" => 1000,
+            "ns" => 1,
+            _ => fail .Duration,
+        }
+        if count > (limit - total) / scale { fail .Duration }
+        total += count * scale
+        // Match time.ParseDuration's leadingFraction and floating-point scaling.
+        let digits: u64 = 0
+        let divisor: f64 = 1.0
+        for j in point..unit {
+            let d = (value.byte(j) - '0').to_u64()
+            if digits > (std.i64.MAX.to_u64() + 1 - d) / 10 { break }
+            digits = digits * 10 + d
+            divisor *= 10.0
+        }
+        let nanos = digits.to_f64() * (scale.to_f64() / divisor)
+        if !(nanos >= 0.0 && nanos <= scale.to_f64()) { fail .Duration }
+        let fraction = nanos.to_u64()
+        if fraction > limit - total { fail .Duration }
+        total += fraction
+    }
+    if total > std.i64.MAX.to_u64() { return std.i64.MIN }
+    if negative { -total.to_i64() } else { total.to_i64() }
+}

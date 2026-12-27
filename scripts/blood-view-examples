@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""Exercise the shared view contracts against the native Core operations."""
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+CONTRACT = ROOT / "contracts/views/v1"
+TARGET = Path("hearthd/src/core/views/view_examples_tests.blood")
+
+
+def native(work):
+    shutil.copytree(ROOT / "blood", work / "blood", ignore=shutil.ignore_patterns(".blood", "cache"))
+    shutil.copyfile(ROOT / "blood/tests/view_examples.blood", work / "blood" / TARGET)
+    (work / "scripts").mkdir()
+    shutil.copy2(ROOT / "scripts/test-blood", work / "scripts/test-blood")
+    for name in ("mise.toml", "mise.lock"):
+        (work / name).symlink_to((ROOT / name).resolve())
+    env = dict(os.environ, HEARTH_VIEW_DIR=str(work), MISE_OFFLINE="1",
+               MISE_AUTO_INSTALL="0", MISE_TASK_RUN_AUTO_INSTALL="0")
+    command = ["mise", "run", "--skip-tools", "blood-test", "--", str(TARGET),
+               "--timeout", "30", "--json"]
+    with subprocess.Popen(command, cwd=work, env=env, stdout=subprocess.PIPE,
+                          text=True, start_new_session=True) as proc:
+        try:
+            output, _ = proc.communicate(timeout=180)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.communicate()
+            raise SystemExit("native view test exceeded 180 seconds")
+    if proc.returncode:
+        raise SystemExit(output or f"native test exited {proc.returncode}")
+    verdict = json.loads(output)
+    if (verdict["requested_engine"] != "native" or verdict["ok"] is not True or verdict["passed"] != 1 or verdict["executed"] != 1
+            or any(verdict[k] != 0 for k in ("cached", "failed", "refused", "omitted", "skipped"))):
+        raise SystemExit(f"incomplete native verdict: {verdict}")
+
+
+def size_definition(case):
+    counts = case["counts"]
+    children = list("abcdefghi"[:len(counts)])
+    elements = {"root": dict(type="Stack", props=dict(gap="small"), children=children)}
+    for i, count in enumerate(counts):
+        text = "🌡" * count
+        if i == len(counts) - 1:
+            text += case["suffix"]
+        elements[children[i]] = dict(type="Note", props=dict(text=text))
+    return dict(schema_version=1, catalog_version="hearth.dashboard/v1", title="Size",
+                spec=dict(root="root", elements=elements))
+
+
+def main():
+    examples = json.loads((CONTRACT / "examples.json").read_bytes())
+    sizes = json.loads((CONTRACT / "size-cases.json").read_bytes())
+    if len(examples) != 123 or len(sizes) != 4:
+        raise SystemExit("expected 123 view examples and 4 size cases")
+    cases = examples + sizes
+    with tempfile.TemporaryDirectory(dir=ROOT) as directory:
+        work = Path(directory)
+        for i, case in enumerate(cases):
+            size = i >= len(examples)
+            definition = size_definition(case) if size else case["definition"]
+            raw = json.dumps(definition, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+            if size and len(raw.encode()) != case["bytes"]:
+                raise SystemExit(f"{case['name']}: incorrect UTF-8 fixture length")
+            (work / f"{i}.json").write_bytes(raw.encode())
+        native(work)
+        failures = 0
+        for i, case in enumerate(cases):
+            actual = (work / f"{i}.out").read_text("utf-8")
+            if i < len(examples):
+                expected = "ok preserved" if case["valid"] else "invalid preserved"
+            else:
+                expected = "ok preserved" if case["valid"] else "size size"
+            if actual != expected:
+                failures += 1
+                print(f"{case['name']}: expected {expected}, got {actual!r}", file=sys.stderr)
+    print(f"native: 1 executed, 0 cached; {len(cases) - failures}/{len(cases)} "
+          f"write/read pairs matched ({len(examples)} examples, {len(sizes)} size cases)")
+    return int(bool(failures))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

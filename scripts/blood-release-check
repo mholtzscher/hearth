@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""Run synthetic host loopback acceptance checks against the production hearthd release."""
+
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+TESTS = ROOT / "blood/tests"
+BINARY = ROOT / ".data/blood-hearthd/bin/hearthd"
+BUILD = ROOT / "scripts/blood-build"
+SIMULATOR_CONFIG = "configs/scripted.simulator.yaml"
+TEST_TIMEOUT = 300
+BUILD_TIMEOUT = 360
+
+
+def environment(root, *, build=False):
+    env = {
+        "HOME": str(root / "home"),
+        "TMPDIR": str(root / "tmp"),
+        "PATH": "/usr/bin:/bin",
+        "LC_ALL": "C",
+        "TZ": "UTC",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONNOUSERSITE": "1",
+    }
+    if build:
+        # Preserve the offline Blood toolchain and package cache without
+        # inheriting credentials, telemetry or proxy configuration.
+        env["HOME"] = os.environ.get("HOME", env["HOME"])
+        env["PATH"] = os.environ.get("PATH", env["PATH"])
+        if os.environ.get("XDG_CACHE_HOME"):
+            env["XDG_CACHE_HOME"] = os.environ["XDG_CACHE_HOME"]
+        env.update({key: value for key, value in os.environ.items()
+                    if key.startswith("BLOOD_") and key != "BLOOD_DB"})
+        env["BLOOD_OFFLINE"] = "1"
+    return env
+
+
+def check(name, commands):
+    for command, env, timeout in commands:
+        try:
+            child = subprocess.Popen(
+                [str(part) for part in command],
+                cwd=ROOT, env=env, stdin=subprocess.DEVNULL, start_new_session=True,
+            )
+        except OSError as error:
+            print(f"FAIL {name}: {error}", flush=True)
+            return False
+        try:
+            status = child.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(child.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            child.wait()
+            print(f"FAIL {name}: timed out after {timeout}s", flush=True)
+            return False
+        if status:
+            verdict = f"signal {-status}" if status < 0 else f"exit {status}"
+            print(f"FAIL {name}: {verdict}", flush=True)
+            return False
+    print(f"PASS {name}", flush=True)
+    return True
+
+
+def main():
+    try:
+        binary = BINARY.resolve(strict=True)
+    except OSError as error:
+        raise SystemExit(f"missing production binary: {error}") from None
+    if not binary.is_file() or not os.access(binary, os.X_OK):
+        raise SystemExit(f"production binary is not executable: {binary}")
+    if not os.environ.get("BLOOD_CC"):
+        raise SystemExit("BLOOD_CC must be inherited for disposable child builds")
+
+    with tempfile.TemporaryDirectory(prefix="hearth-release-check-") as directory:
+        root = Path(directory).resolve()
+        (root / "home").mkdir()
+        (root / "tmp").mkdir()
+        test_env = environment(root)
+        build_env = environment(root, build=True)
+        binary_arg = str(binary)
+
+        def script(name, *arguments):
+            return [sys.executable, "-B", str(TESTS / f"{name}.py"), *arguments]
+
+        def test(name, *arguments):
+            return (script(name, *arguments), test_env, TEST_TIMEOUT)
+
+        retained = root / "retained"
+        migration_cut = root / "migration-cut"
+        checks = [
+            ("public_contracts.py", [test("public_contracts", binary_arg)]),
+            ("embedded.py", [test("embedded", binary_arg)]),
+            ("agent_journey.py", [test("agent_journey", binary_arg)]),
+            ("chat_journey.py", [test("chat_journey", binary_arg)]),
+            ("dashboard_roundtrip.py", [test("dashboard_roundtrip", binary_arg)]),
+            ("tool_roundtrip.py", [test("tool_roundtrip", binary_arg)]),
+            ("simulator_journey.py",
+             [test("simulator_journey", binary_arg, "--config", SIMULATOR_CONFIG)]),
+            ("migration.py", [test("migration", binary_arg)]),
+            ("telemetry_export.py", [test("telemetry_export", binary_arg)]),
+            ("package_runtime.py", [test("package_runtime")]),
+            ("package_browser.py", [test("package_browser")]),
+            ("migration_compare.py", [
+                ([BUILD, "--retained", "--output", retained], build_env, BUILD_TIMEOUT),
+                test("migration_compare", binary_arg, str(retained)),
+            ]),
+            ("migration_interrupted.py", [
+                ([BUILD, "--migration-cut", "--output", migration_cut], build_env, BUILD_TIMEOUT),
+                test("migration_interrupted", binary_arg, str(migration_cut)),
+            ]),
+        ]
+        failed = [name for name, commands in checks if not check(name, commands)]
+        if failed:
+            print(f"{len(failed)} release check(s) failed: {', '.join(failed)}", file=sys.stderr)
+            raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()

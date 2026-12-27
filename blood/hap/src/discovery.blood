@@ -1,0 +1,80 @@
+namespace hap;
+
+pub linear struct Browser { priv id: u64 }
+pub fn Browser.new() -> Browser { Browser { id: 0 } }
+
+pub struct Resolved {
+    pub fullname: str,
+    pub name: str,
+    pub mac: Vec<u8>,
+    pub addresses: Vec<str>,
+    pub port: u16,
+    pub api_encryption: Option<Vec<u8>>,
+}
+
+pub enum Event { Idle, Removed(str), Resolved(Resolved) }
+
+pub shareable service Dns {
+    fn prepare(mut browser: Browser, interfaces: Vec<str>) fails { Error };
+    fn open(mut browser: Browser) fails { Error };
+    fn read(mut browser: Browser) -> Event fails { Error };
+    fn close(move browser: Browser) fails { Error };
+}
+
+priv fn copy_field(h: u64, key: u64, index: u64, size: u64) -> Vec<u8> needs { Raw } fails { Error } {
+    if size > 65535 { fail .Limit }
+    let data = Vec.filled<u8>(size, 0)
+    expect(Raw.mdns_copy(h, key, index, mut data), size)?
+    move data
+}
+
+priv fn dns_text(h: u64, key: u64, index: u64) -> str needs { Raw } fails { Error } {
+    let empty: Vec<u8> = []
+    let size = checked(Raw.mdns_copy(h, key, index, mut empty))?
+    if size > 1024 { fail .Limit }
+    utf8(copy_field(h, key, index, size)?)?
+}
+
+priv fn encryption(h: u64) -> Option<Vec<u8>> needs { Raw } fails { Error } {
+    let empty: Vec<u8> = []
+    let code = Raw.mdns_copy(h, 3, 0, mut empty)
+    if code == -9 { return .None }
+    .Some(copy_field(h, 3, 0, checked(code)?)?)
+}
+
+priv layer NativeDns: Dns needs { Raw } {
+    fn prepare(mut browser: Browser, interfaces: Vec<str>) fails { Error } {
+        if browser.id != 0 { fail .State }
+        browser.id = Raw.mdns_new()
+        if browser.id == 0 { fail .Discovery }
+        for name in interfaces { expect(Raw.mdns_interface(browser.id, bytes(name)?), 0)? }
+    }
+
+    fn open(mut browser: Browser) fails { Error } {
+        expect(Raw.mdns_open(browser.id), 0)?
+    }
+
+    fn read(mut browser: Browser) -> Event fails { Error } {
+        let h = browser.id
+        let kind = checked(Raw.mdns_read(h))?
+        if kind == 0 { return .Idle }
+        let fullname = dns_text(h, 0, 0)?
+        if kind == 2 { return .Removed(move fullname) }
+        if kind != 1 { fail .Malformed }
+        let port = checked(Raw.mdns_port(h))?
+        if port == 0 || port > 65535 { fail .Malformed }
+        let count = checked(Raw.mdns_count(h))?
+        if count > 256 { fail .Limit }
+        let addresses: Vec<str> = []
+        for i in 0..count { addresses.push(dns_text(h, 4, i)?) }
+        .Resolved(Resolved {
+            fullname, name: dns_text(h, 1, 0)?, mac: copy_field(h, 2, 0, 6)?,
+            addresses, port: port.to_u16(), api_encryption: encryption(h)?,
+        })
+    }
+
+    fn close(move browser: Browser) fails { Error } {
+        let Browser { id } = move browser
+        if id != 0 { expect(Raw.mdns_close(id), 0)? }
+    }
+}

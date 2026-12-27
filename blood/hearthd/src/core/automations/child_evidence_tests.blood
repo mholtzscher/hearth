@@ -1,0 +1,22 @@
+namespace hearthd.core.automations
+
+test "lost child commit prevents launch and preserves link on executor fault" {
+    provide { hearthd.telemetry.Completion.Discard, std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest, hearthd.storage.AdmissionCommit.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("invoke.db")?, .Create)?
+        defer db.close()?
+        let at = std.sys.Clock.wall()
+        let target = create(mut db, paused_definition()?, at)?
+        let parent = create(mut db, calling(target.id)?, at)?
+        let .Launch(root) = admit_manual(mut db, parent.id, false, at)? else { fail NotFound {} }
+        init_parent(mut db, root.run, at)?
+        provide { LostCommit } {
+            let refused1: Option<ManualAdmission> = try admit_child(mut db, root.run, 0, "call", at)
+            assert refused1.is_none()
+        }
+        expect_count(mut db, "SELECT count(*) FROM automation_history WHERE run_status='interrupted' AND run_failure_code='executor_fault'", 1)?
+        executor_fault(mut db, root.run, at)?
+        expect_count(mut db, "SELECT count(*) FROM automation_step_executions WHERE phase='interrupted' AND json_extract(evidence_json,'$.reason_code')='executor_fault'", 1)?
+    }
+}

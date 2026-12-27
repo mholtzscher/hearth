@@ -1,0 +1,95 @@
+namespace hearthd.telemetry
+
+priv fn sample_metrics_resource() -> Resource {
+    let items: Vec<Attribute> = []
+    items.push(Attribute { key: "service.name", value: "hearthd" })
+    Resource { items: items }
+}
+
+test "metrics encode grouped cumulative sums gauges timestamps and distinct labels" {
+    let empty: Vec<Point> = []
+    assert encode_metrics(sample_metrics_resource(), empty, 1000, 2500) == ""
+    let command_labels: Vec<Label> = []
+    command_labels.push(label("hearth.status", .Text("satisfied")))
+    let rejected_labels: Vec<Label> = []
+    rejected_labels.push(label("hearth.status", .Text("rejected")))
+    rejected_labels.push(label("failure_code", .Text("quote\" slash\\ line\nnext")))
+    rejected_labels.push(label("attempt", .Int(2)))
+    rejected_labels.push(label("retry", .Bool(false)))
+    let ready_labels: Vec<Label> = []
+    ready_labels.push(label("hearth.readiness.reason", .Text("ready")))
+    let down_labels: Vec<Label> = []
+    down_labels.push(label("hearth.readiness.reason", .Text("down")))
+    let points: Vec<Point> = []
+    points.push(point("hearth.commands", "{command}", .Counter, 3, command_labels))
+    points.push(point("hearth.core.ready", "1", .Gauge, 1, ready_labels))
+    points.push(point("hearth.commands", "{command}", .Counter, 5, rejected_labels))
+    points.push(point("hearth.core.ready", "1", .Gauge, 0, down_labels))
+
+    let encoded = encode_metrics(sample_metrics_resource(), points, 1000, 2500)
+    let root = std.json.Cursor.new(encoded)
+    let resource_metrics = root.field("resourceMetrics")?
+    let resource_metric = resource_metrics.next_elem()? ?? fail NotFound {}
+    let resource_attributes = resource_metric.field("resource")?.field("attributes")?
+    let service = resource_attributes.next_elem()? ?? fail NotFound {}
+    assert service.field("key")?.as_str()? == "service.name"
+    assert service.field("value")?.field("stringValue")?.as_str()? == "hearthd"
+    let scope_metrics = resource_metric.field("scopeMetrics")?
+    let scope_metric = scope_metrics.next_elem()? ?? fail NotFound {}
+    assert scope_metric.field("scope")?.field("name")?.as_str()? == "hearthd.telemetry"
+    let metrics = scope_metric.field("metrics")?
+
+    let sum_metric = metrics.next_elem()? ?? fail NotFound {}
+    assert sum_metric.field("name")?.as_str()? == "hearth.commands"
+    assert sum_metric.field("unit")?.as_str()? == "{command}"
+    assert sum_metric.opt_field("gauge")?.is_none()
+    let sum = sum_metric.field("sum")?
+    assert sum.field("aggregationTemporality")?.as_i64()? == 2
+    assert sum.field("isMonotonic")?.as_bool()? == true
+    let sum_points = sum.field("dataPoints")?
+    let first = sum_points.next_elem()? ?? fail NotFound {}
+    assert first.field("startTimeUnixNano")?.as_str()? == "1000"
+    assert first.field("timeUnixNano")?.as_str()? == "2500"
+    assert first.field("asInt")?.as_str()? == "3"
+    let first_attrs = first.field("attributes")?
+    let first_status = first_attrs.next_elem()? ?? fail NotFound {}
+    assert first_status.field("key")?.as_str()? == "hearth.status"
+    assert first_status.field("value")?.field("stringValue")?.as_str()? == "satisfied"
+    assert first_attrs.next_elem()?.is_none()
+    let second = sum_points.next_elem()? ?? fail NotFound {}
+    assert second.field("startTimeUnixNano")?.as_str()? == "1000"
+    assert second.field("asInt")?.as_str()? == "5"
+    let second_attrs = second.field("attributes")?
+    let second_status = second_attrs.next_elem()? ?? fail NotFound {}
+    assert second_status.field("value")?.field("stringValue")?.as_str()? == "rejected"
+    let failure = second_attrs.next_elem()? ?? fail NotFound {}
+    assert failure.field("key")?.as_str()? == "failure_code"
+    assert failure.field("value")?.field("stringValue")?.as_str()? == "quote\" slash\\ line\nnext"
+    let attempt = second_attrs.next_elem()? ?? fail NotFound {}
+    assert attempt.field("value")?.field("intValue")?.as_str()? == "2"
+    let retry = second_attrs.next_elem()? ?? fail NotFound {}
+    assert retry.field("value")?.field("boolValue")?.as_bool()? == false
+    assert second_attrs.next_elem()?.is_none()
+    assert sum_points.next_elem()?.is_none()
+
+    let gauge_metric = metrics.next_elem()? ?? fail NotFound {}
+    assert gauge_metric.field("name")?.as_str()? == "hearth.core.ready"
+    assert gauge_metric.field("unit")?.as_str()? == "1"
+    assert gauge_metric.opt_field("sum")?.is_none()
+    let gauge = gauge_metric.field("gauge")?
+    let gauge_points = gauge.field("dataPoints")?
+    let ready = gauge_points.next_elem()? ?? fail NotFound {}
+    assert ready.field("timeUnixNano")?.as_str()? == "2500"
+    assert ready.opt_field("startTimeUnixNano")?.is_none()
+    assert ready.field("asInt")?.as_str()? == "1"
+    let ready_attrs = ready.field("attributes")?
+    let ready_attr = ready_attrs.next_elem()? ?? fail NotFound {}
+    assert ready_attr.field("value")?.field("stringValue")?.as_str()? == "ready"
+    let down = gauge_points.next_elem()? ?? fail NotFound {}
+    assert down.field("asInt")?.as_str()? == "0"
+    let down_attrs = down.field("attributes")?
+    let down_attr = down_attrs.next_elem()? ?? fail NotFound {}
+    assert down_attr.field("value")?.field("stringValue")?.as_str()? == "down"
+    assert gauge_points.next_elem()?.is_none()
+    assert metrics.next_elem()?.is_none()
+}

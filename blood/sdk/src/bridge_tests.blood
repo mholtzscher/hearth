@@ -1,0 +1,78 @@
+namespace sdk
+
+priv layer BridgePort.Test: BridgePort {
+    fn next_change() -> Option<BridgeChange> fails { BridgeClosed } { .None }
+    fn snapshot(until: Deadline) fails { BridgeAdmissionError } {
+        assert until.monotonic_ns > 0
+    }
+    fn next_snapshot() -> Option<BridgeInventory> fails { BridgeSnapshotError } {
+        let uuid = "01912345-6789-7abc-8def-0123456789ab"
+        let .Ok(parent) = try DeviceId.parse("dev_${uuid}") else { fail .Storage }
+        let .Ok(id) = try EntityId.parse("ent_${uuid}") else { fail .Storage }
+        let .Ok(anchor) = try ObservationId.parse("obs_${uuid}") else { fail .Storage }
+        let .Ok(reading) = try BridgeReading.new(move anchor, std.time.Timestamp { ns: 123 }, 7, .Power(false)) else { fail .Storage }
+        let .Ok(entity) = try BridgeEntity.new(move id, parent.clone(), "Power", .Power, true, .Unknown, .Some(move reading)) else { fail .Storage }
+        let .Ok(device) = try BridgeDevice.new(move parent, "Desk", .Relay) else { fail .Storage }
+        let .Ok(inventory) = try BridgeInventory.new([move device], [move entity], std.time.Timestamp { ns: 456 }) else { fail .Storage }
+        .Some(move inventory)
+    }
+    fn execute(move entity: EntityId, move operation: Operation, until: Deadline) -> BridgeTicket fails { BridgeAdmissionError } {
+        assert entity.as_str() == "ent_01912345-6789-7abc-8def-0123456789ab"
+        assert operation is .PowerSet(true)
+        assert until.monotonic_ns > 0
+        BridgeTicket { sequence: 17 }
+    }
+    fn next_completion() -> Option<BridgeCompletion> fails { BridgeClosed } {
+        .Some(BridgeCompletion { ticket: BridgeTicket { sequence: 17 }, outcome: .Indeterminate(.None) })
+    }
+}
+
+test "bridge snapshot carries parent identity and anchored false State with unknown availability" {
+    provide { BridgePort.Test } {
+        assert BridgePort.next_change()?.is_none()
+        assert Deadline.at(0).is_none()
+        BridgePort.snapshot(Deadline { monotonic_ns: DeadlineNs(42) })?
+        let .Some(inventory) = BridgePort.next_snapshot()? else { assert false; return }
+        let device = inventory.devices()[0]
+        let entity = inventory.entities()[0]
+        assert entity.device_id().as_str() == device.id().as_str()
+        assert entity.availability() is .Unknown
+        let .Some(reading) = entity.state() else { assert false; return }
+        assert reading.value() is .Power(false)
+        assert reading.receive_order() == 7 && reading.observed_at().ns == 123
+        assert reading.observation_id().as_str() == "obs_01912345-6789-7abc-8def-0123456789ab"
+    }
+}
+
+test "bridge distinguishes refused handoff from uncertain completion by ticket" {
+    provide { BridgePort.Test } {
+        let entity = EntityId.parse("ent_01912345-6789-7abc-8def-0123456789ab")?
+        let ticket = BridgePort.execute(move entity, .PowerSet(true), Deadline { monotonic_ns: DeadlineNs(42) })?
+        let .Some(done) = BridgePort.next_completion()? else { assert false; return }
+        assert done.ticket == ticket && done.outcome is .Indeterminate(.None)
+    }
+}
+
+test "bridge construction enforces identities, values, ordering and addressability" {
+    let uuid = "01912345-6789-7abc-8def-0123456789ab"
+    let device_id = DeviceId.parse("dev_${uuid}")?
+    let entity_id = EntityId.parse("ent_${uuid}")?
+    let anchor = ObservationId.parse("obs_${uuid}")?
+    assert (try BridgeDevice.new(device_id.clone(), "", .Relay)) is .Err(.InvalidName)
+    let device = BridgeDevice.new(device_id.clone(), "Desk", .Relay)?
+    let reading = BridgeReading.new(move anchor, std.time.Timestamp { ns: 1 }, 1, .Power(true))?
+    assert (try BridgeReading.new(ObservationId.parse("obs_${uuid}")?, std.time.Timestamp { ns: 1 }, 0, .Power(true))) is .Err(.InvalidOrder)
+    let bad_inf = 1.0e300 * 1.0e300
+    let bad_value: BridgeValue = .Numeric(bad_inf)
+    assert (try BridgeReading.new(ObservationId.parse("obs_${uuid}")?, std.time.Timestamp { ns: 1 }, 1, move bad_value)) is .Err(.InvalidValue)
+    let event_support = EventSupport.new([EventName.parse("press")?])?
+    assert (try BridgeEntity.new(entity_id.clone(), device_id.clone(), "Event", .EnumEvent(move event_support), true, .Unknown, .Some(reading.clone()))) is .Err(.InvalidState)
+    assert (try BridgeEntity.new(entity_id.clone(), device_id.clone(), "Wrong", .Light(.Brightness), true, .Unknown, .Some(reading.clone()))) is .Err(.InvalidState)
+    let entity = BridgeEntity.new(entity_id.clone(), device_id.clone(), "Power", .Power, true, .Unknown, .Some(reading))?
+    let duplicate_device = device.clone()
+    assert (try BridgeInventory.new([move duplicate_device, move device], [], std.time.Timestamp { ns: 2 })) is .Err(.DuplicateId)
+    assert (try BridgeInventory.new([], [move entity], std.time.Timestamp { ns: 2 })) is .Err(.MissingDevice)
+    let missing = BridgeEntity.new(entity_id.clone(), device_id.clone(), "Power", .Power, true, .Unknown, .None)?
+    let other_device = BridgeDevice.new(DeviceId.parse("dev_01912345-6789-7abc-8def-0123456789ac")?, "Other", .Relay)?
+    assert (try BridgeInventory.new([move other_device], [move missing], std.time.Timestamp { ns: 2 })) is .Err(.MissingDevice)
+}

@@ -1,0 +1,10 @@
+namespace zwavejs
+
+test "only root WebSocket endpoints with explicit nonzero ports are dialable" {
+    assert Settings.new("ws://host:3000/").is_some()
+    assert Settings.new("ws://[::1]:80").is_some()
+    for url in ["WS://host:1", "ws://host", "ws://host:0", "ws://host:65536", "ws://host:1/x",
+        "ws://a@host:1", "ws://host:1?", "ws://host:1#"] {
+        assert Settings.new(url.clone()).is_none()
+    }
+}

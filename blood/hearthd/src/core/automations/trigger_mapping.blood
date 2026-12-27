@@ -1,0 +1,136 @@
+namespace hearthd.core.automations
+
+priv fn trigger_entity(doc: std.json.Cursor) -> sdk.EntityId fails { DefinitionError } {
+    let text = payload_text(doc, "entity_id") ?? fail .Invalid
+    sdk.EntityId.parse(text) ?? fail .Invalid
+}
+
+priv fn trigger_comparisons(doc: std.json.Cursor, key: str, mut numbers: Vec<Option<str>>) -> Vec<ScalarComparison> fails { DefinitionError } {
+    let items = doc.field(key) ?? fail .Invalid
+    let result: Vec<ScalarComparison> = []
+    loop {
+        let .Some(item) = items.next_elem() ?? fail .Invalid else { break }
+        if result.len() >= 8 { fail .Invalid }
+        let raw = raw_value(item) ?? fail .Invalid
+        let c = decode_scalar_comparison(raw) ?? fail .Invalid
+        if c.operand() is .Number(_) {
+            let operand = item.field("operand") ?? fail .Invalid
+            numbers.push(.Some(raw_value(operand) ?? fail .Invalid))
+        } else {
+            numbers.push(.None)
+        }
+        result.push(move c)
+    }
+    move result
+}
+
+priv fn read_observation_rule(doc: std.json.Cursor) -> ObservationRule fails { DefinitionError } {
+    let keys = payload_fields(doc, ["id", "kind", "entity_id", "dispositions", "previous_comparisons", "comparisons"]) ?? fail .Invalid
+    let items = doc.field("dispositions") ?? fail .Invalid
+    let dispositions: Vec<Disposition> = []
+    loop {
+        let .Some(item) = items.next_elem() ?? fail .Invalid else { break }
+        if dispositions.len() >= 2 { fail .Invalid }
+        let name = item.as_str() ?? fail .Invalid
+        dispositions.push(match name { "applied" => .Applied, "unchanged" => .Unchanged, _ => fail .Invalid })
+    }
+    let before: Vec<Option<str>> = []
+    let after: Vec<Option<str>> = []
+    let previous: Vec<ScalarComparison> = if keys.contains("previous_comparisons") {
+        trigger_comparisons(doc, "previous_comparisons", mut before)?
+    } else { [] }
+    let current: Vec<ScalarComparison> = if keys.contains("comparisons") {
+        trigger_comparisons(doc, "comparisons", mut after)?
+    } else { [] }
+    let rule = ObservationRule.new(trigger_entity(doc)?, move dispositions, move previous, move current)?
+    if rule.dispositions.len() == 2 { rule.dispositions = [.Applied, .Unchanged] }
+    rule.previous_numbers = move before
+    rule.numbers = move after
+    move rule
+}
+
+priv fn trigger_seconds(doc: std.json.Cursor, key: str) -> i64 fails { DefinitionError } {
+    let item = doc.field(key) ?? fail .Invalid
+    let raw = raw_value(item) ?? fail .Invalid
+    std.json.decode<i64>(raw) ?? fail .Invalid
+}
+
+priv fn read_sequence_rule(doc: std.json.Cursor) -> SequenceRule fails { DefinitionError } {
+    let keys = payload_fields(doc, ["id", "kind", "stages", "within_seconds"]) ?? fail .Invalid
+    let window: Option<i64> = if keys.contains("within_seconds") {
+        .Some(trigger_seconds(doc, "within_seconds")?)
+    } else { .None }
+    let items = doc.field("stages") ?? fail .Invalid
+    let stages: Vec<SequenceStage> = []
+    loop {
+        let .Some(item) = items.next_elem() ?? fail .Invalid else { break }
+        if stages.len() >= 8 { fail .Invalid }
+        let _ = payload_fields(item, ["entity_id", "comparisons", "for_seconds"]) ?? fail .Invalid
+        let numbers: Vec<Option<str>> = []
+        let comparisons = trigger_comparisons(item, "comparisons", mut numbers)?
+        let stage = SequenceStage.new(trigger_entity(item)?, move comparisons, trigger_seconds(item, "for_seconds")?)?
+        stage.numbers = move numbers
+        stages.push(move stage)
+    }
+    SequenceRule.new(move stages, window)?
+}
+
+pub fn decode_trigger(json: str) -> Trigger fails { DefinitionError } {
+    check_document(json) ?? fail .Invalid
+    let doc = std.json.Cursor.new(json)
+    let id = payload_text(doc, "id") ?? fail .Invalid
+    let kind = payload_text(doc, "kind") ?? fail .Invalid
+    let body: TriggerBody = match kind {
+        "observation" => .Observation(read_observation_rule(doc)?),
+        "sequence" => .Sequence(read_sequence_rule(doc)?),
+        "entity_event" => {
+            let _ = payload_fields(doc, ["id", "kind", "entity_id", "event_name"]) ?? fail .Invalid
+            let name = payload_text(doc, "event_name") ?? fail .Invalid
+            .EntityEvent(EventRule { entity_id: trigger_entity(doc)?, event_name: sdk.EventName.parse(name) ?? fail .Invalid })
+        },
+        "cron" => {
+            let _ = payload_fields(doc, ["id", "kind", "expression"]) ?? fail .Invalid
+            let text = payload_text(doc, "expression") ?? fail .Invalid
+            .Cron(Schedule.parse(text) ?? fail .Invalid)
+        },
+        _ => fail .Invalid,
+    }
+    Trigger.new(move id, move body)?
+}
+
+priv fn comparison_list(items: Vec<ScalarComparison>, numbers: Vec<Option<str>>) -> str {
+    let values: Vec<str> = []
+    for i in 0..items.len() {
+        let c = items[i]
+        let spelling: Option<str> = if numbers.is_empty() { .None } else { numbers[i].clone() }
+        let operand = spelling ?? encode_scalar(c.operand())
+        values.push("{${comparison_json(c, operand)}}")
+    }
+    "[${std.text.join(values, ",")}]"
+}
+
+pub fn encode_trigger(t: Trigger) -> str {
+    let prefix = "{\"id\":${std.json.encode(t.id)},\"kind\":"
+    match t.body {
+        .Cron(s) => "$prefix\"cron\",\"expression\":${std.json.encode(s.expression())}}",
+        .EntityEvent(e) => "$prefix\"entity_event\",\"entity_id\":\"${e.entity_id.as_str()}\",\"event_name\":\"${e.event_name.as_str()}\"}",
+        .Observation(r) => {
+            let names: Vec<str> = []
+            for d in r.dispositions { names.push(match d { .Applied => "applied", .Unchanged => "unchanged" }) }
+            let previous = if r.previous_comparisons.is_empty() { "" } else {
+                ",\"previous_comparisons\":${comparison_list(r.previous_comparisons, r.previous_numbers)}"
+            }
+            let current = comparison_list(r.comparisons, r.numbers)
+            "$prefix\"observation\",\"entity_id\":\"${r.entity_id.as_str()}\",\"dispositions\":${std.json.encode(names)}$previous,\"comparisons\":$current}"
+        },
+        .Sequence(r) => {
+            let stages: Vec<str> = []
+            for stage in r.stages {
+                let comparisons = comparison_list(stage.comparisons, stage.numbers)
+                stages.push("{\"entity_id\":\"${stage.entity_id.as_str()}\",\"comparisons\":$comparisons,\"for_seconds\":${stage.for_seconds}}")
+            }
+            let window = if r.within_seconds is .Some(n) { ",\"within_seconds\":$n" } else { "" }
+            "$prefix\"sequence\",\"stages\":[${std.text.join(stages, ",")}]$window}"
+        },
+    }
+}

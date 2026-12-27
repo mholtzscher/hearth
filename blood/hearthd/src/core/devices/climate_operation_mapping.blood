@@ -1,0 +1,57 @@
+namespace hearthd.core.devices
+
+priv fn climate_parameters(control: sdk.ClimateControl, doc: OperationFields) -> sdk.ClimateOperation fails { MappingError } {
+    match control {
+        .Mode => {
+            parameter_require(doc, ["mode"])?
+            .Mode(sdk.ClimateMode.parse(parameter_string(doc, "mode")?) ?? fail .InvalidParameters)
+        },
+        .FanMode => {
+            parameter_require(doc, ["fan_mode"])?
+            .FanMode(sdk.ClimateFanMode.new(parameter_string(doc, "fan_mode")?) ?? fail .InvalidParameters)
+        },
+        .Humidity => {
+            parameter_require(doc, ["humidity"])?
+            .Humidity(sdk.ClimateHumidity.check(parameter_real(doc, "humidity")?) ?? fail .InvalidParameters)
+        },
+        .Target => {
+            parameter_require(doc, ["temperature"])?
+            .Target(sdk.MilliCelsius.check(parameter_integer(doc, "temperature")?) ?? fail .InvalidParameters)
+        },
+        .Range => {
+            parameter_require(doc, ["low", "high"])?
+            let low = sdk.MilliCelsius.check(parameter_integer(doc, "low")?) ?? fail .InvalidParameters
+            let high = sdk.MilliCelsius.check(parameter_integer(doc, "high")?) ?? fail .InvalidParameters
+            .Range(sdk.ClimateRange.new(low, high) ?? fail .InvalidParameters)
+        },
+    }
+}
+
+priv fn decode_climate_operation(s: sdk.ClimateSupport, operation: str, parameters: str)
+    -> sdk.ClimateOperation fails { MappingError } {
+    let op = decode_operation(.Climate(s.clone()), operation, parameters)?
+    let .Climate(value) = move op else { fail .InvalidParameters }
+    value
+}
+
+priv fn encode_climate_parameters(op: sdk.ClimateOperation) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    match op {
+        .Mode(mode) => w.field_str("mode", mode.as_str()),
+        .FanMode(fan) => w.field_str("fan_mode", fan.as_str()),
+        .Humidity(h) => write_number(mut w, "humidity", h),
+        .Target(t) => {
+            let temperature: i64 = t
+            w.field("temperature", temperature)
+        },
+        .Range(r) => {
+            let high: i64 = r.high()
+            let low: i64 = r.low()
+            w.field("high", high)
+            w.field("low", low)
+        },
+    }
+    w.end_object()
+    w.finish()
+}

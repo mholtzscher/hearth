@@ -1,0 +1,135 @@
+namespace hearthd.core.automations
+
+@derive(Copy, Eq)
+pub enum ComparisonError { InvalidNumber, InvalidPointer, NumericOperandRequired }
+
+// Exact coefficient times ten to the exponent. Keep significant digits so
+// adjacent large integers and fine decimal thresholds remain distinguishable.
+pub struct ScalarNumber {
+    priv negative: bool,
+    priv digits: str,
+    priv point: i64,
+    priv spelling: str = "",
+    priv convertible: bool = true,
+}
+
+pub fn ScalarNumber.new(negative: bool, coefficient: str, exponent: i32) -> ScalarNumber fails { ComparisonError } {
+    if coefficient.is_empty() { fail .InvalidNumber }
+    let start = coefficient.len()
+    let end: u64 = 0
+    for i in 0..coefficient.len() {
+        let b = coefficient.byte(i)
+        if b < '0' || b > '9' { fail .InvalidNumber }
+        if b != '0' {
+            if start == coefficient.len() { start = i }
+            end = i + 1
+        }
+    }
+    if end == 0 { return ScalarNumber { negative: false, digits: "", point: 0 } }
+    ScalarNumber {
+        negative, convertible: exponent >= -1000000 && exponent <= 1000000, digits: coefficient[start..end].clone(),
+        point: (coefficient.len() - start).to_i64() + exponent.to_i64(),
+    }
+}
+
+pub fn ScalarNumber.decimal(n: ScalarNumber) -> str {
+    if n.digits.is_empty() { return "0" }
+    let sign = if n.negative { "-" } else { "" }
+    "$sign${n.digits}e${n.point - n.digits.len().to_i64()}"
+}
+
+priv fn magnitude(a: ScalarNumber, b: ScalarNumber) -> i64 {
+    if a.digits.is_empty() && b.digits.is_empty() { return 0 }
+    if a.digits.is_empty() { return -1 }
+    if b.digits.is_empty() { return 1 }
+    if a.point != b.point { return if a.point < b.point { -1 } else { 1 } }
+    if a.digits == b.digits { return 0 }
+    if a.digits < b.digits { -1 } else { 1 }
+}
+
+priv fn numeric_order(a: ScalarNumber, b: ScalarNumber) -> i64 {
+    if a.negative != b.negative { return if a.negative { -1 } else { 1 } }
+    if a.negative { magnitude(b, a) } else { magnitude(a, b) }
+}
+
+pub enum Scalar {
+    Null,
+    Boolean { value: bool },
+    Text { value: str },
+    Number { value: ScalarNumber },
+    Array { items: Vec<Scalar> },
+    Object { fields: Map<str, Scalar> },
+}
+
+pub struct ScalarComparison {
+    priv pointer: str,
+    priv operator: Operator,
+    priv operand: Scalar,
+}
+
+pub fn ScalarComparison.new(pointer: str, operator: Operator, move operand: Scalar) -> ScalarComparison fails { ComparisonError } {
+    if !valid_pointer(pointer) { fail .InvalidPointer }
+    if operator != .Eq && operator != .Ne {
+        let .Number(n) = operand else { fail .NumericOperandRequired }
+        if !n.convertible { fail .NumericOperandRequired }
+    }
+    ScalarComparison { pointer: pointer.clone(), operator, operand: move operand }
+}
+
+pub fn ScalarComparison.value_pointer(c: ScalarComparison) -> view str { c.pointer }
+pub fn ScalarComparison.operator(c: ScalarComparison) -> Operator { c.operator }
+pub fn ScalarComparison.operand(c: ScalarComparison) -> view Scalar { c.operand }
+
+// None means incompatible, including for Ne.
+pub fn ScalarComparison.compare(c: ScalarComparison, actual: Scalar) -> Option<bool> {
+    let .Some(order) = scalar_order(actual, c.operand, c.operator) else { return .None }
+    .Some(match c.operator {
+        .Eq => order == 0, .Ne => order != 0, .Lt => order < 0,
+        .Lte => order <= 0, .Gt => order > 0, .Gte => order >= 0,
+    })
+}
+
+// Only numbers support ordering. Other kinds use zero for equality.
+priv fn scalar_order(actual: Scalar, operand: Scalar, op: Operator) -> Option<i64> {
+    let order: i64 = match operand {
+        .Null => {
+            if !(actual is .Null) { return .None }
+            0
+        },
+        .Boolean(b) => {
+            let .Boolean(a) = actual else { return .None }
+            if a == b { 0 } else { 1 }
+        },
+        .Text(b) => {
+            let .Text(a) = actual else { return .None }
+            if a == b { 0 } else { 1 }
+        },
+        .Number(b) => {
+            let .Number(a) = actual else { return .None }
+            if !a.convertible || !b.convertible {
+                if op == .Eq || op == .Ne { return .Some(1) }
+                return .None
+            }
+            numeric_order(a, b)
+        },
+        .Array(b) => {
+            let .Array(a) = actual else { return .None }
+            if a.len() != b.len() { return .Some(1) }
+            for i in 0..a.len() {
+                if scalar_order(a[i], b[i], .Eq) != .Some(0) { return .Some(1) }
+            }
+            0
+        },
+        .Object(b) => {
+            let .Object(a) = actual else { return .None }
+            if a.len() != b.len() { return .Some(1) }
+            for key in b.keys_view() {
+                let .Some(left) = a.get_view(key) else { return .Some(1) }
+                let .Some(right) = b.get_view(key) else { return .Some(1) }
+                if scalar_order(left, right, .Eq) != .Some(0) { return .Some(1) }
+            }
+            0
+        },
+    }
+    .Some(order)
+}

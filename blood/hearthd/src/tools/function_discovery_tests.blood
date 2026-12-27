@@ -1,0 +1,36 @@
+namespace hearthd.tools
+
+test "MCP discovery limits fields and follows current availability and revision" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest, hearthd.telemetry.Completion.Discard } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("tools.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let run = hearthd.core.adapters.activate(mut db, "bridge", "bridge", "1", at)?
+        let doc = r#"{"key":"inspect","description":"Inspect","input_schema":{"type":"object"},"output_schema":{"type":"object"},"timeout_ms":1000}"#
+        let catalog = sdk.Catalog.new([hearthd.core.adapters.decode_descriptor(doc.replace("inspect", "status"))?,
+            hearthd.core.adapters.decode_descriptor(doc)?])?
+        let revision = hearthd.core.adapters.register_catalog(mut db, "bridge", run, catalog, at)?
+        let rev = revision.as_str()
+        let request = Parameters.parse(r#"{"adapter_id":"bridge","limit":1}"#)?
+        let page = list_adapter_functions(mut db, request)
+        let token = Parameters.parse(page.text().to_owned())?.text("next_cursor")?
+        let summary = "{\"contract_fingerprint\":\"sha256-v1:f527a6cf069eea12f79d697c3895935a3e605ef3d07e244524a5472ab34058c3\",\"adapter_id\":\"bridge\",\"function_key\":\"inspect\",\"catalog_revision\":\"$rev\",\"description\":\"Inspect\",\"callable\":true,\"timeout_ms\":1000"
+        assert page.text() == "{\"items\":[$summary}],\"next_cursor\":\"$token\"}"
+        assert decode_cursor(token)? == "{\"version\":1,\"kind\":\"functions\",\"adapter_id\":\"bridge\",\"revision\":\"$rev\",\"key\":\"inspect\"}"
+        let resume = Parameters.parse("{\"adapter_id\":\"bridge\",\"cursor\":\"$token\"}")?
+        let second = list_adapter_functions(mut db, resume)
+        assert second.text().contains(r#""function_key":"status""#) && !second.text().contains("next_cursor")
+        let detail = Parameters.parse(r#"{"adapter_id":"bridge","function_key":"inspect"}"#)?
+        hearthd.core.adapters.fence(mut db, "bridge", run, .Stopped, at)?
+        let offline = summary.replace("true", "false")
+        assert get_adapter_function(mut db, detail).text() == "$offline,\"input_schema\":{\"type\":\"object\"},\"output_schema\":{\"type\":\"object\"}}"
+        let next = hearthd.core.adapters.activate(mut db, "bridge", "bridge", "2", at)?
+        let _ = hearthd.core.adapters.register_catalog(mut db, "bridge", next, catalog, at)?
+        assert list_adapter_functions(mut db, resume).text().contains("catalog_changed")
+        let wrong = Parameters.parse("{\"adapter_id\":\"other\",\"cursor\":\"$token\"}")?
+        assert list_adapter_functions(mut db, wrong).text().contains("invalid_input")
+        assert get_adapter_function(mut db, request).text().contains("invalid_arguments")
+    }
+}

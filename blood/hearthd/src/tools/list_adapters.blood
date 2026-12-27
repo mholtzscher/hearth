@@ -1,0 +1,63 @@
+namespace hearthd.tools
+
+@derive(std.Json)
+priv struct HealthSummary {
+    status: str,
+    @std.Json(omit_empty: true) reason_code: Option<str>,
+}
+
+@derive(std.Json)
+priv struct AdapterSummary {
+    adapter_id: str,
+    health: HealthSummary,
+    @std.Json(omit_empty: true) retired_at: Option<str>,
+}
+
+@derive(std.Json)
+priv struct AdapterCollection {
+    items: Vec<AdapterSummary>,
+    @std.Json(omit_empty: true) next_cursor: Option<str>,
+}
+
+pub fn list_adapters(mut db: hearthd.storage.Database, p: Parameters) -> ToolResult
+    needs { hearthd.storage.SQLite } {
+    if (try p.only(["limit", "cursor", "include_retired"])).is_err() {
+        return invalid_parameters(.UnknownProperty(["limit", "cursor", "include_retired"]))
+    }
+    let request = match try p.page() {
+        .Ok(value) => move value,
+        .Err(e) => return management_page_error(e),
+    }
+    let include_retired = if p.lookup("include_retired").is_none() { false } else {
+        p.boolean("include_retired") ?? return invalid_parameters(.TypeMismatch("include_retired"))
+    }
+    let cursor = adapter_after(request.cursor, include_retired) ?? return invalid_adapter_cursor()
+    let page = hearthd.core.adapters.list_adapters(mut db, include_retired, cursor, request.limit) catch {
+        hearthd.core.adapters.InstanceError.InvalidId => return invalid_management_id(),
+        hearthd.core.adapters.InstanceError.NotFound => return adapter_missing(),
+        hearthd.core.adapters.InstanceError.InvalidPage => return invalid_adapter_page(),
+        hearthd.storage.StorageError.Create(_) | hearthd.storage.StorageError.InvalidInput |
+        hearthd.storage.StorageError.SQLiteCode(_) | hearthd.storage.StorageError.Parameters |
+        hearthd.storage.StorageError.InvalidColumn | hearthd.storage.StorageError.Configuration => return internal_error(),
+    }
+    let items: Vec<AdapterSummary> = []
+    for item in page.items {
+        let retired_at: Option<str> = .None
+        if item.retired_at is .Some(at) { retired_at = .Some(std.time.format_rfc3339(at)) }
+        items.push(AdapterSummary {
+            adapter_id: item.id.clone(), retired_at,
+            health: HealthSummary {
+                status: adapter_status(item.health.status), reason_code: adapter_reason(item.health.status),
+            },
+        })
+    }
+    let next_cursor: Option<str> = .None
+    if page.next is .Some(c) {
+        let position = AdapterPosition {
+            v: 1, resource: "adapters", id: c.after_id.clone(),
+        }
+        let token = encode_cursor(std.json.encode(position)) ?? return internal_error()
+        next_cursor = .Some(move token)
+    }
+    success(AdapterCollection { items, next_cursor })
+}

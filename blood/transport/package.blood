@@ -1,0 +1,7 @@
+Package {
+    name: "transport",
+    ffi: Ffi {
+        symbols: ["hearth_https_*", "hearth_ws_*"],
+        common: Link { c_sources: ["native/https.c", "native/websocket.c"], libs: ["curl"] },
+    },
+}

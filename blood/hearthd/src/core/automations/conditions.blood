@@ -1,0 +1,65 @@
+namespace hearthd.core.automations
+
+pub enum Condition {
+    EntityState(str, sdk.EntityId, ScalarComparison, Option<u64>),
+    All(str, Vec<Condition>),
+    Any(str, Vec<Condition>),
+    Not(str, Condition),
+}
+
+@derive(Copy, Eq)
+pub enum ConditionError { InvalidId, DuplicateId, EmptyGroup, TooDeep, TooManyNodes, InvalidAge }
+
+pub struct ConditionTree {
+    priv root: Condition,
+    priv required: Vec<sdk.EntityId>,
+    priv count: u64,
+}
+
+pub fn ConditionTree.root(tree: ConditionTree) -> view Condition { tree.root }
+pub fn ConditionTree.required_entities(tree: ConditionTree) -> [sdk.EntityId] { tree.required.view_of() }
+pub fn ConditionTree.node_count(tree: ConditionTree) -> u64 { tree.count }
+
+pub fn ConditionTree.new(move root: Condition) -> ConditionTree fails { ConditionError } {
+    let ids: Set<str> = Set.new()
+    let required: Vec<sdk.EntityId> = []
+    validate_condition(root, 1, mut ids, mut required)?
+    required.sort_by { a, b =>
+        if a.as_str() < b.as_str() { .Less } else if a.as_str() == b.as_str() { .Equal } else { .Greater }
+    }
+    ConditionTree { root: move root, required: move required, count: ids.len() }
+}
+
+priv fn check_condition_id(id: str, mut ids: Set<str>) fails { ConditionError } {
+    if (try sdk.EntityKey.parse(id)).is_err() { fail .InvalidId }
+    if !ids.insert(id.clone()) { fail .DuplicateId }
+}
+
+priv fn validate_condition(node: Condition, depth: u64, mut ids: Set<str>, mut required: Vec<sdk.EntityId>) fails { ConditionError } {
+    if depth > 8 { fail .TooDeep }
+    if ids.len() >= 64 { fail .TooManyNodes }
+    match node {
+        .EntityState(id, entity, _, age) => {
+            check_condition_id(id, mut ids)?
+            if age is .Some(seconds) {
+                if seconds == 0 || seconds > 2592000 { fail .InvalidAge }
+            }
+            for existing in required {
+                if existing.as_str() == entity.as_str() { return }
+            }
+            required.push(entity.clone())
+        },
+        .Not(id, child) => {
+            check_condition_id(id, mut ids)?
+            validate_condition(child, depth + 1, mut ids, mut required)?
+        },
+        .All(id, children) => validate_group(id, children, depth, mut ids, mut required)?,
+        .Any(id, children) => validate_group(id, children, depth, mut ids, mut required)?,
+    }
+}
+
+priv fn validate_group(id: str, children: Vec<Condition>, depth: u64, mut ids: Set<str>, mut required: Vec<sdk.EntityId>) fails { ConditionError } {
+    check_condition_id(id, mut ids)?
+    if children.is_empty() { fail .EmptyGroup }
+    for child in children { validate_condition(child, depth + 1, mut ids, mut required)? }
+}

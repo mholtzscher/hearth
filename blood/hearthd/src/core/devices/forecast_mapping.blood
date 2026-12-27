@@ -1,0 +1,122 @@
+namespace hearthd.core.devices
+
+priv fn decode_forecast_support(id: str, json: str) -> sdk.ForecastSupport fails { MappingError } {
+    let kinds: Vec<sdk.ForecastSupport> = [.Daily, .Hourly]
+    for kind in kinds {
+        if kind.type_id() != id { continue }
+        let doc = std.json.Cursor.new(json)
+        let _ = members(doc, ["state", "operations"])?
+        for name in ["state", "operations"] {
+            let child = doc.field(name) ?? fail .InvalidSupport
+            let _ = members(child, [])?
+        }
+        return kind
+    }
+    fail .UnknownType
+}
+
+priv fn encode_forecast_support(_s: sdk.ForecastSupport) -> str {
+    r#"{"state":{},"operations":{}}"#
+}
+
+priv fn forecast_number(doc: std.json.Cursor, fields: Vec<str>, key: str) -> Option<f64> fails { MappingError } {
+    if !fields.contains(key) { return .None }
+    .Some(number(doc, key) ?? fail .InvalidState)
+}
+
+priv fn forecast_weather(doc: std.json.Cursor, fields: Vec<str>) -> sdk.ForecastWeather fails { MappingError } {
+    let start = sdk.ForecastStart.parse(text(doc, "starts_at") ?? fail .InvalidState) ?? fail .InvalidState
+    let condition: Option<sdk.SkyCondition> = .None
+    if fields.contains("condition") {
+        condition = .Some(sdk.SkyCondition.parse(text(doc, "condition") ?? fail .InvalidState) ?? fail .InvalidState)
+    }
+    let summary: Option<str> = .None
+    if fields.contains("summary") { summary = .Some(text(doc, "summary") ?? fail .InvalidState) }
+    let readings: Map<sdk.ForecastMetric, f64> = Map.new()
+    for metric in sdk.forecast_metrics() {
+        if forecast_number(doc, fields, metric.as_str())? is .Some(n) { readings.insert(metric, n) }
+    }
+    sdk.ForecastWeather.new(move start, move condition, move summary, move readings) ?? fail .InvalidState
+}
+
+priv fn decode_forecast_state(s: sdk.ForecastSupport, json: str) -> sdk.ForecastState fails { MappingError } {
+    let doc = std.json.Cursor.new(json)
+    let _ = members(doc, ["periods"]) ?? fail .InvalidState
+    let items = doc.field("periods") ?? fail .InvalidState
+    let allowed: Vec<str> = ["starts_at", "condition", "summary"]
+    for metric in sdk.forecast_metrics() { allowed.push(metric.as_str()) }
+    match s {
+        .Daily => {
+            allowed.push("date")
+            allowed.push("temperature_min")
+            allowed.push("temperature_max")
+            let days: Vec<sdk.DailyPeriod> = []
+            loop {
+                let .Some(item) = items.next_elem() ?? fail .InvalidState else { break }
+                if days.len() == s.limit() { fail .InvalidState }
+                let fields = members(item, allowed) ?? fail .InvalidState
+                let weather = forecast_weather(item, fields)?
+                let date = sdk.Date.parse(text(item, "date") ?? fail .InvalidState) ?? fail .InvalidState
+                days.push(sdk.DailyPeriod.new(move weather, move date,
+                    forecast_number(item, fields, "temperature_min")?,
+                    forecast_number(item, fields, "temperature_max")?) ?? fail .InvalidState)
+            }
+            .Daily(sdk.DailyForecast.new(move days) ?? fail .InvalidState)
+        },
+        .Hourly => {
+            allowed.push("temperature")
+            allowed.push("apparent_temperature")
+            let hours: Vec<sdk.HourlyPeriod> = []
+            loop {
+                let .Some(item) = items.next_elem() ?? fail .InvalidState else { break }
+                if hours.len() == s.limit() { fail .InvalidState }
+                let fields = members(item, allowed) ?? fail .InvalidState
+                let weather = forecast_weather(item, fields)?
+                hours.push(sdk.HourlyPeriod.new(move weather,
+                    forecast_number(item, fields, "temperature")?,
+                    forecast_number(item, fields, "apparent_temperature")?) ?? fail .InvalidState)
+            }
+            .Hourly(sdk.HourlyForecast.new(move hours) ?? fail .InvalidState)
+        },
+    }
+}
+
+priv fn forecast_write_weather(mut w: std.json.Writer, weather: sdk.ForecastWeather) {
+    w.field_str("starts_at", weather.starts_at().as_str())
+    if weather.condition() is .Some(c) { w.field_str("condition", c.as_str()) }
+    if weather.summary() is .Some(summary) { w.field_str("summary", summary) }
+    for metric in sdk.forecast_metrics() {
+        if weather.measurements().lookup(metric) is .Some(n) { write_number(mut w, metric.as_str(), n) }
+    }
+}
+
+priv fn encode_forecast_state(value: sdk.ForecastState) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.key("periods")
+    w.begin_array()
+    match value {
+        .Daily(days) => {
+            for day in days.periods() {
+                w.begin_object()
+                forecast_write_weather(mut w, day.weather())
+                w.field_str("date", day.date().as_str())
+                if day.temperature_min() is .Some(n) { write_number(mut w, "temperature_min", n) }
+                if day.temperature_max() is .Some(n) { write_number(mut w, "temperature_max", n) }
+                w.end_object()
+            }
+        },
+        .Hourly(hours) => {
+            for hour in hours.periods() {
+                w.begin_object()
+                forecast_write_weather(mut w, hour.weather())
+                if hour.temperature() is .Some(n) { write_number(mut w, "temperature", n) }
+                if hour.apparent_temperature() is .Some(n) { write_number(mut w, "apparent_temperature", n) }
+                w.end_object()
+            }
+        },
+    }
+    w.end_array()
+    w.end_object()
+    w.finish()
+}

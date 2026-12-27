@@ -1,0 +1,61 @@
+namespace hearthd.api
+
+test "SQLite history paginates tied starts and preserves POST evidence on detail" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest, hearthd.telemetry.Completion.Discard } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("history.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let run = hearthd.core.adapters.activate(mut db, "bridge", "bridge", "1", at)?
+        let doc = r#"{"key":"inspect","description":"Inspect","input_schema":{"type":"object"},"output_schema":{"type":"object"},"timeout_ms":60000}"#
+        let catalog = sdk.Catalog.new([hearthd.core.adapters.decode_descriptor(doc)?])?
+        let rev = hearthd.core.adapters.register_catalog(mut db, "bridge", run, catalog, at)?
+        let f = hearthd.core.adapters.get_function(mut db, "bridge", sdk.FunctionKey.parse("inspect")?)?
+        let exact = r#"{"n":9007199254740993,"tiny":1e-10000}"#
+        let args = sdk.Object.parse(exact)?
+        let outcomes: Vec<sdk.CallOutcome> = [.Succeeded(f.descriptor.output().check(args.clone())?),
+            .Failed(sdk.CallFailure.parse("failed")?), .Unknown(sdk.CallUncertainty.parse("timeout")?),
+            .NotExecuted(sdk.NoCall.parse("deadline_expired")?)]
+        let statuses = ["succeeded", "failed", "unknown", "not_executed"]
+        for i in 0..outcomes.len() {
+            let id = hearthd.core.adapters.reserve_invocation_id()?
+            let admission = hearthd.core.adapters.start_invocation(mut db, id, f, args, at, std.sys.Clock.now())?
+            let path = "/v1/adapter-function-invocations/${id.as_str()}"
+            let target = Target.parse(path)?
+            assert get_invocation(mut db, target).body.contains(r#""completed_at":null"#)
+            let done = hearthd.core.adapters.complete_invocation(mut db, admission.call, outcomes[i], at)?
+            let post = invocation_result(done.invocation)
+            assert post.location == .Some(path) && post.status == 200
+            assert post.body.contains(rev.as_str()) && post.body.contains(exact)
+            assert std.json.Cursor.new(post.body).field("status")?.as_str()? == statuses[i]
+            assert post.body.contains("\"result\":$exact") == (i == 0)
+            assert post.body.contains("reason_code") == (i != 0)
+            let detail = get_invocation(mut db, target)
+            assert detail.body == post.body && detail.location.is_none()
+        }
+        let path = "/v1/adapters/bridge/function-invocations?limit=2&function_key=inspect"
+        let first = list_invocations(mut db, Target.parse(path)?)
+        let token = std.json.Cursor.new(first.body).field("next_cursor")?.as_str()?
+        assert decode_cursor(token)?.contains("2026-01-01T00:00:00.000000000Z")
+        let boundary = std.json.Cursor.new(decode_cursor(token)?).field("id")?.as_str()?
+        assert first.body.contains(boundary)
+        let second = list_invocations(mut db, Target.parse("$path&cursor=$token")?)
+        assert second.status == 200 && !second.body.contains("next_cursor") && second.body.contains(exact)
+        assert !second.body.contains(boundary)
+        let other = path.replace("inspect", "other")
+        assert list_invocations(mut db, Target.parse("$other&cursor=$token")?).status == 422
+        let invalid_limit = list_invocations(mut db, Target.parse("/v1/adapters/bridge/function-invocations?limit=201")?)
+        assert invalid_limit.status == 422
+        assert invalid_limit.body == r#"{"title":"Unprocessable Entity","status":422,"detail":"validation failed","errors":[{"message":"expected number <= 200","location":"query.limit","value":201}]}"#
+        let empty_limit = list_invocations(mut db, Target.parse("/v1/adapters/missing/function-invocations?limit=")?)
+        assert empty_limit.status == 404 && empty_limit.body.contains("adapter_not_found")
+        let valid_first = list_invocations(mut db, Target.parse("$path&limit=201")?)
+        assert valid_first.status == 200
+        let invalid_first = list_invocations(mut db, Target.parse("/v1/adapters/bridge/function-invocations?limit=201&limit=2&function_key=inspect")?)
+        assert invalid_first.status == 422 && invalid_first.body == invalid_limit.body
+        assert list_invocations(mut db, Target.parse("$path&limit=0")?).status == 200
+        let plus = list_invocations(mut db, Target.parse("/v1/adapters/missing/function-invocations?limit=%2B1")?)
+        assert plus.status == 404 && plus.body.contains("adapter_not_found")
+    }
+}

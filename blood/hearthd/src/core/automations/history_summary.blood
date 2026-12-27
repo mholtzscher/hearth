@@ -1,0 +1,30 @@
+namespace hearthd.core.automations
+
+@derive(Copy)
+pub enum HistoryConditions { NotConfigured, NotEvaluated, Bypassed, Evaluated(ConditionResult) }
+
+priv fn history_conditions(row: Vec<hearthd.storage.Value>, kind: HistoryKind, source: HistorySource)
+    -> HistoryConditions fails { hearthd.storage.StorageError } {
+    let mode = history_text(row, 16)?
+    let bypass = history_number(row, 17)?
+    if mode == "bypassed" {
+        if bypass != 1 || !(source is .Manual) { fail .InvalidColumn }
+    } else if bypass != 0 { fail .InvalidColumn }
+    let expected: Option<str> = match kind {
+        .Skip(.ConditionsFalse) => .Some("false"),
+        .Skip(.ConditionsUnknown) => .Some("unknown"),
+        .Skip(_) => .None,
+        .Run(_) => if mode == "evaluated" { .Some("true") } else { .None },
+    }
+    if expected is .Some(value) {
+        if mode != "evaluated" || history_text(row, 18)? != value { fail .InvalidColumn }
+        return .Evaluated(match value { "true" => .True, "false" => .False, _ => .Unknown })
+    }
+    if !(row[18] is .Null) { fail .InvalidColumn }
+    match mode {
+        "not_configured" => .NotConfigured,
+        "not_evaluated" if kind is .Skip(_) => .NotEvaluated,
+        "bypassed" => .Bypassed,
+        _ => fail .InvalidColumn,
+    }
+}

@@ -1,0 +1,172 @@
+namespace hearthd.config
+
+pub struct Adapter {
+    pub adapter_id: str
+    pub settings: Settings
+}
+
+pub enum Settings {
+    MusicAssistant(musicassistant.Settings)
+    August(august.Settings)
+    Zigbee2MQTT(zigbee2mqtt.Settings)
+    ZWaveJS(zwavejs.Settings)
+    ESPHome(esphome.Settings)
+    Levoit(levoit.Settings)
+    Simulator { profile: hearthd.simulator.Profile }
+    AccuWeather { name: str, latitude: f64, longitude: f64, poll_interval_ns: u64, api_key: Secret }
+    PirateWeather { name: str, latitude: f64, longitude: f64, poll_interval_ns: u64, api_key: Secret }
+    WhatsApp { recipient_id: str, key: str, name: str, token: Secret }
+    Ecowitt {
+        host: str, port: u16, topic: str, gateway_name: str, outdoor_array_name: str,
+        upload_interval_seconds: u64, passkey: Secret,
+    }
+    Discord { destinations: Vec<Destination> }
+    HomeKit(homekit.Settings)
+}
+
+pub struct Destination {
+    pub key: str
+    pub name: str
+    pub webhook: Secret
+}
+
+pub struct Secret { priv value: str }
+
+pub fn Secret.expose(secret: Secret) -> view str { secret.value }
+
+priv fn checked_secret(text: str) -> Secret fails { Error } {
+    let value = text.trim()
+    if value.is_empty() || value.len() > 4096 || value.contains("\n") || value.contains("\r") || value.contains("\0") {
+        fail .SecretUnavailable
+    }
+    Secret { value: move value }
+}
+
+priv fn environment_secret(name: str) -> Secret needs { std.sys.Env } fails { Error } {
+    checked_secret(environment_value(name)?)?
+}
+
+priv fn environment_value(name: str) -> str needs { std.sys.Env } fails { Error } {
+    if name.is_empty() { fail .SecretUnavailable }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if !letter(c) && c != '_' && (i == 0 || !std.text.is_ascii_digit(c)) { fail .SecretUnavailable }
+    }
+    let value = std.sys.Env.var_strict(name) ?? fail .SecretUnavailable
+    value ?? fail .SecretUnavailable
+}
+
+priv fn file_secret(path: str) -> Secret needs { std.sys.Fs } fails { Error } {
+    checked_secret(bounded_file(path, .LegacyScalar, 4096)?)?
+}
+
+priv fn reference(doc: yaml.Doc, fields: Map<str, yaml.NodeId>, prefix: str) -> Secret needs { std.sys.Env, std.sys.Fs } fails { Error } {
+    let env = fields.lookup("${prefix}_env")
+    let file = fields.lookup("${prefix}_file")
+    if env.is_some() == file.is_some() { fail .SecretUnavailable }
+    if env is .Some(key) {
+        let raw = environment_value(scalar(doc, key)?)?
+        if prefix == "token" && !opaque_text(raw) { fail .SecretUnavailable }
+        return checked_secret(raw)?
+    }
+    file_secret(scalar(doc, file ?? fail .SecretUnavailable)?)?
+}
+
+priv fn letter(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+priv fn digits(text: str) -> bool {
+    if text.is_empty() { return false }
+    for i in 0..text.len() {
+        if !std.text.is_ascii_digit(text.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn slug(text: str) -> bool {
+    if text.is_empty() || text.len() > 63 { return false }
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c >= 'a' && c <= 'z' || std.text.is_ascii_digit(c) { continue }
+        if i == 0 || (c != '-' && c != '_') { return false }
+    }
+    true
+}
+
+priv fn webhook_url(value: str) -> bool {
+    let prefix = "https://discord.com/api/"
+    if !value.starts_with(prefix) { return false }
+    let parts = value[prefix.len()..].clone().split("/")
+    let start: u64 = 0
+    if parts.len() == 4 {
+        if !parts[0].starts_with("v") || !digits(parts[0][1..]) { return false }
+        start = 1
+    }
+    if parts.len() != start + 3 || parts[start] != "webhooks" || !digits(parts[start + 1]) { return false }
+    let token = parts[start + 2]
+    if token.is_empty() { return false }
+    for i in 0..token.len() {
+        let c = token.byte(i)
+        if !letter(c) && !std.text.is_ascii_digit(c) && c != '-' && c != '_' { return false }
+    }
+    true
+}
+
+priv fn label(doc: yaml.Doc, fields: Map<str, yaml.NodeId>, limit: u64, key: str) -> str fails { Error } {
+    let name = scalar(doc, fields.lookup(key) ?? fail .InvalidAdapter)?.trim()
+    let count: u64 = 0
+    for _ in name.chars() { count += 1 }
+    if count == 0 || count > limit { fail .InvalidAdapter }
+    name
+}
+
+priv fn discord(doc: yaml.Doc, node: yaml.NodeId) -> Settings needs { std.sys.Env, std.sys.Fs } fails { Error } {
+    let fields = mapping(doc, node, ["destinations"])?
+    let entries = mapping(doc, fields.lookup("destinations") ?? fail .InvalidAdapter, [])?
+    if entries.len() == 0 || entries.len() > 64 { fail .InvalidAdapter }
+    let destinations: Vec<Destination> = []
+    for key in entries.keys_view() {
+        if !slug(key) { fail .InvalidAdapter }
+        let entry = entries.lookup(key) ?? fail .InvalidAdapter
+        let dest = mapping(doc, entry, ["name", "webhook_url_file", "webhook_url_env"])?
+        let webhook = reference(doc, dest, "webhook_url")?
+        if !webhook_url(webhook.expose()) { fail .InvalidWebhook }
+        destinations.push(Destination { key: key.clone(), name: label(doc, dest, 200, "name")?, webhook: move webhook })
+    }
+    .Discord { destinations: move destinations }
+}
+
+priv fn adapters(doc: yaml.Doc, list: yaml.NodeId) -> Vec<Adapter> needs { std.sys.Env, std.sys.Fs } fails { Error } {
+    plain_node(doc, list)?
+    if doc.kind(list) != .Seq { fail .InvalidYaml }
+    let seen: Set<str> = Set.new()
+    let result: Vec<Adapter> = []
+    let next = doc.first_child(list)
+    while next is .Some(item) {
+        let fields = mapping(doc, item, ["adapter_id", "kind", "settings"])?
+        let id = scalar(doc, fields.lookup("adapter_id") ?? fail .InvalidAdapter)?
+        if !slug(id) || !seen.insert(id.clone()) { fail .InvalidAdapter }
+        let node = fields.lookup("settings") ?? fail .InvalidAdapter
+        let kind = scalar(doc, fields.lookup("kind") ?? fail .InvalidAdapter)?
+        let settings: Settings = match kind {
+            "musicassistant" => .MusicAssistant(musicassistant_settings(doc, node)?),
+            "august" => .August(august_settings(doc, node)?),
+            "zigbee2mqtt" => .Zigbee2MQTT(zigbee2mqtt_settings(doc, node)?),
+            "zwavejs" => .ZWaveJS(zwavejs_settings(doc, node)?),
+            "esphome" => .ESPHome(esphome_settings(doc, node)?),
+            "levoit" => .Levoit(levoit_settings(doc, node)?),
+            "accuweather" => weather(doc, node, .AccuWeather)?,
+            "pirateweather" => weather(doc, node, .PirateWeather)?,
+            "whatsapp" => whatsapp(doc, node)?,
+            "ecowitt" => ecowitt(doc, node)?,
+            "simulator" => scripted_settings(doc, node)?,
+            "discord" => discord(doc, node)?,
+            "homekit" => .HomeKit(homekit_settings(doc, node)?),
+            _ => fail .InvalidAdapter,
+        }
+        result.push(Adapter { adapter_id: move id, settings: move settings })
+        next = doc.next_child(list, item)
+    }
+    result
+}

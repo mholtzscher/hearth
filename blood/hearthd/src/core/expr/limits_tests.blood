@@ -1,0 +1,33 @@
+namespace hearthd.core.expr
+
+test "allocation charge checks the VM threshold without overflowing" {
+    let b = Budget.new()
+    b.charge(131071)?
+    assert (try b.charge(1)) is .Err(.Limit)
+    assert (try b.charge(std.u64.MAX)) is .Err(.Limit)
+}
+
+test "encoded output accounts for HTML escapes" {
+    let s = ""
+    for i in 0..10922 { s.push("<") }
+    let v: Value = .Text(s.clone())
+    v.validate()?
+    s.push("<")
+    let large: Value = .Text(move s)
+    assert (try large.to_sdk()) is .Err(.Limit)
+}
+
+test "output permits exactly 8192 nodes and 128 items per container" {
+    for extra in 0..2 {
+        let groups: Vec<Value> = []
+        for i in 0..64 {
+            let count: u64 = if i == 63 { 63 + extra } else { 128 }
+            let leaves: Vec<Value> = Vec.filled(count, .Nil)
+            groups.push(.Array(move leaves))
+        }
+        let v: Value = .Array(move groups)
+        assert (try v.validate()).is_ok() == (extra == 0)
+        let wide: Value = .Array(Vec.filled(128 + extra, .Nil))
+        assert (try wide.validate()).is_ok() == (extra == 0)
+    }
+}

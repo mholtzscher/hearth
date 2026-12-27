@@ -1,0 +1,127 @@
+namespace homekit
+
+priv struct RoleRule {
+    priv role: str,
+    priv required: bool = false,
+    priv repeatable: bool = false,
+    priv explicit: bool = false,
+    priv standard: Option<sdk.StandardScale> = .None,
+}
+
+priv fn default_accessory_kind(kind: sdk.DeviceKind) -> str {
+    match kind {
+        .Light => "lightbulb",
+        .Relay => "switch",
+        .Sensor => "sensor",
+        .AirPurifier => "air_purifier",
+        .Lock => "lock",
+        .Cover => "window_covering",
+        .Thermostat => "thermostat",
+        .Speaker => "",
+    }
+}
+
+priv fn role_rules(kind: str) -> Vec<RoleRule> {
+    let rules: Vec<RoleRule> = match kind {
+        "lightbulb" => [
+            RoleRule { role: "on", required: true },
+            RoleRule { role: "brightness" },
+            RoleRule { role: "color_temperature" },
+            RoleRule { role: "color" },
+        ],
+        "switch" => [
+            RoleRule { role: "on", required: true, repeatable: true },
+            RoleRule { role: "button", repeatable: true },
+        ],
+        "outlet" => [
+            RoleRule { role: "on", required: true, repeatable: true },
+        ],
+        "lock" => [
+            RoleRule { role: "lock", required: true },
+        ],
+        "window_covering" => [
+            RoleRule { role: "position", required: true },
+        ],
+        "thermostat" => [
+            RoleRule { role: "thermostat", required: true },
+        ],
+        "air_purifier" => [
+            RoleRule { role: "active", required: true },
+            RoleRule { role: "mode" },
+            RoleRule { role: "speed" },
+            RoleRule { role: "child_lock" },
+            RoleRule { role: "pm25" },
+            RoleRule { role: "filter_life" },
+        ],
+        "sensor" => [
+            RoleRule { role: "temperature", repeatable: true },
+            RoleRule { role: "humidity", repeatable: true },
+            RoleRule { role: "illuminance", repeatable: true },
+            RoleRule { role: "carbon_dioxide", repeatable: true },
+            RoleRule { role: "pm25", standard: .Some(.EPAPM25) },
+            RoleRule { role: "pm10", explicit: true },
+            RoleRule { role: "aqi", standard: .Some(.USAQI) },
+            RoleRule { role: "button", repeatable: true },
+            RoleRule { role: "contact", repeatable: true, explicit: true },
+            RoleRule { role: "motion", repeatable: true, explicit: true },
+            RoleRule { role: "occupancy", repeatable: true, explicit: true },
+            RoleRule { role: "leak", repeatable: true, explicit: true },
+        ],
+        _ => return [],
+    }
+    rules.push(RoleRule { role: "battery" })
+    rules
+}
+
+priv fn press_event_names() -> Vec<str> {
+    ["double", "held", "hold", "pressed", "pressed_2x", "single"]
+}
+
+priv fn supports_press(events: sdk.EventSupport) -> bool {
+    let presses = press_event_names()
+    for name in events.names() {
+        if presses.contains(name.as_str()) { return true }
+    }
+    false
+}
+
+priv fn numeric_match(rule: RoleRule, value: sdk.NumericSupport, infer: bool) -> bool {
+    if rule.standard is .Some(expected) {
+        let .Some(scale) = value.scale() else { return false }
+        if scale.standard() != .Some(expected) { return false }
+    }
+    let quantity = value.quantity()
+    let unit = quantity.unit()
+    let kind = quantity.kind()
+    match rule.role {
+        "battery" => unit == "%" && kind == .Some(.BatteryLevel),
+        "filter_life" => unit == "%" && (!infer || kind != .Some(.BatteryLevel)),
+        "illuminance" => unit == "lx" && kind == .Some(.Illuminance),
+        "carbon_dioxide" => unit == "ppm" && kind == .Some(.CarbonDioxide),
+        "pm25" | "pm10" => unit == "µg/m³" && kind == .Some(.ParticulateMatter),
+        "aqi" => unit == "index" && kind == .Some(.AirQualityIndex),
+        _ => false,
+    }
+}
+
+priv fn is_binary_support(support: sdk.Support) -> bool {
+    support is .Sensor(.Binary(_))
+}
+
+priv fn role_matches(rule: RoleRule, support: sdk.Support, infer: bool) -> bool {
+    match rule.role {
+        "on" | "active" | "child_lock" => support is .Power,
+        "mode" | "speed" => support is .Setting(.Enumeration(_)),
+        "lock" => support is .Setting(.Lock(_)),
+        "position" => support is .Cover(_),
+        "thermostat" => support is .Climate(_),
+        "brightness" => support is .Light(.Brightness),
+        "color_temperature" => support is .Light(.Temperature(_)),
+        "color" => support is .Light(.Hs) || support is .Light(.Rgb) || support is .Light(.Xy),
+        "temperature" => support is .Sensor(.Temperature),
+        "humidity" => support is .Sensor(.RelativeHumidity),
+        "contact" | "motion" | "occupancy" | "leak" => is_binary_support(support),
+        "button" => support is .EnumEvent(events) && supports_press(events),
+        _ => support is .Numeric(value) && numeric_match(rule, value, infer),
+    }
+}

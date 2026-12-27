@@ -1,0 +1,52 @@
+namespace hearthd.core.automations
+
+test "stage references check only present State and Conditions require a stateful Entity" {
+    provide { hearthd.telemetry.Completion.Discard, std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("references.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:01Z")?
+        let site = hearthd.core.devices.garden(mut db, at)?
+        let key = site.entity.as_str()
+        let text = household().replace(HOME_TREE, key)
+            .replace("\"observation\",", "\"sequence\",\"stages\":[{")
+            .replace("\"dispositions\":[\"applied\"]", "\"for_seconds\":10")
+            .replace("\"operand\":4}]}", "\"operand\":4}]}]}")
+            .replace("\"value_pointer\":\"\"", "\"value_pointer\":\"/nested/0\"")
+            .replace("\"steps\":", "\"conditions\":{\"id\":\"ok\",\"kind\":\"entity_state\",\"entity_id\":\"$key\",\"value_pointer\":\"/absent\",\"operator\":\"eq\",\"operand\":null},\"steps\":")
+        let d = parse_create(text)?
+        validate_references(mut db, d)?
+        let fact = hearthd.core.devices.report_tree(mut db, site, "1", 4.0)?
+        let _ = hearthd.core.devices.DeviceFact.consume(move fact)
+        assert try {
+            validate_references(mut db, d)?
+            false
+        } catch { DefinitionFailure.Invalid(group) => group.first.error is .Entity, _ => ? }
+        db.batch("UPDATE entity_states SET value_json='{\"nested\":[null]}'")?
+        validate_references(mut db, d)?
+        let scheduled = parse_create("{\"name\":\"Timed\",\"enabled\":true,\"triggers\":[{\"id\":\"clock\",\"kind\":\"cron\",\"expression\":\"0 7 * * *\"}],\"conditions\":{\"id\":\"ok\",\"kind\":\"entity_state\",\"entity_id\":\"$key\",\"value_pointer\":\"/absent\",\"operator\":\"eq\",\"operand\":null},\"steps\":[{\"id\":\"send\",\"kind\":\"notification\",\"destination_id\":\"ndst_01950000-0000-7000-8000-000000000002\",\"title\":\"\",\"message\":\"ok\"}]}")?
+        db.batch("""
+            UPDATE entities SET enabled=0,type_id='hearth.temperature/v1',support_json='{"state":{},"operations":{}}'
+            """)?
+        validate_references(mut db, d)?
+        validate_references(mut db, scheduled)?
+        db.batch("""
+            UPDATE entities SET type_id='hearth.enumaction/v1',support_json='{"state":{},"operations":{"trigger":{"values":["press"]}}}'
+            """)?
+        assert try {
+            validate_references(mut db, scheduled)?
+            false
+        } catch { DefinitionFailure.Invalid(group) => group.first.error is .Entity, _ => ? }
+        db.batch("UPDATE entities SET type_id='hearth.enumevent/v1',support_json='{\"state\":{},\"operations\":{},\"events\":{\"names\":[\"press\"]}}'")?
+        assert try {
+            validate_references(mut db, scheduled)?
+            false
+        } catch { DefinitionFailure.Invalid(group) => group.first.error is .Entity, _ => ? }
+        validate_event_reference(mut db, EventRule { entity_id: site.entity.clone(), event_name: sdk.EventName.parse("press")? })?
+        assert try {
+            validate_event_reference(mut db, EventRule { entity_id: site.entity.clone(), event_name: sdk.EventName.parse("other")? })?
+            false
+        } catch { DefinitionFailure.Invalid(group) => group.first.error is .Entity, _ => ? }
+    }
+}

@@ -1,0 +1,27 @@
+namespace hearthd
+
+// A single linear owner until the shutdown cut; empty throughout effect drain.
+priv linear struct AgentClients {
+    turns: AgentTurns,
+    starters: StarterClients,
+}
+
+priv fn open_agent(settings: config.Agent) -> Vec<AgentClients> needs { std.sys.Clock } {
+    let clients = Vec.new_linear<AgentClients>()
+    clients.push_linear(AgentClients { turns: AgentTurns.new(), starters: StarterClients.new(settings) })
+    move clients
+}
+
+priv fn stop_agent(mut clients: Vec<AgentClients>, mut server: api.Server)
+    needs { api.Http, std.sys.Clock, transport.ModelIO, telemetry.Completion } {
+    let owner = clients.pop_linear() ?? return
+    close_agent(move owner, mut server)
+}
+
+priv fn close_agent(move owner: AgentClients, mut server: api.Server)
+    needs { api.Http, std.sys.Clock, transport.ModelIO, telemetry.Completion } {
+    let AgentClients { turns, starters } = move owner
+    turns.close(mut server)
+    starters.shutdown(mut server)
+    starters.close()
+}

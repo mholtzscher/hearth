@@ -1,0 +1,7 @@
+namespace hearthd
+
+priv fn agent_history(turns: AgentTurns, mut db: storage.Database, key: str) -> api.Response
+    needs { storage.SQLite } {
+    let id = core.agent.ConversationId.parse(key) ?? return api.agent_turn_error(.Dialog(.Missing))
+    api.list_agent_messages(mut db, key, turns.state(id))
+}

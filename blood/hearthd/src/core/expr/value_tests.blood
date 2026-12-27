@@ -1,0 +1,24 @@
+namespace hearthd.core.expr
+
+test "typed SDK conversion retains null, exact integers and integral floats" {
+    let input: sdk.Value = .Object(sdk.Object.parse(r#"{"b":[null,true,"x"],"a":9007199254740993,"c":1e3}"#)?)
+    let v = Value.from_sdk(input)?
+    let out = v.to_sdk()?
+    assert input.equivalent(out)
+    let again = Value.from_sdk(out)?
+    assert again is .Object(m) && m.lookup("c") is .Some(.Real(n)) && n == 1000.0
+}
+
+
+test "SDK ingress rejects huge integers but preserves large live real values" {
+    for text in ["9223372036854775808", "1e-400"] {
+        let v: sdk.Value = .Number(sdk.NumberLiteral.parse(text)?)
+        assert (try Value.from_sdk(v)) is .Err(.InvalidValue)
+    }
+    for text in ["1e3", "9223372036854775808.0", "1e308", "5e-324", "9.007199254740993e15"] {
+        let v: sdk.Value = .Number(sdk.NumberLiteral.parse(text)?)
+        let live = Value.from_sdk(v)?
+        let again = Value.from_sdk(live.to_sdk()?)?
+        assert live is .Real(x) && again is .Real(y) && x == y
+    }
+}

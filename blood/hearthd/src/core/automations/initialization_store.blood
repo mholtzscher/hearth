@@ -1,0 +1,34 @@
+namespace hearthd.core.automations
+
+pub enum InitialValues { Initialized(sdk.Object), Failed(AssignmentError) }
+
+/// Caller owns begin, rollback on error and a single commit_execution.
+pub fn store_initialization(mut db: hearthd.storage.Database, mut reports: RunReports, pin: RunPin, values: InitialValues, at: std.time.Timestamp)
+    -> RunStatus needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, ExecutionError } {
+    let _ = guard_parent(mut db, pin, true)?
+    let batch = initial_batch(pin)
+    let reason: Option<str> = .None
+    let raw = match values {
+        .Initialized(o) => encode_initialization(batch, o, at) ?? fail .Conflict,
+        .Failed(error) => {
+            let failure = error.failure(true)
+            reason = .Some(failure.code.clone())
+            encode_initialization_failure(batch, failure, at) ?? fail .Conflict
+        },
+    }
+    let changed = false
+    db.query("""
+        UPDATE automation_history SET value_initialization_json=? WHERE id=? AND value_initialization_json IS NULL
+          AND NOT EXISTS (SELECT 1 FROM automation_step_executions WHERE run_id=automation_history.id)
+        RETURNING id
+        """, [.Text(raw), .Text(pin.run.text.clone())]) { row =>
+        changed = row.len() == 1
+        .Ok(())
+    }?
+    if !changed { fail .Conflict }
+    if reason.is_some() {
+        seal_run(mut db, mut reports, pin, .Failed, reason, at)?
+        return .Failed
+    }
+    .Running
+}

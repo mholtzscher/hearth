@@ -1,0 +1,88 @@
+namespace hearthd.api
+
+test "agent history exposes retained calls and answer without provider continuation" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("history.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00.123456789Z")?
+        let c = hearthd.core.agent.create_conversation(mut db, at)?
+        let user = hearthd.core.agent.user_message("Yes", .None, .Some(hearthd.core.agent.Answer { call_id: "q", selected: ["yes"] }), .OpenAI)?
+        let first = hearthd.core.agent.append_message(mut db, c.id, user, at)?
+        let assistant = hearthd.core.agent.Message.Assistant(hearthd.core.agent.Response {
+            text: "", calls: [hearthd.core.agent.ToolCall { id: "t", name: "lookup", arguments: "{}" }],
+            continuation: .Some(.Responses(r#"[{"hidden":"secret"}]"#)),
+        })
+        let second = hearthd.core.agent.append_message(mut db, c.id, assistant, at)?
+        let result = hearthd.core.agent.append_message(mut db, c.id,
+            .Tool { call_id: "t", name: "lookup", content: "ok", modeled_failure: false }, at)?
+        let history = list_agent_messages(mut db, c.id, .None)
+        assert history.status == 200 && !history.body.contains("secret") && !history.body.contains("provider")
+        let rows = std.json.Cursor.new(history.body).field("messages")?
+        let a = rows.next_elem()? ?? fail NotFound {}
+        assert a.field("message_id")?.as_i64()? == first && a.field("answer")?.field("call_id")?.as_str()? == "q"
+        let selected = a.field("answer")?.field("selected")?
+        let choice = selected.next_elem()? ?? fail NotFound {}
+        assert choice.as_str()? == "yes" && selected.next_elem()?.is_none()
+        assert history.body.contains(r#""tool_calls":null"#)
+        let b = rows.next_elem()? ?? fail NotFound {}
+        assert b.field("message_id")?.as_i64()? == second
+        assert history.body.contains(r#""tool_calls":["lookup"],"calls":[{"id":"t","name":"lookup","arguments":"{}"}]"#)
+        let d = rows.next_elem()? ?? fail NotFound {}
+        assert d.field("message_id")?.as_i64()? == result && d.field("tool_call_id")?.as_str()? == "t"
+        assert d.field("created_at")?.as_str()? == "2026-01-01T00:00:00.123456789Z"
+        assert rows.next_elem()?.is_none()
+        assert list_agent_messages(mut db, c.id, .Some(.Running(at))).body.contains(r#""state":"running""#)
+        assert list_agent_conversations(mut db).body.contains(r#""message_count":3,"last_message_at":"2026-01-01T00:00:00.123456789Z","preview":"Yes""#)
+    }
+}
+
+test "ordinary message checks and turn responses keep model errors private" {
+    assert check_agent_message(.None, r#"{"text":"hi"}"#).is_ok()
+    assert check_agent_message(.None, r#"{"text":" "}"#) is .Err(bad) && bad.status == 400
+    assert check_agent_message(.Some("text/plain"), "{}") is .Err(media) && media.status == 415
+    assert agent_turn_response("yes", [], []).body == r#"{"reply":"yes","tool_calls":null}"#
+    assert agent_turn_error(.Model).body == r#"{"title":"Bad Gateway","status":502,"detail":"agent model call failed"}"#
+    assert agent_turn_error(.Deadline).status == 504
+}
+
+test "legacy view tool projects a structured artifact and failed turn without changing retained content" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("view.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let c = hearthd.core.agent.create_conversation(mut db, at)?
+        let raw = r#"{"kind":"hearth.view","artifact_id":"view_01950000-0000-7000-8000-000000000001","definition":{"schema_version":1,"catalog_version":"hearth.dashboard/v1","title":"Test","spec":{"root":"n","elements":{"n":{"type":"Note","props":{"text":"Yes"}}}}}}"#
+        let _ = hearthd.core.agent.append_message(mut db, c.id,
+            .Tool { call_id: "t", name: "present_view", content: raw.clone(), modeled_failure: false }, at)?
+        let history = list_agent_messages(mut db, c.id, .Some(.Failed { started_at: at, error: "failed", prompt: "show" }))
+        assert history.body.contains("\"artifacts\":[$raw]")
+        assert history.body.contains(r#""turn":{"state":"failed","started_at":"2026-01-01T00:00:00Z","error":"failed","prompt":"show"}"#)
+        let messages = std.json.Cursor.new(history.body).field("messages")?
+        let row = messages.next_elem()? ?? fail NotFound {}
+        assert row.field("content")?.as_str()? == raw
+    }
+}
+
+test "ordinary message rejects invalid view shape before turn admission" {
+    assert check_agent_message(.None, r#"{"text":"hi","view_context":{}}"#) is .Err(error) && error.status == 422
+}
+
+test "ordinary schema bounds raw text and answer before shared turn validation" {
+    let text = ""
+    for i in 0..4000 { text.push("界") }
+    let body = "{\"text\":\" $text\"}"
+    assert check_agent_message(.None, body) is .Err(long) && long.status == 422
+    assert hearthd.core.agent.parse_turn_input(body)?.prompt() == text
+    for bad in ["{}", r#"{"text":""}"#, r#"{"text":"ok","extra":1}"#,
+        r#"{"text":"ok","answer":{"call_id":"q","selected":[]}}"#] {
+        assert check_agent_message(.None, bad) is .Err(error) && error.status == 422
+    }
+    let valid = r#"{"text":"  Yes　","answer":{"call_id":"q","selected":["yes"]}}"#
+    assert check_agent_message(.None, valid) is .Ok(input) && input.prompt() == "Yes"
+    assert check_agent_message(.None, "{") is .Err(broken) && broken.status == 400
+    assert check_agent_message(.None, Vec.filled<u8>(1048577, 32)) is .Err(large) && large.status == 413
+}

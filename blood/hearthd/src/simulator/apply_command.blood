@@ -1,0 +1,47 @@
+namespace hearthd.simulator
+
+/// Apply parameters to an existing scripted report. The caller owns acceptance,
+/// availability and publication. Missing or incompatible reports stay unchanged.
+pub fn apply_command(support: sdk.Support, operation: sdk.Operation, move current: Option<sdk.StateValue>)
+    -> Option<sdk.StateValue> {
+    if !support.supports(operation) { return move current }
+    let .Some(state) = move current else { return .None }
+    match operation {
+        .PowerSet(on) => {
+            if state is .Power(_) { return .Some(.Power(on)) }
+        },
+        // Position and stop have no value parameter.
+        .CoverSet(_) => (),
+        .CoverStop => (),
+        .Light(op) => {
+            if state is .Light(light) { return .Some(.Light(apply_light(op, light))) }
+        },
+        .Climate(op) => return match move state {
+            .Climate(value) => .Some(.Climate(apply_thermostat(op, move value))),
+            other => .Some(move other),
+        },
+        .Media(op) => return .Some(apply_media(op, move state)),
+        .Setting(op) => return match move state {
+            .Setting(value) => .Some(.Setting(apply_setting(op, move value))),
+            other => .Some(move other),
+        },
+    }
+    .Some(move state)
+}
+
+priv fn apply_setting(op: sdk.SettingOperation, move state: sdk.SettingState) -> sdk.SettingState {
+    match op {
+        .Value(n) => {
+            if state is .Value(_) { return .Value(n) }
+        },
+        .Enumeration(label) => {
+            if state is .Enumeration(_) { return .Enumeration(label.clone()) }
+        },
+        .Lock(target) => {
+            if state is .Lock(_) { return .Lock(target.state()) }
+        },
+        .Choice(_) => (),
+        .Trigger(_) => (),
+    }
+    move state
+}

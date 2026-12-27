@@ -1,0 +1,39 @@
+namespace hearthd.mcp
+
+pub const MAX_BODY: u64 = 4194304
+
+/// The local address is the accepted socket's address, never the peer or a forwarded header.
+pub struct Headers {
+    local_loopback: bool,
+    host: str,
+    content_type: str,
+    accept: str,
+    version: str = "",
+    mcp_method: str = "",
+    mcp_name: Option<str> = .None,
+}
+
+pub struct Reply {
+    status: i32,
+    content_type: str,
+    body: str,
+    allow: str = "",
+    nosniff: bool = false,
+    cache_control: str = "",
+    connection: str = "",
+    accel_buffering: str = "",
+}
+
+pub enum Action {
+    Batch { batch: Batch },
+    Immediate { response: Reply },
+    Call { request: Request },
+}
+
+/// IDs are scoped to this POST. The caller owns the connection token separately.
+pub struct Request {
+    id: jsonrpc.Id,
+    name: str,
+    arguments: str,
+    cancel_on_disconnect: bool,
+}

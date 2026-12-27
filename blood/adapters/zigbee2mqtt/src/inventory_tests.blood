@@ -1,0 +1,338 @@
+namespace zigbee2mqtt
+
+priv fn sample_bridge() -> str {
+    "{\"version\":\"2.13.0\",\"config\":{\"mqtt\":{\"version\":4},\"availability\":{\"enabled\":true},\"device_options\":{\"optimistic\":false}}}"
+}
+
+priv fn inventory(raw: str) -> Inventory fails { DiscoveryError } {
+    discover_inventory(bridge_info(sample_bridge())?, raw)?
+}
+
+test "bridge distinguishes malformed fields from incompatible settings" {
+    let info = sample_bridge()
+    assert bridge_info(info)?.version == "2.13.0"
+    for bad in [info.replace("false", "true"), info.replace("true", "false"), info.replace(":4", ":5"),
+        info.replace(":4", ":-1")] {
+        assert (try bridge_info(bad)) is .Err(.Incompatible)
+    }
+    for bad in [info.replace("\"optimistic\":false", ""), info.replace("optimistic", "unknown"),
+        info.replace("false", "null"), info.replace("false", "\"false\""), info.replace("false", "0"),
+        info.replace("false", "true,\"optimistic\":false"), info.replace("enabled", "unknown"),
+        info.replace("true", "null"), info.replace("true", "1"), info.replace("true", "\"true\""),
+        info.replace(":4", ":null"), info.replace(":4", ":\"4\""), info.replace(":4", ":4.0"),
+        info.replace(":4", ":4e0"), info.replace(":4", ":9223372036854775808"),
+        info.replace("\"version\":4", ""), info.replace("2.13.0", ""),
+        info.replace("\"2.13.0\"", "null"), info.replace("\"2.13.0\"", "123"),
+        info.replace("\"version\":\"2.13.0\",", ""), info.replace("false", "null").replace(":4", ":5"),
+        info.replace("device_options", "missing"), "{}"] {
+        assert (try bridge_info(bad)) is .Err(.Malformed)
+    }
+}
+
+priv fn expect_keys(raw: str, keys: str, kind: sdk.DeviceKind) -> DevicePlan fails { DiscoveryError } {
+    let result = inventory(raw)?
+    assert result.rejections.is_empty()
+    assert result.devices.len() == 1
+    let device = result.devices[0]
+    assert device.binding.device().kind() == kind
+    let actual: Vec<str> = []
+    for spec in device.binding.entities() { actual.push(spec.key().as_str().to_owned()) }
+    assert std.text.join(actual, " ") == keys
+    device.clone()
+}
+
+test "Third Reality button publishes occurrences separately from refreshable battery" {
+    let button = expect_keys(button_sample(), "battery linkquality action", .Sensor)?
+    assert button.entities[0].refresh && !button.entities[1].refresh
+    assert button.entities[2].codec is .Event
+}
+
+test "gradient lamp shares one color property and retains startup choices" {
+    let lamp = expect_keys(gradient_sample(), "power brightness colortemp colorxy colorhs colormode startupcolortemp poweronbehavior effect gradientscene linkquality", .Light)?
+    assert lamp.entities[3].property == lamp.entities[4].property
+    assert lamp.entities[6].descriptor.support() is .Setting(.Numeric(setting)) && setting.choices().contains("previous")
+}
+
+test "named endpoint identity uses the number while modes retain the label" {
+    let lamp = expect_keys(endpoint_sample(), "power-ep1 brightness-ep1 colortemp-ep1 colorxy-ep1 colormode-ep1 power-ep2 colortemp-ep2 colorhs-ep2 colormode-ep2", .Light)?
+    assert lamp.binding.key().as_str() == "z2m-00124b0000000014"
+    assert lamp.entities[0].descriptor.external_id() == "0x00124b0000000014/ep1/power"
+    assert lamp.entities[0].descriptor.name() == "left Power"
+    assert lamp.entities[3].codec is .Xy(mode) && mode == "color_mode_left"
+    assert lamp.entities[7].property == "color_right"
+}
+
+test "smart plug keeps measured power distinct from switch power" {
+    let plug = expect_keys(plug_sample(), "power poweronbehavior acfrequency electricalpower powerfactor energy current voltage ledbrightness countdowntoturnoff countdowntoturnon resettotalenergy linkquality", .Relay)?
+    assert plug.entities[3].property == "power"
+    assert plug.entities[0].property == "state"
+}
+
+test "malformed elements isolated and ambiguous identities excluded" {
+    let raw = button_sample()
+    let item = raw[1..raw.len() - 1].clone()
+    let duplicate = inventory("[$item,$item]")?
+    assert duplicate.devices.is_empty() && duplicate.rejections.len() == 1
+    assert duplicate.rejections[0].reason == .DuplicateIeee
+    let other = item.replace("abcd04", "abcd05")
+    let collision = inventory("[$item,$other]")?
+    assert collision.devices.is_empty() && collision.rejections.len() == 2
+    let bad = item.replace("\"supported\":true", "\"supported\":true,\"supported\":false")
+    let isolated = inventory("[1,$bad,$item]")?
+    assert isolated.devices.len() == 1 && isolated.rejections.len() == 2
+    assert (try inventory("[] []")).is_err()
+}
+
+test "foreign property claims remove both power roots and dependent colors" {
+    let result = inventory(endpoint_sample().replace("state_left", "state_right"))?
+    assert result.devices.is_empty() && result.rejections[0].reason == .NoEligibleLight
+}
+test "captured contact reports false for open and keeps typed contact support" {
+    let device = expect_keys(contact_sample(), "temperature battery contact batterylow tamper linkquality", .Sensor)?
+    let contact = device.entities[2]
+    assert contact.codec is .Binary(pair) && pair.on is .Bool(false) && pair.off is .Bool(true)
+    assert contact.descriptor.support() is .Sensor(.Binary(.Some(.Contact)))
+}
+
+test "night light adds illuminance and occupancy after the actuator family" {
+    let device = expect_keys(night_sample(), "power brightness colorxy colormode poweronbehavior effect illuminance occupancy linkquality", .Light)?
+    assert device.entities[1].codec is .Brightness(high) && high == 254.0
+}
+
+test "missing color axis keeps advertised mode requirement and valid sibling" {
+    let raw = endpoint_sample().replace("\"property\":\"x\"", "\"property\":\"xx\"")
+    let device = expect_keys(raw, "power-ep1 brightness-ep1 colortemp-ep1 colormode-ep1 power-ep2 colortemp-ep2 colorhs-ep2 colormode-ep2", .Light)?
+    assert device.entities[2].codec is .ColorTemperature { mode, required } && required && mode == "color_mode_left"
+}
+
+test "inexact mired bounds and a foreign mode claim cannot enable temperature" {
+    let raw = endpoint_sample().replace("153", "153.00000000000001").replace("brightness_left", "color_mode_left")
+    let _ = expect_keys(raw, "power-ep1 brightness-ep1 power-ep2 colorhs-ep2 colormode-ep2", .Light)?
+}
+
+test "two labels resolving to one numeric endpoint lose both power candidates" {
+    let raw = endpoint_sample().replace("\"endpoint\":\"right\"", "\"endpoint\":\"1\"")
+    let result = inventory(raw)?
+    assert result.devices.is_empty() && result.rejections[0].reason == .NoEligibleLight
+}
+
+test "non-cache-excluded events and duplicate choices are omitted" {
+    let _ = expect_keys(button_sample().replace("\"property\":\"action\"", "\"property\":\"button\""), "battery linkquality", .Sensor)?
+    let _ = expect_keys(button_sample().replace("double", "single"), "battery linkquality", .Sensor)?
+}
+
+test "unsupported devices and ambiguous scalar pairs cannot become controls" {
+    let raw = endpoint_sample()
+    for bad in [raw.replace("Router", "Group"), raw.replace("SUCCESSFUL", "PENDING"),
+        raw.replace("\"ON\"", "1e0").replace("\"OFF\"", "1.00"),
+        raw.replace("fixture-color-endpoints", "bridge"), raw.replace("\"light\"", "\"cover\"")] {
+        assert inventory(bad)?.devices.is_empty()
+    }
+}
+// Sanitized bridge-devices-3rsb22bz.json
+priv fn button_sample() -> str {
+    std.text.join([
+        "[{\"ieee_address\":\"0x00124b0024abcd04\",\"type\":\"EndDevice\",\"supported\":true,\"disabled\":false,",
+        "\"friendly_name\":\"fixture-button-3rsb\",\"description\":\"Sanitized Fixture Button\",\"interview_state\":\"SUCCESSFUL\",",
+        "\"endpoints\":{\"1\":{}},\"definition\":{\"model\":\"3RSB22BZ\",\"vendor\":\"Third Reality\",",
+        "\"description\":\"Zigbee smart button\",\"exposes\":[{\"type\":\"enum\",\"name\":\"action\",\"property\":\"action\",\"access\":1,",
+        "\"values\":[\"single\",\"double\",\"hold\",\"release\"]},{\"type\":\"numeric\",\"name\":\"battery\",\"property\":\"battery\",",
+        "\"access\":5,\"value_min\":0,\"value_max\":100,\"unit\":\"%\"},{\"type\":\"numeric\",\"name\":\"linkquality\",",
+        "\"property\":\"linkquality\",\"access\":1,\"value_min\":0,\"value_max\":255,\"unit\":\"lqi\"}]},",
+        "\"software_build_id\":\"v1.00.35\",\"power_source\":\"Battery\"}]",
+    ], "")
+}
+
+// Sanitized bridge-devices-915005987601.json
+priv fn gradient_sample() -> str {
+    std.text.join([
+        "[{\"ieee_address\":\"0x00124b0024abcd0b\",\"type\":\"Router\",\"supported\":true,\"disabled\":false,",
+        "\"friendly_name\":\"fixture-gradient-lamp\",\"interview_state\":\"SUCCESSFUL\",\"endpoints\":{\"11\":{},\"242\":{}},",
+        "\"definition\":{\"model\":\"915005987601\",\"vendor\":\"Philips\",\"description\":\"Hue Gradient Signe floor lamp (black)\",",
+        "\"exposes\":[{\"features\":[{\"access\":7,\"description\":\"On/off state of this light\",\"label\":\"State\",\"name\":\"state\",",
+        "\"property\":\"state\",\"type\":\"binary\",\"value_off\":\"OFF\",\"value_on\":\"ON\",\"value_toggle\":\"TOGGLE\"},{\"access\":7,",
+        "\"description\":\"Brightness of this light\",\"label\":\"Brightness\",\"name\":\"brightness\",\"property\":\"brightness\",",
+        "\"type\":\"numeric\",\"value_max\":254,\"value_min\":0},{\"access\":7,\"description\":\"Color temperature of this light\",",
+        "\"label\":\"Color temp\",\"name\":\"color_temp\",\"presets\":[{\"description\":\"Coolest temperature supported\",",
+        "\"name\":\"coolest\",\"value\":153},{\"description\":\"Cool temperature (250 mireds / 4000 Kelvin)\",\"name\":\"cool\",",
+        "\"value\":250},{\"description\":\"Neutral temperature (370 mireds / 2700 Kelvin)\",\"name\":\"neutral\",\"value\":370},",
+        "{\"description\":\"Warm temperature (454 mireds / 2200 Kelvin)\",\"name\":\"warm\",\"value\":454},",
+        "{\"description\":\"Warmest temperature supported\",\"name\":\"warmest\",\"value\":500}],\"property\":\"color_temp\",",
+        "\"type\":\"numeric\",\"unit\":\"mired\",\"value_max\":500,\"value_min\":153},{\"access\":7,",
+        "\"description\":\"Color temperature after cold power on of this light\",\"label\":\"Color temp startup\",",
+        "\"name\":\"color_temp_startup\",\"presets\":[{\"description\":\"Coolest temperature supported\",\"name\":\"coolest\",",
+        "\"value\":153},{\"description\":\"Cool temperature (250 mireds / 4000 Kelvin)\",\"name\":\"cool\",\"value\":250},",
+        "{\"description\":\"Neutral temperature (370 mireds / 2700 Kelvin)\",\"name\":\"neutral\",\"value\":370},",
+        "{\"description\":\"Warm temperature (454 mireds / 2200 Kelvin)\",\"name\":\"warm\",\"value\":454},",
+        "{\"description\":\"Warmest temperature supported\",\"name\":\"warmest\",\"value\":500},",
+        "{\"description\":\"Restore previous color_temp on cold power on\",\"name\":\"previous\",\"value\":65535}],",
+        "\"property\":\"color_temp_startup\",\"type\":\"numeric\",\"unit\":\"mired\",\"value_max\":500,\"value_min\":153},{\"access\":7,",
+        "\"description\":\"Color of this light in the CIE 1931 color space (x/y)\",\"features\":[{\"access\":7,\"label\":\"X\",",
+        "\"name\":\"x\",\"property\":\"x\",\"type\":\"numeric\"},{\"access\":7,\"label\":\"Y\",\"name\":\"y\",\"property\":\"y\",",
+        "\"type\":\"numeric\"}],\"label\":\"Color (X/Y)\",\"name\":\"color_xy\",\"property\":\"color\",\"type\":\"composite\"},{\"access\":7,",
+        "\"description\":\"Color of this light expressed as hue/saturation\",\"features\":[{\"access\":7,\"label\":\"Hue\",",
+        "\"name\":\"hue\",\"property\":\"hue\",\"type\":\"numeric\"},{\"access\":7,\"label\":\"Saturation\",\"name\":\"saturation\",",
+        "\"property\":\"saturation\",\"type\":\"numeric\"}],\"label\":\"Color (HS)\",\"name\":\"color_hs\",\"property\":\"color\",",
+        "\"type\":\"composite\"}],\"type\":\"light\"},{\"access\":7,\"category\":\"config\",",
+        "\"description\":\"Controls the behavior when the device is powered on after power loss\",",
+        "\"label\":\"Power-on behavior\",\"name\":\"power_on_behavior\",\"property\":\"power_on_behavior\",\"type\":\"enum\",",
+        "\"values\":[\"off\",\"on\",\"toggle\",\"previous\"]},{\"access\":2,\"label\":\"Gradient scene\",\"name\":\"gradient_scene\",",
+        "\"property\":\"gradient_scene\",\"type\":\"enum\",\"values\":[\"blossom\",\"crocus\",\"precious\",\"narcissa\",\"beginnings\",",
+        "\"first_light\",\"horizon\",\"valley_dawn\",\"sunflare\",\"emerald_flutter\",\"memento\",\"resplendent\",\"scarlet_dream\",",
+        "\"lovebirds\",\"smitten\",\"glitz_and_glam\",\"promise\",\"ruby_romance\",\"city_of_love\",\"honolulu\",\"savanna_sunset\",",
+        "\"golden_pond\",\"runy_glow\",\"tropical_twilight\",\"miami\",\"cancun\",\"rio\",\"chinatown\",\"ibiza\",\"osaka\",\"tokyo\",",
+        "\"motown\",\"fairfax\",\"galaxy\",\"starlight\",\"blood moon\",\"artic_aurora\",\"moonlight\",\"nebula\",\"sundown\",",
+        "\"blue_lagoon\",\"palm_beach\",\"lake_placid\",\"mountain_breeze\",\"lake_mist\",\"ocean_dawn\",\"frosty_dawn\",",
+        "\"sunday_morning\",\"emerald_isle\",\"spring_blossom\",\"midsummer_sun\",\"autumn_gold\",\"spring_lake\",\"winter_mountain\",",
+        "\"midwinter\",\"amber_bloom\",\"lily\",\"painted_sky\",\"winter_beauty\",\"orange_fields\",\"forest_adventure\",",
+        "\"blue_planet\",\"soho\",\"vapor_wave\",\"magneto\",\"tyrell\",\"disturbia\",\"hal\",\"golden_star\",\"under_the_tree\",",
+        "\"silent_night\",\"rosy_sparkle\",\"festive_fun\",\"colour_burst\",\"crystalline\"]},{\"access\":7,",
+        "\"description\":\"List of RGB HEX colors\",\"item_type\":{\"access\":7,",
+        "\"description\":\"Color in RGB HEX format (eg #663399)\",\"label\":\"Hex\",\"name\":\"hex\",\"type\":\"text\"},",
+        "\"label\":\"Gradient\",\"length_max\":9,\"length_min\":1,\"name\":\"gradient\",\"property\":\"gradient\",\"type\":\"list\"},",
+        "{\"access\":3,\"label\":\"Effect\",\"name\":\"effect\",\"property\":\"effect\",\"type\":\"enum\",\"values\":[\"blink\",\"breathe\",",
+        "\"okay\",\"channel_change\",\"candle\",\"fireplace\",\"colorloop\",\"sunset\",\"sunrise\",\"sparkle\",\"opal\",\"glisten\",",
+        "\"underwater\",\"cosmos\",\"sunbeam\",\"enchant\",\"none\",\"finish_effect\",\"stop_effect\",\"stop_hue_effect\"]},{\"access\":3,",
+        "\"description\":\"Animation speed for the active effect (0=slowest, 1=fastest)\",\"label\":\"Effect speed\",",
+        "\"name\":\"effect_speed\",\"property\":\"effect_speed\",\"type\":\"numeric\",\"value_max\":1,\"value_min\":0,",
+        "\"value_step\":0.01},{\"access\":2,",
+        "\"description\":\"Set the base color of the active effect without stopping it (hex e.g. #FF4400,",
+        " or JSON {\\\"x\\\":0.6,\\\"y\\\":0.3})\",\"label\":\"Effect color\",\"name\":\"effect_color\",\"property\":\"effect_color\",",
+        "\"type\":\"text\"},{\"access\":7,\"description\":\"Gradient rendering style: linear (smooth blend),",
+        " scattered (color per segment), mirrored (symmetric from center)\",\"label\":\"Gradient style\",",
+        "\"name\":\"gradient_style\",\"property\":\"gradient_style\",\"type\":\"enum\",\"values\":[\"linear\",\"scattered\",\"mirrored\"]},",
+        "{\"access\":2,\"description\":\"Gradient scale (0=auto fit, 1.0+=number of colors visible)\",",
+        "\"label\":\"Gradient scale\",\"name\":\"gradient_scale\",\"property\":\"gradient_scale\",\"type\":\"numeric\",\"value_max\":31,",
+        "\"value_min\":0,\"value_step\":0.125},{\"access\":2,\"description\":\"Gradient color offset (0=start from first color)\",",
+        "\"label\":\"Gradient offset\",\"name\":\"gradient_offset\",\"property\":\"gradient_offset\",\"type\":\"numeric\",",
+        "\"value_max\":31,\"value_min\":0,\"value_step\":0.125},{\"access\":2,\"category\":\"config\",",
+        "\"description\":\"Initiate device identification\",\"label\":\"Identify\",\"name\":\"identify\",\"property\":\"identify\",",
+        "\"type\":\"enum\",\"values\":[\"identify\"]},{\"access\":1,\"category\":\"diagnostic\",",
+        "\"description\":\"Link quality (signal strength)\",\"label\":\"Linkquality\",\"name\":\"linkquality\",",
+        "\"property\":\"linkquality\",\"type\":\"numeric\",\"unit\":\"lqi\",\"value_max\":255,\"value_min\":0}]},",
+        "\"software_build_id\":\"1.163.5\",\"power_source\":\"Mains (single phase)\",",
+        "\"description\":\"Sanitized Fixture Gradient Lamp\"}]",
+    ], "")
+}
+
+// Sanitized bridge-devices-color-endpoints.json
+priv fn endpoint_sample() -> str {
+    std.text.join([
+        "[{\"ieee_address\":\"0x00124B0000000014\",\"type\":\"Router\",\"supported\":true,\"disabled\":false,",
+        "\"friendly_name\":\"fixture-color-endpoints\",\"description\":\"Sanitized Fixture Endpoint Color\",",
+        "\"interview_state\":\"SUCCESSFUL\",\"endpoints\":{\"1\":{\"name\":\"left\"},\"2\":{\"name\":\"right\"}},",
+        "\"definition\":{\"model\":\"SYNTHETIC-ENDPOINT-COLOR\",\"vendor\":\"Fixture Vendor\",",
+        "\"description\":\"Synthetic multi-endpoint color bulb modeled on observed Zigbee2MQTT shapes\",",
+        "\"exposes\":[{\"type\":\"light\",\"endpoint\":\"left\",\"features\":[{\"type\":\"binary\",\"name\":\"state\",",
+        "\"property\":\"state_left\",\"access\":7,\"value_on\":\"ON\",\"value_off\":\"OFF\"},{\"type\":\"numeric\",\"name\":\"brightness\",",
+        "\"property\":\"brightness_left\",\"access\":7,\"value_min\":0,\"value_max\":254},{\"type\":\"composite\",\"name\":\"color_xy\",",
+        "\"property\":\"color_left\",\"access\":7,\"features\":[{\"type\":\"numeric\",\"name\":\"x\",\"property\":\"x\",\"access\":7},",
+        "{\"type\":\"numeric\",\"name\":\"y\",\"property\":\"y\",\"access\":7}]},{\"type\":\"numeric\",\"name\":\"color_temp\",",
+        "\"property\":\"color_temp_left\",\"access\":7,\"value_min\":153,\"value_max\":500}]},{\"type\":\"light\",\"endpoint\":\"right\",",
+        "\"features\":[{\"type\":\"binary\",\"name\":\"state\",\"property\":\"state_right\",\"access\":7,\"value_on\":\"ON\",",
+        "\"value_off\":\"OFF\"},{\"type\":\"composite\",\"name\":\"color_hs\",\"property\":\"color_right\",\"access\":7,",
+        "\"features\":[{\"type\":\"numeric\",\"name\":\"hue\",\"property\":\"hue\",\"access\":7},{\"type\":\"numeric\",\"name\":\"saturation\",",
+        "\"property\":\"saturation\",\"access\":7}]},{\"type\":\"numeric\",\"name\":\"color_temp\",\"property\":\"color_temp_right\",",
+        "\"access\":7,\"value_min\":153,\"value_max\":454}]}]},\"power_source\":\"Mains (single phase)\"}]",
+    ], "")
+}
+
+// Sanitized bridge-devices-3rsp02028bz.json
+priv fn plug_sample() -> str {
+    std.text.join([
+        "[{\"ieee_address\":\"0x00124b0024abcd03\",\"type\":\"Router\",\"supported\":true,\"disabled\":false,",
+        "\"friendly_name\":\"fixture-plug-3rsp\",\"description\":\"Sanitized Fixture Smart Plug\",",
+        "\"interview_state\":\"SUCCESSFUL\",\"endpoints\":{\"1\":{}},\"definition\":{\"model\":\"3RSP02028BZ\",",
+        "\"vendor\":\"Third Reality\",\"description\":\"Zigbee smart plug\",\"exposes\":[{\"type\":\"switch\",",
+        "\"features\":[{\"type\":\"binary\",\"name\":\"state\",\"property\":\"state\",\"access\":7,\"value_on\":\"ON\",\"value_off\":\"OFF\",",
+        "\"value_toggle\":\"TOGGLE\"}]},{\"type\":\"enum\",\"name\":\"power_on_behavior\",\"property\":\"power_on_behavior\",\"access\":7,",
+        "\"values\":[\"off\",\"previous\",\"on\"]},{\"type\":\"numeric\",\"name\":\"ac_frequency\",\"property\":\"ac_frequency\",\"access\":1,",
+        "\"unit\":\"Hz\"},{\"type\":\"numeric\",\"name\":\"power\",\"property\":\"power\",\"access\":1,\"unit\":\"W\"},{\"type\":\"numeric\",",
+        "\"name\":\"power_factor\",\"property\":\"power_factor\",\"access\":1},{\"type\":\"numeric\",\"name\":\"energy\",",
+        "\"property\":\"energy\",\"access\":1,\"unit\":\"kWh\"},{\"type\":\"numeric\",\"name\":\"current\",\"property\":\"current\",",
+        "\"access\":1,\"unit\":\"A\"},{\"type\":\"numeric\",\"name\":\"voltage\",\"property\":\"voltage\",\"access\":1,\"unit\":\"V\"},",
+        "{\"type\":\"numeric\",\"name\":\"led_brightness\",\"property\":\"led_brightness\",\"access\":7,\"value_min\":0,\"value_max\":100,",
+        "\"unit\":\"%\"},{\"type\":\"numeric\",\"name\":\"countdown_to_turn_off\",\"property\":\"countdown_to_turn_off\",\"access\":7,",
+        "\"value_min\":0,\"value_max\":65535,\"unit\":\"s\"},{\"type\":\"numeric\",\"name\":\"countdown_to_turn_on\",",
+        "\"property\":\"countdown_to_turn_on\",\"access\":7,\"value_min\":0,\"value_max\":65535,\"unit\":\"s\"},{\"type\":\"enum\",",
+        "\"name\":\"reset_total_energy\",\"property\":\"reset_total_energy\",\"access\":7,\"values\":[\"Reset\"]},{\"type\":\"numeric\",",
+        "\"name\":\"linkquality\",\"property\":\"linkquality\",\"access\":1,\"value_min\":0,\"value_max\":255,\"unit\":\"lqi\"}]},",
+        "\"power_source\":\"Mains (single phase)\"}]",
+    ], "")
+}
+
+// Sanitized bridge-devices-f-mlt-us-2.json
+priv fn contact_sample() -> str {
+    std.text.join([
+        "[{\"ieee_address\":\"0x00124b0024abcd09\",\"type\":\"EndDevice\",\"supported\":true,\"disabled\":false,",
+        "\"friendly_name\":\"fixture-multipurpose\",\"interview_state\":\"SUCCESSFUL\",\"endpoints\":{\"1\":{}},",
+        "\"definition\":{\"model\":\"F-MLT-US-2\",\"vendor\":\"SmartThings\",\"description\":\"Multipurpose sensor (2016 model)\",",
+        "\"exposes\":[{\"access\":1,\"description\":\"Measured temperature value\",\"label\":\"Temperature\",\"name\":\"temperature\",",
+        "\"property\":\"temperature\",\"type\":\"numeric\",\"unit\":\"°C\"},{\"access\":1,",
+        "\"description\":\"Indicates if the contact is closed (= true) or open (= false)\",\"homeassistant\":{\"name\":null},",
+        "\"label\":\"Contact\",\"name\":\"contact\",\"property\":\"contact\",\"type\":\"binary\",\"value_off\":true,\"value_on\":false},",
+        "{\"access\":1,\"category\":\"diagnostic\",\"description\":\"Indicates if the battery of this device is almost empty\",",
+        "\"label\":\"Battery low\",\"name\":\"battery_low\",\"property\":\"battery_low\",\"type\":\"binary\",\"value_off\":false,",
+        "\"value_on\":true},{\"access\":1,\"description\":\"Indicates whether the device is tampered\",\"label\":\"Tamper\",",
+        "\"name\":\"tamper\",\"property\":\"tamper\",\"type\":\"binary\",\"value_off\":false,\"value_on\":true},{\"access\":1,",
+        "\"category\":\"diagnostic\",\"description\":\"Remaining battery in %, can take up to 24 hours before reported\",",
+        "\"label\":\"Battery\",\"name\":\"battery\",\"property\":\"battery\",\"type\":\"numeric\",\"unit\":\"%\",\"value_max\":100,",
+        "\"value_min\":0},{\"access\":1,\"description\":\"Indicates if the device is moving\",\"label\":\"Moving\",\"name\":\"moving\",",
+        "\"property\":\"moving\",\"type\":\"binary\",\"value_off\":false,\"value_on\":true},{\"access\":1,",
+        "\"description\":\"Accelerometer X value\",\"label\":\"X axis\",\"name\":\"x_axis\",\"property\":\"x_axis\",\"type\":\"numeric\"},",
+        "{\"access\":1,\"description\":\"Accelerometer Y value\",\"label\":\"Y axis\",\"name\":\"y_axis\",\"property\":\"y_axis\",",
+        "\"type\":\"numeric\"},{\"access\":1,\"description\":\"Accelerometer Z value\",\"label\":\"Z axis\",\"name\":\"z_axis\",",
+        "\"property\":\"z_axis\",\"type\":\"numeric\"},{\"access\":1,\"category\":\"diagnostic\",",
+        "\"description\":\"Link quality (signal strength)\",\"label\":\"Linkquality\",\"name\":\"linkquality\",",
+        "\"property\":\"linkquality\",\"type\":\"numeric\",\"unit\":\"lqi\",\"value_max\":255,\"value_min\":0}]},",
+        "\"software_build_id\":\"R743_#60\",\"power_source\":\"Battery\",",
+        "\"description\":\"Sanitized Fixture Multipurpose Sensor\"}]",
+    ], "")
+}
+
+// Sanitized bridge-devices-3rsnl02043z.json
+priv fn night_sample() -> str {
+    std.text.join([
+        "[{\"ieee_address\":\"0x00124b0024abcd05\",\"type\":\"Router\",\"supported\":true,\"disabled\":false,",
+        "\"friendly_name\":\"fixture-night-light\",\"description\":\"Sanitized Fixture Night Light\",",
+        "\"interview_state\":\"SUCCESSFUL\",\"endpoints\":{\"1\":{}},\"definition\":{\"model\":\"3RSNL02043Z\",",
+        "\"vendor\":\"Third Reality\",\"description\":\"Zigbee multi-function night light\",\"exposes\":[{\"type\":\"binary\",",
+        "\"name\":\"occupancy\",\"property\":\"occupancy\",\"access\":1,\"value_on\":true,\"value_off\":false},{\"type\":\"light\",",
+        "\"features\":[{\"type\":\"binary\",\"name\":\"state\",\"property\":\"state\",\"access\":7,\"value_on\":\"ON\",\"value_off\":\"OFF\",",
+        "\"value_toggle\":\"TOGGLE\"},{\"type\":\"numeric\",\"name\":\"brightness\",\"property\":\"brightness\",\"access\":7,",
+        "\"value_min\":0,\"value_max\":254},{\"type\":\"composite\",\"name\":\"color_xy\",\"property\":\"color\",\"access\":7,",
+        "\"features\":[{\"type\":\"numeric\",\"name\":\"x\",\"property\":\"x\",\"access\":7},{\"type\":\"numeric\",\"name\":\"y\",",
+        "\"property\":\"y\",\"access\":7}]}]},{\"type\":\"enum\",\"name\":\"effect\",\"property\":\"effect\",\"access\":2,\"values\":[\"blink\",",
+        "\"breathe\",\"okay\",\"channel_change\",\"finish_effect\",\"stop_effect\",\"colorloop\",\"stop_colorloop\"]},{\"type\":\"enum\",",
+        "\"name\":\"power_on_behavior\",\"property\":\"power_on_behavior\",\"access\":7,\"values\":[\"off\",\"on\",\"toggle\",",
+        "\"previous\"]},{\"type\":\"numeric\",\"name\":\"illuminance\",\"property\":\"illuminance\",\"access\":5,\"unit\":\"lx\"},",
+        "{\"type\":\"numeric\",\"name\":\"linkquality\",\"property\":\"linkquality\",\"access\":1,\"unit\":\"lqi\",\"value_min\":0,",
+        "\"value_max\":255}]},\"software_build_id\":\"v1.00.86\",\"power_source\":\"Mains (single phase)\"}]",
+    ], "")
+}
+
+test "wrongly typed IEEE addresses and malformed documents are distinguished" {
+    let result = inventory("[42,{\"ieee_address\":7}]")?
+    assert result.rejections.len() == 2
+    for rejection in result.rejections { assert rejection.reason == .Malformed }
+    for bad in ["", "null", "{}", "[] trailing"] { assert (try inventory(bad)).is_err() }
+    assert inventory("[]")?.devices.is_empty()
+}
+
+test "sensor aliases retain support while duplicate keys and shared properties are omitted" {
+    let humidity = "{\"type\":\"numeric\",\"name\":\"humidity\",\"unit\":\"%\",\"access\":5,\"property\":\"rh\"}"
+    let vibration = "{\"type\":\"binary\",\"name\":\"vibration\",\"value_on\":true,\"value_off\":false,\"access\":1,\"property\":\"motion\"}"
+    let leak = vibration.replace("vibration", "water_leak").replace("motion", "leak")
+    let raw = button_sample().replace("\"exposes\":[", "\"exposes\":[$humidity,$vibration,$leak,")
+    let device = expect_keys(raw, "humidity battery waterleak vibration linkquality action", .Sensor)?
+    assert device.entities[0].property == "rh" && device.entities[0].refresh
+    assert device.entities[3].descriptor.support() is .Sensor(.Binary(.Some(.Vibration)))
+    let alias = vibration.replace("motion", "moving")
+    let conflict = raw.replace(vibration, "$vibration,$alias").replace("\"rh\"", "\"leak\"")
+    let _ = expect_keys(conflict, "battery linkquality action", .Sensor)?
+}
+
+test "partial electrical bounds and unsupported units omit only the affected measurements" {
+    let raw = plug_sample().replace("\"unit\":\"W\"", "\"unit\":\"W\",\"value_min\":0").replace("\"Hz\"", "\"kHz\"")
+    let _ = expect_keys(raw, "power poweronbehavior powerfactor energy current voltage ledbrightness countdowntoturnoff countdowntoturnon resettotalenergy linkquality", .Relay)?
+}

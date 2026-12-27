@@ -1,0 +1,16 @@
+namespace transport
+
+test "HTTP date formats identify the same UTC instant" {
+    let expected = std.time.Timestamp { ns: 784_111_777_000_000_000 }
+    assert http_date("Sun, 06 Nov 1994 08:49:37 GMT") == .Some(expected)
+    assert http_date("Sunday, 06-Nov-94 08:49:37 GMT") == .Some(expected)
+    assert http_date("Sun Nov  6 08:49:37 1994") == .Some(expected)
+}
+
+test "HTTP dates reject impossible dates, malformed fields and non-GMT zones" {
+    assert http_date("Wed, 29 Feb 2023 08:49:37 GMT").is_none()
+    assert http_date("Sunday, 06-Nov-94 08:49:60 GMT").is_none()
+    assert http_date("Sun Nov  6 24:00:00 1994").is_none()
+    assert http_date("Sun, 06 Nov 1994 08:49:37 PST").is_none()
+    assert http_date("Sün, 06 Nov 1994 08:49:37 GMT").is_none()
+}

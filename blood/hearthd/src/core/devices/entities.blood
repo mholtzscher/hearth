@@ -1,0 +1,133 @@
+namespace hearthd.core.devices
+
+pub struct EntityArea { pub id: str, pub name: str, pub source: str }
+pub struct EntityTag { pub id: str, pub name: str }
+
+@derive(Copy)
+pub enum ControlValue { Power(bool), Cover(sdk.CoverState) }
+
+pub struct EntityValue {
+    pub observation_id: sdk.ObservationId,
+    pub adapter_received_at: std.time.Timestamp,
+    pub source_updated_at: Option<std.time.Timestamp>,
+    pub observed_at: std.time.Timestamp,
+    pub receive_order: i64,
+    pub value: HistoryValue,
+}
+
+pub struct EntityRead {
+    pub id: sdk.EntityId,
+    pub device_id: sdk.DeviceId,
+    pub adapter_id: str,
+    pub adapter_name: str,
+    pub name_override: Option<str>,
+    pub enabled: bool,
+    pub support: sdk.Support,
+    pub state: Option<EntityValue>,
+    pub availability: EffectiveAvailability,
+    pub source: str,
+    pub source_observed_at: Option<std.time.Timestamp>,
+    pub area: Option<EntityArea>,
+    pub tags: Vec<EntityTag>,
+}
+
+pub struct EntityFilter {
+    pub device: Option<sdk.DeviceId> = .None,
+    pub labels: Vec<str> = [],
+    pub types: Vec<str> = [],
+}
+pub struct EntityPage { pub items: Vec<EntityRead>, pub has_more: bool }
+
+/// Resolve current evidence and the start of its effective pair in one snapshot.
+/// An absent mapping is a miss; an absent baseline on a mapped row is corrupt.
+pub fn get_entity(mut db: hearthd.storage.Database, id: sdk.EntityId) -> Option<EntityRead>
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let sql = snapshot()
+    sql.push("""
+        , tags AS (
+            SELECT label_id FROM entity_tags WHERE entity_id=?1
+            UNION SELECT label_id FROM device_tags WHERE device_id=(SELECT device_id FROM entities WHERE id=?1)
+        )
+        SELECT e.id,e.device_id,m.adapter_id,e.name,e.name_override,e.enabled,e.type_id,e.support_json,
+            s.observation_id,s.value_json,s.adapter_received_at,s.source_updated_at,s.observed_at,s.receive_order,
+            p.status,p.reason_code,l.observed_at,p.evidence_at,
+            CASE WHEN a.health_status!='healthy' THEN 'adapter_health'
+                 WHEN p.status='unknown' THEN 'core' ELSE 'entity_report' END,
+            CASE WHEN a.health_status!='healthy' THEN a.health_source_observed_at
+                 WHEN p.status!='unknown' THEN c.source_observed_at END,
+            area.id,area.name,CASE WHEN e.area_id IS NULL THEN 'device' ELSE 'entity' END,
+            tag.id,tag.name
+        FROM entities e JOIN adapter_entity_mappings m ON m.entity_id=e.id
+        JOIN devices d ON d.id=e.device_id
+        LEFT JOIN entity_states s ON s.entity_id=e.id
+        LEFT JOIN current_pair p ON p.adapter_id=m.adapter_id
+        LEFT JOIN latest l ON l.status=p.status AND l.reason_code IS p.reason_code
+        LEFT JOIN adapter_instances a ON a.adapter_id=m.adapter_id
+        LEFT JOIN entity_availability_current c ON c.entity_id=e.id
+        LEFT JOIN labels area ON area.id=coalesce(e.area_id,d.area_id)
+        LEFT JOIN labels tag ON tag.id IN (SELECT label_id FROM tags)
+        WHERE e.id=?1 ORDER BY tag.name_key,tag.id
+        """)
+    let result: Option<EntityRead> = .None
+    let tags: Vec<EntityTag> = []
+    db.query(sql, [.Text(id.as_str().to_owned())]) { row =>
+        if result.is_none() {
+            match try map_entity(row) {
+                .Ok(item) => result = .Some(move item),
+                .Err(error) => return .Err(error),
+            }
+        }
+        if row[23] is .Text(label) {
+            let .Text(name) = row[24] else { return .Err(.InvalidColumn) }
+            tags.push(EntityTag { id: label.clone(), name: name.clone() })
+        }
+        .Ok(())
+    }?
+    let .Some(item) = result else { return .None }
+    item.tags = move tags
+    .Some(move item)
+}
+
+/// Keep selection, label existence and every detail read on one SQLite snapshot.
+pub fn list_entities(mut db: hearthd.storage.Database, filter: EntityFilter, after: Option<sdk.EntityId>, limit: u64)
+    -> EntityPage needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    if limit < 1 || limit > 200 { fail .InvalidInput }
+    db.begin()?
+    defer db.rollback()?
+    let labels = std.json.encode(filter.labels)
+    if !filter.labels.is_empty() {
+        let known = false
+        db.query("SELECT count(*) FROM labels WHERE id IN (SELECT value FROM json_each(?))", [.Text(labels.clone())]) { row =>
+            known = row[0] == .Integer(filter.labels.len().to_i64())
+            .Ok(())
+        }?
+        if !known { fail .InvalidInput }
+    }
+    let start = if after is .Some(key) { key.as_str().to_owned() } else { "" }
+    let device: hearthd.storage.Value = if filter.device is .Some(d) { .Text(d.as_str().to_owned()) } else { .Null }
+    let ids: Vec<sdk.EntityId> = []
+    db.query("""
+        SELECT e.id FROM entities e JOIN adapter_entity_mappings m ON m.entity_id=e.id
+        JOIN devices d ON d.id=e.device_id
+        WHERE e.id>?1 AND (?2 IS NULL OR e.device_id=?2)
+          AND (?3='[]' OR e.type_id IN (SELECT value FROM json_each(?3)))
+          AND NOT EXISTS (
+              SELECT 1 FROM json_each(?4) f WHERE f.value IS NOT coalesce(e.area_id,d.area_id)
+                AND NOT EXISTS (SELECT 1 FROM entity_tags WHERE entity_id=e.id AND label_id=f.value)
+                AND NOT EXISTS (SELECT 1 FROM device_tags WHERE device_id=e.device_id AND label_id=f.value)
+          )
+        ORDER BY e.id LIMIT ?5
+        """, [.Text(start), move device, .Text(std.json.encode(filter.types)), .Text(labels), .Integer(limit.to_i64()+1)]) { row =>
+        let .Text(raw) = row[0] else { return .Err(.InvalidColumn) }
+        let .Ok(id) = try sdk.EntityId.parse(raw) else { return .Err(.InvalidColumn) }
+        ids.push(move id)
+        .Ok(())
+    }?
+    let items: Vec<EntityRead> = []
+    for id in ids {
+        if items.len() == limit { break }
+        let .Some(item) = get_entity(mut db, id)? else { fail .InvalidColumn }
+        items.push(move item)
+    }
+    EntityPage { items: move items, has_more: ids.len() > limit }
+}

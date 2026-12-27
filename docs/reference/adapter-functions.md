@@ -1,8 +1,5 @@
 # Adapter functions
 
-For stage-specific persistence classes, joined conflict/context identities and
-their consumers, see [persistence error contracts](persistence-error-contracts.md).
-
 Adapter Functions expose Adapter-owned capabilities outside Entity Operations.
 Core discovers their schemas, validates values, routes each invocation once, and
 retains evidence. Core does not interpret a function's name or vendor fields.
@@ -12,23 +9,24 @@ as an alternative invocation path.
 
 Automations can invoke Functions with fixed arguments using a
 [Function Step](../guides/automation-function-steps.md). Copy the discovered
-`contract_fingerprint` rather than a Session catalog revision into the Step.
+`contract_fingerprint` rather than a runtime catalog revision into the Step.
 Only retained success advances a Run; there is no retry or restart replay.
 
 ## Discover, describe, invoke, inspect
 
-The [Pirate Weather Adapter](../guides/pirateweather.md) registers `get_hourly_forecast`
-(`hours`: 1–48) and `get_daily_forecast` (`days`: 1–8) for its configured location.
-Each requests fresh provider data and returns bounded, unit-explicit periods with
-retrieval time and timezone. These read-only Functions never update Entity State;
-the Adapter's separate poll loop owns current-condition Observations. No forecast
-cache or automatic invocation retry is used.
+The [Pirate Weather Adapter](../guides/pirateweather.md) registers
+`get_hourly_forecast` (`hours`: 1–48) and `get_daily_forecast` (`days`: 1–8) for
+its configured location. Each requests fresh provider data and returns bounded,
+unit-explicit periods with retrieval time and timezone. These read-only Functions
+never update Entity State; the Adapter's separate poll loop owns current-condition
+Observations. No forecast cache or automatic invocation retry is used.
 
 The Zigbee2MQTT Adapter registers `refresh_entity`. It requests the selected
 Entity's readable upstream properties with one QoS 1, non-retained MQTT `/get`.
 Success means PUBACK, not a fresh Hearth State or a physical response. Read-only
 gettable sensors and Core-disabled Entities can refresh without gaining Commands.
-An Entity without readable properties returns `refresh_unsupported`.
+An Entity without readable properties returns `refresh_unsupported` as a
+`not_executed` outcome.
 
 These commands are operator examples. Invocation can send a real radio request.
 Use the configured Adapter slug and an Entity ID returned by your installation.
@@ -54,37 +52,44 @@ curl -fsS "$CORE/v1/adapter-function-invocations/afi_<returned-UUIDv7>"
 ```
 
 The POST waits for retained terminal evidence and returns HTTP 200 for every
-modeled outcome, with a `Location` header for the invocation detail. A successful
-refresh result is `{"entity_id":"ent_...","request_status":"published"}`.
-Ordinary device reports still follow the existing Observation path. Refresh
-creates no Command, matcher, synthetic Observation, or synthetic State.
+committed modeled outcome, with a `Location` header for the invocation detail. A
+terminal evidence persistence failure returns HTTP 500 instead of claiming an
+outcome. A successful refresh result is
+`{"entity_id":"ent_...","request_status":"published"}`. Ordinary device reports
+still follow the existing Observation path. Refresh creates no Command, matcher,
+synthetic Observation, or synthetic State.
 
 The invocation must include the discovered `catalog_revision`. Restarting an
-Adapter creates a new Session and catalog revision. A stale revision returns 409
+Adapter creates a new runtime and catalog revision. A stale revision returns 409
 `catalog_changed` without an invocation or dispatch. Rediscover the function and
 decide whether a new call is appropriate; do not resubmit automatically.
 
-Collections are paginated; see
-[pagination validation](../../internal/modules/adapters/function_pagination.go) for
-current limits. Pass the returned `next_cursor` unchanged. A function-list cursor
-belongs to one Adapter and catalog revision. A history cursor belongs to one Adapter and optional
-`function_key` filter. History pages are not snapshots; a removed function's
-retained invocations remain readable.
+Collections default to 50 items and accept limits 1–200. Pass the returned
+`next_cursor` unchanged; `next_cursor` is present only when more items exist. A
+function-list cursor belongs to one Adapter and catalog revision, and an old
+catalog cursor returns `catalog_changed`. A history cursor belongs to one Adapter
+and optional `function_key` filter. History pages are not snapshots; a removed
+function's retained invocations remain readable, and history cursors remain valid
+after a catalog replacement.
 
-The Discord Adapter registers `send_message`. It sends a one-off message to a
-configured destination through the same webhook path as notification sends:
-one POST, one embed, mention parsing disabled, no retry. Arguments are
-`destination` (a configured local key), `text` (required), and `title`
-(optional). Function discovery advertises the configured keys in the
+The Discord Adapter registers `send_message` with a ten-second catalog timeout. It
+sends a one-off message to a configured destination through the same webhook path
+as notification sends: one POST, one embed, mention parsing disabled, no retry.
+Arguments are `destination` (a configured local key), `text` (required), and
+`title` (optional). Function discovery advertises the configured keys in the
 `destination` enum; use one of those values. A notification destination display
 name is not accepted. A successful result is
 `{"destination":"<key>","receipt":"<discord-message-id>","status":"sent"}`.
-Local validation failures report `not_executed`, provider refusals report
-`failed`, and ambiguous outcomes report `unknown`; all carry the same bounded
-reason codes as notification attempts. Arguments and successful results are
-retained in Function history under the rules above. An ambiguous outcome is
-not permission to retry: inspect history first, since a repeat creates another
-invocation and may duplicate the message.
+Local validation and admission refusals report `not_executed` (for example
+`invalid_message`, `destination_unknown`, `deadline_expired`, `adapter_busy`,
+`function_unavailable`, or `catalog_changed`). Provider refusals report `failed`
+with `destination_unknown`, `invalid_message`, `provider_forbidden`,
+`provider_rate_limited`, or `provider_rejected`. Ambiguous outcomes report
+`unknown` with the same uncertainty reason codes as notification attempts. All
+are bounded codes. Arguments and successful results are retained in Function
+history under the rules above. An ambiguous outcome is not permission to retry:
+inspect history first, since a repeat creates another invocation and may
+duplicate the message.
 
 ```sh
 CORE=http://127.0.0.1:8080
@@ -107,60 +112,73 @@ The [HomeKit Adapter](../guides/homekit.md) registers these Functions:
 
 | Function | Arguments | Result |
 | --- | --- | --- |
-| `list_accessories` | `{}` | Exposures, candidate Devices, and unresolved roles. `truncated` indicates that the response reached a size limit. |
-| `expose_device` | `device_id`, optional `kind`, `name`, and `entities` | Saved exposure and its accessory ID. Each explicit assignment needs `entity_id` and `role`; binary sensors may also set `inverted`. |
-| `unexpose_device` | `device_id` | `unexposed` or `not_exposed`. The bridge retains the accessory's allocated IDs. |
+| `list_accessories` | `{}` | Exposures, candidate Devices, unresolved roles, `paired`, `accessory_count`, and `accessory_limit` (149). `truncated` indicates omitted entries at the output count or size limit, or malformed entries. |
+| `expose_device` | `device_id`, optional `kind`, `name`, and `entities` | Saved exposure with `device_id`, `name`, `kind`, `aid`, `status`, and `entities`. Each explicit assignment needs `entity_id` and `role`; binary sensors may also set `inverted`. |
+| `unexpose_device` | `device_id` | `device_id` and `status`: `unexposed` or `not_exposed`. The bridge retains the accessory's allocated IDs. |
 | `pairing_info` | `{}` | Pairing status and controller count when paired. The unpaired response includes the setup code and URI. |
 | `reset_pairing` | `{"confirm":"reset_all_homekit_pairings"}` | Replaces the bridge identity and pairing keys and returns the new setup credentials. Retains exposures. |
 
 An exposure change reports success after the bridge has reloaded, not after
-Apple Home refreshes. A `reload_failed` result can mean the change was saved
-and is not yet published. A reset disconnects every paired controller. If the
-new pairing generation cannot start, reads that include pairing status return
-`bridge_busy` until the bridge recovers. Treat
-`pairing_info` and `reset_pairing` results as credentials: Core retains them
+Apple Home refreshes. A `failed / reload_failed` result can mean the change was
+saved and is not yet published. A reset disconnects every paired controller. If
+the new pairing generation cannot start, reads that include pairing status return
+`not_executed / bridge_busy` until the bridge recovers. Other bridge outcomes
+include `not_executed / core_unreachable`, `not_executed / invalid_arguments`,
+`not_executed / capacity_reached`, `not_executed / store_write_failed`,
+`unknown / store_write_failed`, and `unknown / bridge_mutation_interrupted`.
+Treat `pairing_info` and `reset_pairing` results as credentials: Core retains them
 for 30 days. A later pairing does not erase an earlier result.
 
 ## Music Assistant discovery and playback
 
-Run `hearth-adapter-music-assistant --config <path>` with the
-[example configuration](../../configs/music-assistant.example.yaml) as a
-starting point. Set `server_url` to the Music Assistant origin and mount a
-dedicated Music Assistant bearer token at `token_file`. Use a non-admin account
-limited to the selected player and music source. Keep the token out of YAML and
-logs. Use HTTPS or a trusted local connection, such as host loopback.
+Add a `musicassistant` instance to the household `adapters` list with its
+`server_url` and a `token_file` or `token_env` reference. Set `server_url` to the
+Music Assistant origin. Use a non-admin account limited to the selected player
+and music source. Keep the token out of YAML and logs. Use HTTPS or a trusted
+local connection, such as host loopback.
+
+```yaml
+adapters:
+  - kind: musicassistant
+    adapter_id: music-assistant
+    settings:
+      server_url: http://127.0.0.1:8095
+      token_file: /run/secrets/music_assistant_token
+```
 
 The adapter exposes these Functions:
 
 | Function | Arguments | Result |
 | --- | --- | --- |
-| `list_players` | `{}` | Up to 30 enabled players visible to the account, including unavailable players. Each has `player_id`, `name`, `available`, and `grouped`. `truncated` is true if more players were returned upstream. |
-| `search_media` | `{"query":"Ocean Sleep Sounds"}` | Up to 10 library matches visible to the account. Each has `name`, `media_type`, and `uri`. |
+| `list_players` | `{}` | Up to 30 enabled players visible to the account, including unavailable players. Returns `{players, truncated}`; each player has `player_id`, `name`, `available`, and `grouped`. `truncated` is true if more players were returned upstream. |
+| `search_media` | `{"query":"Ocean Sleep Sounds"}` | Up to 10 library matches visible to the account. Returns `{matches}`; each has `name`, `media_type`, and `uri`. |
 | `play_media` | `{"player_id":"bedroom","media_uri":"library://track/1","queue_mode":"replace","volume_percent":30}` | Confirms a library track is playing on the selected player. Returns `status`, `player_id`, `media_uri`, and `volume_percent` when known. |
 
 The discovery Functions are read-only and use the configured Music Assistant
 account. `search_media` accepts a nonblank query of up to 120 characters. It
 searches the library only, in this order: tracks, albums, artists, playlists,
-radio stations, audiobooks, and podcasts. No matches returns `{"matches":[]}`;
-a failed read returns `discovery_read_failed`, not a partial result. Hearth
-retains discovery arguments and results in Function history. Music Assistant
-names and titles are data, not instructions.
+radio stations, audiobooks, and podcasts. No matches returns `{"matches":[]}`; a
+failed read returns `failed / discovery_read_failed` or `failed /
+invalid_response`, not a partial result. Invalid input returns `not_executed /
+invalid_input`. Hearth retains discovery arguments and results in Function
+history. Music Assistant names and titles are data, not instructions.
 
 Call `play_media` from an Automation with a
-[Function Step](../guides/automation-function-steps.md). Use a `player_id` from
-`list_players` and a `library://track/…` URI from `search_media`. `queue_mode`
-is required: `play` inserts and starts the track; `replace` replaces the queue
-and starts it. `volume_percent` is optional and accepts 0 through 100. Omit it
-to leave the volume unchanged. Albums, playlists, and external URLs are not
-accepted for playback.
+[Function Step](../guides/automation-function-steps.md). Its catalog timeout is
+18 seconds, and the adapter bounds playback work to 15 seconds. Use a `player_id`
+from `list_players` and a
+`library://track/…` URI from `search_media`. `queue_mode` is required: `play`
+inserts and starts the track; `replace` replaces the queue and starts it.
+`volume_percent` is optional and accepts 0 through 100. Omit it to leave the
+volume unchanged. Albums, playlists, and external URLs are not accepted.
 
-The adapter verifies account access to the track before sending any write.
-It refuses to play on a grouped, unavailable, or muted player. If a volume was
-requested, it confirms that volume before starting playback. Success means
-Music Assistant reported the exact track on the player's active queue and the
-player reported playing, at the requested volume if supplied. It does not establish
-the speaker's audible output. An unconfirmed action is not retried. Adapter
-health reflects whether the player inventory can be read, not whether a
+The adapter verifies account access to the track before sending any write. It
+refuses to play on a grouped, unavailable, incomplete, or muted player. If a
+volume was requested, it confirms that volume before starting playback. Success
+means Music Assistant reported the exact track on the player's active queue and
+the player reported playing, at the requested volume if supplied. It does not
+establish the speaker's audible output. An unconfirmed action is not retried.
+Adapter health reflects whether the player inventory can be read, not whether a
 particular track can play.
 
 Music Assistant speakers also appear in Hearth as Devices with a Playback
@@ -198,13 +216,12 @@ imageproxy IDs do.
 | `304` | The State still names the same artwork URL |
 | `400` | The Entity ID is malformed |
 | `404` | The Entity is unknown, isn't a media player, or its State names no artwork |
-| `422` | A request parameter fails validation |
 | `502` | The upstream failed, redirected, or sent too many bytes or something other than an allowed image |
 | `504` | The upstream took longer than 3 seconds |
 
-Because Core fetches the URL itself, Core must reach `server_url` too. When
-Music Assistant uses host networking beside containerized Core and adapter,
-set `server_url` to the host's address rather than `127.0.0.1`.
+Because Core fetches the URL itself, Core must reach `server_url` too. If Music
+Assistant runs on the host behind a containerized `hearthd`, set `server_url` to
+the host's address rather than `127.0.0.1`.
 
 `set_playback`, `set_volume`, `set_muted`, `next_track`, `previous_track`,
 and `seek` are Entity Commands, not Adapter Functions. The adapter refuses to
@@ -236,42 +253,48 @@ API. Repeating a call creates another invocation and may repeat effects. MQTT
 QoS 1 can itself deliver duplicates, even with one application publication.
 
 HTTP caller cancellation does not abandon a committed invocation. If the
-connection drops before the reply, inspect Adapter-scoped history. An internal
-error after admission includes the known `invocation_id`; it does not claim a
-successful result whose terminal write failed. Restart marks unfinished records
-`unknown / core_restarted` without executing them again, even when the wall clock
-has moved backward. Start and completion timestamps are diagnostic UTC evidence,
-not proof of lifecycle order; completion can precede start after clock correction.
-Core preserves the observed times without clamping them, and repeated recovery
-does not rewrite terminal evidence. Execution bounds, absolute deadlines, and
-late-response policy still apply.
+connection drops before the reply, inspect Adapter-scoped history. If terminal
+evidence persistence fails after admission, HTTP returns a 500 problem with the
+known `invocation_id`, and MCP returns `internal_error` with the same identity;
+neither claims a successful result whose terminal write failed. Restart marks
+unfinished records `unknown / core_restarted` without executing them again.
 
-The catalog's `timeout_ms` bounds execution from Core's recorded start time,
-including preparation, admission, transport, and handler work. Preliminary
-catalog discovery is outside that bound. Admission persistence also has a
-five-second cap; terminal-evidence persistence has a separate five-second
-context and can outlast the execution deadline. Core makes at most one
-runtime-pinned application request after admission. Takeover cannot retarget it,
-and a later completion cannot replace committed terminal evidence.
+Start and completion timestamps are diagnostic UTC evidence. Core records
+completion no earlier than start (`max(started_at, at)`), including startup
+recovery, and repeated recovery does not rewrite terminal evidence. Execution
+bounds use monotonic deadlines: a `succeeded` or `failed` result observed at or
+after the call deadline becomes `unknown / outcome_timeout`, while `not_executed`
+remains `not_executed`.
+
+A catalog `timeout_ms` is 100 through 60,000 ms. It bounds execution from Core's
+recorded start time, including admission, dispatch, transport, and handler work;
+preliminary catalog discovery is outside that bound. Terminal-evidence
+persistence has its own five-second budget and can outlast the execution
+deadline. Core makes at most one runtime-pinned request after admission; a
+replacement runtime cannot retarget it, and a later completion cannot replace
+committed terminal evidence.
 
 Non-success reason codes match `^[a-z0-9][a-z0-9_.-]{0,127}$`. Common Core and
-SDK outcomes are:
+SDK outcomes after admission are:
 
 | Condition | Evidence |
 | --- | --- |
 | Deadline after admission but before dispatch | `not_executed / deadline_expired` |
-| Disconnected NATS before dispatch or confirmed no-responders | `not_executed / adapter_unavailable` |
-| SDK key missing or Session unavailable | `not_executed / function_unavailable` |
-| SDK catalog revision mismatch | `not_executed / catalog_changed` |
-| SDK argument validation failure | `not_executed / invalid_input` |
-| Timeout or ambiguous transport failure | `unknown / outcome_timeout` or `transport_error` |
+| Runtime unavailable or fenced before dispatch | `not_executed / adapter_unavailable` |
+| Runtime inbox full at dispatch | `not_executed / adapter_busy` |
+| Adapter reports a missing Function or changed catalog | `not_executed / function_unavailable` or `catalog_changed` |
+| Adapter rejects semantic input | `not_executed / invalid_input` or a provider-specific bounded code |
+| Timeout or ambiguous transport after dispatch | `unknown / outcome_timeout` or `transport_error` |
 | Invalid or mismatched response | `unknown / invalid_response` |
-| Handler panic | `unknown / handler_panic` |
 | Core restart with unfinished evidence | `unknown / core_restarted` |
 
-These are retained outcomes after admission. An ineligible runtime at admission
-instead returns HTTP 503 `adapter_unavailable` without creating an invocation.
-A deadline during admission can also end the request without an invocation.
+These are retained outcomes after admission. Admission checks the requested
+catalog revision, input schema, and runtime eligibility before storing an
+invocation. A stale revision returns HTTP 409 `catalog_changed`, invalid input
+422 `invalid_input`, closed admission 503 `admission_closed`, and an unavailable
+runtime 503 `adapter_unavailable`, all without creating an invocation. An expired
+admission deadline or other internal admission failure returns a safe 500 without
+an invocation.
 
 Adapters can define additional bounded codes. Only `succeeded` carries arbitrary
 result data; other outcomes carry safe codes rather than upstream error objects.
@@ -288,17 +311,21 @@ list_adapter_function_invocations
 get_adapter_function_invocation
 ```
 
-Discover and describe before invoking. Pass `adapter_id`, `function_key`,
-`catalog_revision`, and an object `arguments` to `invoke_adapter_function`.
-The built-in agent can use these tools for a catalog registered after its bridge
-started. Core adds no per-function tools or tool-catalog refresh.
+`list_adapter_functions` takes `adapter_id` and optional `limit` and `cursor`.
+`get_adapter_function` takes `adapter_id` and `function_key`. Discover and
+describe before invoking. `invoke_adapter_function` takes `adapter_id`,
+`function_key`, `catalog_revision`, and an object `arguments`.
+`list_adapter_function_invocations` takes `adapter_id` and optional
+`function_key`, `limit`, and `cursor`. `get_adapter_function_invocation` takes
+`invocation_id`. The built-in agent can use these tools for a catalog registered
+after it started. Core adds no per-function tools or tool-catalog refresh.
 
 Function lists return summaries without schemas; `get_adapter_function` returns
-the exact descriptor schemas as data. Invocation lists omit arguments and
-results. Successful invocation returns `invocation_id`, Adapter and Function
-identity, the catalog revision, `status: "succeeded"`, and the exact result.
-Use `get_adapter_function_invocation` with that identity for retained arguments
-and completion evidence.
+the exact descriptor schemas as data. Invocation lists omit arguments, results,
+and deadlines. Successful invocation returns `invocation_id`, Adapter and
+Function identity, the catalog revision, `status: "succeeded"`, and the exact
+result. Use `get_adapter_function_invocation` for retained arguments, deadline,
+completion evidence, and result.
 
 Non-success terminal outcomes are MCP tool errors whose `failure_code` is the
 status. Their `invocation` is a compact receipt with `invocation_id`, `adapter_id`,
@@ -317,12 +344,14 @@ tools retain the full public evidence rather than duplicating it in every result
 Descriptions, schemas, and arguments must contain no credentials. Function
 results must not contain credentials unless their documented purpose is to
 deliver them, as with HomeKit setup. Core retains valid arguments, descriptor
-snapshots, and successful results until
-terminal history is pruned; running records and current catalogs are not pruned.
-See the [Function retention policy](../../internal/modules/adapters/function_retention.go)
-and [history worker](../../internal/app/hearthd/history_pruning.go) for current
-settings. Agent conversations may retain tool data separately. A schema
-annotation does not redact either store.
+snapshots, and successful results until terminal history is pruned; running
+records and current catalogs are not pruned. Terminal invocations older than 30
+days by `completed_at` are eligible, and the writer pruning sweep deletes at most
+32 per turn. See the
+[invocation retention query](../../blood/hearthd/src/core/adapters/invocation_history.blood)
+and [pruning sweep](../../blood/hearthd/src/pruning.blood) for current bounds.
+Pruned detail returns 404. Agent conversations may retain tool data separately.
+A schema annotation does not redact either store.
 
 Keep credentials in Adapter-local secret files. Adapters own destination policy,
 configuration sources, validation, persistence, and reload semantics. This
@@ -330,110 +359,161 @@ feature provides no generic URL, topic, path, shell, or configuration editor.
 Function-specific behaviors include Zigbee2MQTT `refresh_entity`, Discord
 `send_message`, and Pirate Weather's hourly/daily forecasts.
 
-HTTP/MCP and NATS keep their existing trusted-household deployment boundary.
-Runtime and catalog IDs are not credentials. Anyone with management API access
-can invoke the functions it exposes. Returned descriptions and schemas are data,
-not system instructions or permission to perform an action. Logs contain IDs
-and safe codes, not arguments, results, schema excerpts, or panic values.
+HTTP and MCP listeners keep their trusted-household deployment boundary, and the
+native Core and Adapters share one `hearthd` process. Runtime and catalog IDs are
+not credentials. Anyone with management API access can invoke the functions it
+exposes. Returned descriptions and schemas are data, not system instructions or
+permission to perform an action. Logs contain IDs and safe codes, not arguments,
+results, schema excerpts, or panic values.
 
 ## Write an Adapter function
 
-Use the public `sdk/adapter` types. Register one complete immutable catalog per
-Session. The server activates its subscription before registering, so handlers
-must be ready before `StartFunctionServer` returns.
+Use the public `sdk` types from `blood/sdk`; Adapters do not import Core. Define
+immutable descriptors and register one complete catalog per runtime generation
+with `sdk.CorePort.catalog`:
 
-```go
-functions := []adapter.Function{{
-    Descriptor: adapter.FunctionDescriptor{
-        Key: "local_status",
-        Description: "Report local readiness without contacting the upstream service.",
-        InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false}`),
-        OutputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"required":["ready"],"properties":{"ready":{"type":"boolean"}}}`),
-        TimeoutMS: 1000,
-    },
-    Handler: func(ctx context.Context, request adapter.FunctionRequest) adapter.FunctionResult {
-        return adapter.FunctionSucceeded{Result: json.RawMessage(`{"ready":true}`)}
-    },
-}}
-server, err := session.StartFunctionServer(ctx, functions)
+```blood
+priv fn functions() -> sdk.Catalog
+    fails { sdk.IdentityError, sdk.SchemaError, sdk.FunctionSpecError, sdk.CatalogError } {
+    let input = sdk.ObjectSchema.parse(
+        r#"{"type":"object","additionalProperties":false}"#)?
+    let output = sdk.ObjectSchema.parse(
+        r#"{"type":"object","additionalProperties":false,"required":["ready"],"properties":{"ready":{"type":"boolean"}}}"#)?
+    let spec = sdk.FunctionSpec.new(
+        sdk.FunctionKey.parse("local_status")?,
+        "Report local readiness without contacting the upstream service.",
+        move input, move output, 1000)?
+    sdk.Catalog.new([move spec])
+}
 ```
 
-Check `err` before using the server. `Wait` observes closure; `Close` stops
-admission, unsubscribes, and joins actual handlers. A timed-out join only ends
-that wait. Keep runtime and connection dependencies alive until handlers return,
-then close the Session. Session fencing and close also join owned function work.
+Register the catalog once, keep the returned revision, and handle incoming work.
+Check catalog compatibility before using a request. Finish or explicitly discard
+every reply on every path:
 
-Handler contexts carry incoming trace values and the absolute request deadline.
-Honor cancellation in blocking work. The SDK bounds its reply wait but cannot
-force an external effect to stop; a non-cooperating handler still has to join.
-Handlers can overlap, including for one key. If your protocol needs serialization,
-honor the deadline while waiting and reject with `FunctionNotExecuted` only when
-no work began. Use `FunctionUnknown` after possible effects with no reliable
-completion. `FunctionFailed` does not roll back effects.
+```blood
+let catalog = functions()?
+let until = sdk.Deadline { monotonic_ns: std.sys.Clock.now() + 1_000_000_000 }
+let revision = sdk.CorePort.catalog(catalog.clone(), until)?
 
-A Session may restart a server with the same descriptors and retained catalog
-identity, but cannot change its catalog. Changing descriptors requires a new
-Session. Closing a server does not unregister its persisted catalog. Discovery
-can briefly remain callable until Session release or supervisor expiry. A live
-runtime's unhealthy upstream report does not by itself make Functions non-callable.
+let work = sdk.Inbox.receive(until) catch {
+    sdk.ReceiveError.Timeout => continue
+    sdk.ReceiveError.Closed => break
+}
+match move work {
+    .Function { request, reply } => {
+        if !request.compatible(revision, catalog) {
+            let code = if catalog.lookup(request.key()).is_none() {
+                "function_unavailable"
+            } else {
+                "catalog_changed"
+            }
+            let .Ok(reason) = sdk.NoCall.parse(code) else {
+                let _ = sdk.discard_call(move reply)
+                continue
+            }
+            let _ = sdk.finish_call(move reply, .NotExecuted(move reason))
+            continue
+        }
+        let .Some(value) = sdk.Object.parse(r#"{"ready":true}"#) else {
+            let _ = sdk.discard_call(move reply)
+            continue
+        }
+        let _ = sdk.finish_call(move reply, request.result(move value))
+    }
+    .Notification { reply, .. } => { let _ = sdk.discard_send(move reply) }
+    .Command { reply, .. } => { let _ = sdk.discard_command(move reply) }
+}
+```
 
-The SDK reuses the revision, normalized descriptors, request identity, and trace
-metadata when retrying catalog registration. For one runtime, the same catalog
-is idempotent; a changed revision or descriptor set is `catalog_conflict`.
-A revision already owned by another runtime or Adapter also conflicts. A new
-Session registers a complete replacement, so omitted keys disappear from current
-discovery while retained invocation descriptors and history remain unchanged.
-An old function-list cursor returns `catalog_changed`; history cursors remain valid.
+Local descriptor errors come from `sdk.FunctionKey.parse`,
+`sdk.ObjectSchema.parse`, `sdk.FunctionSpec.new`, or `sdk.Catalog.new`. A
+catalog has 1 through 64 entries with unique keys, a nonblank description of at
+most 2000 characters, a timeout from 100 through 60,000 ms, and at most 262,144
+bytes of normalized descriptor JSON. Core sorts entries by key and mints an
+`afc_` revision.
 
-Permanent refusal returns `FunctionRegistrationRejectedError`; stale-runtime
-refusal returns `ErrRuntimeFenced` and terminates the Session. Invalid local
-descriptors use `ValidationError`; a closed Session uses `ErrClosed`.
-A failed start unsubscribes and joins callbacks it already admitted, including
-when registration's reply was ambiguous.
+For one runtime, repeating the same descriptor set returns the retained revision
+without a write; a changed descriptor set returns `Conflict`. A stale or closed
+runtime returns `Closed`; local handoff Busy returns `Busy`; a lost reply after
+handoff returns `Indeterminate`; storage failure returns `Storage`. A new runtime
+generation registers a complete replacement catalog, so omitted keys disappear
+from current discovery while retained invocation descriptors and history stay
+unchanged. A function-list cursor from the old catalog returns `catalog_changed`;
+history cursors remain valid. A retained catalog stays discoverable, but
+`callable` is true only while its runtime is active and not ended. A live
+runtime's unhealthy upstream health report does not by itself make Functions
+non-callable.
+
+Handlers can overlap, including for one key. If your protocol needs
+serialization, honor the request deadline while waiting and reject with
+`NotExecuted` only when no work began. Use `Unknown` after possible effects with
+no reliable completion. `Failed` does not roll back effects. Request deadlines are
+monotonic; honor cancellation from `sdk.Turn.cancelled()` in blocking work. The
+SDK bounds its reply wait but cannot force an external effect to stop; stop
+receiving on shutdown, finish or discard held replies, and let runtime shutdown
+and startup recovery own unfinished evidence. A non-cooperating handler still
+has to join before its worker generation completes.
 
 ## Schema and size limits
 
-Both Core and SDK use `sdk/contracts/functionschema` and `jsonschema/v6`. Values have
-object roots. The boundary rejects duplicate keys, invalid UTF-8, trailing JSON,
+Core and SDK share the object-root schema implementation in
+[object_schema.blood](../../blood/sdk/src/object_schema.blood),
+[schema_profile.blood](../../blood/sdk/src/schema_profile.blood),
+[schema_validation.blood](../../blood/sdk/src/schema_validation.blood),
+[number_literal.blood](../../blood/sdk/src/number_literal.blood), and
+[object_codec.blood](../../blood/sdk/src/object_codec.blood). Values have object
+roots. The boundary rejects duplicate keys, invalid UTF-8, trailing JSON,
 unsupported schemas, and invalid values without coercion. Normalization sorts
 keys, removes insignificant whitespace, and preserves number literals.
-Numeric literals in schemas, arguments, and results must have finite float64
-magnitude and an exponent within the shared schema limits.
-The float64 conversion is only a range check: accepted literals retain their exact
-bytes, including integers above 2^53 and tiny values that underflow float64.
-For example, `9007199254740993` and `1e-10000` are supported; `1e400` is not.
-
-Current schema and value bounds live in
-[`sdk/contracts/functionschema`](../../sdk/contracts/functionschema/schema.go), with
-catalog and envelope bounds in the
-[SDK Function contract](../../sdk/adapter/functions.go) and
-[HTTP invocation handler](../../internal/modules/adapters/httpapi/invoke_adapter_function.go).
 
 The root schema must declare `type: "object"`; nested types may include `null`.
-The [schema profile](../../sdk/contracts/functionschema/schema.go) defines the supported
-keywords.
+The schema profile supports `$schema`, `title`, `description`, `type`, `required`,
+`enum`, `const`, `minLength`, `maxLength`, `minItems`, `maxItems`, `minimum`,
+`maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf`, `uniqueItems`,
+`properties`, `items`, and `additionalProperties`. The optional `$schema` must
+identify draft 2020-12. References, definitions, composition, patterns, custom
+formats, defaults, and network or file loading are unsupported. Unknown keywords
+reject at schema positions; property names and literal `const` or `enum` objects
+remain data. A schema document is limited to 16,384 compact bytes, depth 16, and
+256 schema nodes. Values are limited to 65,536 compact bytes, depth 16, and 1,024
+members or array items per object or array.
 
-The optional `$schema` must identify draft 2020-12. References, definitions,
-composition, patterns, custom formats, defaults, and network/file loading are
-unsupported. Unknown keywords reject at schema positions; property names and
-literal `const`/`enum` objects remain data. The strict wire envelopes live in
-`sdk/contracts/v1/adapter-function-*.schema.json`; `sdk/contracts/functionschema` owns
-the compilation, normalization, and value limits shared by Core and the SDK.
+Numeric literals in schemas, arguments, and results must have finite binary64
+magnitude and an exponent between -10000 and 10000. The binary64 conversion is
+only a range check: accepted literals retain their exact bytes, including
+integers above 2^53 and tiny values that underflow float64. For example,
+`9007199254740993` and `1e-10000` are supported; `1e400` is not.
+
+Core and SDK share the [Function descriptor](../../blood/sdk/src/function_descriptor.blood)
+and [catalog](../../blood/sdk/src/catalog.blood) bounds. Core validates HTTP
+invocation bodies in its
+[invocation parser](../../blood/hearthd/src/api/invoke_adapter_function.blood) and MCP
+arguments in its tool boundary, and checks retained results against the pinned
+output schema before recording success.
 
 ## Upgrade and rollback
 
-Back up SQLite and retain a consistent broker recovery strategy. Upgrade Core
-before a Functions-enabled Adapter. Migration `00016_adapter_functions.sql` adds
-catalog and invocation tables after the health foundation's migration. Old
-Adapters may continue without registering Functions. Existing Device/Entity
-contracts and the [health projection](../architecture/adapter-health-projection.md) remain intact.
+Offline migration converts one stopped synthetic v0.46.0 Goose 36 database into
+a new marked database file:
 
-Core-only restart retains active catalogs. Interrupted invocations become
-unknown and never replay. Function readiness checks admission, not whether any
-function is registered or any Adapter is online. Storage faults affect their
-own operation and do not latch readiness closed.
+```sh
+hearthd migrate --from SOURCE --to TARGET
+```
 
-Migration Down drops Function catalogs and history. It is destructive, not a
-lossless rollback. A binary rollback requires a compatible pre-feature database
-backup and Adapter version. Never describe re-upgrading as restoring dropped
+The source is never modified and an existing target is not replaced. Retained
+Function catalogs and invocations are validated against the current descriptor,
+value, fingerprint, lifecycle, timestamp, and duration rules before publication;
+inconsistent evidence rejects the target without modifying the source. A failed
+conversion leaves no published target.
+
+Core-only restart retains catalogs in SQLite; they remain discoverable with
+`callable: false` until a runtime registers. Interrupted invocations become
+`unknown / core_restarted` and never replay. An invocation storage fault affects
+its own operation and does not latch admission or `/readyz` closed.
+
+Conversion is forward-only. Keep the stopped source and matching previous stack
+untouched for rollback. A binary rollback requires a compatible previous
+database and Adapter version and cannot undo external effects or losslessly
+downgrade new writes. Never describe re-upgrading as restoring dropped
 invocation evidence.

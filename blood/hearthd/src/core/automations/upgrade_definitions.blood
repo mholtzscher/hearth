@@ -1,0 +1,16 @@
+namespace hearthd.core.automations
+
+// Read-only prepublication check for every retained definition revision, not
+// only current heads. The stored row parser validates nested Function Step
+// fingerprint syntax without consulting live catalogs or dependencies.
+pub fn validate_retained_definitions(mut db: hearthd.storage.Database)
+    needs { hearthd.storage.SQLite }
+    fails { hearthd.storage.StorageError } {
+    db.query("""
+        SELECT automation_id,revision,definition_json
+        FROM automation_definition_revisions ORDER BY automation_id,revision
+        """, []) { row =>
+        let .Ok(_) = try definition_from_row(row) else { return .Err(.InvalidColumn) }
+        .Ok(())
+    }?
+}

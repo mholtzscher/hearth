@@ -1,0 +1,40 @@
+namespace hearthd.core.automations
+
+priv fn step_timestamp(raw: str) -> std.time.Timestamp fails { hearthd.storage.StorageError } {
+    let at = history_time(raw)?
+    if at.ns < 0 || hearthd.core.storage_time(at) != raw { fail .InvalidColumn }
+    at
+}
+
+priv fn retained_step(row: Vec<hearthd.storage.Value>, step: Step, matched: [str], recorded: bool)
+    -> StepDetail fails { hearthd.storage.StorageError } {
+    let sequence = history_number(row, 1)?
+    let id = history_text(row, 0)?
+    let kind = step.kind()
+    if sequence < 0 || sequence >= 64 || id != step.id() || history_text(row, 2)? != kind.as_str() { fail .InvalidColumn }
+    let phase = run_status(history_text(row, 3)?)?
+    let started_at = step_timestamp(history_text(row, 4)?)?
+    let completed_at: Option<std.time.Timestamp> = if row[5] is .Null { .None }
+        else { .Some(step_timestamp(history_text(row, 5)?)?) }
+    if completed_at.is_none() != (phase == .Running) { fail .InvalidColumn }
+    let raw = history_text(row, 6)?
+    check_document(raw) ?? fail .InvalidColumn
+    let reason: Option<str> = .None
+    let evidence = retained_evidence(step, matched, recorded, phase, started_at, raw, mut reason)?
+    if (phase == .Failed || phase == .Interrupted) != reason.is_some() { fail .InvalidColumn }
+    let transition: StepTransition = match phase {
+        .Running => .Running, .Failed => .Failed, .Interrupted => .Interrupted,
+        .Succeeded => .Succeeded,
+    }
+    if evidence is .Branch(d) { transition = d.transition() }
+    match evidence {
+        .Command(_) | .Notification(_) | .Function(_) | .Child(_) | .Delay => (),
+        .Branch(_) | .ValueFailed(_) | .Assignment(_) | .Read(_) | .ReadFailed(_) => {
+            let .Some(end) = completed_at else { fail .InvalidColumn }
+            if end.ns != started_at.ns { fail .InvalidColumn }
+        },
+    }
+    let control = StepControl { sequence: sequence.to_u64(), id: move id, kind, transition: move transition }
+    StepDetail { control: move control, phase, started_at, completed_at, failure_code: move reason,
+        evidence: move evidence, raw: move raw }
+}

@@ -1,0 +1,141 @@
+namespace mqtt;
+
+priv fn read_exact(fd: std.os.Fd, count: u64) -> Vec<u8> needs { std.sys.Net } fails { std.sys.IoError } {
+    let b = std.bytes.Bytes.new()
+    while b.len() < count {
+        assert std.sys.Net.recv_upto(fd, mut b, count - b.len())? > 0
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+priv fn handshake(mut h: BridgeHandle) -> std.os.Fd needs { Bridge, std.sys.Net }
+fails { std.sys.IoError, OpenError } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 1 })?
+    defer std.sys.Net.close_quiet(move listener)
+    Bridge.open(mut h, "127.0.0.1", std.sys.Net.local_port(listener)?.to_u64(), "unit", "z")?
+    let peer = std.sys.Net.accept(listener)?
+    errdefer std.sys.Net.close_quiet(move peer)
+    let connect = read_exact(peer, 18)?
+    assert connect[0] == 16 && connect[8] == 4 && connect[9] == 2
+    std.sys.Net.send(peer, " \u{2}\0\0")?
+    let sub = read_exact(peer, 10)?
+    assert sub == [130, 8, 0, 1, 0, 3, 122, 47, 35, 1]
+    move peer
+}
+
+priv fn next_event(mut h: BridgeHandle) -> BridgeEvent needs { Bridge, std.sys.Clock } {
+    let end = std.sys.Clock.now() + 5_000_000_000
+    loop {
+        assert std.sys.Clock.now() < end
+        let e = Bridge.poll(mut h, 50)
+        if e is .Idle { continue }
+        return move e
+    }
+}
+
+priv fn report(peer: std.os.Fd, topic: str, size: u64) needs { std.sys.Net } fails { std.sys.IoError } {
+    let b = std.bytes.Bytes.new()
+    b.push_byte(49)
+    let n = topic.len() + 2 + size
+    while n >= 128 {
+        b.push_byte((128 + n % 128).to_u8())
+        n = n / 128
+    }
+    b.push_byte(n.to_u8())
+    b.push_u16_be(topic.len().to_u16())
+    b.push_str(topic)
+    std.sys.Net.send(peer, b.view_of())?
+    std.sys.Net.send(peer, Vec.filled<u8>(size, 97))?
+}
+
+test "wildcard retains large UTF-8 deliveries before SUBACK and fences after stop" {
+    provide { BridgeLive, std.sys.Host } {
+        let h = BridgeHandle.new()
+        defer Bridge.close(move h)
+        let peer = handshake(mut h)?
+        defer std.sys.Net.close_quiet(move peer)
+        report(peer, "zz/ignored", 1)?
+        report(peer, "z/室 内", 65537)?
+        assert Bridge.poll(mut h, 0) is .Idle
+        std.sys.Net.send(peer, [144, 3, 0, 1, 1])?
+        assert next_event(mut h) is .Ready
+        let .Delivery { topic, message } = next_event(mut h) else { assert false; return }
+        assert topic == "z/室 内" && message.retained
+        assert message.payload.len() == 65537 && message.payload[65536] == 97
+        assert message.received_ns > 0 && message.received_at.ns > 0
+        Bridge.stop(mut h)
+        assert Bridge.sealed(h)
+        assert next_event(mut h) is .Stopped
+    }
+}
+
+test "over-limit bridge delivery seals without truncation" {
+    provide { BridgeLive, std.sys.Host } {
+        let h = BridgeHandle.new()
+        defer Bridge.close(move h)
+        let peer = handshake(mut h)?
+        defer std.sys.Net.close_quiet(move peer)
+        std.sys.Net.send(peer, [144, 3, 0, 1, 1])?
+        assert next_event(mut h) is .Ready
+        report(peer, "z/bridge/devices", 16777217)?
+        assert next_event(mut h) is .Overflow
+        assert Bridge.sealed(h)
+    }
+}
+
+test "QoS downgrade rejects the generation" {
+    provide { BridgeLive, std.sys.Host } {
+        let h = BridgeHandle.new()
+        defer Bridge.close(move h)
+        let peer = handshake(mut h)?
+        defer std.sys.Net.close_quiet(move peer)
+        std.sys.Net.send(peer, [144, 3, 0, 1, 0])?
+        assert next_event(mut h) is .Rejected
+    }
+}
+
+test "pre-SUBACK byte overflow drains only the admitted inventory before terminal" {
+    provide { BridgeLive, std.sys.Host } {
+        let h = BridgeHandle.new()
+        defer Bridge.close(move h)
+        let peer = handshake(mut h)?
+        defer std.sys.Net.close_quiet(move peer)
+        report(peer, "z/bridge/devices", 16777216)?
+        report(peer, "z/bridge/devices", 16777216)?
+        let .Delivery { topic, message } = next_event(mut h) else { assert false; return }
+        assert topic == "z/bridge/devices" && message.payload.len() == 16777216
+        assert Bridge.sealed(h)
+        assert next_event(mut h) is .Overflow
+    }
+}
+
+test "exact subscriber preserves its 64 KiB boundary and retained oversize marker" {
+    provide { Live, std.sys.Host } {
+        let h = Handle.new()
+        defer Subscriber.close(move h)
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 1 })?
+        defer std.sys.Net.close_quiet(move listener)
+        Subscriber.open(mut h, "127.0.0.1", std.sys.Net.local_port(listener)?.to_u64(), "unit", "z/a")?
+        let peer = std.sys.Net.accept(listener)?
+        defer std.sys.Net.close_quiet(move peer)
+        assert read_exact(peer, 18)?[0] == 16
+        std.sys.Net.send(peer, [32, 2, 0, 0])?
+        assert read_exact(peer, 10)? == [130, 8, 0, 1, 0, 3, 122, 47, 97, 1]
+        report(peer, "z/b", 2)?
+        report(peer, "z/a", 65536)?
+        report(peer, "z/a", 65537)?
+        std.sys.Net.send(peer, [144, 3, 0, 1, 0])?
+        let until = std.sys.Clock.now() + 5_000_000_000
+        loop {
+            assert std.sys.Clock.now() < until
+            let event = Subscriber.poll(mut h, 50)
+            if event is .Idle { continue }
+            assert event is .Ready
+            break
+        }
+        let .Delivery { message } = Subscriber.poll(mut h, 0) else { assert false; return }
+        assert message.payload.len() == 65536 && message.retained
+        let .Oversized { retained } = Subscriber.poll(mut h, 0) else { assert false; return }
+        assert retained && !Subscriber.sealed(h)
+    }
+}

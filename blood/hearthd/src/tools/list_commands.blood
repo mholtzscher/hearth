@@ -1,0 +1,47 @@
+namespace hearthd.tools
+
+pub fn list_commands(mut db: hearthd.storage.Database, p: Parameters) -> ToolResult needs { hearthd.storage.SQLite } {
+    read_commands(mut db, p, false)
+}
+
+priv struct CommandScope {
+    entity: Option<sdk.EntityId>
+    status: str
+    scoped: bool
+    page: Page
+}
+
+priv fn command_scope(p: Parameters, scoped: bool) -> CommandScope fails { ParameterError } {
+    if scoped { p.only(["entity_id", "limit", "cursor"])? }
+    else { p.only(["entity_id", "status", "limit", "cursor"])? }
+    let entity: Option<sdk.EntityId> = .None
+    if scoped || p.lookup("entity_id").is_some() {
+        let raw = p.text("entity_id")?
+        entity = .Some(sdk.EntityId.parse(raw) ?? fail .ConstraintViolation("entity_id"))
+    }
+    let status = p.optional_text("status")? ?? ""
+    CommandScope { entity: move entity, status, scoped, page: p.page()? }
+}
+
+priv fn read_commands(mut db: hearthd.storage.Database, p: Parameters, scoped: bool)
+    -> ToolResult needs { hearthd.storage.SQLite } {
+    let scope = match try command_scope(p, scoped) {
+        .Ok(value) => value,
+        .Err(reason) => return command_read_error(reason, p, scoped),
+    }
+    let statuses: Vec<str> = ["", "requested", "accepted", "satisfied", "dispatched", "rejected", "adapter_unhealthy",
+        "entity_unavailable", "entity_disabled", "outcome_timeout", "interrupted", "internal_failure"]
+    if !statuses.contains(scope.status) { return failure("invalid_request", "invalid status", "{}") }
+    let before: Option<hearthd.core.devices.CommandPosition> = .None
+    if scope.page.cursor is .Some(token) {
+        before = .Some(command_position(token, scope) ?? return failure("invalid_request", "invalid cursor", "{}"))
+    }
+    let page = hearthd.core.devices.list_commands(mut db, scope.entity, scope.status, before, scope.page.limit, scoped) catch {
+        hearthd.core.devices.HistoryError.EntityNotFound => return failure("entity_not_found", "entity not found", "{}"),
+        hearthd.core.devices.HistoryError.InvalidPage => return failure("invalid_request", "invalid page", "{}"),
+        hearthd.storage.StorageError.Create(_) | hearthd.storage.StorageError.InvalidInput |
+        hearthd.storage.StorageError.SQLiteCode(_) | hearthd.storage.StorageError.Parameters |
+        hearthd.storage.StorageError.InvalidColumn | hearthd.storage.StorageError.Configuration => return internal_error(),
+    }
+    command_page(page, scope)
+}

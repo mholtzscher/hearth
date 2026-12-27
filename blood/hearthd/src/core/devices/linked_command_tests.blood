@@ -1,0 +1,195 @@
+namespace hearthd.core.devices
+
+priv const LINK_TOKEN: u64 = 42
+
+priv fn proof_reading_with(item: CommandRecord, suffix: str, on: bool, token: u64) -> sdk.Observation
+    needs { std.sys.Clock } fails { sdk.IdentityError, sdk.AnswerError, sdk.LinkError, NotFound } {
+    let cell = std.sync.Channel.new<sdk.Published<sdk.CommandAnswer>>(1)
+    defer std.sync.Channel.release(move cell)
+    let request = sdk.Command.new(item.identity.id.clone(), item.identity.correlation.clone(), item.entity.clone(),
+        item.operation.clone(), sdk.Generation(7), sdk.Deadline.after_ns(1000000000), item.requested_at)
+    let work = sdk.command(move request, token, cell.sink())
+    let result = match move work {
+        .Command { request: _, reply } => sdk.answer(move reply, .Accepted)?
+        .Function { request: _, reply } => { let _ = sdk.discard_call(move reply); fail NotFound {} }
+        .Notification { request: _, reply } => {
+            let _ = sdk.discard_send(move reply)
+            fail NotFound {}
+        }
+    }
+    let .Observe(proof) = result else { fail NotFound {} }
+    let reading = sdk.Observation.new(sdk.ObservationId.parse("obs_01950000-0000-7000-8000-00000000000$suffix")?,
+        item.entity.clone(), .Power(on), item.requested_at, .None)
+    sdk.linked(proof, move reading)?
+}
+
+priv fn proof_reading(item: CommandRecord, suffix: str, on: bool) -> sdk.Observation
+    needs { std.sys.Clock } fails { sdk.IdentityError, sdk.AnswerError, sdk.LinkError, NotFound } {
+    proof_reading_with(item, suffix, on, LINK_TOKEN)?
+}
+
+test "a requested match survives reversal and delayed acceptance; unchanged accepted evidence wins during drain" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.telemetry.Completion.Discard } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("link.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.Timestamp { ns: 100 }
+        let run = projection_seed(mut db, at)?
+        db.batch("""
+            UPDATE entities SET type_id='hearth.power/v1',support_json='{"state":{},"operations":{"set":{}}}'
+            """)?
+        let sample = observation("1", 4.0)?
+        let entity = sample.entity().to_owned()
+        let route: Option<str> = .Some(run.clone())
+        let first = start_command(mut db, reserve_command_identity()?, entity, .PowerSet(true), route, at)?
+        let next = start_command(mut db, reserve_command_identity()?, entity, .PowerSet(false), route, at)?
+        let match_id = proof_reading(first, "1", true)?
+        let _ = accepted_reading(project_for_generation(mut db, "one", run, 7, match_id.clone(), at, true, .Some(LINK_TOKEN))?)?
+        let matched = get_command(mut db, first.identity.id)?
+        assert matched.state is .Satisfied(id) && id.as_str() == match_id.id().as_str()
+        assert matched.accepted_at.is_none()
+        let reversal = proof_reading(first, "2", false)?
+        let _ = accepted_reading(project_for_generation(mut db, "one", run, 7, move reversal, at, true, .Some(LINK_TOKEN))?)?
+        let reversed = get_command(mut db, first.identity.id)?
+        assert reversed.state is .Satisfied(id) && id.as_str() == match_id.id().as_str()
+        assert reversed.accepted_at.is_none()
+        let winner = accept_command(mut db, first.identity.id, at)?
+        assert winner.state is .Satisfied(id) && id.as_str() == match_id.id().as_str()
+        assert winner.accepted_at.is_none()
+        let stored = get_command(mut db, first.identity.id)?
+        assert stored.state is .Satisfied(id) && id.as_str() == match_id.id().as_str()
+        assert stored.accepted_at.is_none()
+        assert accept_command(mut db, next.identity.id, at)?.state is .Accepted
+        db.batch("UPDATE entities SET enabled=0")?
+        let wrong = proof_reading(next, "3", true)?
+        assert no_fact(project_for_generation(mut db, "one", run, 7, move wrong, at, true, .Some(LINK_TOKEN))?) is .Rejected(.Disabled)
+        let same = proof_reading(next, "4", false)?
+        assert no_fact(project(mut db, "one", run, move same, at)?) is .Rejected(.Disabled)
+        let last = proof_reading(next, "5", false)?
+        let fact = accepted_reading(project_for_generation(mut db, "one", run, 7, last.clone(), at, false, .Some(LINK_TOKEN))?)?
+        assert fact.disposition() == .Unchanged
+        assert get_command(mut db, next.identity.id)?.state is .Satisfied(id) && id.as_str() == last.id().as_str()
+        expect_projection_row(mut db, "SELECT observation_id FROM entity_states", [.Text(last.id().as_str().to_owned())])?
+    }
+}
+
+test "a requested command satisfies a fresh value-changing linked reading while disabled" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.telemetry.Completion.Discard } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("link.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.Timestamp { ns: 100 }
+        let run = projection_seed(mut db, at)?
+        db.batch("""
+            UPDATE entities SET type_id='hearth.power/v1',support_json='{"state":{},"operations":{"set":{}}}'
+            """)?
+        let sample = observation("1", 4.0)?
+        let entity = sample.entity().to_owned()
+        let seed = sdk.Observation.with_normalized_value(observation("1", 4.0)?, .Power(true))?
+        let initial = accepted_reading(project_for_generation(mut db, "one", run, 7, move seed, at, true, .Some(LINK_TOKEN))?)?
+        assert initial.disposition() == .Applied && initial.value() is .Power(true)
+        let route: Option<str> = .Some(run.clone())
+        let item = start_command(mut db, reserve_command_identity()?, entity, .PowerSet(false), route, at)?
+        assert get_command(mut db, item.identity.id)?.state is .Requested
+        db.batch("UPDATE entities SET enabled=0")?
+        let matching = proof_reading(item, "2", false)?
+        let fact = accepted_reading(project_for_generation(mut db, "one", run, 7, matching.clone(), at, true, .Some(LINK_TOKEN))?)?
+        assert fact.disposition() == .Applied
+        assert fact.value() is .Power(false)
+        expect_projection_row(mut db, "SELECT value_json,observation_id FROM entity_states",
+            [.Text("false"), .Text(matching.id().as_str().to_owned())])?
+        let stored = get_command(mut db, item.identity.id)?
+        assert stored.state is .Satisfied(id) && id.as_str() == matching.id().as_str()
+        assert stored.accepted_at.is_none()
+    }
+}
+
+test "ineligible links only project ordinary State and failed satisfaction rolls back evidence" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.telemetry.Completion.Discard } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("link.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.Timestamp { ns: 100 }
+        let run = projection_seed(mut db, at)?
+        db.batch("""
+            UPDATE entities SET type_id='hearth.power/v1',support_json='{"state":{},"operations":{"set":{}}}'
+            """)?
+        let sample = observation("1", 4.0)?
+        let entity = sample.entity().to_owned()
+        let route: Option<str> = .Some(run.clone())
+        let item = start_command(mut db, reserve_command_identity()?, entity, .PowerSet(true), route, at)?
+        provide { std.sys.Clock.Test } {
+            let expired = proof_reading(item, "0", true)?
+            std.sys.Clock.Test.advance(std.time.nanos(1000000000))
+            let result = try project_for_generation(mut db, "one", run, 7, move expired, at, false, .Some(LINK_TOKEN))
+            match move result {
+                .Ok(p) => { let _ = no_fact(move p); assert false }
+                .Err(e) => assert e is .Closed
+            }
+        }
+        let wrong = item.clone()
+        wrong.identity.correlation = reserve_command_identity()?.correlation
+        let _ = accepted_reading(project_for_generation(mut db, "one", run, 7, proof_reading(wrong, "1", true)?, at, true, .Some(LINK_TOKEN))?)?
+        let _ = accepted_reading(project_for_generation(mut db, "one", run, 8, proof_reading(item, "2", true)?, at, true, .Some(LINK_TOKEN))?)?
+        let late = std.time.Timestamp { ns: item.deadline.ns + 1 }
+        let _ = accepted_reading(project_for_generation(mut db, "one", run, 7, proof_reading(item, "4", true)?, late, true, .Some(LINK_TOKEN))?)?
+        wrong = item.clone()
+        wrong.operation = .PowerSet(false)
+        let _ = accepted_reading(project_for_generation(mut db, "one", run, 7, proof_reading(wrong, "5", false)?, at, true, .Some(LINK_TOKEN))?)?
+        let numeric = sdk.Category.new(1, 6)?.numeric(.None)?.measure(4.0)?
+        let proof = proof_reading(item, "6", true)?
+        assert (try sdk.Observation.with_normalized_value(proof, .Numeric(move numeric))) is .Err(.UnsupportedValue)
+        let other_numeric = sdk.Category.new(1, 6)?.numeric(.None)?.measure(4.0)?
+        let invalid = sdk.Observation.new(
+            sdk.ObservationId.parse("obs_01950000-0000-7000-8000-000000000006")?,
+            item.entity.clone(), .Numeric(move other_numeric), at, .None)
+        assert no_fact(project_for_generation(mut db, "one", run, 7, move invalid, at, true, .Some(LINK_TOKEN))?) is .Rejected(.UnsupportedValue)
+        assert no_fact(project_for_generation(mut db, "one", "old", 7, proof_reading(item, "7", true)?, at, true, .Some(LINK_TOKEN))?) is .Rejected(.StaleRuntime)
+        assert get_command(mut db, item.identity.id)?.state is .Requested
+        db.batch("""
+            CREATE TRIGGER refuse BEFORE UPDATE OF status ON commands WHEN NEW.status='satisfied'
+            BEGIN SELECT RAISE(ABORT,'forced'); END;
+            """)?
+        let sample = proof_reading(item, "8", true)?
+        let result = try project_for_generation(mut db, "one", run, 7, move sample, at, true, .Some(LINK_TOKEN))
+        match move result {
+            .Ok(p) => { let _ = no_fact(move p); assert false }
+            .Err(e) => assert e is .Storage
+        }
+        expect_projection_row(mut db, "SELECT count(*),(SELECT substr(observation_id,-1) FROM entity_states) FROM observations",
+            [.Integer(6), .Text("5")])?
+        assert get_command(mut db, item.identity.id)?.state is .Requested
+        assert fail_command(mut db, item.identity.id, .Rejected, at)?.state is .Failed(.Rejected)
+        let _ = accepted_reading(project_for_generation(mut db, "one", run, 7, proof_reading(item, "9", true)?, at, true, .Some(LINK_TOKEN))?)?
+        assert get_command(mut db, item.identity.id)?.state is .Failed(.Rejected)
+    }
+}
+
+test "forged evidence tokens are not linked and do not satisfy commands" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.telemetry.Completion.Discard } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("forged.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.Timestamp { ns: 100 }
+        let run = projection_seed(mut db, at)?
+        db.batch("""
+            UPDATE entities SET type_id='hearth.power/v1',support_json='{"state":{},"operations":{"set":{}}}'
+            """)?
+        let sample = observation("1", 4.0)?
+        let entity = sample.entity().to_owned()
+        let route: Option<str> = .Some(run.clone())
+        let pending = start_command(mut db, reserve_command_identity()?, entity, .PowerSet(true), route, at)?
+        let mismatch = proof_reading_with(pending, "1", true, LINK_TOKEN + 1)?
+        let first = accepted_reading(project_for_generation(mut db, "one", run, 7, mismatch, at, true, .Some(LINK_TOKEN))?)?
+        assert first.disposition() == .Applied
+        assert get_command(mut db, pending.identity.id)?.state is .Requested
+        let zero = proof_reading_with(pending, "2", true, 0)?
+        let second = accepted_reading(project_for_generation(mut db, "one", run, 7, zero, at, true, .Some(0))?)?
+        assert second.disposition() == .Unchanged
+        assert get_command(mut db, pending.identity.id)?.state is .Requested
+    }
+}

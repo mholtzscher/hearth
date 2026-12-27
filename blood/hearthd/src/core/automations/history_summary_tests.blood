@@ -1,0 +1,25 @@
+namespace hearthd.core.automations
+
+test "filtered counts span all rows and exclusive positions survive pruning" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("page.db")?, .Create)?
+        defer db.close()?
+        seed_history(mut db)?
+        seed_busy_skip(mut db)?
+        let page = list_history(mut db, HISTORY_PARENT, .Some(.All), .None, 1)?
+        assert page.more && page.items[0].id == HISTORY_SKIP
+        let .Some(counts) = page.counts else { fail NotFound {} }
+        assert counts.all == 2 && counts.running == 1 && counts.skipped == 1 && counts.completed == 0 && counts.problems == 1
+        let cursor = HistoryPosition { recorded_at: page.items[0].recorded_at, id: page.items[0].id.clone() }
+        db.batch("DELETE FROM automation_history WHERE kind='skip'")?
+        let next = list_history(mut db, HISTORY_PARENT, .Some(.All), .Some(cursor), 1)?
+        assert !next.more && next.counts.is_none() && next.items[0].id == HISTORY_RUN
+        assert next.items[0].started_at.is_some()
+        assert list_history(mut db, HISTORY_PARENT, .Some(.Skipped), .None, 1)?.items.is_empty()
+        assert list_history(mut db, HISTORY_PARENT, .Some(.Running), .None, 1)?.items.len() == 1
+        seed_acceptance(mut db)?
+        assert list_history(mut db, HISTORY_PARENT, .Some(.Completed), .None, 1)?.items.len() == 1
+    }
+}

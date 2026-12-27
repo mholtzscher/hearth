@@ -1,0 +1,49 @@
+namespace hearthd.api
+
+test "HTTP initialization and assignment preserve retained integers and null" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("values.db")?, .Create)?
+        defer db.close()?
+        hearthd.core.automations.seed_history(mut db)?
+        hearthd.core.automations.seed_acceptance(mut db)?
+        db.batch("""
+            INSERT INTO automation_definition_revisions SELECT automation_id,2,json_set(definition_json,
+                '$.variables',json('{"x":1}'),'$.steps',json('[{"id":"set","kind":"set_variables","assignments":{"y":1}}]'))
+                FROM automation_definition_revisions;
+            UPDATE automation_history SET revision=2,definition_revision=2,
+                value_initialization_json='{"kind":"initialized","recorded_at":"2026-10-11T10:00:00.123456789Z","values":{"x":[9007199254740993,null]}}';
+            UPDATE automation_step_executions SET step_id='set',kind='set_variables',completed_at=started_at,
+                evidence_json='{"values":{"y":9007199254740995}}';
+            """)?
+        let response = get_automation_history_entry(mut db, retained_run_target()?)
+        assert response.status == 200
+        assert response.body.contains(r#""value_initialization":{"kind":"initialized","recorded_at":"2026-10-11T10:00:00.123456789Z","values":{"x":[9007199254740993,null]}}"#)
+        assert response.body.contains(r#""evidence":{"values":{"y":9007199254740995}}"#)
+    }
+}
+
+test "failed initialization and interruption before initialization have no executions" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("early.db")?, .Create)?
+        defer db.close()?
+        hearthd.core.automations.seed_history(mut db)?
+        let target = retained_run_target()?
+        db.batch("""
+            UPDATE automation_history SET run_status='failed',run_failure_code='run_data_limit',run_completed_at=run_started_at,
+                value_initialization_json='{"kind":"failed","recorded_at":"2026-10-11T10:00:00Z","failure":{"field":"trigger","failure_code":"run_data_limit"}}';
+            """)?
+        assert get_automation_history_entry(mut db, target).status == 500
+        db.batch("DELETE FROM automation_step_executions")?
+        let failed = get_automation_history_entry(mut db, target)
+        assert failed.status == 200
+        assert failed.body.contains(r#""value_initialization":{"kind":"failed","recorded_at":"2026-10-11T10:00:00Z","failure":{"field":"trigger","failure_code":"run_data_limit"}},"executions":[]"#)
+        db.batch("UPDATE automation_history SET run_status='interrupted',run_failure_code='executor_fault',value_initialization_json=NULL")?
+        let stopped = get_automation_history_entry(mut db, target)
+        assert stopped.status == 200
+        assert stopped.body.contains(r#""data_evidence":"recorded","value_initialization":null,"executions":[]"#)
+    }
+}

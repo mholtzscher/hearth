@@ -1,0 +1,143 @@
+namespace hearthd.core.automations
+
+priv fn inspect_condition_schema(
+    mut scan: DiagnosticScan,
+    cursor: std.json.Cursor,
+    path: str,
+    branch: bool,
+    depth: u64,
+    mut tree_count: u64,
+) {
+    if scan.stopped { return }
+    if depth > 8 {
+        scan_abort(mut scan, invalid_at(path))
+        return
+    }
+    if tree_count >= 64 {
+        scan_abort(mut scan, invalid_at(path))
+        return
+    }
+    if scan.condition_nodes >= 256 {
+        scan_abort(mut scan, invalid_at("/steps"))
+        return
+    }
+    tree_count += 1
+    scan.condition_nodes += 1
+    if !raw_is_object(cursor) {
+        scan_push(mut scan, invalid_at(path))
+        return
+    }
+    let .Some(object) = read_object_view(cursor) else {
+        scan_push(mut scan, invalid_at(path))
+        return
+    }
+    let selected = if branch {
+        select_branch_condition_kind(mut scan, object, path)
+    } else {
+        select_root_condition_kind(mut scan, object, path)
+    }
+    let .Some(kind) = selected else { return }
+    match kind {
+        "expression" => {
+            object_begin(mut scan, object, path, ["id", "kind", "expr"])
+            check_slug_field(mut scan, object, "id", "$path/id")
+            inspect_expression_schema(mut scan, object, "expr", "$path/expr")
+            object_end(mut scan, object, path, ["expr", "id", "kind"])
+        },
+        "trigger" => {
+            object_begin(mut scan, object, path, ["id", "kind", "trigger_ids"])
+            check_slug_field(mut scan, object, "id", "$path/id")
+            inspect_trigger_ids_schema(mut scan, object, "$path/trigger_ids")
+            object_end(mut scan, object, path, ["id", "kind", "trigger_ids"])
+        },
+        "entity_state" => {
+            object_begin(mut scan, object, path, ["id", "kind", "entity_id", "value_pointer", "operator", "operand"])
+            check_slug_field(mut scan, object, "id", "$path/id")
+            check_string_range(mut scan, object, "entity_id", "$path/entity_id", 1, std.u64.MAX)
+            check_string_range(mut scan, object, "value_pointer", "$path/value_pointer", 0, 256)
+            check_enum_field(mut scan, object, "operator", "$path/operator", ["eq", "ne", "lt", "lte", "gt", "gte"])
+            check_integer_field(mut scan, object, "max_age_seconds", "$path/max_age_seconds", 1, 2592000)
+            object_end(mut scan, object, path, [
+                "entity_id", "id", "kind", "max_age_seconds", "operand", "operator", "value_pointer",
+            ])
+        },
+        "not" => {
+            object_begin(mut scan, object, path, ["id", "kind", "child"])
+            check_slug_field(mut scan, object, "id", "$path/id")
+            if object_has(object, "child") {
+                let .Some(child_raw) = object_field(object, "child") else { return }
+                let child = std.json.Cursor.new(child_raw)
+                inspect_condition_schema(mut scan, child, "$path/child", branch, depth + 1, mut tree_count)
+            }
+            object_end(mut scan, object, path, ["child", "id", "kind"])
+        },
+        _ => {
+            object_begin(mut scan, object, path, ["id", "kind", "children"])
+            check_slug_field(mut scan, object, "id", "$path/id")
+            inspect_children_schema(mut scan, object, "$path/children", branch, depth, mut tree_count)
+            object_end(mut scan, object, path, ["children", "id", "kind"])
+        },
+    }
+}
+
+priv fn inspect_trigger_ids_schema(mut scan: DiagnosticScan, object: DiagnosticObject, path: str) {
+    if scan.stopped { return }
+    let .Some(cursor_raw) = object_field(object, "trigger_ids") else { return }
+    let cursor = std.json.Cursor.new(cursor_raw)
+    if !raw_is_array(cursor) {
+        scan_push(mut scan, invalid_at(path))
+        return
+    }
+    let items = cursor
+    let seen: Vec<str> = []
+    for i in 0..33 {
+        if scan.stopped { return }
+        let item_next_0 = items.next_elem() ?? return
+        let .Some(item) = item_next_0 else {
+            if i == 0 { scan_push(mut scan, invalid_at(path)) }
+            return
+        }
+        if i == 32 {
+            scan_abort(mut scan, invalid_at(path))
+            return
+        }
+        let text = item.as_str() ?? {
+            scan_push(mut scan, invalid_at("$path/$i"))
+            continue
+        }
+        if seen.contains(text) { scan_push(mut scan, invalid_at(path)) }
+        else { seen.push(text.clone()) }
+        if !slug_valid(text) { scan_push(mut scan, invalid_at("$path/$i")) }
+    }
+}
+
+priv fn inspect_children_schema(
+    mut scan: DiagnosticScan,
+    object: DiagnosticObject,
+    path: str,
+    branch: bool,
+    depth: u64,
+    mut tree_count: u64,
+) {
+    if scan.stopped { return }
+    let .Some(cursor_raw) = object_field(object, "children") else { return }
+    let cursor = std.json.Cursor.new(cursor_raw)
+    if !raw_is_array(cursor) {
+        scan_push(mut scan, invalid_at(path))
+        return
+    }
+    let items = cursor
+    for i in 0..64 {
+        if scan.stopped { return }
+        let child_next_1 = items.next_elem() ?? return
+        let .Some(child) = child_next_1 else {
+            if i == 0 { scan_push(mut scan, invalid_at(path)) }
+            return
+        }
+        if i == 63 {
+            scan_abort(mut scan, invalid_at(path))
+            return
+        }
+        inspect_condition_schema(mut scan, child, "$path/$i", branch, depth + 1, mut tree_count)
+    }
+}

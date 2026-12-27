@@ -1,0 +1,40 @@
+namespace hearthd.api
+
+pub fn create_dashboard(mut db: hearthd.storage.Database, content_type: Option<str>, body: [u8]) -> Response
+    needs { hearthd.storage.SQLite, std.sys.Stdio, std.sys.Clock, std.sys.Random } {
+    let input = dashboard_input(content_type, body, false) catch { error => return error }
+    let item = hearthd.core.views.create_dashboard(mut db, input.definition, std.sys.Clock.wall()) catch {
+        hearthd.core.views.DashboardError.Indeterminate(_) => return dashboard_failure("create-dashboard", "Indeterminate")
+        hearthd.storage.StorageError.Create(_) | hearthd.storage.StorageError.InvalidInput |
+            hearthd.storage.StorageError.SQLiteCode(_) | hearthd.storage.StorageError.Parameters |
+            hearthd.storage.StorageError.InvalidColumn | hearthd.storage.StorageError.Configuration =>
+            return dashboard_failure("create-dashboard", "StorageError")
+        std.os.Errno { .. } => return dashboard_failure("create-dashboard", "Errno")
+        hearthd.core.views.DashboardError.InvalidId |
+            hearthd.core.views.DashboardError.InvalidRevision | hearthd.core.views.DashboardError.InvalidLimit |
+            hearthd.core.views.DashboardError.InvalidCursor | hearthd.core.views.DashboardError.NotFound |
+            hearthd.core.views.DashboardError.RevisionConflict | hearthd.core.views.DefinitionError.Size |
+            hearthd.core.views.DefinitionError.Schema | hearthd.core.views.DefinitionError.Nodes |
+            hearthd.core.views.DefinitionError.Graph | hearthd.core.views.DefinitionError.Unreachable |
+            hearthd.core.views.DefinitionError.Resources | hearthd.core.views.DefinitionError.Field |
+            hearthd.core.views.DefinitionError.Kind | hearthd.core.views.DefinitionError.Words |
+            hearthd.core.views.DefinitionError.Bounds | hearthd.core.views.DefinitionError.Scale |
+            hearthd.core.views.DefinitionError.Compare | hearthd.core.views.DefinitionError.Thresholds |
+            hearthd.core.views.DefinitionError.Timeline | hearthd.core.views.DefinitionError.Toggles |
+            hearthd.core.views.DefinitionError.Gauges | hearthd.core.views.DefinitionError.Purifier |
+            hearthd.core.views.DefinitionError.Outlook | hearthd.core.views.DefinitionError.Ranking |
+            hearthd.core.views.DefinitionError.Series | hearthd.core.views.DefinitionError.Week |
+            hearthd.core.views.DefinitionError.Totals | hearthd.core.views.DefinitionError.Metric |
+            hearthd.core.views.BindingError.Device | hearthd.core.views.BindingError.Entity |
+            hearthd.core.views.BindingError.Type | hearthd.core.views.BindingError.Field |
+            hearthd.core.views.BindingError.Range | hearthd.core.views.BindingError.Scale |
+            hearthd.core.views.BindingError.Unit | hearthd.core.views.BindingError.Ranking |
+            hearthd.core.views.BindingError.Series | hearthd.core.views.BindingError.Purifier |
+            hearthd.core.views.BindingError.Toggle | hearthd.core.views.BindingError.Modes |
+            hearthd.core.views.BindingError.Levels | hearthd.core.views.BindingError.Filter |
+            hearthd.core.views.BindingError.Dust | hearthd.core.views.BindingError.Rate |
+            hearthd.core.views.BindingError.Depth | hearthd.core.views.BindingError.Direction |
+            hearthd.core.views.BindingError.Outlook(_) => return invalid_dashboard()
+    }
+    dashboard_response(201, item)
+}

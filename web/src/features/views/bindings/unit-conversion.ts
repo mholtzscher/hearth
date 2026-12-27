@@ -4,10 +4,10 @@ export interface Affine {
   offset: number;
 }
 
-// Core's display conversions, mirrored from TableConverter in
-// internal/modules/devices/quantity_conversion.go. Core converts every reading
-// it returns; the browser needs the same line only for a number Core never
-// sees, such as a card's saved threshold.
+// Core's display conversions, mirrored from presentation in
+// blood/hearthd/src/api/units.blood. Core converts every reading it returns;
+// the browser needs the same line only for a number Core never sees, such as
+// a card's saved threshold.
 const table: Record<string, Affine> = {
   "mCel>Cel": { scale: 1 / 1000, offset: 0 },
   "mCel>[degF]": { scale: 9 / 5000, offset: 32 },

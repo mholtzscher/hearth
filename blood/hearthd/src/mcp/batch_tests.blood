@@ -1,0 +1,25 @@
+namespace hearthd.mcp
+
+test "batch decoding precedes version and whole-request validation" {
+    let h = legacy()
+    let ping = r#"{"jsonrpc":"2.0","method":"ping","id":6}"#
+    let missing = r#"{"jsonrpc":"2.0","method":"ping"}"#
+    let note = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#
+    assert response(h, "[$note,$note]").status == 202
+    assert response(h, "[$ping,$missing]").body == "invalid request: missing id for \"ping\"\n"
+    let bad = r#"{"jsonrpc":"2.0","method":"notifications/initialized","id":6}"#
+    assert response(h, "[$ping,$bad]").body == "invalid request: unexpected id for \"notifications/initialized\"\n"
+    assert response(h, "[$ping,42]").status == 400
+    h.version = "2025-06-18"
+    assert response(h, "[$ping,$missing]").body == "JSON-RPC batching is not supported in 2025-06-18 and later (request version: 2025-06-18)\n"
+    assert response(h, "[]").body == "malformed payload: empty batch\n"
+    assert response(h, "[$missing,{\"jsonrpc\":\"1.0\"}]").body == "malformed payload: invalid message version tag \"1.0\"; expected \"2.0\"\n"
+}
+
+test "batch count includes notifications before filtering" {
+    let note = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#
+    let body = "["
+    for i in 1..jsonrpc.Options.default().max_batch_len { body.push("$note,") }
+    assert response(legacy(), "$body$note]").status == 202
+    assert response(legacy(), "$body$note,$note]").status == 400
+}

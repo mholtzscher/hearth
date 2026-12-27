@@ -1,0 +1,22 @@
+namespace hearthd.core.agent
+
+@derive(std.Json)
+priv struct ViewPresentation {
+    kind: str
+    artifact_id: str
+    definition: std.json.Value
+}
+
+priv fn view_artifact(raw: str, recovery: bool) -> Option<Artifact> {
+    if raw.len() > 17_408 { return .None }
+    let .Ok(view_data) = try std.json.decode<ViewPresentation>(raw) else { return .None }
+    if view_data.kind != "hearth.view" || !artifact_id_valid(view_data.artifact_id, "view_") { return .None }
+    let definition = std.json.encode(view_data.definition)
+    if recovery {
+        if (try hearthd.core.views.read_definition(definition)).is_err() { return .None }
+    } else {
+        let .Ok(.Object { keys, .. }) = try std.json.Value.parse(raw) else { return .None }
+        if keys.len() != 3 || (try hearthd.core.views.parse_definition(definition)).is_err() { return .None }
+    }
+    .Some(.View { artifact_id: view_data.artifact_id.clone(), definition: view_data.definition.clone() })
+}

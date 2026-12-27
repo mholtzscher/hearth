@@ -1,0 +1,105 @@
+namespace hearthd.api
+
+priv const FIRST_DEVICE: str = "dev_01950000-0000-7000-8000-000000000001"
+priv const SECOND_DEVICE: str = "dev_01950000-0000-7000-8000-000000000002"
+
+test "Device pages bind cursors to resource and parent and present inherited Entity quantities" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let run = hearthd.core.adapters.activate(mut db, "custom", "monitor", "1", at)?
+        let _ = hearthd.core.adapters.record_health(mut db, "custom", run, .Healthy, at, at)?
+        entity_fixture(mut db)?
+        db.batch("""
+            UPDATE devices SET name_override='Desk';
+            INSERT INTO devices(id,kind,name,created_at,updated_at)
+            SELECT 'dev_01950000-0000-7000-8000-000000000002',kind,'Other',created_at,updated_at FROM devices;
+            """)?
+        let first = list_devices(mut db, Target.parse("/v1/devices?limit=1")?)
+        assert first.status == 200 && !first.body.contains(SECOND_DEVICE)
+        assert first.body.contains("\"name\":\"Desk\"") && first.body.contains("\"adapter_name\":\"Monitor\"")
+        assert first.body.contains("Lab") && first.body.contains("Local") && !first.body.contains("source")
+        let token = std.json.Cursor.new(first.body).field("next_cursor")?.as_str()?
+        assert decode_cursor(token)? == "{\"v\":1,\"resource\":\"devices\",\"id\":\"$FIRST_DEVICE\"}"
+        let second = list_devices(mut db, Target.parse("/v1/devices?cursor=$token")?)
+        assert second.status == 200 && !second.body.contains("next_cursor") && second.body.contains(SECOND_DEVICE)
+        assert second.body.contains("\"area\":null") && second.body.contains("\"tags\":[]")
+        let path = "/v1/devices/$FIRST_DEVICE"
+        let detail = get_device(mut db, Target.parse("$path?entity_limit=1")?, "us")
+        assert detail.status == 200 && detail.body.contains(FIRST_ENTITY) && !detail.body.contains(SECOND_ENTITY)
+        let next = std.json.Cursor.new(detail.body).field("next_entity_cursor")?.as_str()?
+        assert decode_cursor(next)? == "{\"v\":1,\"resource\":\"device_entities\",\"id\":\"$FIRST_ENTITY\",\"device_id\":\"$FIRST_DEVICE\"}"
+        let rest = get_device(mut db, Target.parse("$path?entity_cursor=$next")?, "us")
+        assert rest.status == 200 && !rest.body.contains("next_entity_cursor") && rest.body.contains(SECOND_ENTITY)
+        assert rest.body.contains("\"indoor\":68") && rest.body.contains("/periods/0/values/indoor")
+        let canonical = get_device(mut db, Target.parse("$path?entity_cursor=$next&units=canonical")?, "us")
+        assert canonical.body.contains("\"indoor\":20")
+        assert get_device(mut db, Target.parse("/v1/devices/$SECOND_DEVICE?entity_cursor=$next")?, "us").status == 400
+        assert get_device(mut db, Target.parse("$path?entity_cursor=$token")?, "us").status == 400
+        assert list_devices(mut db, Target.parse("/v1/devices?cursor=$next")?).status == 400
+    }
+}
+
+test "Device reads return public validation, miss and storage problems" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+        defer db.close()?
+        let path = "/v1/devices/$FIRST_DEVICE"
+        assert get_device(mut db, Target.parse(path)?, "us").body == problem(404, "device not found").body
+        assert get_device(mut db, Target.parse("/v1/devices/bad")?, "us").body == problem(400, "device_id must be a canonical Hearth Device ID").body
+        assert get_device(mut db, Target.parse("$path?units=us")?, "us").body == problem(400, "invalid units").body
+        assert get_device(mut db, Target.parse("$path?entity_limit=201")?, "us").status == 422
+        assert list_devices(mut db, Target.parse("/v1/devices?limit=0")?).status == 422
+        db.batch("INSERT INTO devices(id,kind,name,created_at,updated_at) VALUES('dev_bad','sensor','Private','bad','bad')")?
+        assert list_devices(mut db, Target.parse("/v1/devices")?).body == problem(500, "internal error").body
+    }
+}
+
+test "Device read validates entity_limit with first-value semantics before ID, units and cursor" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+        defer db.close()?
+        let path = "/v1/devices/$FIRST_DEVICE"
+        let missing = get_device(mut db, Target.parse("$path?entity_limit=")?, "us")
+        assert missing.status == 404 && missing.body == problem(404, "device not found").body
+        for query in ["entity_limit=1", "entity_limit=200", "entity_limit=%2B1",
+            "entity_limit=1&entity_limit=201", "entity_limit=1&entity_limit=abc",
+            "entity_limit=1&%65ntity_limit=201", "%65ntity_limit=1"] {
+            let response = get_device(mut db, Target.parse("$path?$query")?, "us")
+            assert response.status == 404 && response.body == problem(404, "device not found").body
+        }
+        let invalid = get_device(mut db, Target.parse("$path?entity_limit=abc")?, "us")
+        assert invalid.status == 422
+        assert invalid.body == r#"{"title":"Unprocessable Entity","status":422,"detail":"validation failed","errors":[{"message":"invalid integer","location":"query.entity_limit","value":"abc"}]}"#
+        let low = get_device(mut db, Target.parse("$path?entity_limit=0")?, "us")
+        assert low.status == 422
+        assert low.body == r#"{"title":"Unprocessable Entity","status":422,"detail":"validation failed","errors":[{"message":"expected number >= 1","location":"query.entity_limit","value":0}]}"#
+        let high = get_device(mut db, Target.parse("$path?entity_limit=201")?, "us")
+        assert high.status == 422
+        assert high.body == r#"{"title":"Unprocessable Entity","status":422,"detail":"validation failed","errors":[{"message":"expected number <= 200","location":"query.entity_limit","value":201}]}"#
+        let negative = get_device(mut db, Target.parse("$path?entity_limit=-1")?, "us")
+        assert negative.status == 422
+        assert negative.body == r#"{"title":"Unprocessable Entity","status":422,"detail":"validation failed","errors":[{"message":"expected number >= 1","location":"query.entity_limit","value":-1}]}"#
+        let overflow = get_device(mut db, Target.parse("$path?entity_limit=18446744073709551616")?, "us")
+        assert overflow.status == 422
+        assert overflow.body == r#"{"title":"Unprocessable Entity","status":422,"detail":"validation failed","errors":[{"message":"invalid integer","location":"query.entity_limit","value":"18446744073709551616"}]}"#
+        let invalid_first = get_device(mut db, Target.parse("$path?entity_limit=abc&entity_limit=1")?, "us")
+        assert invalid_first.status == 422 && invalid_first.body == invalid.body
+        let high_first = get_device(mut db, Target.parse("$path?entity_limit=201&entity_limit=1")?, "us")
+        assert high_first.status == 422 && high_first.body == high.body
+        let units = get_device(mut db, Target.parse("$path?entity_limit=abc&units=bad")?, "us")
+        assert units.status == 422 && units.body == invalid.body
+        let id = get_device(mut db, Target.parse("/v1/devices/not-a-device-id?entity_limit=abc")?, "us")
+        assert id.status == 422 && id.body == invalid.body
+        let cursor = get_device(mut db, Target.parse("$path?entity_limit=abc&entity_cursor=bad")?, "us")
+        assert cursor.status == 422 && cursor.body == invalid.body
+        assert get_device(mut db, Target.parse("$path?entity_limit=1&units=bad")?, "us").status == 400
+    }
+}

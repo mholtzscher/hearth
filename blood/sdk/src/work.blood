@@ -1,0 +1,53 @@
+namespace sdk
+
+@derive(Copy, Eq)
+pub enum Delivery { Submitted, Late, Stopped }
+@derive(Copy, Eq)
+pub enum ReceiveError { Timeout, Closed }
+
+pub service Inbox {
+    fn receive(until: Deadline) -> AdapterWork fails { ReceiveError };
+}
+
+pub enum AdapterWork {
+    Notification { request: Send, reply: SendReply },
+    Function { request: Call, reply: CallReply },
+    Command { request: Command, reply: CommandReply },
+}
+
+@derive(Copy, Eq)
+pub enum Publication<T: std.Portable> {
+    Answered(T)
+    Abandoned
+}
+
+/// Timeliness witness recorded by the adapter when it accepts the reply.
+@derive(Copy, Eq)
+pub struct Published<T: std.Portable> {
+    priv outcome: Publication<T>,
+    priv submitted_ns: u64,
+    priv submitted_at: std.time.Timestamp,
+}
+
+pub fn Published.outcome<T: std.Portable>(p: Published<T>) -> view Publication<T> { p.outcome }
+
+pub fn Published.into_outcome<T: std.Portable>(move p: Published<T>) -> Publication<T> {
+    let Published { outcome, submitted_ns: _, submitted_at: _ } = move p
+    move outcome
+}
+
+pub fn Published.submitted_ns<T: std.Portable>(p: Published<T>) -> u64 { p.submitted_ns }
+pub fn Published.submitted_at<T: std.Portable>(p: Published<T>) -> std.time.Timestamp { p.submitted_at }
+
+priv fn publish<T: std.Portable>(move sink: std.sync.Sink<Published<T>>, until: Deadline,
+    move outcome: Publication<T>) -> Delivery needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let at = std.sys.Clock.wall()
+    if until.expired_at(now) {
+        std.sync.Sink.release(move sink)
+        return .Late
+    }
+    let sent = sink.try_send(Published { outcome: move outcome, submitted_ns: now, submitted_at: at }).is_ok()
+    std.sync.Sink.release(move sink)
+    if sent { .Submitted } else { .Stopped }
+}

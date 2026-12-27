@@ -1,0 +1,96 @@
+namespace hearthd.core.automations
+
+pub struct ParentInvocation { pub automation_id: str, pub run_id: RunId, pub step_id: str }
+pub enum HistorySource {
+    DeviceFact(FactSnapshot), Sequence(SequenceCause), Schedule, Manual, Invocation(ParentInvocation),
+}
+
+priv fn source_from_row(row: Vec<hearthd.storage.Value>) -> HistorySource fails { hearthd.storage.StorageError } {
+    let source = history_text(row, 22)?
+    let fact = fact_from_row(row, 8)?
+    if source != "invocation" {
+        for i in 23..26 { if !(row[i] is .Null) { fail .InvalidColumn } }
+    }
+    if source != "sequence" && !(row[26] is .Null) { fail .InvalidColumn }
+    if fact is .Some(value) {
+        if source != "device_fact" { fail .InvalidColumn }
+        return .DeviceFact(move value)
+    }
+    match source {
+        "manual" => .Manual,
+        "schedule" => .Schedule,
+        "sequence" => .Sequence(decode_sequence_evidence(history_text(row, 26)?)?),
+        "invocation" => {
+            let automation_id = history_text(row, 23)?
+            let run_id = RunId.parse(history_text(row, 24)?) ?? fail .InvalidColumn
+            let step_id = history_text(row, 25)?
+            if !automation_id_valid(automation_id) || (try sdk.EntityKey.parse(step_id)).is_err() { fail .InvalidColumn }
+            .Invocation(ParentInvocation { automation_id, run_id, step_id })
+        },
+        _ => fail .InvalidColumn,
+    }
+}
+
+priv fn retained_scalar(value: FactValue, pointer: str) -> Option<Scalar> {
+    let .Some(raw) = select_pointer(value.json(), pointer) ?? return .None else { return .None }
+    .Some(decode_scalar(raw) ?? return .None)
+}
+
+priv fn history_matches(fact: FactSnapshot, trigger: Trigger) -> bool {
+    match fact.evidence {
+        .EntityEvent { name, .. } => matches_event(trigger, fact.entity, name),
+        .Observation { disposition, value, previous, .. } => {
+            let .Observation(rule) = trigger.body else { return false }
+            if rule.entity_id != fact.entity { return false }
+            let wanted: Disposition = match disposition { .Applied => .Applied, .Unchanged => .Unchanged }
+            let accepted = false
+            for d in rule.dispositions() { if d == wanted { accepted = true } }
+            if !accepted { return false }
+            if !rule.previous_comparisons().is_empty() {
+                let .Some(old) = previous else { return false }
+                if !matches_comparisons(rule.previous_comparisons(), { p => retained_scalar(old, p) }) { return false }
+            }
+            matches_comparisons(rule.comparisons()) { p => retained_scalar(value, p) }
+        },
+    }
+}
+
+priv fn elapsed(start: std.time.Timestamp, end: std.time.Timestamp, seconds: i64) -> bool {
+    let delta = seconds * 1000000000
+    start.ns <= std.i64.MAX - delta && end.ns == start.ns + delta
+}
+
+priv fn check_sequence_match(cause: SequenceCause, trigger: Trigger) fails { hearthd.storage.StorageError } {
+    let .Sequence(rule) = trigger.body else { fail .InvalidColumn }
+    if cause.trigger_id != trigger.id || cause.stages.len() != rule.stages().len() { fail .InvalidColumn }
+    for i in 0..cause.stages.len() {
+        let timer = cause.stages[i].timer
+        if !elapsed(timer.started_at, timer.due_at, rule.stages()[i].for_seconds()) { fail .InvalidColumn }
+    }
+    if rule.within_seconds() is .Some(seconds) {
+        let .Some(end) = cause.deadline else { fail .InvalidColumn }
+        if !elapsed(cause.stages[0].confirmed_at, end, seconds) { fail .InvalidColumn }
+    } else if cause.deadline.is_some() { fail .InvalidColumn }
+}
+
+// Compare every applicable Fact Trigger in definition order. Schedules retain
+// only the matched IDs; the original local clock is unavailable.
+priv fn check_history_matches(source: HistorySource, triggers: [Trigger], ids: Vec<str>) fails { hearthd.storage.StorageError } {
+    if source is .Manual || source is .Invocation(_) {
+        if !ids.is_empty() { fail .InvalidColumn }
+        return
+    }
+    if ids.is_empty() || ids.len() > 32 { fail .InvalidColumn }
+    let index: u64 = 0
+    for trigger in triggers {
+        let selected = index < ids.len() && ids[index] == trigger.id
+        match source {
+            .DeviceFact(fact) => if history_matches(fact, trigger) != selected { fail .InvalidColumn },
+            .Sequence(cause) => if selected { check_sequence_match(cause, trigger)? },
+            .Schedule => if selected && !(trigger.body is .Cron(_)) { fail .InvalidColumn },
+            .Manual => fail .InvalidColumn, .Invocation(_) => fail .InvalidColumn,
+        }
+        if selected { index += 1 }
+    }
+    if index != ids.len() { fail .InvalidColumn }
+}

@@ -1,0 +1,290 @@
+namespace hearthd.runtime
+
+priv fn mapping_item() -> sdk.OwnedMapping fails { sdk.IdentityError } {
+    sdk.OwnedMapping {
+        binding: sdk.BindingKey.parse("location")?,
+        device: sdk.DeviceId.parse("dev_01912345-6789-7abc-8def-0123456789ab")?,
+        key: sdk.EntityKey.parse("tree-pollen-level")?,
+        entity: sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789ab")?,
+    }
+}
+
+priv fn mapping_page() -> sdk.MappingPage fails { sdk.IdentityError, sdk.MappingError } {
+    let item = mapping_item()?
+    sdk.MappingPage.new([move item], .None)?
+}
+
+priv linear struct MappingFixture {
+    priv q: Ingress
+    priv page: sdk.MappingPage
+}
+
+priv fn take_mapping(q: Ingress) -> CoreReply<sdk.MappingPage, sdk.MappingError> {
+    loop {
+        let next = q.try_recv()
+        match move next {
+            .None => continue
+            .Some(work) => {
+                let CoreWork { adapter_id, generation, until: _, kind } = move work
+                match move kind {
+                    .Mappings { after: _, reply } => {
+                        assert adapter_id == "weather" && generation == gen(3)
+                        break move reply
+                    }
+                    other => { discard_kind(move other); assert false }
+                }
+            }
+        }
+    }
+}
+
+priv fn answer_mapping(move fixture: MappingFixture) {
+    let MappingFixture { q, page } = move fixture
+    let reply = take_mapping(q)
+    assert CoreReply.answer(move reply, .Ok(move page))
+    Ingress.drain(move q)
+}
+
+priv fn answer_cursor_mapping(move fixture: MappingFixture) {
+    let MappingFixture { q, page } = move fixture
+    loop {
+        let next = q.try_recv()
+        match move next {
+            .None => continue
+            .Some(work) => {
+                let CoreWork { adapter_id, generation, until: _, kind } = move work
+                match move kind {
+                    .Mappings { after, reply } => {
+                        assert adapter_id == "weather" && generation == gen(3)
+                        match move after {
+                            .Some(cursor) => {
+                                let positioned = try sdk.MappingCursor.position(move cursor, "weather")
+                                match move positioned {
+                                    .Ok(pair) => {
+                                        let (binding, key) = pair
+                                        assert binding.as_str() == "location"
+                                        assert key.as_str() == "tree-pollen-level"
+                                    }
+                                    .Err(_) => { assert false }
+                                }
+                            }
+                            .None => { assert false }
+                        }
+                        assert CoreReply.answer(move reply, .Ok(move page))
+                        break
+                    }
+                    other => { discard_kind(move other); assert false }
+                }
+            }
+        }
+    }
+    Ingress.drain(move q)
+}
+
+priv linear struct MappingErrorFixture {
+    priv q: Ingress
+    priv errors: Vec<sdk.MappingError>
+}
+
+priv fn answer_mapping_errors(move fixture: MappingErrorFixture) {
+    let MappingErrorFixture { q, errors } = move fixture
+    let count = errors.len()
+    for i in 0..count {
+        let reply = take_mapping(q)
+        let error = errors[i]
+        assert CoreReply.answer(move reply, .Err(error))
+    }
+    Ingress.drain(move q)
+}
+
+priv fn discard_mapping(move q: Ingress) {
+    let reply = take_mapping(q)
+    CoreReply.discard(move reply)
+    Ingress.drain(move q)
+}
+
+test "mapping admission shares 128 slots and drain closes every reserved sink" {
+    provide { std.sys.Clock.Test } {
+        let site = sample_site()?
+        let q = Ingress.new()
+        let sender = q.bind("weather", gen(1))
+        let until = sdk.Deadline { monotonic_ns: sdk.DeadlineNs(std.sys.Clock.now() + 5000000000) }
+        let cells = Vec.new_linear<std.sync.Channel<Result<sdk.MappingPage, sdk.MappingError>>>()
+        for _ in 0..128 {
+            let cell = std.sync.Channel.new<Result<sdk.MappingPage, sdk.MappingError>>(1)
+            assert handoff(sender, until, .Mappings { after: .None, reply: CoreReply { sink: cell.sink() } }) is .Sent
+            cells.push_linear(move cell)
+        }
+        provide { CoreSender.Mappings(sender), CoreSender.Bound(sender) } {
+            assert (try sdk.OwnedMappings.page(.None, until)) is .Err(.Busy)
+            assert (try sdk.CorePort.register(move site, until)) is .Err(.Busy)
+            std.sys.Clock.Test.advance(std.time.nanos(1))
+            assert (try sdk.OwnedMappings.page(.None, sdk.Deadline { monotonic_ns: sdk.DeadlineNs(1) })) is .Err(.Deadline)
+            q.close()
+            assert (try sdk.OwnedMappings.page(.None, until)) is .Err(.Closed)
+        }
+        CoreSender.release(move sender)
+        Ingress.drain(move q)
+        Vec.drain_with(move cells) { move cell =>
+            assert cell.is_closed() && cell.len() == 0
+            std.sync.Channel.release(move cell)
+        }
+    }
+}
+
+test "mapping page answers by ownership and returns the full page" {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        let page = mapping_page()?
+        let q = Ingress.new()
+        let sender = q.bind("weather", gen(3))
+        let spawned = std.sys.Thread.spawn(MappingFixture { q: move q, page: move page }) { move fixture =>
+            answer_mapping(move fixture)
+        }
+        let until = sdk.Deadline { monotonic_ns: sdk.DeadlineNs(std.sys.Clock.now() + 5000000000) }
+        provide { CoreSender.Mappings(sender) } {
+            let result = try sdk.OwnedMappings.page(.None, until)
+            match move result {
+                .Ok(page) => {
+                    assert page.items().len() == 1
+                    assert page.items()[0].key.as_str() == "tree-pollen-level"
+                    assert page.items()[0].binding.as_str() == "location"
+                    assert page.items()[0].entity.as_str() == "ent_01912345-6789-7abc-8def-0123456789ab"
+                    assert page.next().is_none()
+                }
+                .Err(_) => { assert false }
+            }
+        }
+        CoreSender.release(move sender)
+        match move spawned {
+            .Ok(thread) => { std.sys.Thread.join(move thread) }
+            .Err(error) => {
+                let std.sys.Thread.SpawnError { arg, error: _ } = move error
+                let MappingFixture { q: queue, page: _ } = move arg
+                Ingress.drain(move queue)
+                assert false
+            }
+        }
+    }
+}
+
+test "mapping page forwards the after cursor to the writer" {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        let first = mapping_item()?
+        let cursor = sdk.MappingCursor.after("weather", first)
+        let page = mapping_page()?
+        let q = Ingress.new()
+        let sender = q.bind("weather", gen(3))
+        let spawned = std.sys.Thread.spawn(MappingFixture { q: move q, page: move page }) { move fixture =>
+            answer_cursor_mapping(move fixture)
+        }
+        let until = sdk.Deadline { monotonic_ns: sdk.DeadlineNs(std.sys.Clock.now() + 5000000000) }
+        provide { CoreSender.Mappings(sender) } {
+            let result = try sdk.OwnedMappings.page(.Some(move cursor), until)
+            assert result is .Ok(page) && page.items().len() == 1
+        }
+        CoreSender.release(move sender)
+        match move spawned {
+            .Ok(thread) => { std.sys.Thread.join(move thread) }
+            .Err(error) => {
+                let std.sys.Thread.SpawnError { arg, error: _ } = move error
+                let MappingFixture { q: queue, page: _ } = move arg
+                Ingress.drain(move queue)
+                assert false
+            }
+        }
+    }
+}
+
+test "mapping page preserves each writer error" {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        let q = Ingress.new()
+        let sender = q.bind("weather", gen(3))
+        let errors: Vec<sdk.MappingError> = [.Storage, .StaleGeneration, .InvalidCursor, .InvalidPage]
+        let spawned = std.sys.Thread.spawn(MappingErrorFixture { q: move q, errors: move errors }) { move fixture =>
+            answer_mapping_errors(move fixture)
+        }
+        let until = sdk.Deadline { monotonic_ns: sdk.DeadlineNs(std.sys.Clock.now() + 5000000000) }
+        provide { CoreSender.Mappings(sender) } {
+            assert (try sdk.OwnedMappings.page(.None, until)) is .Err(.Storage)
+            assert (try sdk.OwnedMappings.page(.None, until)) is .Err(.StaleGeneration)
+            assert (try sdk.OwnedMappings.page(.None, until)) is .Err(.InvalidCursor)
+            assert (try sdk.OwnedMappings.page(.None, until)) is .Err(.InvalidPage)
+        }
+        CoreSender.release(move sender)
+        match move spawned {
+            .Ok(thread) => { std.sys.Thread.join(move thread) }
+            .Err(error) => {
+                let std.sys.Thread.SpawnError { arg, error: _ } = move error
+                let MappingErrorFixture { q: queue, errors: _ } = move arg
+                Ingress.drain(move queue)
+                assert false
+            }
+        }
+    }
+}
+
+test "mapping page reports deadline after handoff when no reply arrives" {
+    provide { std.sys.Host } {
+        let q = Ingress.new()
+        let sender = q.bind("weather", gen(3))
+        let until = sdk.Deadline { monotonic_ns: sdk.DeadlineNs(std.sys.Clock.now() + 10_000_000) }
+        provide { CoreSender.Mappings(sender) } {
+            assert (try sdk.OwnedMappings.page(.None, until)) is .Err(.Deadline)
+        }
+        CoreSender.release(move sender)
+        Ingress.drain(move q)
+    }
+}
+
+test "mapping page reports closed when writer discards the reply" {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        let q = Ingress.new()
+        let sender = q.bind("weather", gen(3))
+        let spawned = std.sys.Thread.spawn(move q) { move queue =>
+            discard_mapping(move queue)
+        }
+        let until = sdk.Deadline { monotonic_ns: sdk.DeadlineNs(std.sys.Clock.now() + 5000000000) }
+        provide { CoreSender.Mappings(sender) } {
+            assert (try sdk.OwnedMappings.page(.None, until)) is .Err(.Closed)
+        }
+        CoreSender.release(move sender)
+        match move spawned {
+            .Ok(thread) => { std.sys.Thread.join(move thread) }
+            .Err(error) => {
+                let std.sys.Thread.SpawnError { arg, error: _ } = move error
+                Ingress.drain(move arg)
+                assert false
+            }
+        }
+    }
+}
+
+test "mapping page keeps a reply already received before clock crosses until" {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        let page = mapping_page()?
+        let q = Ingress.new()
+        let sender = q.bind("weather", gen(3))
+        let spawned = std.sys.Thread.spawn(MappingFixture { q: move q, page: move page }) { move fixture =>
+            answer_mapping(move fixture)
+        }
+        let until = sdk.Deadline { monotonic_ns: sdk.DeadlineNs(10_000_000_000) }
+        provide { SwitchClock(SwitchClockState {
+            calls: Shared.new_atomic<u64>(0), early: 1, late: 20_000_000_000, switch_after: 2,
+        }) } {
+            provide { CoreSender.Mappings(sender) } {
+                let result = try sdk.OwnedMappings.page(.None, until)
+                assert result is .Ok(page) && page.items().len() == 1
+            }
+        }
+        CoreSender.release(move sender)
+        match move spawned {
+            .Ok(thread) => { std.sys.Thread.join(move thread) }
+            .Err(error) => {
+                let std.sys.Thread.SpawnError { arg, error: _ } = move error
+                let MappingFixture { q: queue, page: _ } = move arg
+                Ingress.drain(move queue)
+                assert false
+            }
+        }
+    }
+}

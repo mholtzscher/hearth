@@ -1,0 +1,40 @@
+namespace hearthd.simulator
+
+test "default controls retain stable registration and startup state" {
+    let plans = default_devices()?
+    assert plans.len() == 2
+    assert plans[0].binding().entities()[0].external_id() == "simulated-light/power"
+    assert plans[0].entities()[0].initial() is .Some(.Power(true))
+    assert plans[1].binding().key().as_str() == "simulated-garage-door"
+    assert plans[0].entities()[0].command("set") is .Accept { publish: true, apply_parameters: true, mark_available: false }
+    assert plans[1].entities()[0].command("stop") is .Accept { publish: false, .. }
+}
+
+priv const BUTTON_ROW: str = r#"[{"binding_key":"keypad","name":"Keypad","kind":"sensor","entities":[{"key":"press","name":"Press","type":"hearth.enumevent/v1","support":{"state":{},"operations":{},"events":{"names":["single_press","double_press"]}},"outputs":{"interval":"30s","values":["double_press","single_press"]}}]}]"#
+
+test "event series validates names against support and never seeds state" {
+    let plans = parse_devices(BUTTON_ROW)?
+    let entity = plans[0].entities()[0]
+    assert entity.initial().is_none()
+    assert entity.interval_ns() == 30000000000
+    assert entity.values().len() == 2
+    let .Event(first) = entity.values()[0] else { assert false; return }
+    assert first.as_str() == "double_press"
+    let support = plans[0].binding().entities()[0].support()
+    assert (try parse_value(support, r#""other""#)) is .Err(.Value)
+    assert (try parse_devices(BUTTON_ROW.replace(r#""outputs""#, r#""initial":true,"outputs""#))) is .Err(.Value)
+}
+
+test "intervals are positive and checked for overflow before scheduling" {
+    for invalid in ["0", "0s", "-1s", "30", "", "2562048h", "1s-2s", "1e3s"] {
+        assert (try parse_devices(BUTTON_ROW.replace("30s", invalid))) is .Err(.Interval)
+    }
+    assert (try parse_devices(BUTTON_ROW.replace(r#""interval":"30s","#, ""))) is .Err(.Interval)
+}
+
+test "only one array with known unique fields is accepted" {
+    for bad in ["[]", "{}", "$BUTTON_ROW []", BUTTON_ROW.replace("kind", "unknown"),
+        BUTTON_ROW.replace(r#""kind""#, r#""kind":"relay","kind""#)] {
+        assert (try parse_devices(bad)).is_err()
+    }
+}

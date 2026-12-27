@@ -1,0 +1,194 @@
+namespace hearthd.core.expr
+
+priv struct Parser {
+    priv tokens: Vec<Token>,
+    priv initial: bool,
+    priv cursor: u64 = 0,
+    priv depth: u64 = 0,
+    priv nodes: Vec<Node> = [],
+    priv locals: Map<str, u64> = Map.new(),
+    priv pointer_type: Type = .Dynamic,
+    priv predicate: str = "",
+}
+
+priv fn current(p: Parser) -> view Token { p.tokens[p.cursor] }
+
+priv fn take(mut p: Parser) -> Token {
+    let t = current(p).to_owned()
+    if !(t.kind is .End) { p.cursor += 1 }
+    t
+}
+
+priv fn accept(mut p: Parser, symbol: str) -> bool {
+    if current(p).text != symbol { return false }
+    let _ = take(mut p)
+    true
+}
+
+priv fn expect(mut p: Parser, symbol: str) fails { CompileError } {
+    if !accept(mut p, symbol) { fail token_error(current(p)) }
+}
+
+priv fn store(mut p: Parser, move node: Node) -> u64 fails { CompileError } {
+    let id = p.nodes.len()
+    if id >= 256 {
+        let e = token_error(current(p))
+        e.code = "expression_limit"
+        fail e
+    }
+    p.nodes.push(move node)
+    id
+}
+
+priv fn add(mut p: Parser, form: Form, token: Token, move children: Vec<u64>) -> u64 fails { CompileError } {
+    let ty = check(p, form, token, children)?
+    let element = element_type(p, form, token, children)
+    store(mut p, Node { element: element, form: form, token: token.clone(), children: move children, ty: ty })?
+}
+
+priv fn sequence(mut p: Parser) -> u64 fails { CompileError } {
+    let first = expression(mut p, 0)?
+    let items: Vec<u64> = [first]
+    while accept(mut p, ";") {
+        if current(p).kind is .End { break }
+        items.push(expression(mut p, 0)?)
+    }
+    if items.len() == 1 { return first }
+    let t = p.nodes[first].token.clone()
+    add(mut p, .Sequence, t, move items)?
+}
+
+priv fn expression(mut p: Parser, minimum: i64) -> u64 fails { CompileError } {
+    // Delimiters do not cost AST nodes. Bound recursion separately.
+    if p.depth >= 256 {
+        let error = token_error(current(p))
+        error.code = "expression_limit"
+        fail error
+    }
+    p.depth += 1
+    let result = nested(mut p, minimum)?
+    p.depth -= 1
+    result
+}
+
+priv fn nested(mut p: Parser, minimum: i64) -> u64 fails { CompileError } {
+    if minimum == 0 && accept(mut p, "let") {
+        let name = take(mut p)
+        if !identifier(name) || root_name(p, name.text) || builtin(name.text) || p.locals.contains(name.text) {
+            fail token_error(name)
+        }
+        expect(mut p, "=")?
+        let value = expression(mut p, 0)?
+        expect(mut p, ";")?
+        p.locals.insert(name.text.clone(), value)
+        let body = sequence(mut p)?
+        let _ = p.locals.remove(name.text)
+        return add(mut p, .Binding, name, [value, body])?
+    }
+    if minimum == 0 && current(p).text == "if" {
+        let t = take(mut p)
+        let cond = expression(mut p, 0)?
+        expect(mut p, "{")?
+        let positive = sequence(mut p)?
+        expect(mut p, "}")?
+        expect(mut p, "else")?
+        let negative = if current(p).text == "if" { expression(mut p, 0)? } else {
+            expect(mut p, "{")?
+            let other = sequence(mut p)?
+            expect(mut p, "}")?
+            other
+        }
+        return add(mut p, .Conditional, t, [cond, positive, negative])?
+    }
+    let left = primary(mut p)?
+    let coalesced = false
+    loop {
+        let negate = current(p).text == "not"
+        if negate && minimum > 20 { break }
+        if negate {
+            let _ = take(mut p)
+            if !negatable(current(p).text) { fail token_error(current(p)) }
+        }
+        let power = precedence(current(p).text)
+        if power < minimum { break }
+        let op = take(mut p)
+        if op.text == "|" {
+            let name = take(mut p)
+            left = call(mut p, name, [left])?
+            continue
+        }
+        if coalesced && op.text != "??" { fail token_error(op) }
+        coalesced = op.text == "??"
+        let threshold = if power == 100 { power } else { power + 1 }
+        let right = expression(mut p, threshold)?
+        left = add(mut p, .Binary, op, [left, right])?
+        if comparison(op.text) {
+            while comparison(current(p).text) {
+                let more = take(mut p)
+                let next = expression(mut p, 21)?
+                let pair = add(mut p, .Binary, more, [right, next])?
+                let and_op = more.clone()
+                and_op.text = "&&"
+                left = add(mut p, .Binary, and_op, [left, pair])?
+                right = next
+            }
+        }
+        if negate {
+            let negation = op.clone()
+            negation.text = "not"
+            left = add(mut p, .Unary, negation, [left])?
+        }
+    }
+    if minimum == 0 && current(p).text == "?" {
+        let question = take(mut p)
+        let yes = if current(p).text == ":" { left } else { expression(mut p, 0)? }
+        expect(mut p, ":")?
+        let no = expression(mut p, 0)?
+        left = add(mut p, .Conditional, question, [left, yes, no])?
+    }
+    left
+}
+
+priv fn identifier(t: Token) -> bool {
+    t.kind is .Word && precedence(t.text) < 0 && t.text != "let" && t.text != "not" && t.text != "if" && t.text != "else"
+}
+
+priv fn primary(mut p: Parser) -> u64 fails { CompileError } {
+    let t = take(mut p)
+    let id = match t.text {
+        "(" => {
+            p.cursor += t.groups - 1
+            let value = sequence(mut p)?
+            for i in 0..t.groups { expect(mut p, ")")? }
+            value
+        }
+        "!" | "not" | "-" | "+" => {
+            let power: i64 = if t.text == "!" || t.text == "not" { 50 } else { 90 }
+            let child = expression(mut p, power)?
+            add(mut p, .Unary, t, [child])?
+        }
+        "true" | "false" => add(mut p, .Bool, t, [])?,
+        "nil" => add(mut p, .Nil, t, [])?,
+        "[" | "{" => collection(mut p, t)?,
+        "::" => {
+            let name = take(mut p)
+            call(mut p, name, [])?
+        }
+        "#" | "." => {
+            if p.predicate.is_empty() { fail token_error(t) }
+            let pointer = t.clone()
+            pointer.text = ""
+            if t.text == "." { p.cursor -= 1 }
+            else if current(p).start == t.end && current(p).kind is .Word { pointer.text = take(mut p).text }
+            add(mut p, .Pointer, pointer, [])?
+        }
+        _ => {
+            if t.kind is .Number { number(mut p, t)? }
+            else if t.kind is .Quoted || t.kind is .Bytes { string_literal(mut p, t)? }
+            else if !identifier(t) { fail token_error(t) }
+            else if current(p).text == "(" { call(mut p, t, [])? }
+            else { add(mut p, .Name, t, [])? }
+        }
+    }
+    postfix(mut p, id)?
+}

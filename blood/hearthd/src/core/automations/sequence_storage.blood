@@ -1,0 +1,110 @@
+namespace hearthd.core.automations
+
+pub struct SequenceKey { pub automation_id: str, pub revision: i64, pub trigger_id: str }
+
+priv fn bindings_for_sequence(key: SequenceKey) -> Vec<hearthd.storage.Value> {
+    [.Text(key.automation_id.clone()), .Integer(key.revision), .Text(key.trigger_id.clone())]
+}
+
+// Read only the timing contract from the enabled head. The writer owns
+// the transaction throughout lookup, advancement and outcome recording.
+priv struct SequenceOwner {
+    seconds: Vec<i64>,
+    window: Option<i64>,
+    updated: std.time.Timestamp,
+}
+
+priv fn sequence_owner(mut db: hearthd.storage.Database, key: SequenceKey) -> SequenceOwner
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let seconds: Vec<i64> = []
+    let window: Option<i64> = .None
+    let updated: Option<std.time.Timestamp> = .None
+    db.query("""
+        SELECT a.updated_at,json_extract(t.value,'$.within_seconds'),json_extract(s.value,'$.for_seconds')
+        FROM automations a JOIN automation_definition_revisions r ON r.automation_id=a.id AND r.revision=a.revision,
+          json_each(r.definition_json,'$.triggers') t, json_each(t.value,'$.stages') s
+        WHERE a.id=? AND a.revision=? AND json_type(r.definition_json,'$.enabled')='true'
+          AND json_extract(t.value,'$.kind')='sequence' AND json_extract(t.value,'$.id')=?
+        ORDER BY s.key
+        """, bindings_for_sequence(key)) { row =>
+        let .Ok(at) = try timer_time(row[0]) else { return .Err(.InvalidColumn) }
+        updated = .Some(at)
+        window = match row[1] { .Null => .None, .Integer(n) => .Some(n), _ => return .Err(.InvalidColumn) }
+        let .Integer(n) = row[2] else { return .Err(.InvalidColumn) }
+        seconds.push(n)
+        .Ok(())
+    }?
+    let .Some(at) = updated else { fail .InvalidColumn }
+    SequenceOwner { seconds: move seconds, window: window, updated: at }
+}
+
+pub fn load_sequence(mut db: hearthd.storage.Database, key: SequenceKey) -> sequence.Sequence
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let SequenceOwner { seconds, window, updated: at } = sequence_owner(mut db, key)?
+    let p = sequence.Progress.initial(at)
+    db.query("""
+        SELECT activated_at,completed_json,started_at,due_at,deadline,last_receive_order,rearming
+        FROM automation_sequences WHERE automation_id=? AND revision=? AND trigger_id=?
+        """, bindings_for_sequence(key)) { row =>
+        let .Ok(position) = try progress_from_row(row) else { return .Err(.InvalidColumn) }
+        p = move position
+        .Ok(())
+    }?
+    sequence.Sequence.restore(move seconds, window, at, move p) ?? fail .InvalidColumn
+}
+
+pub fn save_sequence_in_transaction(mut db: hearthd.storage.Database, key: SequenceKey, state: sequence.Sequence)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let SequenceOwner { seconds, window, updated } = sequence_owner(mut db, key)?
+    let p = state.progress()
+    let _ = sequence.Sequence.restore(move seconds, window, updated, p.to_owned()) ?? fail .InvalidColumn
+    let values = bindings_for_sequence(key)
+    values.push(.Text(hearthd.core.storage_time(p.activated_at)))
+    values.push(.Text(completed_json(p.completed)))
+    if p.phase is .Timing(t) {
+        values.push(timer_column(.Some(t.started_at)))
+        values.push(timer_column(.Some(t.due_at)))
+    } else {
+        values.push(.Null)
+        values.push(.Null)
+    }
+    values.push(timer_column(p.deadline))
+    values.push(if p.cursor == 0 { .Null } else { .Integer(p.cursor) })
+    values.push(.Integer(if p.phase is .Rearming { 1 } else { 0 }))
+    db.execute("""
+        INSERT INTO automation_sequences(automation_id,revision,trigger_id,activated_at,completed_json,
+            started_at,due_at,deadline,last_receive_order,rearming) VALUES(?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(automation_id,revision,trigger_id) DO UPDATE SET activated_at=excluded.activated_at,
+            completed_json=excluded.completed_json,started_at=excluded.started_at,due_at=excluded.due_at,
+            deadline=excluded.deadline,last_receive_order=excluded.last_receive_order,rearming=excluded.rearming
+        """, values)?
+}
+
+priv fn clear_sequences_in_transaction(mut db: hearthd.storage.Database, id: str, revision: i64)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    db.execute("DELETE FROM automation_sequences WHERE automation_id=? AND revision=?", [.Text(id.clone()), .Integer(revision)])?
+}
+
+priv fn sequence_keys(mut db: hearthd.storage.Database, sql: str, args: Vec<hearthd.storage.Value>) -> Vec<SequenceKey>
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let keys: Vec<SequenceKey> = []
+    db.query(sql, args) { row =>
+        let .Ok(key) = try sequence_key_from_row(row) else { return .Err(.InvalidColumn) }
+        keys.push(move key)
+        .Ok(())
+    }?
+    move keys
+}
+
+pub fn due_sequences(mut db: hearthd.storage.Database, cutoff: std.time.Timestamp, limit: i64) -> Vec<SequenceKey>
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    if limit < 1 { fail .InvalidInput }
+    sequence_keys(mut db, """
+        SELECT automation_id,revision,trigger_id,due_at FROM automation_sequences
+        WHERE due_at<=?1 AND (deadline IS NULL OR due_at<deadline)
+        UNION ALL
+        SELECT automation_id,revision,trigger_id,deadline FROM automation_sequences
+        WHERE deadline<=?1 AND (due_at IS NULL OR deadline<=due_at)
+        ORDER BY 4,1,3,2 LIMIT ?2
+        """, [.Text(hearthd.core.storage_time(cutoff)), .Integer(limit)])?
+}

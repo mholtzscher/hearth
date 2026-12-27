@@ -1,0 +1,97 @@
+namespace hearthd.api
+
+priv fn dashboard_fixture() -> str {
+    r#"{"definition":{"schema_version":1,"catalog_version":"hearth.dashboard/v1","title":"One","spec":{"root":"a","elements":{"a":{"type":"Note","props":{"text":"hello"}}}}}}"#
+}
+
+test "dashboard HTTP revision checks protect replacements and deletion" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("api.db")?, .Create)?
+        defer db.close()?
+        let root = Target.parse("/v1/dashboards")?
+        assert list_dashboards(mut db, root).body == "{\"items\":[]}"
+        let raw = dashboard_fixture()
+        let created = create_dashboard(mut db, .Some("application/json"), raw)
+        assert created.status == 201 && created.body.contains("\"revision\":1")
+        let id = std.json.Cursor.new(created.body).field("id")?.as_str()?
+        let path = "/v1/dashboards/$id"
+        let target = Target.parse(path)?
+        assert get_dashboard(mut db, target).body == created.body
+        let save = raw.replace("\"definition\":", "\"expected_revision\":1,\"definition\":").replace("One", "Two")
+        let saved = save_dashboard(mut db, target, .None, save)
+        assert saved.status == 200 && saved.body.contains("\"revision\":2")
+        assert save_dashboard(mut db, target, .None, save).status == 409
+        assert delete_dashboard(mut db, Target.parse("$path?expected_revision=1")?).status == 409
+        assert get_dashboard(mut db, target).body == saved.body
+        let list = list_dashboards(mut db, root)
+        assert list.body.contains("\"title\":\"Two\"") && !list.body.contains("definition")
+        let delete = Target.parse("$path?expected_revision=2")?
+        let gone = delete_dashboard(mut db, delete)
+        assert gone.status == 204 && gone.body.is_empty()
+        assert get_dashboard(mut db, target).status == 404
+        assert delete_dashboard(mut db, delete).status == 404
+        assert save_dashboard(mut db, target, .None, save).status == 404
+    }
+}
+
+test "dashboard HTTP retains legacy documents and fails closed on corruption and deferred commit failure" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("api.db")?, .Create)?
+        defer db.close()?
+        let created = create_dashboard(mut db, .None, dashboard_fixture())
+        let id = std.json.Cursor.new(created.body).field("id")?.as_str()?
+        let target = Target.parse("/v1/dashboards/$id")?
+        let legacy = r#"{"schema_version":2,"catalog_version":"old","title":"old","spec":{},"extension":9007199254740993}"#
+        db.execute("UPDATE dashboards SET definition_json=?", [.Text(legacy.clone())])?
+        assert get_dashboard(mut db, target).body.contains(legacy)
+        db.batch("""
+            CREATE TABLE deferred_ref(id TEXT REFERENCES dashboards(id) DEFERRABLE INITIALLY DEFERRED);
+            CREATE TRIGGER broken AFTER INSERT ON dashboards BEGIN INSERT INTO deferred_ref VALUES('missing'); END;
+            """)?
+        provide { std.sys.Stdio.Capture } {
+            let failed = create_dashboard(mut db, .None, dashboard_fixture())
+            assert failed.status == 500 && failed.body.contains("internal server error") && !failed.body.contains("missing")
+            assert !db.transaction_open()
+            let log = std.text.from_utf8_slice(std.sys.Stdio.Capture.stderr_bytes())?
+            assert log.contains("event=dashboard.http_internal_failure operation=create-dashboard")
+            assert log.contains("stage=service error_code=internal_error error_type=StorageError")
+            assert !log.contains("missing") && !log.contains("One")
+        }
+        let page = list_dashboards(mut db, Target.parse("/v1/dashboards")?)
+        assert page.status == 200 && !page.body.contains("One")
+        db.batch("UPDATE dashboards SET definition_json='{}'")?
+        assert get_dashboard(mut db, target).status == 500
+        assert list_dashboards(mut db, Target.parse("/v1/dashboards")?).status == 500
+    }
+}
+
+test "dashboard list keeps its distinct 400 limit error and first repeated limit" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("api.db")?, .Create)?
+        defer db.close()?
+        let overflow = list_dashboards(mut db, Target.parse("/v1/dashboards?limit=18446744073709551616")?)
+        assert overflow.status == 400 && overflow.body == problem(400, "invalid limit").body
+        let negative = list_dashboards(mut db, Target.parse("/v1/dashboards?limit=-1")?)
+        assert negative.status == 400 && negative.body == problem(400, "invalid limit").body
+        let invalid = list_dashboards(mut db, Target.parse("/v1/dashboards?limit=abc&limit=1")?)
+        assert invalid.status == 400 && invalid.body == problem(400, "invalid limit").body
+        let valid_first = list_dashboards(mut db, Target.parse("/v1/dashboards?limit=1&limit=abc")?)
+        assert valid_first.status == 200 && valid_first.body == "{\"items\":[]}"
+        let repeated = list_dashboards(mut db, Target.parse("/v1/dashboards?limit=1&limit=0")?)
+        assert repeated.status == 200 && repeated.body == "{\"items\":[]}"
+        let escaped = list_dashboards(mut db, Target.parse("/v1/dashboards?limit=1&%6cimit=201")?)
+        assert escaped.status == 200 && escaped.body == "{\"items\":[]}"
+        let empty = list_dashboards(mut db, Target.parse("/v1/dashboards?limit=")?)
+        assert empty.status == 200 && empty.body == "{\"items\":[]}"
+        let plus = list_dashboards(mut db, Target.parse("/v1/dashboards?limit=%2B1")?)
+        assert plus.status == 200 && plus.body == "{\"items\":[]}"
+        let cursor = list_dashboards(mut db, Target.parse("/v1/dashboards?limit=1&cursor=bad")?)
+        assert cursor.status == 400 && cursor.body == problem(400, "invalid cursor").body
+    }
+}

@@ -1,0 +1,106 @@
+namespace hearthd.core.automations
+
+priv fn chicago_fixture() -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_str("TZif")
+    for i in 0..28 { b.push_byte(0) }
+    b.push_u32_be(2)
+    b.push_u32_be(2)
+    b.push_u32_be(8)
+    b.push_u32_be(1772956800)
+    b.push_u32_be(1793516400)
+    b.push_bytes([1, 0])
+    b.push_u32_be(4294945696)
+    b.push_bytes([0, 0])
+    b.push_u32_be(4294949296)
+    b.push_bytes([1, 4])
+    b.push_str("CST\0CDT\0")
+    std.bytes.Bytes.into_vec(move b)
+}
+
+test "spring skips 02 and both fall instants match Sunday 01:30" {
+    let zone = ScheduleZone.parse(chicago_fixture())?
+    let spring = Schedule.parse("30 2 * * *")?
+    for at in ["2026-03-08T07:30:00Z", "2026-03-08T08:00:00Z", "2026-03-08T08:30:00Z"] {
+        let m = ScheduleMinute.parse(std.time.parse_rfc3339(at)?)?
+        assert !spring.matches(zone.local(m))
+    }
+    let fall = Schedule.parse("30 1 * * SUN")?
+    for at in ["2026-11-01T06:30:00Z", "2026-11-01T07:30:00Z"] {
+        let m = ScheduleMinute.parse(std.time.parse_rfc3339(at)?)?
+        assert fall.matches(zone.local(m))
+    }
+}
+
+test "zone rejects truncated blocks and unknown type references" {
+    let data = chicago_fixture()
+    for i in 0..data.len() {
+        assert (try ScheduleZone.parse(data[0..i])) is .Err(.InvalidZone)
+    }
+    data[52] = 2
+    assert (try ScheduleZone.parse(data)) is .Err(.InvalidZone)
+}
+
+priv fn extended_zone(footer: str) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    for i in 0..2 {
+        b.push_str("TZif3")
+        for j in 0..31 { b.push_byte(0) }
+        b.push_u32_be(1)
+        b.push_u32_be(4)
+        b.push_u32_be(20700)
+        b.push_bytes([0, 0])
+        b.push_str("NPT\0")
+    }
+    b.push_str("\n$footer\n")
+    std.bytes.Bytes.into_vec(move b)
+}
+
+test "quarter hour offset changes the local weekday and wraps the week" {
+    let zone = ScheduleZone.parse(extended_zone("<+0545>-5:45"))?
+    let m = ScheduleMinute.parse(std.time.parse_rfc3339("2026-10-03T18:15:00Z")?)?
+    let clock = zone.local(m)
+    assert clock.weekday() == 0 && clock.hour() == 0 && clock.minute() == 0 && clock.second() == 0
+    assert Schedule.parse("0 0 * * Sun")?.matches(clock)
+}
+
+test "slim TZif seasonal footer switches at the UTC transition" {
+    let zone = ScheduleZone.parse(extended_zone("CST6CDT,M3.2.0,M11.1.0"))?
+    let m = ScheduleMinute.parse(std.time.parse_rfc3339("2026-03-08T08:00:00Z")?)?
+    assert zone.local(m).hour() == 3
+    let before = ScheduleMinute.parse(std.time.parse_rfc3339("2026-03-08T07:59:00Z")?)?
+    assert zone.local(before).hour() == 1
+    assert (try ScheduleZone.parse(extended_zone("EST5EDT,M13.2.0,M11.1.0"))) is .Err(.InvalidZone)
+}
+
+test "64-bit transition beyond 2038 changes offset exactly at its boundary" {
+    let b = std.bytes.Bytes.new()
+    let prefix = extended_zone("")
+    b.push_bytes(prefix[0..54])
+    b.push_str("TZif3")
+    for i in 0..27 { b.push_byte(0) }
+    b.push_u32_be(1)
+    b.push_u32_be(2)
+    b.push_u32_be(4)
+    b.push_u64_be(2208988800)
+    b.push_byte(1)
+    b.push_u32_be(30)
+    b.push_bytes([0, 0])
+    b.push_u32_be(3600)
+    b.push_bytes([0, 0])
+    b.push_str("STD\0\n\n")
+    let z = ScheduleZone.parse(b.view_of())?
+    let before = ScheduleMinute.parse(std.time.parse_rfc3339("2039-12-31T23:59:00Z")?)?
+    assert z.local(before).second() == 30
+    assert !Schedule.parse("* * * * *")?.matches(z.local(before))
+    let after = ScheduleMinute.parse(std.time.parse_rfc3339("2040-01-01T00:00:00Z")?)?
+    assert Schedule.parse("0 1 * * *")?.matches(z.local(after))
+}
+
+test "southern hemisphere half-hour daylight shift spans New Year" {
+    let z = ScheduleZone.parse(extended_zone("<+1030>-10:30<+11>-11,M10.1.0,M4.1.0"))?
+    let jan = ScheduleMinute.parse(std.time.parse_rfc3339("2028-01-01T00:00:00Z")?)?
+    let jul = ScheduleMinute.parse(std.time.parse_rfc3339("2028-07-01T00:00:00Z")?)?
+    assert Schedule.parse("0 11 * * *")?.matches(z.local(jan))
+    assert Schedule.parse("30 10 * * *")?.matches(z.local(jul))
+}

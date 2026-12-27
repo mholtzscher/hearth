@@ -1,0 +1,46 @@
+namespace hearthd.core.automations
+
+test "a 65th variable rejects the entire candidate and preserves the last committed context" {
+    let keys: Vec<str> = []
+    for i in 0..64 { keys.push("\"key$i\":\"value\"") }
+    let batch = decode_variable_bindings(.Some("{${std.text.join(keys, ",")}}"), .None, true)?
+    let init = initialize_values(sdk.Object.parse("{}")?, sdk.Object.parse("{}")?, batch)?
+    let live = ValueCandidate.after_commit(move init)
+    let extra = decode_variable_bindings(.Some(r#"{"key0":"changed","extra":null}"#), .None, false)?
+    assert (try live.assign(extra)) is .Err(.Batch(.Limit))
+    assert live.snapshot()?.resolve_text(ValueBinding.expression("vars.key0", false)?)? == "value"
+}
+
+test "strict live numeric ingress preserves integer and real types and rejects invalid hidden values" {
+    let empty = decode_variable_bindings(.None, .None, true)?
+    let bad = sdk.Object.parse(r#"{"fact":{"value":9223372036854775808}}"#)?
+    assert (try initialize_values(sdk.Object.parse("{}")?, move bad, empty)) is .Err(.Root(.Invalid))
+    let batch = decode_variable_bindings(.Some(r#"{"real":1.0,"integer":1}"#), .None, true)?
+    let init = initialize_values(sdk.Object.parse("{}")?, sdk.Object.parse("{}")?, batch)?
+    let live = ValueCandidate.after_commit(move init)
+    let snapshot = live.snapshot()?
+    assert hearthd.core.expr.Value.from_sdk(snapshot.resolve(ValueBinding.expression("vars.real", false)?)?)? is .Real(_)
+    assert hearthd.core.expr.Value.from_sdk(snapshot.resolve(ValueBinding.expression("vars.integer", false)?)?)? is .Integer(1)
+    let items: Vec<sdk.Value> = []
+    for i in 0..129 { items.push(.Null) }
+    assert (try live.with_output("large", .Items(move items))) is .Err(.Limit)
+}
+
+test "live roots budget separate fragments and reject oversized context" {
+    let text = std.text.join(Vec.filled<str>(34000, "x"), "")
+    let batch = decode_variable_bindings(.Some(r#"{"a":"TEXT","present":null}"#.replace("TEXT", text)), .None, true)?
+    let init = initialize_values(sdk.Object.parse("{}")?, sdk.Object.parse("{}")?, batch)?
+    let first = ValueCandidate.after_commit(move init)
+    let added = first.assign(decode_variable_bindings(.None, .Some(r#"{"b":"vars.a"}"#), false)?)?
+    let live = ValueCandidate.after_commit(move added)
+    let check = ValueBinding.expression("'present' in vars && !('absent' in vars) && vars.absent == vars.present && len(vars.b) == 34000", false)?
+    assert live.snapshot()?.resolve(check)? is .Boolean(true)
+    assert (try live.with_output("big", .Text("$text$text"))) is .Err(.Limit)
+    let current = live.clone()
+    for i in 0..5 {
+        let next = current.with_output("s$i", .Text(text.clone()))?
+        current = ValueCandidate.after_commit(move next)
+    }
+    assert current.snapshot()?.resolve_text(ValueBinding.expression("steps.s4.output", false)?)? == text
+    assert (try current.with_output("overflow", .Text(text.clone()))) is .Err(.Limit)
+}

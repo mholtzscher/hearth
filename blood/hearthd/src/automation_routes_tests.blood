@@ -1,0 +1,195 @@
+namespace hearthd
+
+priv fn route_body(reply: str) -> str fails { NotFound } {
+    std.text.split_once(reply, "\r\n\r\n")?.after
+}
+
+priv fn assert_route_validation(reply: str, status: i32, title: str, message: str, location: str)
+    fails { std.json.Bad, NotFound } {
+    assert reply.starts_with("HTTP/1.1 $status ") && reply.contains("Content-Type: application/problem+json\r\n")
+    let doc = std.json.Cursor.new(route_body(reply)?)
+    assert doc.field("title")?.as_str()? == title
+    assert doc.field("status")?.as_i64()? == status.to_i64()
+    assert doc.field("detail")?.as_str()? == "validation failed"
+    let errors = doc.field("errors")?
+    let error = errors.next_elem()? ?? fail NotFound {}
+    assert error.field("message")?.as_str()? == message
+    assert error.field("location")?.as_str()? == location
+    assert errors.next_elem()?.is_none()
+}
+
+test "automation resources select methods and reject extra segments" {
+    let root: Vec<str> = ["v1", "automations"]
+    assert automation_resource(root) is .Some(.Collection)
+    assert automation_resource(["v1", "automations", "a"]) is .Some(.Item)
+    assert automation_resource(["v1", "automations", "a", "runs"]) is .Some(.Runs)
+    assert automation_resource(["v1", "automations", "a", "runs", "x"]).is_none()
+    assert automation_resource(["v1", "automations", "a", "history", "x"]) is .Some(.History)
+    assert automation_action(.Collection, .Get) is .Ok(.List)
+    assert automation_action(.Collection, .Post) is .Ok(.Create)
+    assert automation_action(.Item, .Get) is .Ok(.Get)
+    assert automation_action(.Item, .Put) is .Ok(.Replace)
+    assert automation_action(.Item, .Delete) is .Ok(.Delete)
+    assert automation_action(.Runs, .Post) is .Ok(.Run)
+    assert automation_action(.History, .Get) is .Ok(.History)
+    assert automation_action(.Item, .Post) is .Err("GET, PUT, DELETE")
+    assert automation_action(.Runs, .Get) is .Err("POST")
+}
+
+test "manual launch survives a failed response and busy cannot launch twice" {
+    provide { telemetry.Completion.Discard, std.sys.Host, api.Http, storage.SQLite, storage.AdmissionCommit.Live, core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("route.db")?, .Create)?
+        defer db.close()?
+        let at = std.sys.Clock.wall()
+        let _ = core.devices.garden(mut db, at)?
+        let body = """
+            {"name":"Manual","enabled":false,"triggers":[],
+            "steps":[{"id":"notify","kind":"notification","destination_id":"ndst_01950000-0000-7000-8000-000000000002","title":"Tree","message":"High"}]}
+            """
+        let saved = core.automations.create(mut db, core.automations.parse_create(body)?, at)?
+        let guard = std.sys.ignore_sigpipe_scoped()?
+        defer guard.restore()
+        let server = api.Server.open("127.0.0.1", 0)?
+        defer server.close()
+        let incoming = {
+            let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(server.bound_port()), .None)?
+            defer std.sys.Net.close_quiet(move fd)
+            std.sys.Net.send(fd, wire("POST", "/v1/automations/${saved.id}/runs", "", ""))?
+            request(mut server)?
+        }
+        let outcome = api.run_automation(mut db, incoming, true, at)
+        let until = std.sys.Clock.now() + 2000000000
+        while (try server.content_type(incoming.token)).is_ok() {
+            assert std.sys.Clock.now() < until
+            server.step()?
+        }
+        assert (try server.content_type(incoming.token)) is .Err(.Gone)
+        let location = outcome.response.location.clone()
+        outcome.response = api.problem(500, "mapping failed")
+        let ids: Vec<str> = []
+        let reply = manual_response(move outcome) { move item => ids.push(item.run.as_str().to_owned()) }
+        assert reply.status == 500 && ids.len() == 1
+        server.respond(incoming.token, move reply)?
+        assert location == .Some("/v1/automations/${saved.id}/history/${ids[0]}")
+        let busy = manual_response(api.run_automation(mut db, incoming, true, at)) { move item => ids.push(item.run.as_str().to_owned()) }
+        assert busy.status == 409 && ids.len() == 1
+    }
+}
+
+test "automation write and manual run media restore v0.46 precedence with safe errors" {
+    provide { telemetry.Completion.Discard, std.sys.Host, std.sys.Threads.Live, hearthd.api.Http, hearthd.storage.SQLite, storage.AdmissionCommit.Live, core.Digest } {
+        let guard = std.sys.ignore_sigpipe_scoped()?
+        defer guard.restore()
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("automation-input.db")?, .Create)?
+        defer db.close()?
+        let server = hearthd.api.Server.open("127.0.0.1", 0)?
+        defer server.close()
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let definition = r#"{"name":"Visible definition","enabled":false,"triggers":[],"steps":[{"id":"wait","kind":"delay","duration_ms":1}]}"#
+        let created = api.create_automation(mut db, api.Target.parse("/v1/automations")?, definition, at)
+        let .Some(item) = created.location else { fail NotFound {} }
+        let replacement = "{\"expected_revision\":1,\"definition\":$definition}"
+
+        let post_text = exchange(mut server, mut db, wire("POST", "/v1/automations", definition, "text/plain"), true)?
+        assert_route_validation(post_text, 422, "Unprocessable Entity", "unknown content type: text/plain", "body")?
+        assert !post_text.contains("\"value\"") && !post_text.contains("Visible definition")
+
+        let put_text = exchange(mut server, mut db, wire("PUT", item, replacement, "text/plain"), true)?
+        assert_route_validation(put_text, 422, "Unprocessable Entity", "unknown content type: text/plain", "body")?
+        assert !put_text.contains("\"value\"") && !put_text.contains("Visible definition")
+
+        let folded = exchange(mut server, mut db, wire("POST", "/v1/automations", definition, "TEXT/PLAIN; boundary=SENSITIVE"), true)?
+        assert_route_validation(folded, 422, "Unprocessable Entity", "unknown content type: text/plain", "body")?
+        assert !folded.contains("SENSITIVE") && !folded.contains("\"value\"")
+
+        let malformed_media = exchange(mut server, mut db, wire("PUT", item, replacement, "text/{SENSITIVE}"), true)?
+        assert_route_validation(malformed_media, 422, "Unprocessable Entity", "unknown content type", "body")?
+        assert !malformed_media.contains("SENSITIVE") && !malformed_media.contains("\"value\"")
+
+        let long_header = "text/${std.text.join(Vec.filled<str>(200, "a"), "")}"
+        let long_media = exchange(mut server, mut db, wire("POST", "/v1/automations", definition, long_header), true)?
+        assert_route_validation(long_media, 422, "Unprocessable Entity", "unknown content type", "body")?
+        assert !long_media.contains("aaaa") && !long_media.contains("\"value\"")
+
+        let cbor = exchange(mut server, mut db, wire("POST", "/v1/automations", definition, "Application/Vnd.Hearth+Cbor; boundary=SENSITIVE"), true)?
+        assert_route_validation(cbor, 422, "Unprocessable Entity", "unknown content type: application/vnd.hearth+cbor", "body")?
+        assert !cbor.contains("SENSITIVE") && !cbor.contains("\"value\"")
+
+        for empty in [exchange(mut server, mut db, wire("POST", "/v1/automations", "", "text/plain"), true)?,
+            exchange(mut server, mut db, wire("PUT", item, "", "text/plain"), true)?] {
+            assert empty.starts_with("HTTP/1.1 400 ")
+            assert empty.contains("Content-Type: application/problem+json\r\n")
+            assert empty.contains("\"detail\":\"request body is required\"") && !empty.contains("unknown content type")
+        }
+
+        let huge = ""
+        while huge.len() < 196609 { huge.push(" ") }
+        for large in [exchange(mut server, mut db, wire("POST", "/v1/automations", huge, "text/plain"), true)?,
+            exchange(mut server, mut db, wire("PUT", item, huge, "text/plain"), true)?] {
+            assert large.starts_with("HTTP/1.1 413 ")
+            assert large.contains("Content-Type: application/problem+json\r\n")
+            assert large.contains("\"detail\":\"request body is too large limit=196608 bytes\"")
+            assert !large.contains("unknown content type")
+        }
+
+        assert exchange(mut server, mut db, wire("POST", "/v1/automations", definition, "Application/JSON; charset=utf-8"), true)?.starts_with("HTTP/1.1 201")
+        assert exchange(mut server, mut db, wire("POST", "/v1/automations", definition, "application/vnd.hearth+json; boundary=SENSITIVE"), true)?.starts_with("HTTP/1.1 201")
+
+        let syntax = exchange(mut server, mut db, wire("PUT", "/v1/automations/not-an-id", "{", "application/json"), true)?
+        assert_route_validation(syntax, 422, "Unprocessable Entity", "unexpected end of JSON input", "body")?
+        assert !syntax.contains("invalid_automation_id") && !syntax.contains("\"value\"")
+        let invalid = exchange(mut server, mut db, wire("PUT", "/v1/automations/not-an-id", "{}", "application/json"), true)?
+        assert invalid.starts_with("HTTP/1.1 400 ") && invalid.contains("invalid_automation_id")
+
+        let run_id = "aut_01950000-0000-7000-8000-000000000001"
+        let runs = "/v1/automations/$run_id/runs"
+        let manual_text = exchange(mut server, mut db, wire("POST", runs, r#"{"bypass_conditions":true}"#, "text/plain"), true)?
+        assert_route_validation(manual_text, 415, "Unsupported Media Type", "unknown content type: text/plain", "body")?
+        assert !manual_text.contains("bypass_conditions") && !manual_text.contains("\"value\"")
+
+        let manual_folded = exchange(mut server, mut db, wire("POST", runs, "{}", "TEXT/PLAIN; boundary=SENSITIVE"), true)?
+        assert_route_validation(manual_folded, 415, "Unsupported Media Type", "unknown content type: text/plain", "body")?
+        assert !manual_folded.contains("SENSITIVE") && !manual_folded.contains("\"value\"")
+
+        let manual_long = exchange(mut server, mut db, wire("POST", runs, "{}", long_header), true)?
+        assert_route_validation(manual_long, 415, "Unsupported Media Type", "unknown content type", "body")?
+        assert !manual_long.contains("aaaa") && !manual_long.contains("\"value\"")
+
+        let manual_invalid_id = exchange(mut server, mut db, wire("POST", "/v1/automations/not-an-id/runs", "{}", "text/plain"), true)?
+        assert_route_validation(manual_invalid_id, 415, "Unsupported Media Type", "unknown content type: text/plain", "body")?
+
+        for empty_manual in [wire("POST", runs, "", "text/plain"), wire("POST", runs, "", "application/json")] {
+            let reply = exchange(mut server, mut db, empty_manual, true)?
+            assert reply.starts_with("HTTP/1.1 404 ") && reply.contains("not_found")
+        }
+        let missing_media = exchange(mut server, mut db, wire("POST", runs, r#"{"bypass_conditions":true}"#, ""), true)?
+        assert missing_media.starts_with("HTTP/1.1 404 ")
+        let ignored_query = exchange(mut server, mut db, wire("POST", "$runs?bypass_conditions=true", "{}", "application/json"), true)?
+        assert ignored_query.starts_with("HTTP/1.1 404 ") && ignored_query.contains("not_found")
+
+        let open = exchange(mut server, mut db, wire("POST", runs, "{", "application/json"), true)?
+        assert_route_validation(open, 400, "Bad Request", "unexpected end of JSON input", "body")?
+        assert !open.contains("\"value\"")
+
+        let trailing = exchange(mut server, mut db, wire("POST", runs, "{} {}", "application/json"), true)?
+        assert_route_validation(trailing, 400, "Bad Request", "invalid character '{' after top-level value", "body")?
+        assert !trailing.contains("\"value\"")
+
+        let duplicate = exchange(mut server, mut db, wire("POST", runs, r#"{"bypass_conditions":false,"bypass_conditio\u006es":true}"#, "application/json"), true)?
+        assert_route_validation(duplicate, 400, "Bad Request", "duplicate object key", "body")?
+        assert !duplicate.contains("\"value\"") && !duplicate.contains("bypass_conditions\":false")
+
+        let size_body = "{}"
+        while size_body.len() < 1024 { size_body.push(" ") }
+        assert exchange(mut server, mut db, wire("POST", runs, size_body, "application/json"), true)?.starts_with("HTTP/1.1 404 ")
+        size_body.push(" ")
+        let oversized = exchange(mut server, mut db, wire("POST", runs, size_body, "application/json"), true)?
+        assert oversized.starts_with("HTTP/1.1 413 ")
+        assert oversized.contains("Content-Type: application/problem+json\r\n")
+        assert oversized.contains("\"detail\":\"request body is too large limit=1024 bytes\"")
+    }
+}

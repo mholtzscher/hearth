@@ -1,0 +1,51 @@
+namespace hearthd.tools
+
+test "manual receipt identifies the transferred run and busy never launches again" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest, hearthd.storage.AdmissionCommit.Live, hearthd.telemetry.Completion.Discard } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("test.db")?, .Create)?
+        defer db.close()?
+        let id = save_draft(mut db)?
+        let p = Parameters.parse("{\"automation_id\":\"$id\"}")?
+        let ids: Vec<str> = []
+        let first = start_automation_run(mut db, p) { move item => ids.push(item.run.as_str().to_owned()) }
+        assert ids.len() == 1
+        assert first.text() == "{\"automation_id\":\"$id\",\"run_id\":\"${ids[0]}\",\"status\":\"running\"}"
+        let busy = start_automation_run(mut db, p) { move item => ids.push(item.run.as_str().to_owned()) }
+        assert ids.len() == 1 && busy.is_error() && busy.text().contains("automation_busy")
+    }
+}
+
+test "condition failure links durable evidence and bypass launches once" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest, hearthd.storage.AdmissionCommit.Live, hearthd.telemetry.Completion.Discard } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("skip.db")?, .Create)?
+        defer db.close()?
+        let site = hearthd.core.devices.garden(mut db, std.sys.Clock.wall())?
+        let fact = hearthd.core.devices.report_tree(mut db, site, "1", 4.0)?
+        let _ = hearthd.core.devices.DeviceFact.consume(move fact)
+        let condition = """
+            "conditions":{"id":"gate","kind":"entity_state","entity_id":"${site.entity.as_str()}","value_pointer":"","operator":"eq","operand":9007199254740993},
+            """
+        let text = draft_body().replace("\"steps\":", "$condition\"steps\":")
+        let draft = present_automation(mut db, Parameters.parse("{\"mode\":\"create\",\"definition\":$text}")?)
+        assert draft.text().contains("9007199254740993")
+        let saved = create_automation(mut db, Parameters.parse("{\"definition\":$text}")?)
+        let id = std.json.Cursor.new(saved.text()).field("automation_id")?.as_str()?
+        let p = Parameters.parse("{\"automation_id\":\"$id\"}")?
+        let count: u64 = 0
+        let result = start_automation_run(mut db, p) { move _item => count += 1 }
+        assert count == 0 && result.is_error()
+        let doc = std.json.Cursor.new(result.text())
+        assert doc.field("failure_code")?.as_str()? == "conditions_false"
+        let skip = doc.field("history_id")?.as_str()?
+        assert doc.field("history_url")?.as_str()? == "/v1/automations/$id/history/$skip"
+        let entry = hearthd.core.automations.get_history(mut db, id, skip)?
+        assert entry.summary.kind is .Skip(.ConditionsFalse)
+        let bypass = Parameters.parse("{\"automation_id\":\"$id\",\"bypass_conditions\":true}")?
+        let accepted = start_automation_run(mut db, bypass) { move _item => count += 1 }
+        assert !accepted.is_error() && count == 1
+    }
+}

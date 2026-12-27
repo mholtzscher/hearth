@@ -1,0 +1,40 @@
+namespace hearthd.core.automations
+
+pub enum ChildHistory { Reached(RunId), Stopped(RunId, RunStatus, str), Rejected(Option<str>) }
+
+priv fn retained_child(doc: std.json.Cursor, phase: RunStatus, mut reason: Option<str>)
+    -> ChildHistory fails { hearthd.storage.StorageError } {
+    let keys = payload_fields(doc, ["child_run_id", "reason_code", "skip_id", "child_status", "child_failure_code"]) ?? fail .InvalidColumn
+    if phase == .Running || phase == .Succeeded {
+        if keys.len() != 1 { fail .InvalidColumn }
+        let id = payload_text(doc, "child_run_id") ?? fail .InvalidColumn
+        return .Reached(RunId.parse(id) ?? fail .InvalidColumn)
+    }
+    let code = payload_text(doc, "reason_code") ?? fail .InvalidColumn
+    reason = .Some(code.clone())
+    if phase == .Interrupted {
+        if keys.len() != 2 || !interruption(code) { fail .InvalidColumn }
+        let id = payload_text(doc, "child_run_id") ?? fail .InvalidColumn
+        return .Reached(RunId.parse(id) ?? fail .InvalidColumn)
+    }
+    match code {
+        "conditions_false" | "conditions_unknown" => {
+            let skip = payload_text(doc, "skip_id") ?? fail .InvalidColumn
+            if keys.len() != 2 || !history_identity(skip, "ask_") { fail .InvalidColumn }
+            .Rejected(.Some(move skip))
+        },
+        "automation_busy" | "automation_not_found" => {
+            if keys.len() != 1 { fail .InvalidColumn }
+            .Rejected(.None)
+        },
+        "automation_run_failed" | "automation_run_interrupted" => {
+            let id = payload_text(doc, "child_run_id") ?? fail .InvalidColumn
+            let status = run_status(payload_text(doc, "child_status") ?? fail .InvalidColumn)?
+            let child_code = payload_text(doc, "child_failure_code") ?? fail .InvalidColumn
+            let expected: RunStatus = if code == "automation_run_failed" { .Failed } else { .Interrupted }
+            if keys.len() != 4 || status != expected || child_code.is_empty() { fail .InvalidColumn }
+            .Stopped(RunId.parse(id) ?? fail .InvalidColumn, status, move child_code)
+        },
+        _ => fail .InvalidColumn,
+    }
+}

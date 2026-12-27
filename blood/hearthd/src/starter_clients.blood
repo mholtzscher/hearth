@@ -1,0 +1,57 @@
+namespace hearthd
+
+pub linear struct StarterClients {
+    priv refresh: core.agent.StarterRefresh
+    priv callers: Map<u64, api.Token>
+    priv stopped: bool = false
+}
+
+pub fn StarterClients.new(settings: config.Agent) -> StarterClients needs { std.sys.Clock } {
+    StarterClients { refresh: core.agent.StarterRefresh.new(settings), callers: Map.new() }
+}
+
+priv fn StarterClients.complete(mut c: StarterClients, mut server: api.Server, done: core.agent.StarterCompletion)
+    needs { api.Http } {
+    for id in done.callers {
+        let .Some(token) = c.callers.remove(id) else { continue }
+        let reply = match done.error {
+            .Some(reason) => api.agent_refresh_error(reason)
+            .None => c.list()
+        }
+        server.respond(token, move reply) ?? continue
+    }
+}
+
+pub fn StarterClients.advance(mut c: StarterClients, mut server: api.Server, mut db: storage.Database,
+    zone: core.automations.ScheduleZone, units: str)
+    needs { api.Http, storage.SQLite, transport.ModelIO, std.sys.Clock, std.sys.Random } {
+    if c.stopped { return }
+    let lost: Vec<u64> = []
+    for id in c.callers.keys_view() {
+        // manual has already joined a refresh with a pass deadline.
+        let .Some(token) = c.callers.lookup(id) else { continue }
+        if (try server.managed(token)).is_err() { lost.push(id) }
+    }
+    for id in lost {
+        let _ = c.callers.remove(id)
+        if c.refresh.cancel(id) is .Some(done) {
+            c.complete(mut server, done)
+            return
+        }
+    }
+    if c.refresh.advance(mut db, zone, units) is .Some(done) { c.complete(mut server, done) }
+}
+
+pub fn StarterClients.shutdown(mut c: StarterClients, mut server: api.Server) needs { api.Http } {
+    c.stopped = true
+    for id in c.callers.keys_view() {
+        let .Some(token) = c.callers.lookup(id) else { continue }
+        server.respond(token, api.agent_refresh_error(.Cancelled)) ?? continue
+    }
+    c.callers = Map.new()
+}
+
+pub fn StarterClients.close(move c: StarterClients) needs { transport.ModelIO } {
+    let StarterClients { refresh, .. } = move c
+    refresh.close()
+}

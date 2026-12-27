@@ -1,0 +1,43 @@
+namespace hearthd.core.devices
+
+test "event pages scope the cursor and expose only public evidence" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("events.db")?, .Create)?
+        defer db.close()?
+        let at = std.sys.Clock.wall()
+        let run = hearthd.core.adapters.activate(mut db, "one", "weather", "1", at)?
+        let entity = seed_entity(mut db, at)?
+        let path = "/v1/entities/${entity.as_str()}/events"
+        let target = hearthd.api.Target.parse("$path?limit=1")?
+        assert hearthd.api.list_entity_events(mut db, target).body == r#"{"items":[]}"#
+        db.execute("UPDATE entities SET enabled=1,type_id='hearth.enumevent/v1',support_json=?", [.Text(EVENT_SUPPORT_JSON)])?
+        let first = record_event(mut db, "one", run, button_event(entity, "1", "press")?, at)?
+        let EventProjection { receipt, fact } = move first
+        assert receipt.decision() is .Recorded
+        match move fact {
+            .Some(item) => { let _ = DeviceFact.consume(move item) },
+            .None => assert false,
+        }
+        assert no_event_fact(record_event(mut db, "one", run, button_event(entity, "2", "release")?, at)?) is .Rejected(.UnsupportedEvent)
+        let head = hearthd.api.list_entity_events(mut db, target)
+        assert head.status == 200 && head.body.contains(r#""rejection_code":"unsupported_event""#)
+        for field in ["adapter_id", "runtime_id", "correlation_id", "receive_order", "release", "fingerprint"] {
+            assert !head.body.contains(field)
+        }
+        let token = std.json.Cursor.new(head.body).field("next_cursor")?.as_str()?
+        let tail = hearthd.api.list_entity_events(mut db, hearthd.api.Target.parse("$path?cursor=$token")?)
+        assert tail.status == 200 && tail.body.contains(r#""name":"press""#)
+        assert !tail.body.contains("next_cursor") && !tail.body.contains("rejection_code")
+        let other = "/v1/entities/ent_01950000-0000-7000-8000-000000000099/events"
+        assert hearthd.api.list_entity_events(mut db, hearthd.api.Target.parse("$other?cursor=$token")?).status == 400
+        assert hearthd.api.list_entity_events(mut db, hearthd.api.Target.parse(other)?).status == 404
+        let invalid = hearthd.api.list_entity_events(mut db, hearthd.api.Target.parse("$path?limit=201")?)
+        assert invalid.status == 422
+        assert invalid.body == r#"{"title":"Unprocessable Entity","status":422,"detail":"validation failed","errors":[{"message":"expected number <= 200","location":"query.limit","value":201}]}"#
+        assert hearthd.api.list_entity_events(mut db, hearthd.api.Target.parse("$path?limit=")?).status == 200
+        assert hearthd.api.list_entity_events(mut db, hearthd.api.Target.parse("$path?limit=1&limit=0")?).status == 200
+        assert hearthd.api.list_entity_events(mut db, hearthd.api.Target.parse("$path?limit=%2B1")?).status == 200
+    }
+}

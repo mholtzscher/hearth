@@ -7,7 +7,7 @@ mere acceptance or a changed value does not prove this Command completed.
 ## Sub-features
 
 - `command.browser`: preset fills the dashboard sender; one click sends once.
-- `command.http`: production HTTP submission returns a Command receipt.
+- `command.http`: production HTTP submission returns a Command result.
 - `command.audit`: exact-ID detail, Entity history, and State link agree.
 
 ## How to get to it (user POV)
@@ -56,8 +56,8 @@ only the `sim-healthy` power Entity. Other fault Adapters are separate scenarios
 
   Read the full `command_id` from **Command result JSON**; set `COMMAND` to that
   observed ID in the shell. Keep the result snapshot linking it to this click.
-  Do not select the newest household Command as a substitute for the receipt.
-  The UI timeout is normally 25 seconds; this healthy path should complete
+  Do not select the newest household Command as a substitute for the result.
+  Core's power `set` deadline is 10 seconds; this healthy path should complete
   within it. On timeout inspect history, not another click.
 
 - **Durable outcome and linked State:**

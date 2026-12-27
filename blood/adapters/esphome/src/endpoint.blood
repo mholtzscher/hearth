@@ -1,0 +1,107 @@
+namespace esphome
+
+priv struct Endpoint {
+    mac: str, host: str, port: u16, policy: Policy,
+    fullname: str = "",
+}
+
+priv fn fixed_devices(settings: Settings) -> Vec<Endpoint> {
+    let fixed: Vec<Endpoint> = []
+    for d in settings.devices {
+        if d.address.is_empty() || settings.blocklist.contains(d.mac) { continue }
+        fixed.push(Endpoint { mac: d.mac.clone(), host: d.address.clone(), port: d.port ?? 6053, policy: d.policy.clone() })
+    }
+    fixed
+}
+
+priv fn ipv4(host: str) -> bool {
+    let parts = host.split(".")
+    if parts.len() != 4 { return false }
+    let nonzero = false
+    for i in 0..4 {
+        let part = parts[i]
+        if part.is_empty() || part.len() > 3 || (part.len() > 1 && part.starts_with("0")) { return false }
+        for j in 0..part.len() {
+            if part.byte(j) < '0' || part.byte(j) > '9' { return false }
+        }
+        let n = std.num.parse_u64(part) ?? return false
+        if n > 255 || (i == 0 && n >= 224 && n <= 239) { return false }
+        if n != 0 { nonzero = true }
+    }
+    nonzero
+}
+
+// Scoped zones allow an interface name or a bounded numeric interface index.
+priv fn scope_ok(scope: str) -> bool {
+    if scope.is_empty() || scope.len() > 15 { return false }
+    let first = scope.byte(0)
+    if first >= '0' && first <= '9' {
+        if first == '0' || scope.len() > 10 { return false }
+        for i in 0..scope.len() {
+            let c = scope.byte(i)
+            if c < '0' || c > '9' { return false }
+        }
+        let value = std.num.parse_u64(scope) ?? return false
+        return value <= 4_294_967_295
+    }
+    if !((first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z')) { return false }
+    for i in 0..scope.len() {
+        let c = scope.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != '.' && c != '_' && c != '-' { return false }
+    }
+    true
+}
+
+// DNS supplies numeric addresses. The socket layer also checks IPv6 with inet_pton.
+priv fn ipv6(host: str) -> bool {
+    let scoped = host.split("%")
+    if scoped.len() > 2 { return false }
+    let base = scoped[0]
+    let has_scope = scoped.len() == 2
+    if has_scope && !scope_ok(scoped[1]) { return false }
+    if !base.contains(":") || base.contains(":::") || base.split("::").len() > 2 { return false }
+    if base.starts_with(":") && !base.starts_with("::") { return false }
+    if base.ends_with(":") && !base.ends_with("::") { return false }
+    let count: u64 = 0
+    let nonzero = false
+    for part in base.split(":") {
+        if part.is_empty() { continue }
+        if part.len() > 4 { return false }
+        for i in 0..part.len() {
+            if !std.text.is_ascii_hexdigit(part.byte(i)) { return false }
+            if part.byte(i) != '0' { nonzero = true }
+        }
+        count += 1
+    }
+    if !nonzero || (if base.contains("::") { count >= 8 } else { count != 8 }) { return false }
+    let first = std.text.ascii_lower_str(base.split(":")[0])
+    let link_local = first.len() == 4 && (first.starts_with("fe8") ||
+        first.starts_with("fe9") || first.starts_with("fea") || first.starts_with("feb"))
+    if has_scope { return link_local }
+    first.len() != 4 || !(first.starts_with("ff") || link_local)
+}
+
+priv fn resolved_device(settings: Settings, mac: str, ad: hap.Resolved) -> Endpoint fails { Offline } {
+    if settings.blocklist.contains(mac) { fail .Blocked }
+    if ad.port == 0 || ad.fullname.is_empty() { fail .Unreachable }
+    let host = ""
+    for addr in ad.addresses {
+        if ipv4(addr) { host = addr.clone(); break }
+        if host.is_empty() && ipv6(addr) { host = addr.clone() }
+    }
+    if host.is_empty() { fail .Unreachable }
+    let policy: Policy = .Inherit
+    let port = ad.port
+    for d in settings.devices {
+        if d.mac == mac {
+            policy = d.policy.clone()
+            port = d.port ?? port
+        }
+    }
+    if !(policy is .Encrypted(_)) {
+        if ad.api_encryption.is_some() { fail .KeyRequired }
+        if !permits_plaintext(settings.discovery, policy, false) { fail .Plaintext }
+        policy = .Plaintext
+    }
+    Endpoint { mac: mac.clone(), host, port, policy, fullname: ad.fullname.clone() }
+}

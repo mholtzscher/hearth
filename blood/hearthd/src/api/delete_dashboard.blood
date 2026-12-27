@@ -1,0 +1,23 @@
+namespace hearthd.api
+
+pub fn delete_dashboard(mut db: hearthd.storage.Database, target: Target) -> Response
+    needs { hearthd.storage.SQLite, std.sys.Stdio } {
+    let raw = target.query("expected_revision") ?? return problem(400, "invalid revision")
+    let revision = std.num.parse_i64(raw ?? "") ?? return problem(400, "invalid revision")
+    if revision < 1 { return problem(400, "invalid revision") }
+    if target.segments.len() != 3 { return problem(404, "not found") }
+    let id = hearthd.core.views.DashboardId.parse(target.segments[2]) ?? return invalid_dashboard()
+    hearthd.core.views.delete_dashboard(mut db, id, revision) catch {
+        hearthd.core.views.DashboardError.NotFound => return problem(404, "dashboard not found")
+        hearthd.core.views.DashboardError.RevisionConflict => return problem(409, "dashboard revision conflict")
+        hearthd.core.views.DashboardError.Indeterminate(_) => return dashboard_failure("delete-dashboard", "Indeterminate")
+        hearthd.core.views.DashboardError.InvalidId |
+            hearthd.core.views.DashboardError.InvalidRevision | hearthd.core.views.DashboardError.InvalidLimit |
+            hearthd.core.views.DashboardError.InvalidCursor |
+            hearthd.storage.StorageError.Create(_) | hearthd.storage.StorageError.InvalidInput |
+            hearthd.storage.StorageError.SQLiteCode(_) | hearthd.storage.StorageError.Parameters |
+            hearthd.storage.StorageError.InvalidColumn | hearthd.storage.StorageError.Configuration =>
+            return dashboard_failure("delete-dashboard", "StorageError")
+    }
+    Response { status: 204, content_type: "", body: "" }
+}

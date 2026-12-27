@@ -1,0 +1,91 @@
+namespace hearthd.runtime
+
+test "commands and notifications share sixteen slots and return independently" {
+    provide { std.sys.Clock.Test } {
+        let until = deadline(std.sys.Clock.now() + 1000000)
+        let queue = new_work_queue(gen(1))
+        let rx = reader(queue)
+        let commands = Vec.new_linear<Pending<sdk.CommandAnswer>>()
+        let sends = Vec.new_linear<Pending<sdk.SendOutcome>>()
+        for i in 0..8 {
+            sends.push_linear(submit(queue, "item $i", until))
+            commands.push_linear(submit_command(queue, until))
+        }
+        assert command_refusal(queue, gen(1), until) is .Busy
+        assert refused(queue, until) is .Busy
+        close(queue)
+        for i in 0..8 {
+            let first = take(rx, "item $i", until)
+            let second = take_command(rx, until)
+            assert (try sdk.answer(move second, .Rejected(.EntityUnavailable))) is .Ok(.Complete)
+            assert sdk.discard_send(move first) is .Submitted
+        }
+        assert unavailable(rx, until) is .Closed
+        std.sys.Clock.Test.advance(std.time.nanos(1000000))
+        Vec.drain_with(move commands) { move p =>
+            let result = collect(move p, gen(1))
+            match move result {
+                .Answer { value: answer, .. } => { assert answer is .Rejected(.EntityUnavailable) }
+                .Waiting(left) => { cancel(move left); assert false }
+                .Discarded | .Stopped | .Expired | .Fenced | .Unavailable | .UnstartedExpired => { assert false }
+            }
+        }
+        Vec.drain_with(move sends) { move p => assert ended(collect(move p, gen(1))) is .Discarded }
+        release(move rx)
+        drain(move queue)
+    }
+}
+
+test "stale expired and cancelled commands never reach the next notification" {
+    provide { std.sys.Clock.Test } {
+        let now = std.sys.Clock.now()
+        let early = deadline(now + 100)
+        let later = deadline(now + 1000)
+        let queue = new_work_queue(gen(1))
+        let rx = reader(queue)
+        assert command_refusal(queue, gen(2), later) is .Closed
+        let old = submit_command(queue, later)
+        assert sdk.discard_command(take_command(rx, later)) is .Submitted
+        assert ended(collect(move old, gen(2))) is .Fenced
+        let expired = submit_command(queue, early)
+        cancel(submit_command(queue, later))
+        let next = submit(queue, "next", later)
+        let left = submit_command(queue, later)
+        std.sys.Clock.Test.advance(std.time.nanos(100))
+        assert std.sys.Clock.now() == early.monotonic_ns
+        assert command_refusal(queue, gen(1), early) is .Expired
+        assert sdk.discard_send(take(rx, "next", later)) is .Submitted
+        assert ended(collect(move expired, gen(1))) is .UnstartedExpired
+        assert ended(collect(move next, gen(1))) is .Discarded
+        drain(move queue)
+        assert ended(collect(move left, gen(1))) is .Unavailable
+        release(move rx)
+    }
+}
+
+test "native worker preflight counts both kinds before persistence and fences on shutdown" {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        let core = Ingress.new()
+        let worker = start_worker(core, "one", "held") { move context =>
+            provide { std.sys.Clock.Live } { await_stop(context.control) }
+            WorkerContext.release(move context)
+        }
+        let until = deadline(std.sys.Clock.now() + 10000000000)
+        assert (try worker.can_enqueue(gen(2))) is .Err(.Closed)
+        for i in 0..8 {
+            assert (try worker.can_enqueue(gen(1))).is_ok()
+            cancel(queued(mut worker))
+            assert (try worker.can_enqueue(gen(1))).is_ok()
+            let result = worker.enqueue_command(stop_command(gen(1), until), command_token(42))
+            match move result {
+                .Accepted(p) => cancel(move p)
+                .Ended(_) | .Refused(_) => { assert false }
+            }
+        }
+        assert (try worker.can_enqueue(gen(1))) is .Err(.Busy)
+        let _ = worker.shutdown(std.sys.Clock.now())
+        assert (try worker.can_enqueue(gen(1))) is .Err(.Closed)
+        let _ = join_worker(move worker)
+        Ingress.drain(move core)
+    }
+}

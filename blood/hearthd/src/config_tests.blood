@@ -1,0 +1,209 @@
+namespace hearthd.config
+
+test "household example loads both typed instances and resolves synthetic credentials" {
+    provide { std.sys.MemFs(), std.sys.Env.Test } {
+        std.sys.Env.Test.set("HEARTH_OPENAI_API_KEY", "test-model")
+        std.sys.Env.Test.set("HOME_WEATHER_KEY", "test-weather")
+        std.sys.Fs.make_dir_all("/run/secrets")?
+        std.sys.write_text("/run/secrets/discord-household-webhook", "https://discord.com/api/webhooks/123/test-token\n")?
+        std.sys.write_text("example.yaml", """
+http_addr: 127.0.0.1:8080
+adapters:
+  - kind: accuweather
+    adapter_id: accuweather-home
+    settings:
+      api_key_env: HOME_WEATHER_KEY
+      location: {name: Home Allergy, latitude: 45.42, longitude: -75.69}
+      poll_interval: 1h
+  - kind: discord
+    adapter_id: discord-main
+    settings:
+      destinations:
+        household:
+          name: Household alerts
+          webhook_url_file: /run/secrets/discord-household-webhook
+sqlite_path: .data/hearthd.db
+household_timezone: UTC
+household_unit_system: metric
+observation_retention: 720h
+automation_history_retention: 720h
+agent:
+  provider: openai
+  model: gpt-5.6-luna
+  base_url: ""
+  reasoning_effort: none
+  service_tier: ""
+  max_iterations: 10
+  history_retention: 720h
+  starter_questions: {enabled: true, refresh_interval: 1h}
+  turn_timeout: 5m
+""")?
+        let cfg = load(["--config", "example.yaml"])?
+        assert !cfg.create && cfg.adapters.len() == 2
+        assert cfg.adapters[0].adapter_id == "accuweather-home"
+        let .AccuWeather { name, latitude, longitude, poll_interval_ns, api_key } = cfg.adapters[0].settings else { assert false; return }
+        assert name == "Home Allergy" && latitude == 45.42 && longitude == -75.69
+        assert poll_interval_ns == 3600000000000 && api_key.expose() == "test-weather"
+        let .Discord { destinations } = cfg.adapters[1].settings else { assert false; return }
+        assert destinations.len() == 1 && destinations[0].key == "household"
+        assert destinations[0].name == "Household alerts"
+        assert destinations[0].webhook.expose() == "https://discord.com/api/webhooks/123/test-token"
+        assert cfg.agent.max_iterations == 10 && cfg.agent.starter_questions
+    }
+}
+
+test "explicit files are required and flags override environment over YAML" {
+    provide { std.sys.MemFs(), std.sys.Env.Test } {
+        std.sys.Env.Test.set("HEARTH_OPENAI_API_KEY", "synthetic")
+        std.sys.Env.Test.set("HEARTHD_HOUSEHOLD_TIMEZONE", "UTC")
+        std.sys.Env.Test.set("HEARTHD_SQLITE_PATH", "env.db")
+        let defaults = load([])?
+        assert defaults.http_addr == "127.0.0.1:8080" && !defaults.create
+        assert defaults.observation_retention_ns == 2592000000000000
+        std.sys.Env.Test.set("HEARTHD_CONFIG", "missing")
+        let absent: Option<Config> = try load([])
+        assert absent.is_none()
+        std.sys.write_text("chosen", "sqlite_path: file.db\nhousehold_unit_system: us\nagent: {model: file, starter_questions: {enabled: true}}")?
+        std.sys.Env.Test.set("HEARTHD_AGENT_MODEL", "env")
+        let env = load(["--config=chosen"])?
+        assert env.agent.model == "env" && env.sqlite_path == "env.db" && env.household_unit_system == "us"
+        let cli = load(["--create", "--agent-model", "cli", "--config", "chosen", "--agent-starter-questions=false"])?
+        assert cli.create && cli.agent.model == "cli" && !cli.agent.starter_questions
+        std.sys.Env.Test.set("HEARTHD_CONFIG", "chosen")
+        let missing: Option<Config> = try load(["--config=missing"])
+        assert missing.is_none()
+    }
+}
+
+test "strict YAML rejects unknown fields, aliases, duplicates and malformed types before overrides" {
+    provide { std.sys.MemFs(), std.sys.Env.Test } {
+        std.sys.Env.Test.set("HEARTH_OPENAI_API_KEY", "synthetic")
+        std.sys.Env.Test.set("HEARTHD_HOUSEHOLD_TIMEZONE", "UTC")
+        std.sys.Env.Test.set("HEARTHD_SQLITE_PATH", "env.db")
+        for bad in [
+            "create: true", "nats_url: nats://legacy", "agent: {max_steps: null}", "agent: {api_key: inline}",
+            "agent: {starter_questions: {other: false}}", "sqlite_path: one\n'sqlite_path': two",
+            "sqlite_path: &p abc\nhttp_addr: *p", "agent: &a {}\nagent: *a", "agent: {max_iterations: bogus}",
+            "observation_retention: bogus", "adapters: {}", "other: {}", "agent: {}\n---\nagent: {}"
+        ] {
+            std.sys.write_text("bad", bad)?
+            let invalid: Option<Config> = try load(["--config=bad", "--agent-max-iterations=10", "--observation-retention=720h"])
+            assert invalid.is_none()
+        }
+        for flag in ["--nats-url=x", "--agent-max-steps=1", "--adapters=x", "--agent-api-key=x"] {
+            let invalid: Option<Config> = try load([flag.clone()])
+            assert invalid.is_none()
+        }
+        std.sys.Env.Test.set("HEARTHD_NATS_URL", "")
+        let obsolete: Option<Config> = try load([])
+        assert obsolete.is_none()
+    }
+}
+
+test "fractional components truncate independently and preserve the signed duration limit" {
+    assert duration_ns("0.5h")? == 1_800_000_000_000
+    assert duration_ns("1.5h")? == 5_400_000_000_000
+    assert duration_ns("+1h.5m1.s")? == 3_631_000_000_000
+    assert duration_ns("1ms2us3µs4μs5ns")? == 1_009_005
+    assert duration_ns(".999999999999999999999999999999s.99ns")? == 999_999_999
+    assert duration_ns("9223372036.854775807s")? == 9_223_372_036_854_775_807
+    assert duration_ns("2562047h47m16.854775807s")? == 9_223_372_036_854_775_807
+    for invalid in [
+        "", "+", ".", ".s", "s", "1.2.3s", "1h.", "1.5", "-.5h", "1.5d", "1µ", "1h-1s",
+        "9223372036.854775808s", "9223372036854775807ns1ns", "9223372036854775808ns",
+        "18446744073709551616h", "9999999999999999999999999999999999999999s"
+    ] {
+        assert (try duration_ns(invalid)) is .Err(.InvalidDuration)
+    }
+}
+
+test "effective intervals enforce minimums after combining fractional units" {
+    provide { std.sys.MemFs(), std.sys.Env.Test } {
+        std.sys.Env.Test.set("HEARTH_OPENAI_API_KEY", "synthetic")
+        std.sys.Env.Test.set("HEARTHD_HOUSEHOLD_TIMEZONE", "UTC")
+        std.sys.Env.Test.set("HEARTHD_SQLITE_PATH", "test.db")
+        std.sys.Env.Test.set("HEARTHD_AGENT_TURN_TIMEOUT", ".5m")
+        std.sys.write_text("chosen", "observation_retention: 191.5h30m\nagent: {starter_questions: {refresh_interval: 0.5h}}")?
+        let cfg = load(["--config=chosen", "--agent-history-retention=22.5h1.5h"])?
+        assert cfg.observation_retention_ns == 691_200_000_000_000
+        assert cfg.agent.history_retention_ns == 86_400_000_000_000
+        assert cfg.agent.turn_timeout_ns == 30_000_000_000
+        assert cfg.agent.starter_question_refresh_interval_ns == 1_800_000_000_000
+        assert (try load(["--agent-turn-timeout=29.999999999s"])) is .Err(.InvalidDuration)
+        assert (try load(["--observation-retention=191.999999h"])) is .Err(.InvalidDuration)
+    }
+}
+
+test "timezone must resolve to a zoneinfo record under the installed timezone directory" {
+    provide { std.sys.MemFs(), std.sys.Env.Test } {
+        std.sys.Env.Test.set("HEARTH_OPENAI_API_KEY", "synthetic")
+        std.sys.Env.Test.set("HEARTHD_SQLITE_PATH", "test.db")
+        std.sys.Fs.make_dir_all("/usr/share/zoneinfo/Region")?
+        let data: Vec<u8> = Vec.filled(54, 0)
+        data[0] = 'T'
+        data[1] = 'Z'
+        data[2] = 'i'
+        data[3] = 'f'
+        data[39] = 1
+        data[43] = 4
+        data[50] = 'U'
+        data[51] = 'T'
+        data[52] = 'C'
+        std.sys.Fs.write("/usr/share/zoneinfo/Region/City", data)?
+        let cfg = load(["--household-timezone=Region/City"])?
+        assert cfg.household_timezone == "Region/City"
+        for zone in ["/Region/City", "Region/../Region/City", "Region/Missing", "Local", " Region/City"] {
+            assert (try load(["--household-timezone=$zone"])) is .Err(.InvalidHousehold)
+        }
+        for invalid in ["TZif", "invalid", "TZif2 truncated"] {
+            std.sys.write_text("/usr/share/zoneinfo/Region/City", invalid)?
+            assert (try load(["--household-timezone=Region/City"])) is .Err(.InvalidHousehold)
+        }
+        data[43] = 5
+        std.sys.Fs.write("/usr/share/zoneinfo/Region/City", data)?
+        assert (try load(["--household-timezone=Region/City"])) is .Err(.InvalidHousehold)
+    }
+}
+
+test "host filesystem reads an installed IANA zone" {
+    provide { std.sys.Host } {
+        validate_zone("America/Toronto")?
+    }
+}
+
+test "simulator requires the effective listener to be numeric loopback" {
+    provide { std.sys.MemFs(), std.sys.Env.Test } {
+        std.sys.Env.Test.set("HEARTH_OPENAI_API_KEY", "synthetic")
+        std.sys.Env.Test.set("HEARTHD_HOUSEHOLD_TIMEZONE", "UTC")
+        std.sys.Env.Test.set("HEARTHD_SQLITE_PATH", "sim.db")
+        let ordinary = load(["--http-addr=:8080"])?
+        assert ordinary.adapters.is_empty()
+        let sim = "{kind: simulator, adapter_id: sim, settings: {}}"
+        std.sys.write_text("local", "adapters: [$sim]")?
+        let cfg = load(["--config=local"])?
+        assert cfg.adapters.len() == 1 && cfg.adapters[0].adapter_id == "sim"
+        let .Simulator { profile } = cfg.adapters[0].settings else { assert false; return }
+        assert profile.devices.len() == 2
+        assert profile.devices[0].binding().entities()[0].external_id() == "simulated-light/power"
+        assert profile.notifications.is_none() && profile.functions.is_none()
+        for addr in [":8080", "0.0.0.0:8080", "[::]:8080", "localhost:8080",
+            "127.0.0.1.example:8080", "127.0.0.256:8080", "192.168.1.2:8080", "[::2]:8080"] {
+            let refused: Option<Config> = try load(["--config=local", "--http-addr", addr.clone()])
+            assert refused.is_none()
+        }
+        std.sys.Env.Test.set("HEARTHD_HTTP_ADDR", "0.0.0.0:8080")
+        let invalid: Option<Config> = try load(["--config=local"])
+        assert invalid.is_none()
+        let cli = load(["--config=local", "--http-addr=[::1]:9000"])?
+        assert cli.http_addr == "[::1]:9000"
+        std.sys.write_text("local", "http_addr: 0.0.0.0:8080\nadapters: [$sim]")?
+        std.sys.Env.Test.set("HEARTHD_HTTP_ADDR", "127.0.0.2:9000")
+        let env = load(["--config=local"])?
+        assert env.http_addr == "127.0.0.2:9000"
+        for bad in ["$sim, $sim", sim.replace("{}", "{endpoint: remote}"), sim.replace("{}", "[]")] {
+            std.sys.write_text("bad", "adapters: [$bad]")?
+            let rejected: Option<Config> = try load(["--config=bad"])
+            assert rejected.is_none()
+        }
+    }
+}

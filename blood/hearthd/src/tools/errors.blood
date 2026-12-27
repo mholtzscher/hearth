@@ -1,0 +1,58 @@
+namespace hearthd.tools
+
+pub enum ParameterError {
+    InvalidJson,
+    TypeMismatch(str),
+    ItemTypeMismatch(str, u64),
+    MissingProperty(str),
+    UnknownProperty(Vec<str>),
+    ConstraintViolation(str),
+}
+
+@derive(std.Json)
+priv struct Diagnostic {
+    priv code: str
+    priv path: str
+}
+
+@derive(std.Json)
+priv struct Choices {
+    priv code: str
+    priv path: str
+    priv allowed: Vec<str>
+}
+
+priv fn parameter_path(key: str) -> str {
+    if key.is_empty() { "" } else { "/${key.replace("~", "~0").replace("/", "~1")}" }
+}
+
+priv fn diagnostic(code: str, key: str) -> str {
+    std.json.encode(Diagnostic { code: code.clone(), path: parameter_path(key) })
+}
+
+pub fn invalid_parameters(reason: ParameterError) -> ToolResult {
+    let item = match reason {
+        .InvalidJson => diagnostic("invalid_json", ""),
+        .TypeMismatch(key) => diagnostic("type_mismatch", key),
+        .ItemTypeMismatch(key, index) => std.json.encode(Diagnostic {
+            code: "type_mismatch", path: "${parameter_path(key)}/$index",
+        }),
+        .MissingProperty(key) => diagnostic("missing_property", key),
+        .ConstraintViolation(key) => diagnostic("constraint_violation", key),
+        .UnknownProperty(names) => {
+            let allowed = names.clone()
+            allowed.sort()
+            if allowed.is_empty() { diagnostic("unknown_property", "") }
+            else { std.json.encode(Choices { code: "unknown_property", path: "", allowed }) }
+        },
+    }
+    argument_failure(item)
+}
+
+priv fn argument_failure(item: str) -> ToolResult {
+    failure("invalid_arguments", "invalid tool arguments", "{\"diagnostics\":[$item]}")
+}
+
+pub fn internal_error() -> ToolResult {
+    ToolResult { failed: true, content: r#"{"failure_code":"internal_error","message":"internal error"}"# }
+}

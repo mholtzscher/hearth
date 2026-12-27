@@ -1,0 +1,21 @@
+namespace transport;
+
+test "forecast requires a safe Apikey and a bounded HTTPS GET to KeyInHeader" {
+    provide { Live } {
+        let url = "https://api.pirateweather.net/forecast/KeyInHeader/0,-75.69?units=si"
+        let key = "synthetic"
+        assert queued(.Forecast, url, key, [])
+        let invalid: Vec<str> = ["", " ", "a b", "x\r", "x\nBad: header", "x\0y", "x\ty", "é"]
+        for value in invalid {
+            assert rejected(.Forecast, url, value, 1024, 100)
+        }
+        assert rejected(.Forecast, url.replace("https:", "http:"), key, 1024, 100)
+        assert rejected(.Forecast, url.replace("https:", "file:"), key, 1024, 100)
+        assert rejected(.Forecast, url.replace("api.", "user@api."), key, 1024, 100)
+        assert rejected(.Forecast, url.replace("api.", "other."), key, 1024, 100)
+        assert rejected(.Forecast, url.replace("KeyInHeader", key), key, 1024, 100)
+        assert rejected(.Forecast, url, key, 1048577, 100)
+        assert rejected(.Forecast, url, key, 10, 0)
+        assert !queued(.Forecast, url, key, std.bytes.of_str("{}"))
+    }
+}

@@ -1,0 +1,64 @@
+namespace hearthd.core.views
+
+priv fn test_view(node: str) -> str {
+    "{\"schema_version\":1,\"catalog_version\":\"hearth.dashboard/v1\",\"title\":\"Example\",\"spec\":{\"root\":\"a\",\"elements\":{\"a\":$node}}}"
+}
+
+test "normalization orders keys and converts integral decimals exactly" {
+    let raw = test_view(r#"{"type":"Grid","props":{"columns":20e-1},"children":["b"]},"b":{"type":"Note","props":{"text":"<1.0>"}}"#)
+    let d = parse_definition(raw.replace(":1,", ":1.00,"))?
+    assert read_definition(d.normalized().to_owned())?.title() == "Example"
+    assert d.references().len() == 0
+    assert d.normalized() == r#"{"schema_version":1,"catalog_version":"hearth.dashboard/v1","title":"Example","spec":{"elements":{"a":{"children":["b"],"props":{"columns":2},"type":"Grid"},"b":{"props":{"text":"\u003c1.0\u003e"},"type":"Note"}},"root":"a"}}"#
+    assert (try parse_definition(raw.replace("20e-1", "2.00000000000000001"))) is .Err(.Schema)
+}
+
+test "children must form a tree and consume the entire graph" {
+    let stack = r#"{"type":"Stack","props":{"gap":"small"},"children":["b"]}"#
+    let leaf = r#"{"type":"Note","props":{"text":"note"}}"#
+    let raw = test_view("$stack,\"b\":$leaf")
+    assert (try parse_definition(raw)).is_ok()
+    assert (try parse_definition(test_view(stack))) is .Err(.Graph)
+    assert (try parse_definition(test_view("$leaf,\"b\":$leaf"))) is .Err(.Unreachable)
+    assert (try parse_definition(raw.replace("[\"b\"]", "[\"b\",\"b\"]"))) is .Err(.Graph)
+    assert (try parse_definition(raw.replace("[\"b\"]", "[\"a\"]"))) is .Err(.Graph)
+    assert (try parse_definition(raw.replace("[\"b\"]", "[]"))) is .Err(.Schema)
+    assert (try parse_definition(raw.replace("Stack", "Unknown"))) is .Err(.Schema)
+    assert (try parse_definition(raw.replace("\"small\"", "\"small\",\"onClick\":{}"))) is .Err(.Schema)
+}
+
+priv fn depth_view(grids: u64) -> str {
+    let nodes: Vec<str> = []
+    for i in 0..grids {
+        let key = if i == 0 { "a" } else { "$i" }
+        let children = "[\"${i + 1}\"]"
+        nodes.push("\"$key\":{\"type\":\"Grid\",\"props\":{\"columns\":1},\"children\":$children}")
+    }
+    let elements = std.text.join(nodes, ",")
+    let spec = "{\"root\":\"a\",\"elements\":{$elements,\"${grids}\":{\"type\":\"Heading\",\"props\":{\"text\":\"x\"}}}}"
+    "{\"schema_version\":1,\"catalog_version\":\"hearth.dashboard/v1\",\"title\":\"Depth\",\"spec\":$spec}"
+}
+
+test "graph depth counts the root and the leaf" {
+    assert (try parse_definition(depth_view(7))).is_ok()
+    assert (try parse_definition(depth_view(8))) is .Err(.Graph)
+}
+
+priv fn children_view(count: u64) -> str {
+    let leaf = r#"{"type":"Note","props":{"text":"a"}}"#
+    let nodes: Vec<str> = []
+    let children: Vec<str> = []
+    for i in 0..count {
+        nodes.push("\"$i\":$leaf")
+        children.push("\"$i\"")
+    }
+    let names = std.text.join(children, ",")
+    let rest = std.text.join(nodes, ",")
+    test_view("{\"type\":\"Grid\",\"props\":{\"columns\":1},\"children\":[$names]},$rest")
+}
+
+test "child and node limits are independent" {
+    assert (try parse_definition(children_view(16))).is_ok()
+    assert (try parse_definition(children_view(17))) is .Err(.Schema)
+    assert (try parse_definition(children_view(32))) is .Err(.Nodes)
+}

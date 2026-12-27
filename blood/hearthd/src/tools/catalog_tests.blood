@@ -1,0 +1,58 @@
+namespace hearthd.tools
+
+test "v0.46 tool names round trip in listing order with only two direct writes excluded" {
+    let names: Vec<str> = [
+        "create_automation",
+        "create_label",
+        "delete_automation",
+        "delete_label",
+        "execute_entity_command",
+        "get_adapter",
+        "get_adapter_function",
+        "get_adapter_function_invocation",
+        "get_automation",
+        "get_automation_history_entry",
+        "get_command",
+        "get_device",
+        "get_entity",
+        "get_notification",
+        "get_notification_destination",
+        "invoke_adapter_function",
+        "list_adapter_function_invocations",
+        "list_adapter_functions",
+        "list_adapter_health_history",
+        "list_adapters",
+        "list_automation_history",
+        "list_automations",
+        "list_commands",
+        "list_devices",
+        "list_entities",
+        "list_entity_availability_history",
+        "list_entity_commands",
+        "list_entity_events",
+        "list_entity_state_history",
+        "list_labels",
+        "list_notification_destinations",
+        "list_notifications",
+        "present_automation",
+        "query_entity_state_history",
+        "rename_label",
+        "replace_automation",
+        "retire_adapter",
+        "send_notification",
+        "start_automation_run",
+        "update_device",
+        "update_entity",
+    ]
+    let tools = catalog()
+    let agent = bridged()
+    assert tools.len() == 41
+    assert agent.len() == 39
+    for i in 0..names.len() {
+        assert tools[i].name() == names[i]
+        assert Tool.parse(names[i]) == .Some(tools[i])
+        assert agent.contains(tools[i]) == (names[i] != "create_automation" && names[i] != "replace_automation")
+    }
+    assert Tool.parse("Get_entity").is_none()
+    assert Tool.parse("get_entity ").is_none()
+}

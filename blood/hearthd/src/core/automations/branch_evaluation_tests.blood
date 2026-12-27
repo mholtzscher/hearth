@@ -1,0 +1,72 @@
+namespace hearthd.core.automations
+
+test "mixed predicates retain missing and fresh State after decisive siblings" {
+    provide { hearthd.telemetry.Completion.Discard, std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("branch.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-10-03T12:00:00Z")?
+        let empty = sdk.Object.parse("{}")?
+        let values = BindingSnapshot.new(empty.clone(), empty.clone(), sdk.Object.parse(r#"{"ok":true,"text":"true"}"#)?, move empty)?
+        let delay = r#"{"id":"wait","kind":"delay","duration_ms":1}"#
+        let site = hearthd.core.devices.garden(mut db, at)?
+        let state = snapshot_leaf("s", site.entity.as_str(), "", "4")
+        let mixed = r#"{"id":"root","kind":"all","children":[{"id":"no","kind":"not","child":{"id":"hit","kind":"trigger","trigger_ids":["a"]}},{"id":"yes","kind":"any","children":[STATE,{"id":"expr","kind":"expression","expr":"vars.ok && (int('2') + 3 == 5)"}]}]}"#.replace("STATE", state)
+        let nested = r#"{"id":"inner","kind":"if","conditions":{"id":"test","kind":"expression","expr":"(vars.absent ?? 4) > 3"},"then":[DELAY]}"#.replace("DELAY", delay)
+        let steps = decode_steps("[{\"id\":\"guard\",\"kind\":\"if\",\"conditions\":$mixed,\"then\":[$nested]}]")?
+        db.batch("BEGIN")?
+        let d = evaluate_branch(mut db, steps[0], [], values, at)?
+        assert d.outcome() is .Selected(.Then)
+        let .If { then_steps, .. } = steps[0].body() else { assert false; return }
+        let inner = evaluate_branch(mut db, then_steps[0], [], values, at)?
+        assert inner.outcome() is .Selected(.Then)
+        assert d.json().contains("state_missing")
+        let _ = decode_branch_decision(steps[0], [], at, d.json())?
+        let no = evaluate_branch(mut db, steps[0], ["a"], values, at)?
+        assert no.outcome() is .Selected(.NoMatch)
+        db.batch("ROLLBACK")?
+        let fact = hearthd.core.devices.report_tree(mut db, site, "1", 4.0)?
+        let _ = hearthd.core.devices.DeviceFact.consume(move fact)
+        db.batch("BEGIN; UPDATE entity_states SET observed_at='2026-10-03T12:00:00.000000000Z',value_json='4'")?
+        let fresh = evaluate_branch(mut db, steps[0], [], values, at)?
+        assert fresh.json().contains("\"selected_value\":4")
+        let _ = decode_branch_decision(steps[0], [], at, fresh.json())?
+        let expired = evaluate_branch(mut db, steps[0], [], values, std.time.Timestamp { ns: at.ns + 1000000001 })?
+        assert expired.json().contains("evidence_expired")
+        db.batch("ROLLBACK")?
+    }
+}
+
+test "history rejects conflicting State while read faults stop before selection" {
+    provide { hearthd.telemetry.Completion.Discard, std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("branch.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-10-03T12:00:00Z")?
+        let empty = sdk.Object.parse("{}")?
+        let values = BindingSnapshot.new(empty.clone(), empty.clone(), empty.clone(), move empty)?
+        let site = hearthd.core.devices.garden(mut db, at)?
+        let a = snapshot_leaf("a", site.entity.as_str(), "", "4")
+        let b = snapshot_leaf("b", site.entity.as_str(), "", "4")
+        let raw = r#"[{"id":"guard","kind":"if","conditions":{"id":"both","kind":"all","children":[A,B]},"then":[{"id":"wait","kind":"delay","duration_ms":1}]}]"#
+        let steps = decode_steps(raw.replace("A", a).replace("B", b))?
+        db.batch("BEGIN")?
+        let missing = evaluate_branch(mut db, steps[0], [], values, at)?
+        let altered = missing.json().replace("state_missing\"}]", "entity_missing\"}]")
+        assert altered != missing.json()
+        assert (try decode_branch_decision(steps[0], [], at, altered)).is_err()
+        db.batch("ROLLBACK")?
+        let fact = hearthd.core.devices.report_tree(mut db, site, "1", 4.0)?
+        let _ = hearthd.core.devices.DeviceFact.consume(move fact)
+        db.batch("BEGIN; PRAGMA ignore_check_constraints=ON; UPDATE entity_states SET value_json='{'")?
+        let corrupt = evaluate_branch(mut db, steps[0], [], values, at)?
+        assert corrupt.json() == r#"{"evaluations":[],"failure_code":"branch_state_corrupt","outcome":"error"}"#
+        db.batch("ALTER TABLE entity_states RENAME TO unavailable_states")?
+        let failed = evaluate_branch(mut db, steps[0], [], values, at)?
+        assert failed.failure_code() == .Some("branch_state_read_failed")
+        assert decode_branch_decision(steps[0], [], at, failed.json())?.transition() is .Failed
+        db.batch("ROLLBACK")?
+    }
+}

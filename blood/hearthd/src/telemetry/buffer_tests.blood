@@ -1,0 +1,321 @@
+namespace hearthd.telemetry
+
+priv fn always_sampler() -> Sampler {
+    Sampler { mode: .Always, parent_based: false, ratio: 1.0 }
+}
+
+priv fn buffered_total(counts: Shared<Mutex<Counts>>, key: str) -> u64 {
+    counts.with { lock => lock.with { state => state.totals.get(key) ?? 0 } }
+}
+
+priv fn buffered_skips(counts: Shared<Mutex<Counts>>) -> u64 {
+    counts.with { lock => lock.with { state => state.skips } }
+}
+
+priv fn test_log(time_ns: u64, event: str) -> LogRecord {
+    let attributes: Vec<Label> = []
+    log_record(time_ns, .Info, event, attributes, .None)
+}
+
+priv fn test_span(context: Context, start_ns: u64) -> Span {
+    let attributes: Vec<Label> = []
+    span(context, .None, "test.span", .Internal, start_ns, start_ns + 1, attributes, false)
+}
+
+priv fn test_point(name: str, unit: str, kind: PointKind, value: u64) -> Point {
+    let attributes: Vec<Label> = []
+    point(name, unit, kind, value, attributes)
+}
+
+priv fn first_point(points: [Point], name: str) -> Option<Point> {
+    for item in points {
+        if item.name == name { return .Some(item.clone()) }
+    }
+    .None
+}
+
+test "saturation drops surplus logs and spans without blocking and counts drops" {
+    let counts = counters()
+    defer { Shared.release_mutex(move counts) }
+    enable(counts, always_sampler())
+    for i in 0..300 {
+        queue_log(counts, test_log(i, "test.log"))
+    }
+    let logs = take_batch(counts, false)
+    assert logs.logs.len() == 256
+    assert logs.spans.len() == 0
+    assert logs.points.len() == 0
+    assert logs.logs[0].time_ns == 0
+    assert logs.logs[255].time_ns == 255
+    assert buffered_total(counts, "hearth.telemetry.dropped") == 44
+
+    let .Some(context) = parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01") else {
+        assert false
+        return
+    }
+    let .Some(unsampled) = parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-11f067aa0ba902b8-00") else {
+        assert false
+        return
+    }
+    for i in 0..300 {
+        queue_span(counts, test_span(context, i))
+        queue_span(counts, test_span(unsampled, i))
+    }
+    let spans = take_batch(counts, false)
+    assert spans.spans.len() == 256
+    assert spans.logs.len() == 0
+    assert spans.spans[0].start_ns == 0
+    assert spans.spans[255].start_ns == 255
+    assert buffered_total(counts, "hearth.telemetry.dropped") == 88
+
+    let metrics = take_batch(counts, true)
+    let .Some(dropped) = first_point(metrics.points, "hearth.telemetry.dropped") else {
+        assert false
+        return
+    }
+    assert dropped.value == 88
+    assert dropped.kind == .Counter
+    assert dropped.attributes.len() == 0
+}
+
+test "fresh handoff swaps pending logs and spans on every take" {
+    let counts = counters()
+    defer { Shared.release_mutex(move counts) }
+    enable(counts, always_sampler())
+    let .Some(context) = parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01") else {
+        assert false
+        return
+    }
+    queue_log(counts, test_log(1, "first.log"))
+    queue_span(counts, test_span(context, 10))
+    let first = take_batch(counts, false)
+    assert first.logs.len() == 1 && first.logs[0].event == "first.log"
+    assert first.spans.len() == 1 && first.spans[0].start_ns == 10
+
+    let empty = take_batch(counts, false)
+    assert empty.logs.len() == 0 && empty.spans.len() == 0 && empty.points.len() == 0
+
+    queue_log(counts, test_log(2, "second.log"))
+    queue_span(counts, test_span(context, 20))
+    let second = take_batch(counts, false)
+    assert second.logs.len() == 1 && second.logs[0].event == "second.log"
+    assert second.spans.len() == 1 && second.spans[0].start_ns == 20
+    assert first.logs.len() == 1 && first.logs[0].event == "first.log"
+    assert first.spans.len() == 1 && first.spans[0].start_ns == 10
+}
+
+test "disabled telemetry buffers nothing while counts still track" {
+    let counts = counters()
+    defer { Shared.release_mutex(move counts) }
+    assert sampling(counts).is_none()
+
+    let .Some(context) = parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01") else {
+        assert false
+        return
+    }
+    increment(counts, "hearth.commands hearth.status=satisfied")
+    skip(counts)
+    let attributes: Vec<Label> = []
+    count_point(counts, "custom.count", point("hearth.custom", "{item}", .Counter, 7, attributes))
+    queue_log(counts, test_log(1, "disabled.log"))
+    queue_span(counts, test_span(context, 1))
+    let gauges: Vec<Point> = []
+    gauges.push(test_point("hearth.core.ready", "1", .Gauge, 1))
+    set_gauges(counts, move gauges)
+
+    assert buffered_total(counts, "hearth.commands hearth.status=satisfied") == 1
+    assert buffered_total(counts, "custom.count") == 1
+    assert buffered_skips(counts) == 1
+    assert buffered_total(counts, "hearth.telemetry.dropped") == 0
+    let batch = take_batch(counts, true)
+    assert batch.logs.len() == 0
+    assert batch.spans.len() == 0
+    assert batch.points.len() == 0
+}
+
+test "metric snapshots are cumulative and gauges replace the whole snapshot" {
+    let counts = counters()
+    defer { Shared.release_mutex(move counts) }
+    enable(counts, always_sampler())
+    let labels: Vec<Label> = []
+    labels.push(label("hearth.status", .Text("satisfied")))
+    count_point(counts, "hearth.commands hearth.status=satisfied",
+        point("hearth.commands", "{command}", .Counter, 99, labels))
+    let next_labels: Vec<Label> = []
+    next_labels.push(label("hearth.status", .Text("satisfied")))
+    count_point(counts, "hearth.commands hearth.status=satisfied",
+        point("hearth.commands", "{command}", .Counter, 1, next_labels))
+    assert buffered_total(counts, "hearth.commands hearth.status=satisfied") == 2
+    let turn_labels: Vec<Label> = []
+    turn_labels.push(label("hearth.status", .Text("completed")))
+    count_point(counts, "hearth.agent.turns hearth.status=completed",
+        point("hearth.agent.turns", "{turn}", .Counter, 1, turn_labels))
+
+    let gauges: Vec<Point> = []
+    gauges.push(test_point("hearth.core.ready", "1", .Gauge, 1))
+    gauges.push(test_point("hearth.outbox.pending", "1", .Gauge, 3))
+    set_gauges(counts, move gauges)
+
+    let first = take_batch(counts, true)
+    let .Some(command) = first_point(first.points, "hearth.commands") else {
+        assert false
+        return
+    }
+    assert command.unit == "{command}"
+    assert command.kind == .Counter
+    assert command.value == 2
+    assert command.attributes.len() == 1
+    assert command.attributes[0].key == "hearth.status"
+    assert command.attributes[0].value is .Text("satisfied")
+    let .Some(turns) = first_point(first.points, "hearth.agent.turns") else {
+        assert false
+        return
+    }
+    assert turns.value == 1
+    assert turns.unit == "{turn}"
+    let .Some(ready) = first_point(first.points, "hearth.core.ready") else {
+        assert false
+        return
+    }
+    assert ready.value == 1
+    let .Some(outbox) = first_point(first.points, "hearth.outbox.pending") else {
+        assert false
+        return
+    }
+    assert outbox.value == 3
+
+    let second = take_batch(counts, true)
+    let .Some(command_again) = first_point(second.points, "hearth.commands") else {
+        assert false
+        return
+    }
+    assert command_again.value == 2
+    assert second.points.len() == first.points.len()
+
+    let third_labels: Vec<Label> = []
+    third_labels.push(label("hearth.status", .Text("satisfied")))
+    count_point(counts, "hearth.commands hearth.status=satisfied",
+        point("hearth.commands", "{command}", .Counter, 1, third_labels))
+    let replacement: Vec<Point> = []
+    replacement.push(test_point("hearth.core.ready", "1", .Gauge, 0))
+    set_gauges(counts, move replacement)
+    let third = take_batch(counts, true)
+    let .Some(command_third) = first_point(third.points, "hearth.commands") else {
+        assert false
+        return
+    }
+    assert command_third.value == 3
+    assert first_point(third.points, "hearth.outbox.pending").is_none()
+    let .Some(ready_third) = first_point(third.points, "hearth.core.ready") else {
+        assert false
+        return
+    }
+    assert ready_third.value == 0
+}
+
+test "taken batches and labels remain immutable across later updates" {
+    let counts = counters()
+    defer { Shared.release_mutex(move counts) }
+    enable(counts, always_sampler())
+    let .Some(context) = parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01") else {
+        assert false
+        return
+    }
+    let labels: Vec<Label> = []
+    labels.push(label("kind", .Text("original")))
+    count_point(counts, "custom.count", point("hearth.custom", "{item}", .Counter, 1, labels))
+    let gauges: Vec<Point> = []
+    gauges.push(test_point("hearth.core.ready", "1", .Gauge, 1))
+    set_gauges(counts, move gauges)
+    queue_log(counts, test_log(1, "kept.log"))
+    queue_span(counts, test_span(context, 5))
+
+    let batch = take_batch(counts, true)
+    let .Some(old_custom) = first_point(batch.points, "hearth.custom") else {
+        assert false
+        return
+    }
+    assert old_custom.value == 1
+    assert old_custom.attributes[0].value is .Text("original")
+    let .Some(old_ready) = first_point(batch.points, "hearth.core.ready") else {
+        assert false
+        return
+    }
+    assert old_ready.value == 1
+
+    queue_log(counts, test_log(2, "later.log"))
+    queue_span(counts, test_span(context, 9))
+    let changed: Vec<Label> = []
+    changed.push(label("kind", .Text("changed")))
+    count_point(counts, "custom.count", point("hearth.custom", "{item}", .Counter, 1, changed))
+    let next_gauges: Vec<Point> = []
+    next_gauges.push(test_point("hearth.core.ready", "1", .Gauge, 0))
+    set_gauges(counts, move next_gauges)
+
+    let later = take_batch(counts, true)
+    assert batch.logs.len() == 1 && batch.logs[0].event == "kept.log"
+    assert batch.spans.len() == 1 && batch.spans[0].start_ns == 5
+    assert later.logs.len() == 1 && later.logs[0].event == "later.log"
+    assert later.spans.len() == 1 && later.spans[0].start_ns == 9
+    let .Some(kept_custom) = first_point(batch.points, "hearth.custom") else {
+        assert false
+        return
+    }
+    assert kept_custom.value == 1
+    assert kept_custom.attributes[0].value is .Text("original")
+    let .Some(new_custom) = first_point(later.points, "hearth.custom") else {
+        assert false
+        return
+    }
+    assert new_custom.value == 2
+    assert new_custom.attributes[0].value is .Text("changed")
+    let .Some(kept_ready) = first_point(batch.points, "hearth.core.ready") else {
+        assert false
+        return
+    }
+    assert kept_ready.value == 1
+    let .Some(new_ready) = first_point(later.points, "hearth.core.ready") else {
+        assert false
+        return
+    }
+    assert new_ready.value == 0
+}
+
+test "completions still count when the log queue is saturated" {
+    let counts = counters()
+    defer { Shared.release_mutex(move counts) }
+    enable(counts, always_sampler())
+    for i in 0..257 {
+        queue_log(counts, test_log(i, "test.log"))
+    }
+    let at = std.time.Timestamp { ns: 0 }
+    let record = attempt("ntf_01950000-0000-7000-8000-000000000002", "unknown",
+        .Some("core_restarted"), at, at)?
+    provide { Completion.Recording(counts) } {
+        Completion.publish(record)
+        Completion.publish(record)
+    }
+    assert buffered_total(counts, "hearth.notification.attempts hearth.status=unknown hearth.reason_code=core_restarted") == 2
+    assert buffered_total(counts, "hearth.telemetry.dropped") == 1
+    let batch = take_batch(counts, false)
+    assert batch.logs.len() == 256
+}
+
+test "untyped increments stay counted but are not exported as metrics" {
+    let counts = counters()
+    defer { Shared.release_mutex(move counts) }
+    enable(counts, always_sampler())
+    increment(counts, "hearth.agent.turns hearth.status=completed")
+    assert buffered_total(counts, "hearth.agent.turns hearth.status=completed") == 1
+    let untyped = take_batch(counts, true)
+    assert untyped.points.len() == 0
+
+    let record = attempt("ntf_01950000-0000-7000-8000-000000000002", "unknown",
+        .Some("core_restarted"), std.time.Timestamp { ns: 0 }, std.time.Timestamp { ns: 3000001 })?
+    provide { Completion.Recording(counts) } {
+        Completion.publish(record)
+    }
+    assert buffered_total(counts, fields(record).key) == 1
+    let recorded = take_batch(counts, true)
+    assert recorded.points.len() == 0
+}

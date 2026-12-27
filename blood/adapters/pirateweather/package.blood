@@ -1,0 +1,1 @@
+Package { name: "pirateweather", deps: [Dep { name: "zones" }, Dep { name: "sdk" }, Dep { name: "transport", allow_ffi: true }] }

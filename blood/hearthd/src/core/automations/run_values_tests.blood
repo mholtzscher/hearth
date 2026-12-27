@@ -1,0 +1,14 @@
+namespace hearthd.core.automations
+
+test "function output enters only the replacement snapshot and preserves exact integer source" {
+    let init = initialize_values(sdk.Object.parse("{}")?, sdk.Object.parse("{}")?, decode_variable_bindings(.None, .None, true)?)?
+    let live = ValueCandidate.after_commit(move init)
+    let output: sdk.Value = .Number(sdk.NumberLiteral.parse("9007199254740993")?)
+    let pending = live.with_output("call", output)?
+    let reference = ValueBinding.expression("steps.call.output", false)?
+    assert (try live.snapshot()?.resolve(reference)).is_err()
+    let committed = ValueCandidate.after_commit(move pending)
+    assert committed.snapshot()?.resolve(reference)?.equivalent(output)
+    assert (try committed.with_output("call", .Null)) is .Err(.Invalid)
+    assert committed.snapshot()?.resolve(reference)?.equivalent(output)
+}

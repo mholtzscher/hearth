@@ -1,0 +1,49 @@
+namespace hearthd.core.devices
+
+pub fn change_field_valid(field: str) -> bool {
+    if field.is_empty() { return true }
+    if field.len() < 2 || field.len() > 64 || field.byte(0) != '/' { return false }
+    for i in 1..field.len() {
+        let c = field.byte(i)
+        if c >= 'a' && c <= 'z' { continue }
+        if i == 1 || !(c == '_' || std.text.is_ascii_digit(c)) { return false }
+    }
+    true
+}
+
+priv fn change_buckets(q: ChangeQuery) -> Vec<ChangeBucket> fails { ChangeError } {
+    let .Some(width) = q.bucket_ns else { return [] }
+    if width <= 0 || width % 60_000_000_000 != 0 { fail .Bucket }
+    let buckets: Vec<ChangeBucket> = []
+    let start = q.start
+    while start.ns < q.end.ns {
+        if buckets.len() == 1000 { fail .BucketLimit }
+        let stop = if start.ns > std.i64.MAX - width { q.end.ns } else { std.num.min(start.ns + width, q.end.ns) }
+        let end = std.time.Timestamp { ns: stop }
+        buckets.push(ChangeBucket { start, end })
+        start = end
+    }
+    move buckets
+}
+
+priv fn boolean_change(kind: str, field: str) -> bool fails { ChangeError } {
+    match kind {
+        k if k == "hearth.enumevent/v1" || k == "hearth.enumaction/v1" => fail .Unsupported,
+        k if k == "hearth.power/v1" || k == "hearth.binarysensor/v1" => if field == "" { return true },
+        k if k == "hearth.colorhs/v1" || k == "hearth.colorrgb/v1" || k == "hearth.colorxy/v1" || k == "hearth.colortemp/v1" =>
+            if field == "/active" { return true },
+        k if k == "hearth.textsensor/v1" || k == "hearth.lock/v1" || k == "hearth.enumsetting/v1" || k == "hearth.colormode/v1" =>
+            if field == "" { return false },
+        "hearth.cover/v1" => if field == "/motion" { return false },
+        "hearth.numericsetting/v1" => if field == "/mode" || field == "/choice" { return false },
+        "hearth.thermostat/v1" => if field == "/activity" || field == "/mode" || field == "/fan_mode" { return false },
+        "hearth.mediaplayer/v1" => {
+            if field == "/muted" { return true }
+            if field == "/album" || field == "/artist" || field == "/artwork_url" || field == "/grouping" || field == "/playback" || field == "/position_anchored_at" || field == "/title" {
+                return false
+            }
+        },
+        _ => (),
+    }
+    fail .Field
+}

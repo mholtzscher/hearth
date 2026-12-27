@@ -1,0 +1,15 @@
+namespace providerid
+
+// Independent hashlib and RFC 4648 base64.b32encode vectors.
+test "external keys retain exact UTF-8 and lowercase unpadded encodings" {
+    provide { Native } {
+        assert base32("bedroom")? == "ubpg723zzbkbm33mon4dovg4aei65b7n2wf4uivhpq5ioip2okoa"
+        assert hex("bedroom")? == "a05e6feb79c854166f6c73783754dc0111ee87edd58bca22a77c3a8721fa729c"
+        assert base32("one")? == "o2jmhljvic5yapacbm5o4zwnrcdremru5igg44kdycw5op7ughwq"
+        assert hex("one")? == "7692c3ad3540bb803c020b3aee66cd8887123234ea0c6e7143c0add73ff431ed"
+        assert base32("Küche/灯")? == "vm3b7yfx2jq6sgc2e5z55fzbha424nxjqxorygoxjbljsaarwnyq"
+        assert hex("Küche/灯")? == "ab361fe0b7d261e9185a2773de97213839ae36e985dd1c19d74856990011b371"
+        assert base32("")? == "4oymiquy7qobjgx36tejs35zeqt24qpemsnzgtfeswmrw6csxbkq"
+        assert hex("")? == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+}

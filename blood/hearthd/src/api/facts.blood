@@ -1,0 +1,114 @@
+namespace hearthd.api
+
+priv const BACKLOG: u64 = 64
+
+priv struct Watcher {
+    token: Token
+    delivered: u64
+    connected: bool
+    overflow: bool
+}
+
+/// One owner for the process. Only existing clients can reference the ring.
+pub struct Watchers {
+    priv sequence: u64
+    priv clients: Vec<Watcher>
+    priv ring: Vec<Option<hearthd.core.devices.FactBody>>
+}
+
+pub fn Watchers.new() -> Watchers {
+    Watchers { sequence: 0, clients: [], ring: [] }
+}
+
+pub fn Watchers.connect(mut w: Watchers, mut server: Server, token: Token) needs { Http } fails { HttpError } {
+    server.header(token, "Cache-Control", "no-store")?
+    server.begin(token, 200, "text/event-stream")?
+    w.clients.push(Watcher { token, delivered: w.sequence, connected: true, overflow: false })
+}
+
+/// Called only after the Devices commit. Core retains the linear Fact.
+pub fn Watchers.publish(mut w: Watchers, body: hearthd.core.devices.FactBody) {
+    w.sequence += 1
+    if w.clients.is_empty() { return }
+    if w.ring.is_empty() { w.ring = Vec.filled<Option<hearthd.core.devices.FactBody>>(BACKLOG, .None) }
+    for client in mut w.clients {
+        if w.sequence - client.delivered > BACKLOG {
+            client.delivered = w.sequence
+            client.overflow = true
+        }
+    }
+    w.ring[w.sequence % BACKLOG] = .Some(body.clone())
+}
+
+priv fn fact_frame(sequence: u64, body: hearthd.core.devices.FactBody) -> str {
+    let received = std.time.format_rfc3339(body.received_at())
+    let entity = std.json.encode(body.entity().as_str())
+    let report = match body {
+        .Reading(r) => std.json.encode(r.id().as_str()),
+        .Occurrence(o) => std.json.encode(o.id().as_str()),
+    }
+    let payload = match body {
+        .Reading(r) => reading_payload(r),
+        .Occurrence(o) => "{\"kind\":\"event\",\"name\":${std.json.encode(o.name().as_str())}}",
+    }
+    "event: fact\ndata: {\"sequence\":$sequence,\"received_at\":\"$received\",\"report_id\":$report,\"entity_id\":$entity,\"body\":$payload}\n\n"
+}
+
+priv fn reading_payload(r: hearthd.core.devices.Reading) -> str {
+    let disposition = match r.disposition() {
+        .Applied => "applied",
+        .Unchanged => "unchanged",
+    }
+    let value = hearthd.core.devices.encode_state(r.value())
+    let previous = match r.previous() {
+        .Absent => "",
+        .Present(old) => ",\"previous_value\":${hearthd.core.devices.encode_retained(old)}",
+    }
+    "{\"kind\":\"reading\",\"disposition\":\"$disposition\",\"value\":$value$previous}"
+}
+
+// At most one frame per client per turn. Never wait for a flush.
+priv fn send_frame(mut client: Watcher, mut server: Server, sequence: u64,
+    ring: [Option<hearthd.core.devices.FactBody>]) needs { Http } fails { HttpError } {
+    if !server.drained(client.token)? { return }
+    if client.connected {
+        server.chunk(client.token, "event: gap\ndata: {\"reason\":\"connected\"}\n\n")?
+        client.connected = false
+    } else if client.overflow {
+        server.chunk(client.token, "event: gap\ndata: {\"reason\":\"overflow\"}\n\n")?
+        client.overflow = false
+    } else if client.delivered < sequence {
+        let next = client.delivered + 1
+        let .Some(item) = ring[next % BACKLOG] else { fail .Invalid }
+        server.chunk(client.token, fact_frame(next, item))?
+        client.delivered = next
+    }
+}
+
+// Ending is terminal even if the peer has already disappeared.
+priv fn finish_stream(mut server: Server, token: Token) needs { Http } {
+    server.end(token) ?? return
+}
+
+pub fn Watchers.advance(mut w: Watchers, mut server: Server) needs { Http } {
+    let kept: u64 = 0
+    for i in 0..w.clients.len() {
+        let token = w.clients[i].token
+        match try send_frame(mut w.clients[i], mut server, w.sequence, w.ring.view_of()) {
+            .Ok(_) | .Err(.Backpressure) => {
+                if kept != i { w.clients.swap(kept, i) }
+                kept += 1
+            },
+            .Err(.Gone) => (),
+            .Err(_) => { finish_stream(mut server, token) },
+        }
+    }
+    while w.clients.len() > kept { let _ = w.clients.pop() ?? break }
+    if kept == 0 { w.ring.clear() }
+}
+
+pub fn Watchers.close(mut w: Watchers, mut server: Server) needs { Http } {
+    for client in w.clients { finish_stream(mut server, client.token) }
+    w.clients.clear()
+    w.ring.clear()
+}

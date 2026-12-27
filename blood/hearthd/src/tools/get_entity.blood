@@ -1,0 +1,127 @@
+namespace hearthd.tools
+
+pub fn get_entity(mut db: hearthd.storage.Database, p: Parameters, household: str) -> ToolResult needs { hearthd.storage.SQLite } {
+    match try read_entity(mut db, p, household) {
+        .Ok(result) => move result,
+        .Err(reason) => device_parameter_error(reason),
+    }
+}
+
+priv fn read_entity(mut db: hearthd.storage.Database, p: Parameters, household: str) -> ToolResult
+    needs { hearthd.storage.SQLite } fails { ParameterError } {
+    p.only(["entity_id", "units"])?
+    let raw = p.text("entity_id")?
+    let .Ok(id) = try sdk.EntityId.parse(raw) else { return bad_entity_id() }
+    let system = read_system(p, household)?
+    let .Ok(result) = try hearthd.core.devices.get_entity(mut db, id) else { return internal_error() }
+    let .Some(item) = result else { return failure("entity_not_found", "entity not found", "{}") }
+    let w = std.json.Writer.new()
+    if (try write_entity(mut w, item, system, true)).is_err() { return internal_error() }
+    success_json(w.finish())
+}
+
+// Parameter schemas from contracts/operation-parameters/v1/operation-parameters.json.
+// Only publish operations enabled by the registered support.
+priv fn write_operations(mut w: std.json.Writer, support: sdk.Support) fails { std.json.Bad } {
+    w.key("operations")
+    w.begin_object()
+    match hearthd.core.devices.type_id(support) {
+        "hearth.brightness/v1" => {
+            if hearthd.core.devices.operation_supported(support, "set") {
+                w.field("set", std.json.Value.parse(r#"{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"urn:hearth:schema:entity-type:brightness:v1:set-parameters","title":"Hearth brightness/v1 set parameters","type":"object","additionalProperties":false,"required":["value"],"properties":{"value":{"type":"integer","minimum":0,"maximum":100}}}"#)?)
+            }
+        },
+        "hearth.colorhs/v1" => {
+            if hearthd.core.devices.operation_supported(support, "set") {
+                w.field("set", std.json.Value.parse(r#"{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"urn:hearth:schema:entity-type:colorhs:v1:set-parameters","title":"Hearth colorhs/v1 set parameters","type":"object","additionalProperties":false,"required":["hue","saturation"],"properties":{"hue":{"type":"integer","minimum":0,"maximum":359},"saturation":{"type":"integer","minimum":0,"maximum":100}}}"#)?)
+            }
+        },
+        "hearth.colorrgb/v1" => {
+            if hearthd.core.devices.operation_supported(support, "set") {
+                w.field("set", std.json.Value.parse(r#"{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"urn:hearth:schema:entity-type:colorrgb:v1:set-parameters","title":"Hearth colorrgb/v1 set parameters","type":"object","additionalProperties":false,"required":["red","green","blue"],"properties":{"red":{"type":"integer","minimum":0,"maximum":255},"green":{"type":"integer","minimum":0,"maximum":255},"blue":{"type":"integer","minimum":0,"maximum":255}}}"#)?)
+            }
+        },
+        "hearth.colortemp/v1" => {
+            if hearthd.core.devices.operation_supported(support, "set") {
+                w.field("set", std.json.Value.parse(r#"{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"urn:hearth:schema:entity-type:colortemp:v1:set-parameters","title":"Hearth colortemp/v1 set parameters","type":"object","additionalProperties":false,"required":["value"],"properties":{"value":{"type":"integer","minimum":100,"maximum":1000}}}"#)?)
+            }
+        },
+        "hearth.colorxy/v1" => {
+            if hearthd.core.devices.operation_supported(support, "set") {
+                w.field("set", std.json.Value.parse(r#"{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"urn:hearth:schema:entity-type:colorxy:v1:set-parameters","title":"Hearth colorxy/v1 set parameters","type":"object","additionalProperties":false,"required":["x","y"],"properties":{"x":{"type":"integer","minimum":0,"maximum":10000},"y":{"type":"integer","minimum":0,"maximum":10000}}}"#)?)
+            }
+        },
+        "hearth.cover/v1" => {
+            if hearthd.core.devices.operation_supported(support, "set") {
+                w.field("set", std.json.Value.parse(r#"{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"urn:hearth:schema:entity-type:cover:v1:set-parameters","title":"Hearth cover/v1 set parameters","type":"object","additionalProperties":false,"required":["position"],"properties":{"position":{"description":"Percent open: 0 closes, 100 opens, intermediate values request partial travel.","type":"integer","minimum":0,"maximum":100}}}"#)?)
+            }
+            if hearthd.core.devices.operation_supported(support, "stop") {
+                w.field("stop", std.json.Value.parse(r#"{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"urn:hearth:schema:entity-type:cover:v1:stop-parameters","title":"Hearth cover/v1 stop parameters","description":"Dispatch a stop request. Dispatch does not confirm that travel stopped.","type":"object","additionalProperties":false,"maxProperties":0}"#)?)
+            }
+        },
+        "hearth.enumaction/v1" => {
+            if hearthd.core.devices.operation_supported(support, "trigger") {
+                w.field("trigger", std.json.Value.parse(r#"{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"urn:hearth:schema:entity-type:enumaction:v1:trigger-parameters","title":"Hearth enumaction/v1 trigger parameters","type":"object","additionalProperties":false,"required":["name"],"properties":{"name":{"type":"string","minLength":1,"maxLength":128}}}"#)?)
+            }
+        },
+        "hearth.enumsetting/v1" => {
+            if hearthd.core.devices.operation_supported(support, "set") {
+                w.field("set", std.json.Value.parse(r#"{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"urn:hearth:schema:entity-type:enumsetting:v1:set-parameters","title":"Hearth enumsetting/v1 set parameters","type":"object","additionalProperties":false,"required":["value"],"properties":{"value":{"type":"string","minLength":1,"maxLength":128}}}"#)?)
+            }
+        },
+        "hearth.lock/v1" => {
+            if hearthd.core.devices.operation_supported(support, "set") {
+                w.field("set", std.json.Value.parse(r#"{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"urn:hearth:schema:entity-type:lock:v1:set-parameters","title":"Hearth lock/v1 set parameters","type":"object","additionalProperties":false,"required":["value"],"properties":{"value":{"type":"string","enum":["locked","unlocked"]}}}"#)?)
+            }
+        },
+        "hearth.mediaplayer/v1" => {
+            if hearthd.core.devices.operation_supported(support, "next_track") {
+                w.field("next_track", std.json.Value.parse(r#"{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"urn:hearth:schema:entity-type:mediaplayer:v1:next-track-parameters","title":"Hearth mediaplayer/v1 next_track parameters","description":"Dispatch a skip request. Dispatch does not confirm that the track changed.","type":"object","additionalProperties":false,"maxProperties":0}"#)?)
+            }
+            if hearthd.core.devices.operation_supported(support, "previous_track") {
+                w.field("previous_track", std.json.Value.parse(r#"{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"urn:hearth:schema:entity-type:mediaplayer:v1:previous-track-parameters","title":"Hearth mediaplayer/v1 previous_track parameters","description":"Dispatch a skip request. Dispatch does not confirm that the track changed.","type":"object","additionalProperties":false,"maxProperties":0}"#)?)
+            }
+            if hearthd.core.devices.operation_supported(support, "seek") {
+                w.field("seek", std.json.Value.parse(r#"{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"urn:hearth:schema:entity-type:mediaplayer:v1:seek-parameters","title":"Hearth mediaplayer/v1 seek parameters","description":"Dispatch a seek to a playhead position in whole seconds. Dispatch does not confirm the new position.","type":"object","additionalProperties":false,"required":["position_seconds"],"properties":{"position_seconds":{"type":"integer","minimum":0,"maximum":86400}}}"#)?)
+            }
+            if hearthd.core.devices.operation_supported(support, "set_muted") {
+                w.field("set_muted", std.json.Value.parse(r#"{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"urn:hearth:schema:entity-type:mediaplayer:v1:set-muted-parameters","title":"Hearth mediaplayer/v1 set_muted parameters","type":"object","additionalProperties":false,"required":["muted"],"properties":{"muted":{"type":"boolean"}}}"#)?)
+            }
+            if hearthd.core.devices.operation_supported(support, "set_playback") {
+                w.field("set_playback", std.json.Value.parse(r#"{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"urn:hearth:schema:entity-type:mediaplayer:v1:set-playback-parameters","title":"Hearth mediaplayer/v1 set_playback parameters","type":"object","additionalProperties":false,"required":["state"],"properties":{"state":{"type":"string","enum":["idle","playing","paused"]}}}"#)?)
+            }
+            if hearthd.core.devices.operation_supported(support, "set_volume") {
+                w.field("set_volume", std.json.Value.parse(r#"{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"urn:hearth:schema:entity-type:mediaplayer:v1:set-volume-parameters","title":"Hearth mediaplayer/v1 set_volume parameters","type":"object","additionalProperties":false,"required":["percent"],"properties":{"percent":{"type":"integer","minimum":0,"maximum":100}}}"#)?)
+            }
+        },
+        "hearth.numericsetting/v1" => {
+            if hearthd.core.devices.operation_supported(support, "set") {
+                w.field("set", std.json.Value.parse(r#"{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"urn:hearth:schema:entity-type:numericsetting:v1:set-parameters","title":"Hearth numericsetting/v1 set parameters","description":"Bounded numeric value or named choice discriminated by mode.","type":"object","additionalProperties":false,"required":["mode"],"properties":{"mode":{"type":"string","enum":["value","choice"]},"value":{"type":"number"},"choice":{"type":"string","minLength":1,"maxLength":128}},"oneOf":[{"required":["value"],"not":{"required":["choice"]},"properties":{"mode":{"const":"value"}}},{"required":["choice"],"not":{"required":["value"]},"properties":{"mode":{"const":"choice"}}}]}"#)?)
+            }
+        },
+        "hearth.power/v1" => {
+            if hearthd.core.devices.operation_supported(support, "set") {
+                w.field("set", std.json.Value.parse(r#"{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"urn:hearth:schema:entity-type:power:v1:set-parameters","title":"Hearth power/v1 set parameters","type":"object","additionalProperties":false,"required":["value"],"properties":{"value":{"type":"boolean"}}}"#)?)
+            }
+        },
+        "hearth.thermostat/v1" => {
+            if hearthd.core.devices.operation_supported(support, "set_fan_mode") {
+                w.field("set_fan_mode", std.json.Value.parse(r#"{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"urn:hearth:schema:entity-type:thermostat:v1:set-fan-mode-parameters","title":"Hearth thermostat/v1 set_fan_mode parameters","type":"object","additionalProperties":false,"required":["fan_mode"],"properties":{"fan_mode":{"description":"Exactly one of support/state/fan_modes.","type":"string","minLength":1,"maxLength":128}}}"#)?)
+            }
+            if hearthd.core.devices.operation_supported(support, "set_humidity") {
+                w.field("set_humidity", std.json.Value.parse(r#"{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"urn:hearth:schema:entity-type:thermostat:v1:set-humidity-parameters","title":"Hearth thermostat/v1 set_humidity parameters","type":"object","additionalProperties":false,"required":["humidity"],"properties":{"humidity":{"description":"Target relative humidity in percent, within support/state humidity_minimum and humidity_maximum.","type":"number","minimum":0,"maximum":100}}}"#)?)
+            }
+            if hearthd.core.devices.operation_supported(support, "set_mode") {
+                w.field("set_mode", std.json.Value.parse(r#"{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"urn:hearth:schema:entity-type:thermostat:v1:set-mode-parameters","title":"Hearth thermostat/v1 set_mode parameters","type":"object","additionalProperties":false,"required":["mode"],"properties":{"mode":{"description":"One of support/state/modes. Mode is the setting; State activity separately reports what the system is doing.","type":"string","enum":["off","heat","cool","heat_cool","auto","dry","fan_only"]}}}"#)?)
+            }
+            if hearthd.core.devices.operation_supported(support, "set_range") {
+                w.field("set_range", std.json.Value.parse(r#"{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"urn:hearth:schema:entity-type:thermostat:v1:set-range-parameters","title":"Hearth thermostat/v1 set_range parameters","description":"Set the paired heating (low) and cooling (high) targets. Send both, even in heat or cool mode. Does not change the mode.","type":"object","additionalProperties":false,"required":["low","high"],"properties":{"low":{"description":"Heating target in integer milli-Celsius, such as 20000 for 20 °C.","type":"integer","minimum":-273150,"maximum":1000000},"high":{"description":"Cooling target in integer milli-Celsius, such as 24000 for 24 °C.","type":"integer","minimum":-273150,"maximum":1000000}}}"#)?)
+            }
+            if hearthd.core.devices.operation_supported(support, "set_target") {
+                w.field("set_target", std.json.Value.parse(r#"{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"urn:hearth:schema:entity-type:thermostat:v1:set-target-parameters","title":"Hearth thermostat/v1 set_target parameters","description":"Set the single target temperature. Does not change the mode.","type":"object","additionalProperties":false,"required":["temperature"],"properties":{"temperature":{"description":"Target in integer milli-Celsius, such as 21000 for 21 °C, within support/state temperature_minimum and temperature_maximum.","type":"integer","minimum":-273150,"maximum":1000000}}}"#)?)
+            }
+        },
+        _ => (),
+    }
+    w.end_object()
+}

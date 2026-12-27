@@ -1,0 +1,13 @@
+namespace whatsapp
+
+pub struct Recipient { priv text: str }
+
+pub fn Recipient.check(text: str) -> Option<Recipient> {
+    if !text.starts_with("user:") || text.len() == 5 { return .None }
+    for c in text.chars() {
+        if std.text.is_whitespace(c) || c < 32 || (c >= 127 && c <= 159) { return .None }
+    }
+    .Some(Recipient { text: text.clone() })
+}
+
+pub fn Recipient.as_str(recipient: Recipient) -> view str { recipient.text }

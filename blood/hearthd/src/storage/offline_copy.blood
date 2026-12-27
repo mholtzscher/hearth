@@ -1,0 +1,68 @@
+namespace hearthd.storage
+
+priv const LEGACY_NAME: str = "legacy.db"
+priv const STAGING_NAME: str = "staging.db"
+priv const SCRATCH_BUFFER: u64 = 4096
+
+/// One offline conversion's private scratch directory and target path.
+/// The source is never opened by SQLite; the backup holds committed source+WAL bytes.
+pub linear struct OfflineCopy {
+    priv scratch: str,
+    priv backup: str,
+    priv staging: str,
+    priv target: str,
+    priv published: bool = false,
+}
+
+pub fn OfflineCopy.prepare(source: str, target: str) -> OfflineCopy needs { SQLite } fails { StorageError } {
+    let out = Vec.filled<u8>(SCRATCH_BUFFER, 0)
+    let code = provide { std.mem.Arena } {
+        SQLite.offline_prepare(c_path(source)?, c_path(target)?, mut out.items.slice_mut(0, SCRATCH_BUFFER))
+    }
+    if code < 0 { offline_error(code)? }
+    let length = code.to_u64()
+    if length == 0 || length >= out.len() { fail .Configuration }
+    let scratch = std.text.from_utf8(out.slice(0, length)) catch { std.Malformed { .. } => fail .Configuration }
+    let backup = scratch_path(scratch, LEGACY_NAME)
+    let staging = scratch_path(scratch, STAGING_NAME)
+    OfflineCopy { scratch: move scratch, backup: move backup, staging: move staging, target: target.clone() }
+}
+
+/// Valid until close consumes the copy; the backup is the legacy database to attach.
+pub fn OfflineCopy.backup_path(copy: OfflineCopy) -> str { copy.backup.clone() }
+
+/// Valid until close consumes the copy; open this empty unmarked file for fresh schema.
+pub fn OfflineCopy.staging_path(copy: OfflineCopy) -> str { copy.staging.clone() }
+
+/// Publish the closed, validated, checkpointed staging database without replacing a target.
+pub fn OfflineCopy.publish(mut copy: OfflineCopy) needs { SQLite } fails { StorageError } {
+    let code = provide { std.mem.Arena } {
+        SQLite.offline_publish(c_path(copy.staging)?, c_path(copy.target)?)
+    }
+    check_offline(code)?
+    copy.published = true
+}
+
+/// Remove exactly this copy's private scratch. Cleanup failures after publication are ignored.
+pub fn OfflineCopy.close(move copy: OfflineCopy) needs { SQLite } fails { StorageError } {
+    let OfflineCopy { scratch, backup: _, staging: _, target: _, published } = move copy
+    let code = provide { std.mem.Arena } { SQLite.offline_close(c_path(scratch)?) }
+    if code != 0 && !published { offline_error(code)? }
+}
+
+priv fn c_path(text: str) -> std.ffi.CStr needs { std.mem.Arena } fails { StorageError } {
+    std.ffi.CStr.from_str(text) catch { std.Malformed { .. } => fail .InvalidInput }
+}
+
+priv fn scratch_path(scratch: str, name: str) -> str { "$scratch/$name" }
+
+priv fn offline_error(code: i32) fails { StorageError } {
+    if code == -1 { fail .InvalidInput }
+    if code <= -2000 { fail .SQLiteCode(-2000 - code) }
+    if code <= -1000 { fail .Create(-1000 - code) }
+    fail .Configuration
+}
+
+priv fn check_offline(code: i32) fails { StorageError } {
+    if code != 0 { offline_error(code)? }
+}

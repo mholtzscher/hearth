@@ -1,0 +1,18 @@
+namespace hearthd.tools
+
+priv fn metadata_parameter_error(reason: ParameterError) -> ToolResult {
+    if reason is .TypeMismatch(key) && (key == "area_id" || key == "tag_ids") { return invalid_catalog_id() }
+    if reason is .ItemTypeMismatch("tag_ids", _) { return invalid_catalog_id() }
+    if reason is .ConstraintViolation(_) { return invalid_catalog_id() }
+    device_parameter_error(reason)
+}
+
+priv fn update_failure(error: hearthd.core.devices.MetadataError) -> ToolResult {
+    match error {
+        .LabelNotFound => label_failure(error),
+        .InvalidPatch => failure("invalid_request", "name_override must be 1 to 128 code points after trimming and contain no control characters; area_id must name an Area; tag_ids must name at most 32 tags", "{}"),
+        .DeviceNotFound => failure("device_not_found", "device not found", "{}"),
+        .EntityNotFound => failure("entity_not_found", "entity not found", "{}"),
+        _ => internal_error(),
+    }
+}

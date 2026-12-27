@@ -1,0 +1,23 @@
+namespace hearthd.core
+
+test "generated IDs use scoped UUIDv7 values" {
+    provide { std.sys.Host } {
+        let runtime = new_runtime_id()?
+        assert runtime.starts_with("run_")
+        assert runtime.byte(18) == '7'
+        let suffix = runtime[4..runtime.len()]
+        assert (try sdk.DeviceId.parse("dev_$suffix")).is_ok()
+        let device = new_device_id()?
+        let entity = new_entity_id()?
+        assert device.as_str().starts_with("dev_")
+        assert entity.as_str().starts_with("ent_")
+    }
+}
+
+test "SQLite UTC timestamps keep nine fractional digits" {
+    assert storage_time(std.time.parse_rfc3339("1970-01-01T00:00:00Z")?) == "1970-01-01T00:00:00.000000000Z"
+    assert storage_time(std.time.parse_rfc3339("2024-02-29T23:59:59.1Z")?) == "2024-02-29T23:59:59.100000000Z"
+    assert storage_time(std.time.parse_rfc3339("2000-02-29T00:00:00.000000001Z")?) == "2000-02-29T00:00:00.000000001Z"
+    assert storage_time(std.time.parse_rfc3339("1999-12-31T23:59:59.123456789Z")?) == "1999-12-31T23:59:59.123456789Z"
+    assert storage_time(std.time.parse_rfc3339("2024-03-01T00:30:00.01002+01:00")?) == "2024-02-29T23:30:00.010020000Z"
+}

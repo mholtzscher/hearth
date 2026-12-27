@@ -1,0 +1,142 @@
+namespace hearthd.api
+
+@derive(std.Json)
+priv struct DashboardProblemError { message: str, location: str }
+
+@derive(std.Json)
+priv struct DashboardProblem { title: str, status: i32, detail: str, errors: Vec<DashboardProblemError> }
+
+priv fn assert_dashboard_problem(response: Response, message: str) fails { std.json.Bad, NotFound } {
+    assert response.status == 422 && response.content_type == "application/problem+json"
+    assert !response.body.contains("\"value\"")
+    let problem = std.json.decode<DashboardProblem>(response.body)?
+    assert problem.title == "Unprocessable Entity"
+    assert problem.status == 422
+    assert problem.detail == "validation failed"
+    assert problem.errors.len() == 1
+    let error = problem.errors.get(0)?
+    assert error.location == "body"
+    assert error.message == message
+    assert response.body == "{\"title\":\"Unprocessable Entity\",\"status\":422,\"detail\":\"validation failed\",\"errors\":[{\"message\":${std.json.encode(message)},\"location\":\"body\"}]}"
+}
+
+test "dashboard requests distinguish decoding, envelope, revision and query errors before writing" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("api.db")?, .Create)?
+        defer db.close()?
+        let root = "/v1/dashboards"
+        let path = "$root/dash_01900000-0000-7000-8000-000000000000"
+        let target = Target.parse(path)?
+        assert create_dashboard(mut db, .None, "").status == 400
+        assert create_dashboard(mut db, .None, "{").status == 422
+        assert create_dashboard(mut db, .Some("text/plain"), dashboard_fixture()).status == 422
+        for raw in ["null", "[]", "{}", "{\"definition\":{}}", "{\"definition\":{},\"extra\":1}"] {
+            assert create_dashboard(mut db, .None, raw).status == 400
+        }
+        assert save_dashboard(mut db, target, .None, dashboard_fixture()).body.contains("expected revision required")
+        assert create_dashboard(mut db, .Some("application/vnd.hearth+json"), "{}").status == 400
+        assert save_dashboard(mut db, target, .Some("application/vnd.hearth+json"), dashboard_fixture()).body.contains("expected revision required")
+        for value in ["0", "-1", "1.5", "null", "\"1\"", "9223372036854775808"] {
+            let raw = dashboard_fixture().replace("\"definition\":", "\"expected_revision\":$value,\"definition\":")
+            assert save_dashboard(mut db, target, .None, raw).body.contains("invalid revision")
+        }
+        for query in ["", "?expected_revision=0", "?expected_revision=bad", "?expected_revision=1&expected_revision=2"] {
+            assert delete_dashboard(mut db, Target.parse("$path$query")?).status == 400
+        }
+        for query in ["limit=0", "limit=201", "limit=bad", "cursor=bad"] {
+            assert list_dashboards(mut db, Target.parse("$root?$query")?).status == 400
+        }
+        assert get_dashboard(mut db, Target.parse("$root/bad")?).status == 400
+        assert list_dashboards(mut db, Target.parse(root)?).body == "{\"items\":[]}"
+    }
+}
+
+test "dashboard byte limits include whitespace on both writes and list cursors continue in ID order" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("api.db")?, .Create)?
+        defer db.close()?
+        let sizes: Vec<u64> = [65535, 65536, 65537]
+        for size in sizes {
+            let raw = dashboard_fixture()
+            let save = raw.replace("\"definition\":", "\"expected_revision\":1,\"definition\":")
+            while raw.len() < size { raw.push(" ") }
+            while save.len() < size { save.push(" ") }
+            let created = create_dashboard(mut db, .None, raw)
+            if size > 65536 {
+                assert created.status == 413
+                assert save_dashboard(mut db, Target.parse("/v1/dashboards/bad")?, .None, save).status == 413
+            } else {
+                assert created.status == 201
+                let id = std.json.Cursor.new(created.body).field("id")?.as_str()?
+                assert save_dashboard(mut db, Target.parse("/v1/dashboards/$id")?, .None, save).status == 200
+            }
+        }
+        let first = list_dashboards(mut db, Target.parse("/v1/dashboards?limit=1")?)
+        let page = std.json.decode<DashboardListBody>(first.body)?
+        assert page.items.len() == 1 && !page.next_cursor.is_empty()
+        let last = list_dashboards(mut db, Target.parse("/v1/dashboards?cursor=${page.next_cursor}")?)
+        assert last.status == 200 && !last.body.contains(page.items[0].id) && !last.body.contains("next_cursor")
+        assert std.json.decode<DashboardListBody>(last.body)?.items.len() == 1
+    }
+}
+
+test "dashboard resource writes return safe Huma validation details without echoing input or mutating state" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("api.db")?, .Create)?
+        defer db.close()?
+        let created = create_dashboard(mut db, .Some("application/json"), dashboard_fixture())
+        assert created.status == 201
+        let id = std.json.Cursor.new(created.body).field("id")?.as_str()?
+        let target = Target.parse("/v1/dashboards/$id")?
+        let root = Target.parse("/v1/dashboards")?
+        let before_item = get_dashboard(mut db, target)
+        let before_list = list_dashboards(mut db, root)
+        assert before_item.status == 200 && before_list.status == 200
+        let save = dashboard_fixture().replace("\"definition\":", "\"expected_revision\":1,\"definition\":").replace("One", "Two")
+        for kind in ["malformed", "text"] {
+            let message = if kind == "malformed" { "unexpected end of JSON input" } else { "unknown content type: text/plain" }
+            for method in ["POST", "PUT"] {
+                let response = if kind == "malformed" {
+                    if method == "POST" {
+                        create_dashboard(mut db, .Some("application/json"), "{")
+                    } else {
+                        save_dashboard(mut db, target, .Some("application/json"), "{")
+                    }
+                } else {
+                    if method == "POST" {
+                        create_dashboard(mut db, .Some("text/plain"), dashboard_fixture())
+                    } else {
+                        save_dashboard(mut db, target, .Some("text/plain"), save)
+                    }
+                }
+                assert_dashboard_problem(response, message)?
+                let item = get_dashboard(mut db, target)
+                let list = list_dashboards(mut db, root)
+                assert item.status == 200 && item.body == before_item.body
+                assert list.status == 200 && list.body == before_list.body
+            }
+        }
+        assert_dashboard_problem(create_dashboard(mut db, .Some("text/plain; charset=utf-8"), dashboard_fixture()), "unknown content type: text/plain")?
+        assert_dashboard_problem(save_dashboard(mut db, target, .Some("TEXT/PLAIN; boundary=SENSITIVE"), save), "unknown content type: text/plain")?
+        assert_dashboard_problem(create_dashboard(mut db, .Some("bad content type"), dashboard_fixture()), "unknown content type")?
+        assert_dashboard_problem(create_dashboard(mut db, .Some("text/{SENSITIVE}"), dashboard_fixture()), "unknown content type")?
+        assert_dashboard_problem(save_dashboard(mut db, target, .Some("text/plain\r\nSENSITIVE"), save), "unknown content type")?
+        let long_header = "text/${std.text.join(Vec.filled<str>(200, "a"), "")}"
+        let long = create_dashboard(mut db, .Some(long_header), dashboard_fixture())
+        assert !long.body.contains("aaaa")
+        assert_dashboard_problem(long, "unknown content type")?
+        let invalid = create_dashboard(mut db, .Some("application/json"), "{SENSITIVE")
+        assert !invalid.body.contains("SENSITIVE")
+        assert_dashboard_problem(invalid, "invalid JSON")?
+        let item = get_dashboard(mut db, target)
+        let list = list_dashboards(mut db, root)
+        assert item.status == 200 && item.body == before_item.body
+        assert list.status == 200 && list.body == before_list.body
+    }
+}

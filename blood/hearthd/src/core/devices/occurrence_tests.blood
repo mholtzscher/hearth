@@ -1,0 +1,35 @@
+namespace hearthd.core.devices
+
+pub fn matching_event(entity: str) -> DeviceFact needs { std.sys.Random, std.sys.Clock }
+    fails { sdk.IdentityError, sdk.EventSupportError, std.os.Errno } {
+    let support = sdk.EventSupport.new([sdk.EventName.parse("press")?])?
+    let event = support.event(sdk.EventId.parse("evt_01912345-6789-7abc-8def-0123456789ab")?,
+        sdk.EntityId.parse(entity)?, sdk.EventName.parse("press")?, std.time.Timestamp { ns: 100 },
+        sdk.CorrelationId.parse("cor_01912345-6789-7abc-8def-0123456789ac")?)?
+    accepted_event(move event, "button", RUN, 4294967297,
+        std.time.Timestamp { ns: 300 }, std.time.Timestamp { ns: 400 })?
+}
+
+test "event Facts retain provider identity and time separately from Core reception and emission" {
+    provide { std.sys.Host } {
+        let fact = matching_event(ENTITY)?
+        let id = fact.body().fact_id()
+        assert id.as_str().starts_with("fct_") && id.as_str().len() == 40
+        assert fact.body().entity().as_str() == ENTITY
+        assert fact.body().receive_order() == 4294967297
+        assert fact.body().received_at().ns == 300
+        assert fact.body().emitted_at().ns == 400
+        let body = DeviceFact.consume(move fact)
+        match move body {
+            .Reading(_) => assert false,
+            .Occurrence(o) => {
+                assert o.fact_id() == id
+                assert o.adapter_id() == "button" && o.runtime_id() == RUN
+                assert o.event().emitted_at().ns == 100
+                assert o.event().correlation().as_str() == "cor_01912345-6789-7abc-8def-0123456789ac"
+                assert o.name().as_str() == "press"
+                assert o.id().as_str() == "evt_01912345-6789-7abc-8def-0123456789ab"
+            },
+        }
+    }
+}

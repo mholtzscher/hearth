@@ -1,0 +1,51 @@
+namespace hearthd.api
+
+priv fn write_agent_message(mut w: std.json.Writer, row: hearthd.core.agent.TranscriptRow) {
+    w.begin_object()
+    w.field("message_id", row.message_id)
+    match row.body {
+        .User { content, context, answer } => {
+            w.field_str("role", "user")
+            w.field_str("content", content)
+            tool_names(mut w, [])
+            match context {
+                .Some(.View(value)) => w.field("view_context", value),
+                .Some(.Automation(value)) => w.field("automation_context", value),
+                .None => (),
+            }
+            if answer is .Some(choice) { w.field("answer", choice) }
+        },
+        .Assistant { content, calls } => {
+            w.field_str("role", "assistant")
+            w.field_str("content", content)
+            let names: Vec<str> = []
+            for call in calls { names.push(call.name.clone()) }
+            tool_names(mut w, names)
+            if !calls.is_empty() {
+                w.key("calls")
+                w.begin_array()
+                for call in calls {
+                    w.begin_object()
+                    w.field_str("id", call.id)
+                    w.field_str("name", call.name)
+                    w.field_str("arguments", call.arguments)
+                    w.end_object()
+                }
+                w.end_array()
+            }
+        },
+        .Tool { content, tool_call_id, tool_name, artifact } => {
+            w.field_str("role", "tool")
+            w.field_str("content", content)
+            tool_names(mut w, [])
+            if !tool_call_id.is_empty() { w.field_str("tool_call_id", tool_call_id) }
+            if !tool_name.is_empty() { w.field_str("tool_name", tool_name) }
+            if artifact is .Some(item) {
+                let artifacts: Vec<std.json.Value> = [agent_artifact(item)]
+                w.field("artifacts", artifacts)
+            }
+        },
+    }
+    w.field_str("created_at", std.time.format_rfc3339(row.created_at))
+    w.end_object()
+}

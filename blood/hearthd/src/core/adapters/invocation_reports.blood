@@ -1,0 +1,23 @@
+namespace hearthd.core.adapters
+
+priv fn invocation_report_from_row(row: Vec<hearthd.storage.Value>) -> Option<hearthd.telemetry.Published> {
+    let text = invocation_text(row[0]) ?? return .None
+    let id = sdk.InvocationId.parse(text) ?? return .None
+    let status = invocation_text(row[1]) ?? return .None
+    let code: Option<str> = .None
+    if row[2] != .Null {
+        let reason = invocation_text(row[2]) ?? return .None
+        code = .Some(move reason)
+    }
+    let start = invocation_time(row[3]) ?? return .None
+    let end = invocation_time(row[4]) ?? return .None
+    let report = hearthd.telemetry.invocation(id, status, code, start, end) ?? return .None
+    .Some(move report)
+}
+
+priv fn publish_invocation(report: Option<hearthd.telemetry.Published>) needs { hearthd.telemetry.Completion } {
+    match report {
+        .Some(record) => hearthd.telemetry.Completion.publish(record),
+        .None => hearthd.telemetry.Completion.skipped(),
+    }
+}

@@ -1,0 +1,89 @@
+namespace hearthd.core.devices
+
+pub linear struct EventProjection {
+    pub receipt: sdk.EventReceipt
+    pub fact: Option<DeviceFact>
+}
+
+pub fn record_event(mut db: hearthd.storage.Database, adapter_id: str, runtime_id: str,
+    move event: sdk.EntityEvent, received: std.time.Timestamp)
+    -> EventProjection needs { hearthd.storage.SQLite, hearthd.core.Digest, std.sys.Clock, std.sys.Random }
+    fails { sdk.EventError } {
+    let digest = event_fingerprint(adapter_id, runtime_id, event) ?? fail .Storage
+    let .Ok(_) = try db.begin() else { fail .Storage }
+    let pending = write_event(mut db, adapter_id, runtime_id, move event, received, move digest) ?? {
+        if db.transaction_open() {
+            let .Ok(_) = try db.rollback() else { fail .Storage }
+        }
+        fail .Storage
+    }
+    finish_event(move pending, db.commit_write())?
+}
+
+priv fn finish_event(move pending: EventProjection, commit: hearthd.storage.Commit)
+    -> EventProjection fails { sdk.EventError } {
+    if commit is .Committed { return move pending }
+    let EventProjection { receipt, fact } = move pending
+    match move fact {
+        .Some(item) => { let _ = DeviceFact.consume(move item) },
+        .None => (),
+    }
+    if commit is .Indeterminate(_) { fail .Indeterminate(receipt.id().to_owned()) }
+    fail .Storage
+}
+
+priv fn write_event(mut db: hearthd.storage.Database, adapter_id: str, run: str,
+    move event: sdk.EntityEvent, received: std.time.Timestamp, move digest: Vec<u8>)
+    -> EventProjection needs { hearthd.storage.SQLite, std.sys.Clock, std.sys.Random }
+    fails { hearthd.storage.StorageError } {
+    let retained: Option<sdk.EventDecision> = .None
+    db.query("SELECT fingerprint FROM entity_events WHERE event_id=?", [.Text(event.id().as_str().to_owned())]) { row =>
+        let .Blob(bytes) = row[0] else { return .Err(.InvalidColumn) }
+        if bytes.len() != 32 { return .Err(.InvalidColumn) }
+        retained = .Some(retained_event_decision(bytes, digest))
+        .Ok(())
+    }?
+    if retained is .Some(decision) {
+        return EventProjection { receipt: event.receipt(decision), fact: .None }
+    }
+    let rejection = classify_event(mut db, adapter_id, run, event)?
+    let recorded = std.sys.Clock.wall()
+    let order = insert_event(mut db, adapter_id, run, event, move digest, rejection, received, recorded)?
+    if rejection is .Some(code) {
+        return EventProjection { receipt: event.receipt(.Rejected(code)), fact: .None }
+    }
+    let receipt = event.receipt(.Recorded)
+    let fact = accepted_event(move event, adapter_id, run, order, recorded, std.sys.Clock.wall()) ?? fail .InvalidInput
+    EventProjection { receipt: move receipt, fact: .Some(move fact) }
+}
+
+priv fn classify_event(mut db: hearthd.storage.Database, adapter_id: str, run: str, event: sdk.EntityEvent)
+    -> Option<sdk.EventRejection> needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let active = false
+    db.query("""
+        SELECT 1 FROM adapter_instances i JOIN adapter_runtimes r
+          ON i.adapter_id=r.adapter_id AND i.active_runtime_id=r.runtime_id
+        WHERE i.adapter_id=? AND r.runtime_id=? AND i.retired_at IS NULL AND r.ended_at IS NULL
+        """, [.Text(adapter_id.clone()), .Text(run.clone())]) { _ =>
+        active = true
+        .Ok(())
+    }?
+    if !active { return .Some(.StaleRuntime) }
+    let result: Option<sdk.EventRejection> = .Some(.UnknownEntity)
+    db.query("""
+        SELECT m.adapter_id,e.enabled,e.type_id,e.support_json
+        FROM entities e JOIN adapter_entity_mappings m ON m.entity_id=e.id WHERE e.id=?
+        """, [.Text(event.entity().as_str().to_owned())]) { row =>
+        if row[0] != .Text(adapter_id.clone()) { result = .Some(.WrongAdapter) }
+        else if row[1] == .Integer(0) { result = .Some(.EntityDisabled) }
+        else {
+            let .Text(kind) = row[2] else { return .Err(.InvalidColumn) }
+            let .Text(raw) = row[3] else { return .Err(.InvalidColumn) }
+            let .Ok(support) = try decode_support(kind, raw) else { return .Err(.InvalidColumn) }
+            result = .Some(.UnsupportedEvent)
+            if support is .EnumEvent(s) && s.contains(event.name()) { result = .None }
+        }
+        .Ok(())
+    }?
+    result
+}

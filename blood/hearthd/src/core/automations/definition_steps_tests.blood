@@ -1,0 +1,66 @@
+namespace hearthd.core.automations
+
+test "initial bindings keep exact literals and only see Run and Trigger" {
+    let text = household().replace("\"name\":", "\"variables\":{\"x\":9007199254740993},\"variables_expr\":{\"y\":\"trigger.kind\"},\"name\":")
+        .replace("\"message\":\"Tree pollen is high today\"", "\"message_expr\":\"vars.y\"")
+    let d = parse_create(text)?
+    let .Some(batch) = d.variables() else { fail DefinitionError.Invalid }
+    assert batch.entries().len() == 2 && encode_definition(d) == text
+    assert encode_definition(decode_definition(text, 131424)?) == text
+    for bad in [text.replace("trigger.kind", "vars.x"), text.replace("trigger.kind", "steps.a"),
+        text.replace("\"y\":", "\"x\":"), text.replace("{\"x\":9007199254740993}", "null")] {
+        assert (try parse_create(bad)).is_err()
+    }
+}
+
+test "branch trigger membership and condition budget include every alternative and admission" {
+    let nodes: Vec<str> = []
+    for i in 0..63 { nodes.push("{\"id\":\"c$i\",\"kind\":\"trigger\",\"trigger_ids\":[\"start\"]}") }
+    let root = "{\"id\":\"root\",\"kind\":\"any\",\"children\":[${std.text.join(nodes, ",")}]}"
+    let branches: Vec<str> = []
+    for i in 0..4 {
+        branches.push("{\"id\":\"b$i\",\"conditions\":$root,\"steps\":[{\"id\":\"d$i\",\"kind\":\"delay\",\"duration_ms\":1}]}")
+    }
+    let text = "{\"name\":\"Test\",\"enabled\":true,\"triggers\":[{\"id\":\"start\",\"kind\":\"cron\",\"expression\":\"0 7 * * *\"}],\"steps\":[{\"id\":\"pick\",\"kind\":\"choose\",\"branches\":[${std.text.join(branches, ",")}]}]}"
+    assert encode_definition(parse_create(text)?) == text
+    assert (try parse_create(text.replace("\"id\":\"start\"", "\"id\":\"other\""))).is_err()
+    let extra = "\"conditions\":{\"id\":\"ok\",\"kind\":\"entity_state\",\"entity_id\":\"$HOME_TREE\",\"value_pointer\":\"\",\"operator\":\"eq\",\"operand\":true},"
+    assert (try parse_create(text.replace("\"steps\":[{\"id\":\"pick\"", "${extra}\"steps\":[{\"id\":\"pick\""))).is_err()
+}
+
+test "durable triggerless heads preserve typed actions and skip live catalog checks at startup" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let path = dir.join("stored.db")?
+        let text = r#"{"variables":{"n":9007199254740993},"name":"Reusable","enabled":true,"triggers":[],"steps":[{"id":"pause","kind":"delay","duration_ms":1},{"id":"read","kind":"read_state","entity_id":"ent_01950000-0000-7000-8000-000000000001","value_pointer":"","on_unusable":"fail"}]}"#
+        assert encode_definition(parse_create(text)?) == text
+        {
+            let db = hearthd.storage.Database.boot(path, .Create)?
+            defer db.close()?
+            db.batch("""
+                INSERT INTO automation_definition_revisions(automation_id,revision,definition_json)
+                VALUES ('aut_01950000-0000-7000-8000-000000000001',1,'$text');
+                INSERT INTO automations(id,revision,created_at,updated_at)
+                VALUES ('aut_01950000-0000-7000-8000-000000000001',1,'2026-01-01T00:00:00.000000000Z','2026-01-01T00:00:00.000000000Z');
+                """)?
+        }
+        let db = hearthd.storage.Database.boot(path, .Existing)?
+        defer db.close()?
+        let heads = enabled(mut db)?
+        assert heads.len() == 1 && encode_definition(heads[0].definition) == text
+    }
+}
+
+test "literal Notification limits count Unicode characters even beside expressions" {
+    let title = std.text.join(Vec.filled<str>(256, "庭"), "")
+    let message = std.text.join(Vec.filled<str>(2000, "木"), "")
+    let text = household().replace("\"title\":\"High tree pollen\"", "\"title\":\"$title\"")
+        .replace("Tree pollen is high today", message)
+    assert encode_definition(parse_create(text)?) == text
+    for bad in [text.replace(title, "${title}a"), text.replace(message, "${message}a"),
+        text.replace("\"title\":\"$title\"", "\"title_expr\":\"vars.title\"").replace(message, "　 "),
+        text.replace("\"message\":\"$message\"", "\"message_expr\":\"vars.msg\"").replace(title, "${title}a")] {
+        assert (try parse_create(bad)).is_err()
+    }
+}

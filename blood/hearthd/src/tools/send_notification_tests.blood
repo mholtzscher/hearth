@@ -1,0 +1,17 @@
+namespace hearthd.tools
+
+test "accepted notification omits provider routing and message and includes only supplied receipt" {
+    let at = std.time.Timestamp { ns: 1 }
+    let attempt = hearthd.core.notifications.Attempt {
+        id: "ntf_1", destination_id: "ndst_1", destination_name: "private", adapter_id: "private",
+        local_key: "private", runtime_id: "private", title: "private", message: "private",
+        started_at: at, deadline: at, state: .Terminal { completed_at: at, evidence: .Accepted(.Some("received")) },
+    }
+    let result = notification_receipt(attempt)
+    assert !result.is_error()
+    assert result.text() == r#"{"notification_id":"ntf_1","destination_id":"ndst_1","status":"accepted","receipt":"received"}"#
+    attempt.state = .Terminal { completed_at: at, evidence: .NotSent(.AdapterBusy) }
+    let busy = notification_receipt(attempt)
+    assert !busy.is_error()
+    assert busy.text() == r#"{"notification_id":"ntf_1","destination_id":"ndst_1","status":"not_sent","reason_code":"adapter_busy"}"#
+}

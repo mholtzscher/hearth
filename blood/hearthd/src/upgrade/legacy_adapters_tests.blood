@@ -1,0 +1,499 @@
+namespace hearthd.upgrade
+
+priv fn prepare_target(legacy: str, target: str) -> hearthd.storage.Database
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    hearthd.storage.create_exclusive(target)?
+    let db = hearthd.storage.Database.open(target, .ReadWrite)?
+    if (try db.initialize()) is .Err(error) {
+        defer db.close()?
+        fail error
+    }
+    if (try db.batch("ATTACH DATABASE ${sql_quote(legacy)} AS legacy")) is .Err(error) {
+        defer db.close()?
+        fail error
+    }
+    if (try db.create_unmarked()) is .Err(error) {
+        defer db.close()?
+        fail error
+    }
+    move db
+}
+
+priv fn copy_ok(legacy: str, target: str)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let db = prepare_target(legacy, target)?
+    defer db.close()?
+    db.begin()?
+    db.batch("PRAGMA defer_foreign_keys=ON")?
+    copy_adapters(mut db)?
+    db.commit()?
+}
+
+priv fn copy_refused(legacy: str, target: str)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let db = prepare_target(legacy, target)?
+    defer db.close()?
+    db.begin()?
+    db.batch("PRAGMA defer_foreign_keys=ON")?
+    let outcome = try copy_adapters(mut db)
+    assert outcome is .Err(.Configuration)
+    expect_count(mut db, "SELECT count(*) FROM main.adapter_instances", 0)?
+    expect_count(mut db, "SELECT count(*) FROM main.adapter_runtimes", 0)?
+    db.rollback()?
+}
+
+priv fn expect_count(mut db: hearthd.storage.Database, sql: str, expected: i64)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let count: u64 = 0
+    db.query(sql, []) { row =>
+        let .Integer(value) = row[0] else { return .Err(.InvalidColumn) }
+        assert value == expected
+        count += 1
+        .Ok(())
+    }?
+    assert count == 1
+}
+
+test "copies retained device adapter evidence without lease, recovery or history" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let legacy = dir.join("legacy.db")?
+        build_legacy(legacy, ["goose36", "devices"])?
+        let target = dir.join("target.db")?
+        copy_ok(legacy, target)?
+        let db = hearthd.storage.Database.open(target, .ReadOnly)?
+        defer db.close()?
+        expect_count(mut db, "SELECT count(*) FROM main.adapter_instances", 1)?
+        expect_count(mut db, "SELECT count(*) FROM main.adapter_runtimes", 2)?
+        expect_count(mut db, "SELECT count(*) FROM main.health_transitions", 0)?
+        expect_count(mut db, """
+            SELECT count(*) FROM main.adapter_instances
+            WHERE adapter_id='legacy-orchard'
+              AND active_runtime_id='run_019a0347-7a6b-7c4d-8e9f-0123456789ac'
+              AND health_runtime_id='run_019a0347-7a6b-7c4d-8e9f-0123456789ac'
+              AND health_status='healthy' AND health_reason_code IS NULL
+              AND health_source='adapter'
+              AND health_since='2026-11-25T12:00:08.123456789Z'
+              AND health_evidence_at='2026-11-25T12:00:19.123456789Z'
+              AND health_source_observed_at='2026-11-25T12:00:19.123456789Z'
+              AND health_revision=6 AND retired_at IS NULL
+            """, 1)?
+        expect_count(mut db, """
+            SELECT count(*) FROM main.adapter_runtimes
+            WHERE runtime_id='run_019a0347-7a6b-7c4d-8e9f-0123456789ad'
+              AND adapter_id='legacy-orchard' AND software_name='orchard'
+              AND software_version='1' AND claimed_at='2026-11-25T12:00:00.123456789Z'
+              AND ended_at='2026-11-25T12:00:01.123456789Z' AND end_reason='stopped'
+            """, 1)?
+        expect_count(mut db, """
+            SELECT count(*) FROM main.adapter_runtimes
+            WHERE runtime_id='run_019a0347-7a6b-7c4d-8e9f-0123456789ac'
+              AND adapter_id='legacy-orchard' AND ended_at IS NULL AND end_reason IS NULL
+              AND claimed_at='2026-11-25T12:00:02.123456789Z'
+            """, 1)?
+        expect_count(mut db, """
+            SELECT count(*) FROM pragma_table_info('adapter_runtimes')
+            WHERE name IN ('last_heartbeat_at', 'lease_expires_at')
+            """, 0)?
+        expect_count(mut db, """
+            SELECT count(*) FROM sqlite_schema
+            WHERE name IN ('adapter_health_heads', 'adapter_health_outbox',
+                           'device_adapter_health_projection', 'entity_availability_effective',
+                           'hearth_schema')
+            """, 0)?
+    }
+}
+
+test "copies functions, records and sequences fixture adapters with validated revisions" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let functions = dir.join("functions.db")?
+        build_legacy(functions, ["goose36", "functions"])?
+        let functions_target = dir.join("functions-target.db")?
+        copy_ok(functions, functions_target)?
+        {
+        let db = hearthd.storage.Database.open(functions_target, .ReadOnly)?
+        defer db.close()?
+        expect_count(mut db, """
+            SELECT count(*) FROM main.adapter_instances
+            WHERE adapter_id='sim-functions' AND active_runtime_id IS NULL
+              AND health_runtime_id='run_01890f47-7a6b-7c4d-8e9f-0123456789ab'
+              AND health_status='unhealthy' AND health_reason_code='hearth.stopped'
+              AND health_source='core' AND health_source_observed_at IS NULL
+              AND health_since='2026-12-26T03:57:03.281449000Z'
+              AND health_evidence_at='2026-12-26T03:57:03.281449000Z'
+              AND health_revision=3 AND retired_at IS NULL
+            """, 1)?
+        expect_count(mut db, """
+            SELECT count(*) FROM main.adapter_runtimes
+            WHERE runtime_id='run_01890f47-7a6b-7c4d-8e9f-0123456789ab'
+              AND adapter_id='sim-functions' AND software_name='simulator'
+              AND software_version='0.46.0'
+              AND claimed_at='2026-12-26T03:57:03.275474000Z'
+              AND ended_at='2026-12-26T03:57:03.281449000Z' AND end_reason='stopped'
+            """, 1)?
+        }
+
+        let records = dir.join("records.db")?
+        build_legacy(records, ["goose36", "records"])?
+        let records_target = dir.join("records-target.db")?
+        copy_ok(records, records_target)?
+        {
+        let db = hearthd.storage.Database.open(records_target, .ReadOnly)?
+        defer db.close()?
+        expect_count(mut db, """
+            SELECT count(*) FROM main.adapter_instances
+            WHERE adapter_id='notify-legacy'
+              AND active_runtime_id='run_01a2b07e-5d30-7589-8c6b-2411d98017c0'
+              AND health_runtime_id='run_01a2b07e-5d30-7589-8c6b-2411d98017c0'
+              AND health_status='unknown' AND health_reason_code='hearth.awaiting_health'
+              AND health_source='core' AND health_revision=1
+              AND health_since='2026-12-26T03:56:41.136363000Z'
+              AND health_evidence_at='2026-12-26T03:56:41.136363000Z'
+            """, 1)?
+        expect_count(mut db, """
+            SELECT count(*) FROM main.adapter_runtimes
+            WHERE runtime_id='run_01a2b07e-5d30-7589-8c6b-2411d98017c0'
+              AND adapter_id='notify-legacy' AND claimed_at='2026-12-26T03:56:41.136363000Z'
+              AND ended_at IS NULL AND end_reason IS NULL
+            """, 1)?
+        }
+
+        let sequences = dir.join("sequences.db")?
+        build_legacy(sequences, ["goose36", "sequences"])?
+        let sequences_target = dir.join("sequences-target.db")?
+        copy_ok(sequences, sequences_target)?
+        {
+        let db = hearthd.storage.Database.open(sequences_target, .ReadOnly)?
+        defer db.close()?
+        expect_count(mut db, """
+            SELECT count(*) FROM main.adapter_instances
+            WHERE adapter_id='sim-sequences' AND active_runtime_id IS NULL
+              AND health_runtime_id='run_01890f47-7a6b-7c4d-8e9f-0123456789ab'
+              AND health_status='unhealthy' AND health_reason_code='hearth.stopped'
+              AND health_source='core' AND health_since='2026-12-26T04:02:03.000000000Z'
+              AND health_revision=3
+            """, 1)?
+        expect_count(mut db, "SELECT count(*) FROM main.adapter_runtimes", 1)?
+        }
+    }
+}
+
+test "accepts source and evidence refresh, trace metadata, and stored spelling preservation" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let base = dir.join("base.db")?
+        build_legacy(base, ["goose36", "devices"])?
+        let legacy = dir.join("refresh.db")?
+        std.sys.Fs.write(legacy.clone(), std.sys.Fs.read(base)?)?
+        mutate(legacy, r#"
+            UPDATE adapter_instances SET health_source='core', health_source_observed_at=NULL,
+                health_evidence_at='2026-11-25T12:00:07.123456789Z',
+                health_since='2026-11-25T12:00:08.123456789+00:00'
+            WHERE adapter_id='legacy-orchard';
+            UPDATE adapter_health_heads SET
+                snapshot_json=replace(snapshot_json,
+                    '"changed_at":"2026-11-25T12:00:08.123456789Z"',
+                    '"changed_at":"2026-11-25T12:00:08.123456789+00:00"'),
+                traceparent='00-0123456789abcdef0123456789abcdef-0123456789abcdef-01',
+                tracestate='vendor=value'
+            WHERE adapter_id='legacy-orchard';
+            "#)?
+        let target = dir.join("refresh-target.db")?
+        copy_ok(legacy, target)?
+        let db = hearthd.storage.Database.open(target, .ReadOnly)?
+        defer db.close()?
+        expect_count(mut db, r#"
+            SELECT count(*) FROM main.adapter_instances
+            WHERE adapter_id='legacy-orchard' AND health_source='core'
+              AND health_source_observed_at IS NULL
+              AND health_evidence_at='2026-11-25T12:00:07.123456789Z'
+              AND health_since='2026-11-25T12:00:08.123456789+00:00'
+              AND health_revision=6 AND health_status='healthy'
+            "#, 1)?
+    }
+}
+
+test "accepts seeded, headless, and revision-not-transition-count evidence" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let devices = dir.join("devices-base.db")?
+        build_legacy(devices, ["goose36", "devices"])?
+        let records = dir.join("records-base.db")?
+        build_legacy(records, ["goose36", "records"])?
+
+        // revision 6 with only one latest transition is valid; count is not the revision.
+        let trimmed = dir.join("trimmed.db")?
+        std.sys.Fs.write(trimmed.clone(), std.sys.Fs.read(devices)?)?
+        mutate(trimmed, "DELETE FROM health_transitions WHERE resource_kind='adapter' AND receive_order != 15;")?
+        let trimmed_target = dir.join("trimmed-target.db")?
+        copy_ok(trimmed, trimmed_target)?
+        {
+        let db = hearthd.storage.Database.open(trimmed_target, .ReadOnly)?
+        defer db.close()?
+        expect_count(mut db, "SELECT count(*) FROM main.adapter_instances WHERE health_revision=6", 1)?
+        }
+
+        // Seeded revision 1 without transitions or outbox remains valid.
+        let seeded = dir.join("seeded.db")?
+        std.sys.Fs.write(seeded.clone(), std.sys.Fs.read(records)?)?
+        mutate(seeded, r#"
+            DELETE FROM health_transitions WHERE resource_kind='adapter';
+            DELETE FROM adapter_health_outbox;
+            "#)?
+        let seeded_target = dir.join("seeded-target.db")?
+        copy_ok(seeded, seeded_target)?
+        {
+        let db = hearthd.storage.Database.open(seeded_target, .ReadOnly)?
+        defer db.close()?
+        expect_count(mut db, "SELECT count(*) FROM main.adapter_instances WHERE health_revision=1", 1)?
+        }
+
+        // Legacy headless row with no runtime, transitions, or heads keeps revision 1.
+        let headless = dir.join("headless.db")?
+        std.sys.Fs.write(headless.clone(), std.sys.Fs.read(records)?)?
+        mutate(headless, r#"
+            UPDATE adapter_instances SET active_runtime_id=NULL, health_runtime_id=NULL
+            WHERE adapter_id='notify-legacy';
+            DELETE FROM adapter_runtimes;
+            DELETE FROM health_transitions;
+            DELETE FROM adapter_health_outbox;
+            DELETE FROM adapter_health_heads;
+            "#)?
+        let headless_target = dir.join("headless-target.db")?
+        copy_ok(headless, headless_target)?
+        {
+        let db = hearthd.storage.Database.open(headless_target, .ReadOnly)?
+        defer db.close()?
+        expect_count(mut db, """
+            SELECT count(*) FROM main.adapter_instances
+            WHERE adapter_id='notify-legacy' AND health_runtime_id IS NULL
+              AND health_status='unknown' AND health_revision=1
+            """, 1)?
+        expect_count(mut db, "SELECT count(*) FROM main.adapter_runtimes", 0)?
+        }
+
+        // Headless pre-0015 row may retain a matching transition.
+        let headless_history = dir.join("headless-history.db")?
+        std.sys.Fs.write(headless_history.clone(), std.sys.Fs.read(records)?)?
+        mutate(headless_history, r#"
+            DELETE FROM adapter_health_outbox;
+            DELETE FROM adapter_health_heads;
+            "#)?
+        let headless_history_target = dir.join("headless-history-target.db")?
+        copy_ok(headless_history, headless_history_target)?
+        {
+        let db = hearthd.storage.Database.open(headless_history_target, .ReadOnly)?
+        defer db.close()?
+        expect_count(mut db, "SELECT count(*) FROM main.adapter_instances WHERE health_revision=1", 1)?
+        }
+
+        // Revision 1 seeded head only checks transition identity, pair and changed instant.
+        let seeded_refresh = dir.join("seeded-refresh.db")?
+        std.sys.Fs.write(seeded_refresh.clone(), std.sys.Fs.read(records)?)?
+        mutate(seeded_refresh, r#"
+            UPDATE health_transitions SET source='adapter',
+                source_observed_at='2026-12-26T03:56:42.136363000Z'
+            WHERE receive_order=1;
+            "#)?
+        let seeded_refresh_target = dir.join("seeded-refresh-target.db")?
+        copy_ok(seeded_refresh, seeded_refresh_target)?
+        {
+        let db = hearthd.storage.Database.open(seeded_refresh_target, .ReadOnly)?
+        defer db.close()?
+        expect_count(mut db, "SELECT count(*) FROM main.adapter_instances WHERE health_revision=1", 1)?
+        }
+
+        // Projection/current/history revisions at or below head are retained.
+        let derived_ok = dir.join("derived-ok.db")?
+        std.sys.Fs.write(derived_ok.clone(), std.sys.Fs.read(devices)?)?
+        mutate(derived_ok, r#"
+            UPDATE device_adapter_health_projection SET revision=5;
+            UPDATE entity_availability_current SET health_revision=5;
+            UPDATE health_transitions SET source_health_revision=5
+            WHERE source_health_revision IS NOT NULL;
+            "#)?
+        let derived_ok_target = dir.join("derived-ok-target.db")?
+        copy_ok(derived_ok, derived_ok_target)?
+        {
+        let db = hearthd.storage.Database.open(derived_ok_target, .ReadOnly)?
+        defer db.close()?
+        expect_count(mut db, "SELECT count(*) FROM main.adapter_instances WHERE health_revision=6", 1)?
+        }
+    }
+}
+
+test "rejects invalid head snapshots, traces, timestamps and instance contradictions" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let base = dir.join("records-base.db")?
+        build_legacy(base, ["goose36", "records"])?
+        let cases: Vec<(str, str)> = [
+            ("head-cross-adapter", r#"UPDATE adapter_health_heads SET snapshot_json=replace(snapshot_json,'"adapter_id":"notify-legacy"','"adapter_id":"other"');"#),
+            ("head-revision-mismatch", r#"UPDATE adapter_health_heads SET snapshot_json=replace(snapshot_json,'"revision":1','"revision":2');"#),
+            ("head-healthy-no-runtime", r#"UPDATE adapter_health_heads SET snapshot_json=replace(replace(replace(snapshot_json,'"status":"unknown"','"status":"healthy"'),'"reason_code":"hearth.awaiting_health",',''),'"runtime_id":"run_01a2b07e-5d30-7589-8c6b-2411d98017c0"','"runtime_id":null');"#),
+            ("head-unknown-no-reason", r#"UPDATE adapter_health_heads SET snapshot_json=replace(snapshot_json,'"reason_code":"hearth.awaiting_health",','');"#),
+            ("head-reason-namespace", r#"UPDATE adapter_health_heads SET snapshot_json=replace(snapshot_json,'hearth.awaiting_health','vendor.offline');"#),
+            ("head-runtime-invalid", r#"UPDATE adapter_health_heads SET snapshot_json=replace(snapshot_json,'run_01a2b07e-5d30-7589-8c6b-2411d98017c0','run_bad');"#),
+            ("head-time-offset", r#"UPDATE adapter_health_heads SET snapshot_json=replace(snapshot_json,'2026-12-26T03:56:41.136363Z','2026-12-26T04:56:41.136363+01:00');"#),
+            ("head-time-zero", r#"UPDATE adapter_health_heads SET snapshot_json=replace(snapshot_json,'2026-12-26T03:56:41.136363Z','0001-01-01T00:00:00Z');"#),
+            ("head-trace-invalid", r#"UPDATE adapter_health_heads SET traceparent='00-0123456789ABCDEF0123456789abcdef-0123456789abcdef-01';"#),
+            ("head-trace-state-invalid", r#"UPDATE adapter_health_heads SET traceparent='00-0123456789abcdef0123456789abcdef-0123456789abcdef-01', tracestate='vendor=value,vendor=other';"#),
+            ("instance-status-diff", "UPDATE adapter_instances SET health_status='healthy', health_reason_code=NULL WHERE adapter_id='notify-legacy';"),
+            ("instance-reason-diff", "UPDATE adapter_instances SET health_reason_code='hearth.stopped' WHERE adapter_id='notify-legacy';"),
+            ("instance-since-diff", "UPDATE adapter_instances SET health_since='2026-12-26T03:56:42.136363000Z' WHERE adapter_id='notify-legacy';"),
+            ("instance-time-offset", "UPDATE adapter_instances SET health_evidence_at='2026-12-26T04:56:41.136363+01:00' WHERE adapter_id='notify-legacy';"),
+            ("instance-time-zero", "UPDATE adapter_instances SET health_since='0001-01-01T00:00:00Z' WHERE adapter_id='notify-legacy';"),
+            ("instance-retired-invalid", "UPDATE adapter_instances SET retired_at='not-a-time' WHERE adapter_id='notify-legacy';"),
+            ("instance-reason-namespace", "UPDATE adapter_instances SET health_reason_code='vendor.offline' WHERE adapter_id='notify-legacy';"),
+            ("headless-healthy-no-runtime", r#"
+                UPDATE adapter_instances SET active_runtime_id=NULL, health_runtime_id=NULL WHERE adapter_id='notify-legacy';
+                DELETE FROM adapter_runtimes;
+                DELETE FROM health_transitions;
+                DELETE FROM adapter_health_outbox;
+                DELETE FROM adapter_health_heads;
+                UPDATE adapter_instances SET health_status='healthy', health_reason_code=NULL WHERE adapter_id='notify-legacy';
+                "#),
+            ("instance-missing-runtime", r#"
+                PRAGMA foreign_keys=OFF;
+                UPDATE adapter_instances SET active_runtime_id='run_01a2b07e-5d30-7589-8c6b-2411d98017c1',
+                    health_runtime_id='run_01a2b07e-5d30-7589-8c6b-2411d98017c1' WHERE adapter_id='notify-legacy';
+                "#),
+            ("runtime-claimed-offset", "UPDATE adapter_runtimes SET claimed_at='2026-12-26T04:56:41.136363+01:00';"),
+            ("runtime-lease-offset", "UPDATE adapter_runtimes SET lease_expires_at='2026-12-26T04:56:56.136363+01:00';"),
+            ("runtime-heartbeat-bad", "UPDATE adapter_runtimes SET last_heartbeat_at='bad';"),
+            ("runtime-orphan-owner", r#"
+                PRAGMA foreign_keys=OFF;
+                INSERT INTO adapter_runtimes(runtime_id,adapter_id,software_name,software_version,
+                    claimed_at,last_heartbeat_at,lease_expires_at,ended_at,end_reason)
+                VALUES ('run_01a2b07e-5d30-7589-8c6b-2411d98017c1','ghost','notify-legacy','1',
+                    '2026-12-26T03:56:41.136363000Z',NULL,'2026-12-26T03:56:56.136363000Z',NULL,NULL);
+                "#),
+            ("retired-active", "UPDATE adapter_instances SET retired_at='2026-12-26T04:00:00.000000000Z' WHERE adapter_id='notify-legacy';"),
+            ("headless-unended-runtime", r#"
+                DELETE FROM adapter_health_outbox;
+                DELETE FROM adapter_health_heads;
+                DELETE FROM health_transitions;
+                UPDATE adapter_instances SET active_runtime_id=NULL, health_runtime_id=NULL WHERE adapter_id='notify-legacy';
+                "#),
+        ]
+        for (name, sql) in cases {
+            let legacy = dir.join("$name.db")?
+            std.sys.Fs.write(legacy.clone(), std.sys.Fs.read(base)?)?
+            mutate(legacy, sql)?
+            let target = dir.join("$name-target.db")?
+            copy_refused(legacy, target)?
+        }
+    }
+}
+
+test "rejects runtime generation, ownership and transition contradictions" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let devices = dir.join("devices-base.db")?
+        build_legacy(devices, ["goose36", "devices"])?
+        let records = dir.join("records-base.db")?
+        build_legacy(records, ["goose36", "records"])?
+
+        let device_cases: Vec<(str, str)> = [
+            ("active-not-health", "UPDATE adapter_instances SET active_runtime_id='run_019a0347-7a6b-7c4d-8e9f-0123456789ad' WHERE adapter_id='legacy-orchard';"),
+            ("active-ended", "UPDATE adapter_instances SET active_runtime_id='run_019a0347-7a6b-7c4d-8e9f-0123456789ad', health_runtime_id='run_019a0347-7a6b-7c4d-8e9f-0123456789ad' WHERE adapter_id='legacy-orchard';"),
+            ("offline-unended", "UPDATE adapter_instances SET active_runtime_id=NULL WHERE adapter_id='legacy-orchard';"),
+            ("runtime-owner-cross-adapter", r#"
+                INSERT INTO adapter_instances(adapter_id,active_runtime_id,health_runtime_id,health_status,
+                    health_reason_code,health_source,health_since,health_evidence_at,health_source_observed_at,retired_at)
+                VALUES ('other',NULL,NULL,'unknown','hearth.awaiting_health','core',
+                    '2026-11-25T12:00:00.123456789Z','2026-11-25T12:00:00.123456789Z',NULL,NULL);
+                UPDATE adapter_runtimes SET adapter_id='other'
+                WHERE runtime_id='run_019a0347-7a6b-7c4d-8e9f-0123456789ac';
+                "#),
+            ("rev6-no-transition", "DELETE FROM health_transitions WHERE resource_kind='adapter';"),
+            ("transition-pair", "UPDATE health_transitions SET status='unhealthy', reason_code='adapter.orchard.offline' WHERE receive_order=15;"),
+            ("transition-runtime", "UPDATE health_transitions SET runtime_id='run_019a0347-7a6b-7c4d-8e9f-0123456789ad' WHERE receive_order=15;"),
+            ("transition-observed", "UPDATE health_transitions SET observed_at='2026-11-25T12:00:09.123456789Z' WHERE receive_order=15;"),
+            ("transition-source", "UPDATE health_transitions SET source='core', source_observed_at=NULL WHERE receive_order=15;"),
+            ("transition-source-observed", "UPDATE health_transitions SET source_observed_at='2026-11-25T12:00:09.123456789Z' WHERE receive_order=15;"),
+            ("transition-time-offset", "UPDATE health_transitions SET source_observed_at='2026-11-25T13:00:08.123456789+01:00' WHERE receive_order=15;"),
+            ("head-evidence-mismatch", r#"UPDATE adapter_health_heads SET snapshot_json=replace(snapshot_json,'"evidence_at":"2026-11-25T12:00:08.123456789Z"','"evidence_at":"2026-11-25T12:00:09.123456789Z"');"#),
+        ]
+        for (name, sql) in device_cases {
+            let legacy = dir.join("$name.db")?
+            std.sys.Fs.write(legacy.clone(), std.sys.Fs.read(devices)?)?
+            mutate(legacy, sql)?
+            let target = dir.join("$name-target.db")?
+            copy_refused(legacy, target)?
+        }
+        let record_cases: Vec<(str, str)> = [
+            ("headless-transition-pair", r#"
+                DELETE FROM adapter_health_outbox;
+                DELETE FROM adapter_health_heads;
+                UPDATE health_transitions SET status='unhealthy', reason_code='hearth.stopped' WHERE receive_order=1;
+                "#),
+            ("headless-transition-observed", r#"
+                DELETE FROM adapter_health_outbox;
+                DELETE FROM adapter_health_heads;
+                UPDATE health_transitions SET observed_at='2026-12-26T03:56:42.136363000Z' WHERE receive_order=1;
+                "#),
+            ("headless-transition-runtime", r#"
+                DELETE FROM adapter_health_outbox;
+                DELETE FROM adapter_health_heads;
+                INSERT INTO adapter_runtimes(runtime_id,adapter_id,software_name,software_version,
+                    claimed_at,last_heartbeat_at,lease_expires_at,ended_at,end_reason)
+                VALUES ('run_01a2b07e-5d30-7589-8c6b-2411d98017c1','notify-legacy','notify-legacy','1',
+                    '2026-12-26T03:56:41.136363000Z',NULL,'2026-12-26T03:56:56.136363000Z',
+                    '2026-12-26T03:56:42.136363000Z','stopped');
+                UPDATE health_transitions SET runtime_id='run_01a2b07e-5d30-7589-8c6b-2411d98017c1' WHERE receive_order=1;
+                "#),
+        ]
+        for (name, sql) in record_cases {
+            let legacy = dir.join("$name.db")?
+            std.sys.Fs.write(legacy.clone(), std.sys.Fs.read(records)?)?
+            mutate(legacy, sql)?
+            let target = dir.join("$name-target.db")?
+            copy_refused(legacy, target)?
+        }
+    }
+}
+
+test "rejects derived revisions newer than or without a head" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let base = dir.join("devices-base.db")?
+        build_legacy(base, ["goose36", "devices"])?
+        let cases: Vec<(str, str)> = [
+            ("projection-newer", "UPDATE device_adapter_health_projection SET revision=7;"),
+            ("current-newer", "UPDATE entity_availability_current SET health_revision=7;"),
+            ("history-newer", "UPDATE health_transitions SET source_health_revision=7 WHERE receive_order=16;"),
+            ("projection-orphan", "INSERT INTO device_adapter_health_projection(adapter_id,revision,snapshot_json,last_message_id,applied_at) VALUES ('ghost',1,'{}','ahu_test','2026-11-25T12:00:00.123456789Z');"),
+            ("headless-projection-positive", r#"
+                DELETE FROM adapter_health_heads;
+                UPDATE entity_availability_current SET health_revision=0;
+                UPDATE health_transitions SET source_health_revision=NULL;
+                "#),
+            ("headless-current-positive", r#"
+                DELETE FROM adapter_health_heads;
+                DELETE FROM device_adapter_health_projection;
+                UPDATE health_transitions SET source_health_revision=NULL;
+                "#),
+            ("headless-history-positive", r#"
+                DELETE FROM adapter_health_heads;
+                DELETE FROM device_adapter_health_projection;
+                UPDATE entity_availability_current SET health_revision=0;
+                "#),
+        ]
+        for (name, sql) in cases {
+            let legacy = dir.join("$name.db")?
+            std.sys.Fs.write(legacy.clone(), std.sys.Fs.read(base)?)?
+            mutate(legacy, sql)?
+            let target = dir.join("$name-target.db")?
+            copy_refused(legacy, target)?
+        }
+    }
+}

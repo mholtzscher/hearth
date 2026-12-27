@@ -1,0 +1,54 @@
+namespace hearthd.core.agent
+
+test "Responses history retains opaque reasoning and exact argument digits" {
+    let raw = r#"{"role":"assistant","content":"","tool_calls":[{"id":"c","type":"function","function":{"name":"read","arguments":"{\"n\":9007199254740993}"}}],"extra":{"hearth_responses_output":"[{\"type\":\"reasoning\",\"encrypted_content\":\"private\"}]"}}"#
+    let m = decode_message("assistant", raw)?
+    assert encode_message(m)? == raw
+    let .Assistant(r) = m else { fail hearthd.storage.StorageError.InvalidColumn }
+    assert r.text.is_empty()
+    assert r.calls[0].arguments == r#"{"n":9007199254740993}"#
+}
+
+test "legacy assistants without continuation remain readable only" {
+    let m = decode_message("assistant", r#"{"role":"assistant","content":"ok"}"#)?
+    assert (try encode_message(m)) is .Err(.InvalidInput)
+}
+
+test "Go Chat retains reasoning, usage and optional Eino details across storage" {
+    let raw = r#"{"role":"assistant","content":"ok","response_meta":{"usage":{"prompt_tokens":8,"prompt_token_details":{"cached_tokens":5,"cache_write_tokens":1},"completion_tokens":2,"total_tokens":10,"completion_token_details":{"reasoning_tokens":1}}},"extra":{"hearth_go_chat_message":"{\"role\":\"assistant\",\"content\":\"ok\",\"reasoning_content\":\"private\"}"}}"#
+    let m = decode_message("assistant", raw)?
+    assert encode_message(m)? == raw
+    let .Assistant(r) = m else { fail hearthd.storage.StorageError.InvalidColumn }
+    assert r.text == "ok"
+    let .Some(c) = r.continuation else { fail hearthd.storage.StorageError.InvalidColumn }
+    assert c.matches(.OpenCodeGo) && c.matches(.Fireworks) && !c.matches(.OpenAI)
+    let .Some(u) = r.usage else { fail hearthd.storage.StorageError.InvalidColumn }
+    assert u.prompt_token_details.cached_tokens == 5 && u.prompt_token_details.cache_write_tokens == 1
+}
+
+test "partial usage defaults missing counters and legacy optional call fields decode" {
+    let raw = r#"{"role":"assistant","tool_calls":[{"id":"x","function":{"name":"read","arguments":"{}"}}],"response_meta":{"usage":{"prompt_tokens":3}},"extra":{"hearth_go_chat_message":"{\"role\":\"assistant\",\"content\":null}"}}"#
+    let m = decode_message("assistant", raw)?
+    let .Assistant(r) = m else { fail hearthd.storage.StorageError.InvalidColumn }
+    let .Some(u) = r.usage else { fail hearthd.storage.StorageError.InvalidColumn }
+    assert u.prompt_tokens == 3 && u.prompt_token_details.cached_tokens == 0
+    assert encode_message(m)?.contains(r#""type":"function""#)
+}
+
+test "invalid continuations and new malformed or repeated calls fail closed" {
+    let raw = r#"{"role":"assistant","extra":{"hearth_go_chat_message":"{\"role\":\"user\"}"}}"#
+    assert (try decode_message("assistant", raw)) is .Err(.InvalidColumn)
+    let call = ToolCall { id: "x", name: "read", arguments: "{}" }
+    let r = Response { text: "", calls: [call.clone(), call.clone()], continuation: .Some(.Responses("[]")) }
+    assert (try encode_message(.Assistant(r.clone()))) is .Err(.InvalidInput)
+    r.calls = [ToolCall { id: "x", name: "read", arguments: "1e" }]
+    assert (try encode_message(.Assistant(move r))) is .Err(.InvalidInput)
+}
+
+test "private Eino reasoning and unrelated provider extras survive a storage round trip" {
+    let raw = r#"{"role":"assistant","content":"answer","reasoning_content":"private","extra":{"trace":{"sequence":9007199254740993},"hearth_responses_output":"[]"}}"#
+    let m = decode_message("assistant", raw)?
+    let .Assistant(r) = m else { fail hearthd.storage.StorageError.InvalidColumn }
+    assert r.text == "answer"
+    assert std.json.Value.parse(encode_message(m)?)? == std.json.Value.parse(raw)?
+}

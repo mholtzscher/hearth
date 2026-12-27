@@ -1,0 +1,35 @@
+namespace hearthd.api
+
+priv fn command_page(mut db: hearthd.storage.Database, target: Target,
+    entity: Option<sdk.EntityId>, status: str, limit: u64, scoped: bool)
+    -> Response needs { hearthd.storage.SQLite } {
+    let resource = if scoped { "entity_commands" } else { "commands" }
+    let raw = if entity is .Some(id) { id.as_str().to_owned() } else { "" }
+    let cursor = target.query("cursor") ?? return problem(400, "invalid cursor")
+    let before: Option<hearthd.core.devices.CommandPosition> = if cursor is .Some(token) && !token.is_empty() {
+        let scope = CommandCursorScope { resource: resource.clone(), entity_id: raw.clone(), status: status.clone() }
+        .Some(command_position(token, scope) ?? return problem(400, "invalid cursor"))
+    } else { .None }
+    let page = hearthd.core.devices.list_commands(mut db, entity, status, before, limit, scoped) catch {
+        hearthd.core.devices.HistoryError.EntityNotFound => return command_problem(.MissingEntity),
+        hearthd.core.devices.HistoryError.InvalidPage => return problem(400, "invalid page"),
+        hearthd.storage.StorageError.Create(_) | hearthd.storage.StorageError.InvalidInput |
+        hearthd.storage.StorageError.SQLiteCode(_) | hearthd.storage.StorageError.Parameters |
+        hearthd.storage.StorageError.InvalidColumn | hearthd.storage.StorageError.Configuration => return command_problem(.Internal),
+    }
+    let body = "{\"items\":["
+    for i in 0..page.items.len() {
+        if i > 0 { body.push(",") }
+        body.push(command_body(page.items[i]))
+    }
+    body.push("]")
+    if page.more {
+        let last = page.items[page.items.len() - 1]
+        let next = CommandCursor { v: 1, resource: resource.clone(), entity_id: raw.clone(), status: status.clone(),
+            requested_at: std.time.format_rfc3339(last.requested_at), id: last.identity.id.as_str().to_owned() }
+        let token = encode_cursor(std.json.encode(next)) ?? return command_problem(.Internal)
+        body.push(",\"next_cursor\":\"$token\"")
+    }
+    body.push("}")
+    json(200, move body)
+}

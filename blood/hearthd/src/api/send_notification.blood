@@ -1,0 +1,86 @@
+namespace hearthd.api
+
+pub struct SendNotification {
+    pub destination: sdk.DestinationId,
+    pub title: str,
+    pub message: str,
+}
+
+@derive(Copy)
+pub enum SendProblem { NotFound, Method, TooLarge, Invalid, MissingDestination, Closed, Persistence }
+
+pub fn send_problem(reason: SendProblem) -> Response {
+    match reason {
+        .NotFound => problem(404, "not found")
+        .Method => problem(405, "method not allowed")
+        .TooLarge => problem(413, "request body too large")
+        .Invalid => problem(422, "invalid notification input")
+        .MissingDestination => problem(404, "notification destination not found")
+        .Closed => problem(503, "notification admission closed")
+        .Persistence => problem(500, "internal error")
+    }
+}
+
+priv fn valid_send_text(text: str, limit: u64, allow_blank: bool) -> bool {
+    let count: u64 = 0
+    let content = allow_blank
+    for c in text.chars() {
+        count += 1
+        if count > limit { return false }
+        if !std.text.is_whitespace(c) { content = true }
+    }
+    content
+}
+
+// Blood 0.0.23 replaces unpaired surrogate escapes during decoding.
+// Check pairing on the original bytes, skipping escaped backslashes.
+// The JSON cursor validates the rest of each escape.
+priv fn paired_surrogates(bytes: [u8]) -> bool {
+    let i: u64 = 0
+    let high = false
+    while i < bytes.len() {
+        if bytes[i] == '\\' && bytes.len() - i >= 6 && bytes[i + 1] == 'u'
+            && (bytes[i + 2] == 'D' || bytes[i + 2] == 'd') {
+            let digit = bytes[i + 3]
+            let low = (digit >= 'c' && digit <= 'f') || (digit >= 'C' && digit <= 'F')
+            if low != high { return false }
+            high = digit == '8' || digit == '9' || digit == 'a' || digit == 'A' || digit == 'b' || digit == 'B'
+            i += 6
+        } else {
+            if high { return false }
+            i += if bytes[i] == '\\' { 2 } else { 1 }
+        }
+    }
+    !high
+}
+
+pub fn send_notification(request: Request) -> SendNotification fails { SendProblem } {
+    let target = Target.parse(request.target) ?? fail .Invalid
+    let parts = target.segments
+    if parts.len() != 4 || parts[0] != "v1" || parts[1] != "notification-destinations"
+        || parts[3] != "notifications" || parts[2].is_empty() { fail .NotFound }
+    if request.method != .Post { fail .Method }
+    if request.body.len() > 1048576 { fail .TooLarge }
+    let destination = sdk.DestinationId.parse(parts[2]) ?? fail .Invalid
+    std.bytes.validate_utf8(request.body) catch { std.Malformed { .. } => fail .Invalid }
+    if !paired_surrogates(request.body) { fail .Invalid }
+    let cursor = std.json.Cursor.new(request.body)
+    // v0.46 decodes the last occurrence of each field, including escaped names.
+    let title: Option<str> = .Some("")
+    let message: Option<str> = .None
+    loop {
+        let .Some(field) = cursor.next_field() ?? fail .Invalid else { break }
+        let key = field.key_str() ?? fail .Invalid
+        let value: Option<str> = try field.value.as_str()
+        match key {
+            "title" => title = move value
+            "message" => message = move value
+            _ => fail .Invalid
+        }
+    }
+    if !cursor.at_end() { fail .Invalid }
+    let .Some(subject) = title else { fail .Invalid }
+    let .Some(text) = message else { fail .Invalid }
+    if !valid_send_text(subject, 256, true) || !valid_send_text(text, 2000, false) { fail .Invalid }
+    SendNotification { destination: move destination, title: move subject, message: move text }
+}

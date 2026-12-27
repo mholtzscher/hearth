@@ -1,0 +1,18 @@
+namespace hearthd.api
+
+test "path resolution precedes method selection and Allow is ordered" {
+    let path = Target.parse("/v1/dashboards/home?x=1")?
+    assert resolve(path.segments, .Get) == .Matched(.GetDashboard)
+    assert resolve(path.segments, .Options) == .Options("OPTIONS, DELETE, GET, PUT")
+    assert resolve(path.segments, .Head) == .Disallowed("OPTIONS, DELETE, GET, PUT")
+    assert resolve(Target.parse("/v1/labels/key")?.segments, .Get) == .Disallowed("OPTIONS, DELETE, PATCH")
+}
+
+test "literal suffixes and nonempty IDs require a complete path" {
+    for raw in ["/", "/v1/Devices", "/v1/devices/", "/v1/entities//commands", "/v1/entities/id/Commands",
+                "/v1/entities/id/commands/more", "/mcp", "/v1/agent/conversations/id/messages/stream"] {
+        assert resolve(Target.parse(raw)?.segments, .Options) == .Missing
+    }
+    assert resolve(Target.parse("/v1/entities/commands")?.segments, .Get) == .Matched(.GetEntity)
+    assert resolve(Target.parse("/v1/entities/commands/commands")?.segments, .Get) == .Matched(.ListEntityCommands)
+}

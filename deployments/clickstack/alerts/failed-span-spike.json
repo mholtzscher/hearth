@@ -6,7 +6,7 @@
   "thresholdType": "above_exclusive",
   "interval": "5m",
   "numConsecutiveWindows": 1,
-  "note": "More than 20 spans with Error status in five minutes. Error status appears only at a transport or system boundary: HTTP 5xx, a NATS transport or settlement failure, an MCP protocol or internal failure, or a model-provider failure. Open the Span faults search to find the failing ServiceName and SpanName.",
+  "note": "More than 20 spans with Error status in five minutes. Error status appears only on HTTP server spans: a 5xx response, or a failed response write or disconnect, which records no http.response.status_code. Open the Span faults search to find the failing route and method.",
   "tags": [
     "hearth"
   ],

@@ -1,0 +1,10 @@
+namespace hearthd
+
+pub struct ToolReply { pub slot: u64, pub result: tools.ToolResult }
+
+// Durable IDs already carry distinct prefixes. Slots belong to the caller;
+// dropping a transport connection cannot cancel work owned by Core.
+pub struct ToolWaiters { priv slots: Map<str, u64> }
+
+pub fn ToolWaiters.new() -> ToolWaiters { ToolWaiters { slots: Map.new() } }
+

@@ -1,0 +1,15 @@
+namespace levoit
+
+pub struct Settings {
+    priv email: str,
+    priv password: str,
+    priv time_zone: str,
+    priv poll_interval_ns: u64,
+}
+
+/// The shell resolves the IANA zone and defaults omitted values to UTC and one minute.
+pub fn Settings.new(move email: str, move password: str, move time_zone: str, poll_interval_ns: u64) -> Option<Settings> {
+    if email.trim().is_empty() || password.is_empty() || time_zone.is_empty() { return .None }
+    if poll_interval_ns < 30000000000 || poll_interval_ns > 3600000000000 { return .None }
+    .Some(Settings { email, password, time_zone, poll_interval_ns })
+}

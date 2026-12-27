@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# -ne 0 ]]; then
+  printf '%s\n' 'usage: scripts/simulator-start' >&2
+  exit 2
+fi
+
+core_port=${SIM_CORE_PORT:-}
+case $core_port in
+  ''|0*|*[!0-9]*)
+    printf '%s\n' 'simulator-start: SIM_CORE_PORT must be a numeric port from 1 to 65535' >&2
+    exit 2
+    ;;
+esac
+if (( ${#core_port} > 5 )); then
+  printf '%s\n' 'simulator-start: SIM_CORE_PORT must be a numeric port from 1 to 65535' >&2
+  exit 2
+fi
+if (( core_port > 65535 )); then
+  printf '%s\n' 'simulator-start: SIM_CORE_PORT must be a numeric port from 1 to 65535' >&2
+  exit 2
+fi
+
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+cd -- "$root"
+
+db=.data/simulator-stack/storage/hearthd.db
+if [[ -L $db ]]; then
+  printf 'simulator-start: refusing symlink at %s\n' "$db" >&2
+  exit 1
+fi
+if [[ -e $db && ! -f $db ]]; then
+  printf 'simulator-start: refusing non-regular path at %s\n' "$db" >&2
+  exit 1
+fi
+
+while IFS= read -r name; do
+  unset "$name"
+done < <(compgen -e HEARTHD_ || true)
+
+unset OTEL_EXPORTER_OTLP_ENDPOINT OTEL_EXPORTER_OTLP_HEADERS \
+  OTEL_EXPORTER_OTLP_TRACES_ENDPOINT OTEL_EXPORTER_OTLP_TRACES_HEADERS \
+  OTEL_EXPORTER_OTLP_LOGS_ENDPOINT OTEL_EXPORTER_OTLP_LOGS_HEADERS \
+  OTEL_EXPORTER_OTLP_METRICS_ENDPOINT OTEL_EXPORTER_OTLP_METRICS_HEADERS
+
+export OTEL_RESOURCE_ATTRIBUTES=deployment.environment=simulator
+headers=.data/clickstack/otlp-headers
+if [[ -f $headers ]]; then
+  clickstack_port=${SIM_CLICKSTACK_PORT:-}
+  case $clickstack_port in
+    ''|0*|*[!0-9]*)
+      printf '%s\n' 'simulator-start: SIM_CLICKSTACK_PORT must be a numeric port from 1 to 65534' >&2
+      exit 2
+      ;;
+  esac
+  if (( ${#clickstack_port} > 5 )); then
+    printf '%s\n' 'simulator-start: SIM_CLICKSTACK_PORT must be a numeric port from 1 to 65534' >&2
+    exit 2
+  fi
+  if (( clickstack_port > 65534 )); then
+    printf '%s\n' 'simulator-start: SIM_CLICKSTACK_PORT must be a numeric port from 1 to 65534' >&2
+    exit 2
+  fi
+  export OTEL_EXPORTER_OTLP_ENDPOINT="http://127.0.0.1:$((clickstack_port + 1))"
+  OTEL_EXPORTER_OTLP_HEADERS=$(cat -- "$headers")
+  export OTEL_EXPORTER_OTLP_HEADERS
+fi
+
+args=(
+  --config configs/scripted.simulator.yaml
+  --http-addr "127.0.0.1:${core_port}"
+  --sqlite-path "$db"
+)
+if [[ ! -e $db && ! -L $db ]]; then
+  args+=(--create)
+fi
+exec .data/blood-hearthd/bin/hearthd "${args[@]}"

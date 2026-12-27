@@ -1,0 +1,38 @@
+namespace hearthd
+
+priv fn advance_agent(mut app: Application, mut turns: AgentTurns, mut starters: StarterClients,
+    mut server: api.Server, mut db: storage.Database, mut supervisor: Supervisor, mut commands: Commands,
+    mut deliveries: Deliveries, mut invocations: Invocations, settings: config.Agent, assets: api.AgentAssets,
+    units: str)
+    needs { telemetry.Completion, storage.AdmissionCommit, storage.SQLite, core.Digest, api.Http,
+        transport.ModelIO, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    if !app.accepting || supervisor.stopping {
+        turns.stop(mut server)
+        starters.shutdown(mut server)
+        app.pending_agent.clear()
+        return
+    }
+
+    // Snapshot the inbox so synchronous reads resume on the next writer pass.
+    let pending = std.mem.replace(mut app.pending_agent, [])
+    let bridges: Vec<AgentBridge> = []
+    for outcome in move pending {
+        let next = turns.complete(mut server, mut db, move outcome)
+        if db.transaction_open() { return }
+        for bridge in move next { bridges.push(move bridge) }
+    }
+    let ready = turns.advance(mut server, mut db, settings, assets, app.catalog, units)
+    if db.transaction_open() { return }
+    for bridge in move ready { bridges.push(move bridge) }
+    for bridge in move bridges {
+        let target = ToolTarget.Agent { turn: bridge.turn, call_id: move bridge.call_id }
+        let queued: Vec<core.automations.Launch> = []
+        let immediate = dispatch_tool(mut app.sessions, mut db, mut supervisor, mut commands, mut deliveries,
+            mut invocations, bridge.call, move target, units, true) { move launch => queued.push(move launch) }
+        for launch in move queued { enqueue_launch(mut app.runs, move launch) }
+        if db.transaction_open() { return }
+        let .Some(outcome) = move immediate else { continue }
+        tool_output(mut app, mut server, move outcome)
+    }
+    starters.advance(mut server, mut db, app.timers.zone, units)
+}

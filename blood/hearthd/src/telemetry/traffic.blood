@@ -1,0 +1,107 @@
+namespace hearthd.telemetry
+
+priv const MAX_REQUESTS: u64 = 64
+
+priv struct PendingRequest {
+    priv context: Context,
+    priv parent: Option<Context>,
+    priv start_ns: u64,
+    priv start_mono_ns: u64,
+    priv method: str,
+    priv route: str,
+}
+
+/// Bounded writer-side in-flight request state. Stores only the method, route
+/// template, trace identity, parsed parent, and start time for delayed replies.
+pub struct Requests {
+    priv entries: Vec<Option<PendingRequest>>,
+    priv active: u64,
+}
+
+pub fn Requests.new() -> Requests {
+    let entries: Vec<Option<PendingRequest>> = Vec.filled<Option<PendingRequest>>(MAX_REQUESTS, .None)
+    Requests { entries: move entries, active: 0 }
+}
+
+/// One server span per tracked Core HTTP request.
+pub service Traffic {
+    fn begin(method: str, route: str, incoming: Option<str>) -> Option<Context>;
+    fn finish(context: Context, status: i32);
+}
+
+priv fn new_pending(context: Context, parent: Option<Context>,
+    start_ns: u64, start_mono_ns: u64, method: str, route: str) -> PendingRequest {
+    PendingRequest {
+        context: context,
+        parent: parent,
+        start_ns: start_ns,
+        start_mono_ns: start_mono_ns,
+        method: method.clone(),
+        route: route.clone(),
+    }
+}
+
+priv fn retain_pending(mut state: Requests, context: Context, parent: Option<Context>,
+    start_ns: u64, start_mono_ns: u64, method: str, route: str) -> bool {
+    if state.active >= MAX_REQUESTS { return false }
+    for i in 0..state.entries.len() {
+        if state.entries[i] is .None {
+            state.entries[i] = .Some(new_pending(context, parent, start_ns, start_mono_ns, method, route))
+            state.active += 1
+            return true
+        }
+    }
+    false
+}
+
+priv fn take_pending(mut state: Requests, context: Context) -> Option<PendingRequest> {
+    for i in 0..state.entries.len() {
+        if state.entries[i] is .Some(item) && item.context == context {
+            let .Some(pending) = std.mem.take(mut state.entries[i]) else { return .None }
+            state.active -= 1
+            return .Some(move pending)
+        }
+    }
+    .None
+}
+
+pub layer Traffic.Live(counts: view Shared<Mutex<Counts>>, requests: view Shared<Mutex<Requests>>): Traffic needs { std.sys.Clock, std.sys.Random } {
+    fn begin(method: str, route: str, incoming: Option<str>) -> Option<Context> {
+        let .Some(sampler) = sampling(counts) else { return .None }
+        let parent: Option<Context> = match incoming {
+            .Some(raw) => parse_traceparent(raw),
+            .None => .None,
+        }
+        let .Some(context) = start_context(sampler, parent) else { return .None }
+        let start_ns = clock_ns()
+        let start_mono_ns = std.sys.Clock.now()
+        let retained = requests.with { lock => lock.with { state =>
+            retain_pending(mut state, context, parent, start_ns, start_mono_ns, method, route)
+        } }
+        if !retained { return .None }
+        .Some(context)
+    }
+
+    fn finish(context: Context, status: i32) {
+        let pending = requests.with { lock => lock.with { state => take_pending(mut state, context) } }
+        let .Some(item) = pending else { return }
+        let PendingRequest { context: stored_context, parent, start_ns, start_mono_ns, method, route } = move item
+        let now_mono_ns = std.sys.Clock.now()
+        let elapsed_ns = if now_mono_ns <= start_mono_ns { 0 } else { now_mono_ns - start_mono_ns }
+        let end_ns = if elapsed_ns > std.u64.MAX - start_ns { std.u64.MAX } else { start_ns + elapsed_ns }
+        let name = "${method} ${route}"
+        let attributes: Vec<Label> = []
+        attributes.push(label("http.request.method", .Text(method.clone())))
+        attributes.push(label("http.route", .Text(route.clone())))
+        if status != 0 {
+            attributes.push(label("http.response.status_code", .Int(status.to_i64())))
+        }
+        let failed = status == 0 || (status >= 500 && status <= 599)
+        queue_span(counts, span(stored_context, parent, name, .Server, start_ns, end_ns, attributes, failed))
+    }
+}
+
+pub layer Traffic.Discard: Traffic {
+    fn begin(method: str, route: str, incoming: Option<str>) -> Option<Context> { .None }
+    fn finish(context: Context, status: i32) {}
+}

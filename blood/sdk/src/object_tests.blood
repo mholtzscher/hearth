@@ -1,0 +1,40 @@
+namespace sdk
+
+test "owned Function tree crosses a channel with sorted read-only members" {
+    let cell = std.sync.Channel.new<Object>(1)
+    defer std.sync.Channel.release(move cell)
+    let root = Object.parse(r#"{"z":null,"a":[{"x":1.00}]}"#)?
+    assert cell.try_send(move root).is_ok()
+    let .Ok(tree) = cell.try_recv() else {
+        assert false
+        return
+    }
+    assert tree.members()[0].key() == "a"
+    assert tree.members()[1].value() is .Null
+    assert tree.lookup("z") is .Some(.Null)
+    assert tree.lookup("absent").is_none()
+    assert tree.normalized() == r#"{"a":[{"x":1.00}],"z":null}"#
+}
+
+test "changing an owned array copy leaves the borrowed tree intact" {
+    let tree = Object.parse(r#"{"a":[1,2]}"#)?
+    let .Some(.Items(items)) = tree.lookup("a") else {
+        assert false
+        return
+    }
+    items.push(.Null)
+    assert items.len() == 3
+    assert tree.normalized() == r#"{"a":[1,2]}"#
+}
+
+test "a Function value crosses a channel without serializing the object" {
+    let cell = std.sync.Channel.new<Value>(1)
+    defer std.sync.Channel.release(move cell)
+    let v: Value = .Object(Object.parse(r#"{"nested":[true,{"x":1e-10000}]}"#)?)
+    assert cell.try_send(move v).is_ok()
+    let .Ok(.Object(o)) = cell.try_recv() else {
+        assert false
+        return
+    }
+    assert o.normalized() == r#"{"nested":[true,{"x":1e-10000}]}"#
+}

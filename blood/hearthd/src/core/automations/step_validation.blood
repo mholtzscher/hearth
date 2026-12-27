@@ -1,0 +1,89 @@
+namespace hearthd.core.automations
+
+priv struct StepBudget {
+    priv ids: Set<str>,
+    priv effects: u64,
+    priv conditions: u64,
+}
+
+priv fn step_slug(doc: std.json.Cursor, field: str) -> str fails { DefinitionError } {
+    let value = payload_text(doc, field) ?? fail .Invalid
+    let _ = sdk.EntityKey.parse(value) ?? fail .Invalid
+    move value
+}
+
+priv fn step_fingerprint(value: str) -> bool {
+    if value.len() != 74 || !value.starts_with("sha256-v1:") { return false }
+    for i in 10..74 {
+        let c = value.byte(i)
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return false }
+    }
+    true
+}
+
+priv fn step_content(json: str, field: BindingField) -> ValueBinding fails { DefinitionError } {
+    let binding = decode_binding_field(json, field) ?? fail .Invalid
+    if binding.body is .Literal(.Text(text)) {
+        if field == .Title && !fits(text, 256) { fail .Invalid }
+        if field == .Message && (!fits(text, 2000) || trimmed(text).is_empty()) { fail .Invalid }
+    }
+    move binding
+}
+
+// Bound nesting before asking the JSON cursor to skip any unknown value.
+priv fn check_steps_document(json: str) fails { DefinitionError } {
+    if json.len() > 131424 { fail .Invalid }
+    let depth: u64 = 0
+    let quoted = false
+    let escaped = false
+    for i in 0..json.len() {
+        let b = json.byte(i)
+        if escaped { escaped = false }
+        else if quoted && b == '\\' { escaped = true }
+        else if b == '"' { quoted = !quoted }
+        else if !quoted && (b == '[' || b == '{') {
+            depth += 1
+            if depth > 96 { fail .Invalid }
+        } else if !quoted && (b == ']' || b == '}') {
+            if depth == 0 { fail .Invalid }
+            depth -= 1
+        }
+    }
+    if depth != 0 || quoted { fail .Invalid }
+    check_document(json) ?? fail .Invalid
+}
+
+priv fn check_definition_steps(steps: [Step], ids: Vec<str>, mut count: u64) fails { DefinitionError } {
+    for step in steps {
+        match step.body() {
+            .If { conditions, then_steps, otherwise } => {
+                check_branch_ids(conditions, ids, mut count)?
+                check_definition_steps(then_steps, ids, mut count)?
+                if otherwise is .Some(arm) { check_definition_steps(arm, ids, mut count)? }
+            },
+            .Choose { branches, fallback } => {
+                for branch in branches {
+                    check_branch_ids(branch.conditions, ids, mut count)?
+                    check_definition_steps(branch.steps, ids, mut count)?
+                }
+                if fallback is .Some(arm) { check_definition_steps(arm, ids, mut count)? }
+            },
+            _ => (),
+        }
+    }
+}
+
+priv fn check_branch_ids(node: BranchCondition, ids: Vec<str>, mut count: u64) fails { DefinitionError } {
+    count += 1
+    if count > 256 { fail .Invalid }
+    match node {
+        .Trigger(_, names) => {
+            for name in names { if !ids.contains(name) { fail .Invalid } }
+        },
+        .All(_, children) => { for child in children { check_branch_ids(child, ids, mut count)? } },
+        .Any(_, children) => { for child in children { check_branch_ids(child, ids, mut count)? } },
+        .Not(_, child) => check_branch_ids(child, ids, mut count)?,
+        .Expression(_, _) => (),
+        .State(_) => (),
+    }
+}

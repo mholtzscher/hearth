@@ -1,0 +1,103 @@
+namespace hearthd.tools
+
+priv const FIRST_ENTITY: str = "ent_01950000-0000-7000-8000-000000000001"
+priv const SECOND_ENTITY: str = "ent_01950000-0000-7000-8000-000000000002"
+
+priv fn entity_fixture(mut db: hearthd.storage.Database) needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    db.batch("""
+        INSERT INTO devices(id,kind,name,created_at,updated_at)
+        VALUES('dev_01950000-0000-7000-8000-000000000001','monitor','Monitor','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z');
+        INSERT INTO adapter_bindings SELECT 'custom','station',id,'station',created_at,updated_at FROM devices;
+        INSERT INTO entities(id,device_id,name,name_override,type_id,support_json,enabled,created_at,updated_at)
+        SELECT 'ent_01950000-0000-7000-8000-000000000001',id,'Tree Pollen Level','Trees','hearth.numericsensor/v1',
+          '{"state":{"unit":"1","minimum":1,"maximum":5,"quantity_kind":"category_level"},"operations":{}}',0,created_at,updated_at FROM devices;
+        INSERT INTO entities(id,device_id,name,type_id,support_json,created_at,updated_at)
+        SELECT 'ent_01950000-0000-7000-8000-000000000002',id,'Indoor','hearth.dailyoutlook/v1',
+          '{"state":{"series":[{"key":"indoor","name":"Indoor","unit":"Cel","minimum":-50,"maximum":60,"quantity_kind":"temperature","scale":{"kind":"continuous","bands":[{"from":-50,"words":"Cool","concern":"neutral"},{"from":20,"words":"Warm","concern":"normal"}]}}]},"operations":{}}',
+          created_at,updated_at FROM devices;
+        INSERT INTO adapter_entity_mappings SELECT 'custom','station',id,id,id,created_at,updated_at FROM entities;
+        INSERT INTO health_transitions(resource_kind,entity_id,adapter_id,status,reason_code,source,observed_at)
+        SELECT 'entity',id,'custom','unknown','hearth.awaiting_entity_report','core',created_at FROM entities;
+        INSERT INTO labels SELECT 'lbl_01950000-0000-7000-8000-000000000001','Lab','lab','area',created_at,updated_at FROM devices;
+        INSERT INTO labels SELECT 'lbl_01950000-0000-7000-8000-000000000002','Local','local','tag',created_at,updated_at FROM devices;
+        UPDATE devices SET area_id=(SELECT id FROM labels WHERE kind='area');
+        INSERT INTO device_tags SELECT devices.id,labels.id FROM devices,labels WHERE labels.kind='tag';
+        INSERT INTO entity_tags SELECT entities.id,labels.id FROM entities,labels WHERE labels.kind='tag';
+        INSERT INTO observations(observation_id,adapter_id,entity_id,disposition,state_value_json,adapter_received_at,source_updated_at,observed_at)
+        SELECT replace(id,'ent_','obs_'),'custom',id,'applied',
+          CASE WHEN name='Indoor' THEN '{"periods":[{"date":"2026-01-02","values":{"indoor":20}}]}' ELSE '4' END,
+          created_at,NULL,'2026-01-01T00:00:01.120000000Z' FROM entities;
+        INSERT INTO entity_states SELECT entity_id,observation_id,state_value_json,adapter_received_at,source_updated_at,observed_at,receive_order FROM observations;
+        """)?
+}
+
+priv const AREA_ID: str = "lbl_01950000-0000-7000-8000-000000000001"
+
+test "Entity pages scope canonical selectors and minimize retained observations" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let run = hearthd.core.adapters.activate(mut db, "custom", "monitor", "1", at)?
+        let _ = hearthd.core.adapters.record_health(mut db, "custom", run, .Healthy, at, at)?
+        entity_fixture(mut db)?
+        let selector = "\"label_ids\":[\"$AREA_ID\"],\"types\":[\"hearth.numericsensor/v1\",\"hearth.dailyoutlook/v1\"]"
+        let first = list_entities(mut db, Parameters.parse("{$selector,\"limit\":1}")?, "us")
+        assert !first.is_error()
+        assert first.text().contains(r#""name":"Trees","type":"hearth.numericsensor/v1","enabled":false"#)
+        assert first.text().contains(r#""state":{"value":4,"observed_at":"2026-01-01T00:00:01.12Z"}"#)
+        assert first.text().contains(r#""name":"Lab","source":"device""#)
+        assert !first.text().contains("adapter_id") && !first.text().contains("observation_id")
+        let token = std.json.Cursor.new(first.text()).field("next_cursor")?.as_str()?
+        assert decode_cursor(token)? == "{\"v\":1,\"resource\":\"entities\",\"id\":\"$FIRST_ENTITY\",\"labels\":[\"$AREA_ID\"],\"types\":[\"hearth.dailyoutlook/v1\",\"hearth.numericsensor/v1\"]}"
+        let second = list_entities(mut db, Parameters.parse("{\"label_ids\":[\"$AREA_ID\",\"$AREA_ID\"],\"types\":[\"hearth.dailyoutlook/v1\",\"hearth.numericsensor/v1\"],\"units\":\"canonical\",\"cursor\":\"$token\"}")?, "us")
+        assert second.text().contains("\"indoor\":20") && !second.text().contains("next_cursor")
+        assert list_entities(mut db, Parameters.parse("{\"cursor\":\"$token\"}")?, "us").text().contains("invalid cursor")
+        assert list_entities(mut db, Parameters.parse("{${selector},\"device_id\":\"$FIRST_DEVICE\",\"cursor\":\"$token\"}")?, "us").text().contains("invalid cursor")
+        assert second.text().contains("/periods/0/values/indoor")
+        let detail = get_entity(mut db, Parameters.parse("{\"entity_id\":\"$SECOND_ENTITY\"}")?, "us")
+        assert detail.text().contains("\"indoor\":68") && detail.text().contains("observation_id")
+        assert detail.text().contains("evidence_at") && !detail.text().contains("source_updated_at")
+        assert detail.text().ends_with("\"operations\":{}}")
+        let .Some(item) = hearthd.core.devices.get_entity(mut db, sdk.EntityId.parse(FIRST_ENTITY)?)? else {
+            assert false
+            return
+        }
+        let receipt = entity_receipt(item)
+        assert receipt.text().contains(r#""name":"Trees","adapter_name":"Tree Pollen Level","name_override":"Trees","enabled":false"#)
+        assert !receipt.text().contains("state")
+    }
+}
+
+test "Entity reads reject invalid selectors and preserve missing state and supported commands" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let run = hearthd.core.adapters.activate(mut db, "custom", "monitor", "1", at)?
+        let _ = hearthd.core.adapters.record_health(mut db, "custom", run, .Healthy, at, at)?
+        entity_fixture(mut db)?
+        let args = Parameters.parse("{\"entity_id\":\"$FIRST_ENTITY\"}")?
+        db.batch("""
+            DELETE FROM entity_states;
+            UPDATE entities SET type_id='hearth.power/v1',support_json='{"state":{},"operations":{"set":{}}}';
+            """)?
+        let detail = get_entity(mut db, args, "us")
+        assert detail.text().contains("\"state\":null")
+        assert detail.text().contains(r#""operations":{"set":{"$schema":"https://json-schema.org/draft/2020-12/schema""#)
+        assert detail.text().contains(r#""properties":{"value":{"type":"boolean"}}"#)
+        assert list_entities(mut db, Parameters.parse(r#"{"types":["unknown"]}"#)?, "us").text().contains("invalid_selector")
+        assert list_entities(mut db, Parameters.parse(r#"{"label_ids":["lbl_01950000-0000-7000-8000-000000000099"]}"#)?, "us").text().contains("label_not_found")
+        assert list_entities(mut db, Parameters.parse(r#"{"label_ids":[null]}"#)?, "us").text().contains("invalid_label_id")
+        assert list_entities(mut db, Parameters.parse(r#"{"label_ids":null}"#)?, "us").text().contains("invalid_label_id")
+        assert list_entities(mut db, Parameters.parse(r#"{"device_id":null}"#)?, "us").text().contains("device_id must not be null")
+        assert list_entities(mut db, Parameters.parse(r#"{"units":"us"}"#)?, "us").text() ==
+            r#"{"diagnostics":[{"code":"constraint_violation","path":"/units"}],"failure_code":"invalid_arguments","message":"invalid tool arguments"}"#
+        assert get_entity(mut db, Parameters.parse(r#"{"entity_id":"bad"}"#)?, "us").text().contains("invalid_entity_id")
+        assert get_entity(mut db, Parameters.parse(r#"{"entity_id":"ent_01950000-0000-7000-8000-000000000099"}"#)?, "us").text().contains("entity_not_found")
+    }
+}

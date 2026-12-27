@@ -1,0 +1,9 @@
+namespace sdk
+
+/// Cooperative cancellation and the next required worker loop turn.
+/// Replace the deadline when servicing it. Clear it with None while idle
+/// or awaiting asynchronous completion without a scheduled turn.
+pub service Turn {
+    fn cancelled() -> bool;
+    fn schedule(next: Option<Deadline>);
+}

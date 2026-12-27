@@ -1,0 +1,44 @@
+namespace hearthd.api
+
+priv fn invocation_request(body: str) -> Request {
+    Request { token: Token { id: 1 }, method: .Post, target: "/v1/adapters/bridge/functions/inspect/invocations",
+        body: std.bytes.of_str(body) }
+}
+
+test "invocation requires both fields and preserves exact arguments even with a non-JSON media header" {
+    let rev = "afc_01912345-1234-7123-8123-123456789abc"
+    let exact = r#"{"n":9007199254740993,"tiny":1e-10000}"#
+    let body = "{\"catalog_revision\":\"$rev\",\"arguments\":$exact}"
+    let input = parse_invocation(invocation_request(body), .Some("text/plain"))?
+    assert input.revision.as_str() == rev && input.arguments.normalized() == exact
+    for bad in [body.replace(exact, "null"), body.replace(exact, r#"{"n":1,"n":2}"#),
+        body.replace(exact, r#"{"n":1e400}"#), body.replace(exact, r#"{},"arguments":{}"#),
+        "{\"catalog_revision\":\"$rev\"}", "$body{}"] {
+        let _ = parse_invocation(invocation_request(bad), .None) catch {
+            err => {
+                assert invocation_problem(err).status == 422
+                continue
+            }
+        }
+        assert false
+    }
+}
+
+test "invocation body limit is inclusive and empty requests use the framework problem" {
+    let body = r#"{"catalog_revision":"afc_01912345-1234-7123-8123-123456789abc","arguments":{}}"#
+    let req = invocation_request(body)
+    while req.body.len() < 131072 { req.body.push(' ') }
+    assert parse_invocation(req, .None)?.arguments.normalized() == "{}"
+    req.body.push(' ')
+    let _ = parse_invocation(req, .Some("application/json")) catch {
+        error => {
+            let response = invocation_problem(error)
+            assert response.status == 413 && response.content_type == "application/problem+json"
+            assert !response.body.contains("code")
+            let empty = invocation_problem(.Empty)
+            assert empty.status == 422 && !empty.body.contains("code")
+            return
+        }
+    }
+    assert false
+}

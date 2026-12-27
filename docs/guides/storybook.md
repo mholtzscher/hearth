@@ -1,9 +1,10 @@
 # Develop the dashboard with Storybook
 
 Storybook runs the production React components with Hearth's dark theme and
-synthetic Core HTTP responses. Core, NATS, model credentials, and physical devices
-are not needed. These stories verify browser component behavior, not backend
-semantics or device compatibility.
+synthetic Core HTTP responses. A running `hearthd`, provider services, model
+credentials, and devices are not needed. All story fixtures are synthetic; do
+not use household data or messages. These stories verify browser component
+behavior, not backend semantics or device compatibility.
 
 Paths beginning `.storybook/` or `src/`, and `.pnpmfile.cjs`, are relative to
 `web/`. Other paths and all commands in this guide are relative to the repository

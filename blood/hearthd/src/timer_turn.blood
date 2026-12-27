@@ -1,0 +1,58 @@
+namespace hearthd
+
+// Consume each admitted batch before checking drain and entering the other turn.
+priv enum TimerTurn {
+    Idle,
+    Admitted(core.automations.TimerBatch),
+    StopWriter,
+}
+
+priv fn stop_timers(mut timers: AutomationTimers) {
+    timers.stopped = true
+    timers.backlog = false
+}
+
+priv fn timer_failure(mut timers: AutomationTimers, source: str, reason: str) -> TimerTurn needs { std.sys.Stdio } {
+    stop_timers(mut timers)
+    std.sys.Stdio.eprintln("hearthd: $source admission failed: $reason")
+    .StopWriter
+}
+
+priv fn sequence_turn(mut timers: AutomationTimers, mut db: storage.Database, accepting: bool)
+    -> TimerTurn needs { telemetry.Completion, storage.SQLite, storage.AdmissionCommit, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    if !accepting { stop_timers(mut timers) }
+    if timers.stopped { return .Idle }
+    let at = std.sys.Clock.wall()
+    let second = timer_second(at)
+    if !timers.backlog && second == timers.sequence_second { return .Idle }
+    timers.sequence_second = second
+    let batch = core.automations.admit_timer_batch(mut db, at, at, 100) catch {
+        core.automations.AdmissionError.RolledBack(_) => return timer_failure(mut timers, "sequence", "rollback")
+        core.automations.AdmissionError.IndeterminateCleaned(_) => return timer_failure(mut timers, "sequence", "indeterminate-cleaned")
+        core.automations.AdmissionError.Unresolved(_) => return timer_failure(mut timers, "sequence", "unresolved")
+        storage.StorageError.Create(_) | storage.StorageError.InvalidInput | storage.StorageError.SQLiteCode(_)
+        | storage.StorageError.Parameters | storage.StorageError.InvalidColumn | storage.StorageError.Configuration
+        | std.os.Errno { .. } => return timer_failure(mut timers, "sequence", "precommit failure")
+    }
+    timers.backlog = batch.backlog
+    .Admitted(move batch)
+}
+
+priv fn schedule_turn(mut timers: AutomationTimers, mut db: storage.Database, accepting: bool)
+    -> TimerTurn needs { telemetry.Completion, storage.SQLite, storage.AdmissionCommit, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    if !accepting { stop_timers(mut timers) }
+    if timers.stopped { return .Idle }
+    let at = std.sys.Clock.wall()
+    let second = timer_second(at)
+    if second == timers.schedule_second { return .Idle }
+    timers.schedule_second = second
+    let launches = core.automations.admit_schedule(mut db, at, timers.zone) catch {
+        core.automations.AdmissionError.RolledBack(_) => return timer_failure(mut timers, "schedule", "rollback")
+        core.automations.AdmissionError.IndeterminateCleaned(_) => return timer_failure(mut timers, "schedule", "indeterminate-cleaned")
+        core.automations.AdmissionError.Unresolved(_) => return timer_failure(mut timers, "schedule", "unresolved")
+        storage.StorageError.Create(_) | storage.StorageError.InvalidInput | storage.StorageError.SQLiteCode(_)
+        | storage.StorageError.Parameters | storage.StorageError.InvalidColumn | storage.StorageError.Configuration
+        | std.os.Errno { .. } => return timer_failure(mut timers, "schedule", "precommit failure")
+    }
+    .Admitted(core.automations.TimerBatch { launches: move launches, backlog: false })
+}

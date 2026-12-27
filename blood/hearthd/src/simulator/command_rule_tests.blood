@@ -1,0 +1,15 @@
+namespace hearthd.simulator
+
+test "explicit command overrides preserve parameter and availability policies" {
+    let rule = parse_rule(r#"{"behavior":"accept-and-publish","apply_parameters":false,"mark_available":true}"#)?
+    assert rule is .Accept { publish: true, apply_parameters: false, mark_available: true }
+    assert parse_rule(r#"{"behavior":"reject"}"#)? is .Reject("simulated rejection")
+    assert parse_rule(r#"{"behavior":"reject","reason":"upstream"}"#)? is .Reject("upstream")
+}
+
+test "reject cannot repair availability and accept cannot supply a rejection reason" {
+    for bad in [r#"{"behavior":"reject","mark_available":true}"#, r#"{"reason":"bad"}"#, r#"{"behavior":"other"}"#] {
+        assert (try parse_rule(bad)) is .Err(.Command)
+    }
+    assert (try commands(r#"{"other":{}}"#, r#"{"operations":{"set":{}}}"#)) is .Err(.Command)
+}

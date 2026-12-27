@@ -1,0 +1,136 @@
+namespace ecowitt
+
+priv fn sample_report(body: str) -> Report needs { Identity } fails { ReportError } {
+    let received = std.time.Timestamp { ns: 1789223404000000000 }
+    let key = Passkey.parse("0123456789abcdef0123456789abcdef") ?? { fail .Malformed }
+    parse_report(body, received, key)?
+}
+
+priv fn sample_body() -> str {
+    "PASSKEY=0123456789ABCDEF0123456789abcdef&stationtype=GW2000B_V3.3.2&dateutc=2026-09-12+14%3A30%3A00"
+}
+
+test "GW2000 identity is decoded and malformed readings leave siblings intact" {
+    provide { Identity } {
+        let body = "${sample_body()}&tempf=bad&humidity=85&&extra=%3b%26%2B=&flag&"
+        let report = sample_report(body)?
+        assert report.fields.len() == 6
+        assert !report.fields.contains("PASSKEY")
+        assert report.fields.lookup("humidity") == .Some("85")
+        assert report.fields.lookup("tempf") == .Some("bad")
+        assert report.fields.lookup("extra") == .Some(";&+=")
+        assert report.fields.lookup("flag") == .Some("")
+        assert report.signature.dateutc == "2026-09-12 14:30:00"
+        assert report.source_at == .Some(std.time.Timestamp { ns: 1789223400000000000 })
+        let same = sample_report(body)?
+        assert report.signature == same.signature
+        for changed in [body.replace("85", "86"), body.replace("+", "%20")] {
+            let other = sample_report(changed)?
+            assert report.signature != other.signature
+        }
+    }
+}
+
+test "non-UTF8 measurement bytes preserve healthy siblings and raw identity" {
+    provide { Identity } {
+        let body = "${sample_body()}&tempf=%FF&humidity=85"
+        let report = sample_report(body)?
+        assert report.fields.lookup("tempf") == .Some("�")
+        assert report.fields.lookup("humidity") == .Some("85")
+        let other = sample_report(body.replace("%FF", "%FE"))?
+        assert report.signature != other.signature
+        assert (try sample_report(body.replace("ABCDEF", "%FF"))) is .Err(.Malformed)
+    }
+}
+
+test "opaque keys preserve siblings and stay separate from UTF-8 replacement characters" {
+    provide { Identity } {
+        let body = "${sample_body()}&%ff=a&%FE=b&%EF%BF%BD=text&humidity=85"
+        let report = sample_report(body)?
+        assert report.fields.len() == 4
+        assert report.fields.lookup("�") == .Some("text")
+        assert report.fields.lookup("humidity") == .Some("85")
+    }
+}
+
+test "opaque duplicate detection compares decoded key bytes" {
+    provide { Identity } {
+        let body = sample_body()
+        for suffix in ["&%ff=a&%FF=b", "&x%fe&%78%FE=2"] {
+            assert (try sample_report("$body$suffix")) is .Err(.DuplicateField)
+        }
+    }
+}
+
+test "opaque keys count toward the same field limit as text keys" {
+    provide { Identity } {
+        let body = sample_body()
+        for i in 0..252 { body.push("&f$i=1") }
+        body.push("&%ff=a")
+        assert (try sample_report(body)).is_ok()
+        assert (try sample_report("$body&%fe=b")) is .Err(.FieldLimit)
+        assert (try sample_report("$body&extra")) is .Err(.FieldLimit)
+    }
+}
+
+test "wire and identity failures expose only their classification" {
+    provide { Identity } {
+        let body = sample_body()
+        for suffix in ["&=x", "&a=%", "&a=%z1", "&%ff=%zz", ";other=x", "&%1=x"] {
+            assert (try sample_report("$body$suffix")) is .Err(.Malformed)
+        }
+        for suffix in ["&%50ASSKEY=x", "&tempf=1&%74empf=2"] {
+            assert (try sample_report("$body$suffix")) is .Err(.DuplicateField)
+        }
+        for name in ["PASSKEY", "dateutc", "stationtype"] {
+            assert (try sample_report(body.replace(name, "other"))) is .Err(.MissingIdentity)
+        }
+        assert (try sample_report(body.replace("GW2000", "GW1100"))) is .Err(.UnexpectedStationType)
+        assert (try sample_report(body.replace("ABCDEF", "abcdef0"))) is .Err(.Malformed)
+        assert (try sample_report(body.replace("ABCDEF", "abcdeg"))) is .Err(.Malformed)
+        assert (try sample_report(body.replace("ABCDEF", "abcde0"))) is .Err(.WrongPasskey)
+    }
+}
+
+test "limits are inclusive and count PASSKEY" {
+    provide { Identity } {
+        let body = sample_body()
+        for i in 0..253 { body.push("&f$i=1") }
+        assert (try sample_report(body)).is_ok()
+        assert (try sample_report("$body&extra")) is .Err(.FieldLimit)
+        while body.len() < 65_536 { body.push("x") }
+        assert (try sample_report(body)).is_ok()
+        body.push("x")
+        assert (try sample_report(body)) is .Err(.TooLarge)
+    }
+}
+
+test "untrusted clocks suppress only the optional source time" {
+    provide { Identity } {
+        for date in ["2000-01-01 00:00:00", "2026-09-12 14:35:04", "2024-02-29 12:00:00",
+            "1999-12-31 23:59:59", "2026-09-12 14:35:05", "2025-02-29 00:00:00",
+            "2016-12-31 23:59:60", "2026-09-12T14:30:00", "unknown"] {
+            let body = sample_body().replace("2026-09-12+14%3A30%3A00", date)
+            let report = sample_report(body)?
+            let valid = date == "2000-01-01 00:00:00" || date == "2026-09-12 14:35:04" || date == "2024-02-29 12:00:00"
+            assert report.source_at.is_some() == valid
+        }
+    }
+}
+
+test "station clock accepts Go layout fractions and single-digit hours at nanosecond precision" {
+    provide { Identity } {
+        for date in ["2026-09-12 9:30:00.12345678999", "2026-09-12  09:30:00,123456789"] {
+            let body = sample_body().replace("2026-09-12+14%3A30%3A00", date)
+            let report = sample_report(body)?
+            assert report.source_at == .Some(std.time.Timestamp { ns: 1789205400123456789 })
+        }
+    }
+    let received = std.time.Timestamp { ns: 1789223404500000000 }
+    assert source_time("2026-09-12 14:35:04,5", received) == .Some(std.time.Timestamp { ns: 1789223704500000000 })
+    for date in ["2026-09-12 14:35:04.500000001", "2026-09-12 14:30:00.", "2026-09-12 9:30:00,123456789x",
+        "2016-12-31 23:59:60.1", "2026-09-12 9:3:00", "2026-09-12 09:30:00Z", "2026-09-12 09:30:00+01:00",
+        "2026-09-1é 09:30:00", "2026-09-12 9:30:0é", "2026-09-12 09:30:00.é", "2026-09-12          "] {
+        assert source_time(date, received).is_none()
+    }
+}

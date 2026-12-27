@@ -1,0 +1,217 @@
+namespace sdk
+
+priv fn spec(key: str, external: str) -> EntitySpec fails { IdentityError, MeasurementError, BindingError } {
+    EntitySpec.new(EntityKey.parse(key)?, external, "Tree Pollen Level", .Numeric(Category.new(1, 5)?.numeric(.None)?), .None)?
+}
+
+priv fn outlook_support() -> OutlookSupport fails { OutlookError, MeasurementError } {
+    let bands: Vec<Band> = [Band.new(1.0, "Low", .Normal)?, Band.new(2.0, "High", .High)?]
+    let support = Category.new(1, 2)?.numeric(.Some(Scale.new(.Category, move bands)?))?
+    OutlookSupport.new([
+        Series.new(SeriesKey.parse("level")?, "Level", move support, .None)?,
+    ])?
+}
+
+test "binding accepts exactly one through 64 entities" {
+    let counts: Vec<u64> = [0, 1, 64, 65]
+    for n in counts {
+        let items: Vec<EntitySpec> = []
+        for i in 0..n {
+            items.push(spec("key-${i}", "location/${i}")?)
+        }
+        let key = BindingKey.parse("location")?
+        let device = DeviceSpec.new("Station", .None)?
+        let result = try binding(move key, move device, move items)
+        if n == 0 || n == 65 {
+            assert result is .Err(.EntityCount)
+        } else {
+            let site = result?
+            assert site.entities().len() == n
+            assert site.entities()[0].initially_enabled()
+            assert site.key() == BindingKey.parse("location")?
+            assert site.device().name() == "Station"
+            assert site.entities()[0].key().as_str() == "key-0"
+            assert site.entities()[0].external_id() == "location/0"
+            assert site.entities()[0].name() == "Tree Pollen Level"
+        }
+    }
+}
+
+test "duplicate entity keys and external ids are independently rejected" {
+    let keys: Vec<EntitySpec> = [spec("a", "one")?, spec("a", "two")?]
+    let ids: Vec<EntitySpec> = [spec("a", "one")?, spec("b", "one")?]
+    let key = BindingKey.parse("location")?
+    let device = DeviceSpec.new("Station", .None)?
+    assert (try binding(move key, move device, move keys)) is .Err(.DuplicateKey)
+    let other = BindingKey.parse("location")?
+    let station = DeviceSpec.new("Station", .None)?
+    assert (try binding(move other, move station, move ids)) is .Err(.DuplicateExternalId)
+}
+
+test "descriptor lengths count Unicode scalars" {
+    let name = ""
+    for _ in 0..128 { name.push("é") }
+    let external = "${name}${name}"
+    assert (try DeviceSpec.new(name, .Some(external.clone()))).is_ok()
+    assert (try DeviceSpec.new("${name}a", .None)) is .Err(.InvalidName)
+    assert (try DeviceSpec.new(name, .Some("${external}a"))) is .Err(.InvalidExternalId)
+    assert (try DeviceSpec.new("", .None)) is .Err(.InvalidName)
+    let spec_name = ""
+    for _ in 0..128 { spec_name.push("é") }
+    let key = EntityKey.parse("pollen")?
+    assert (try EntitySpec.new(move key, "external", spec_name, .Power, .None)) is .Ok(_)
+}
+
+test "pollen levels include both endpoints and exclude the pollen count" {
+    assert (try Category.new(5, 1)) is .Err(.InvalidBounds)
+    assert (try Category.new(1, 1)) is .Err(.InvalidBounds)
+    let category = Category.new(1, 5)?
+    assert category.minimum() == 1 && category.maximum() == 5
+    let support = category.numeric(.None)?
+    assert support.quantity().minimum() == 1.0 && support.quantity().maximum() == 5.0
+    assert support.quantity().kind() == .Some(.CategoryLevel)
+    let valid: Vec<f64> = [1.0, 4.0, 5.0]
+    for level in valid {
+        let value = support.measure(level)?
+        assert value.value() == level
+        assert value.support().quantity().kind() == .Some(.CategoryLevel)
+    }
+    let invalid: Vec<f64> = [0.0, 0.9, 5.1, 6.0]
+    for level in invalid {
+        assert (try support.measure(level)) is .Err(.OutOfRange)
+    }
+}
+
+test "device descriptors default to sensor and expose the canonical kind spelling" {
+    let defaulted = DeviceSpec.new("Default", .None)?
+    assert defaulted.kind() == .Sensor && defaulted.name() == "Default"
+    assert defaulted.external_id().is_none()
+    assert DeviceSpec.new("Device", .Some("ext"), .Light)?.external_id() is .Some("ext")
+    assert DeviceSpec.new("Device", .None, .Light)?.kind().as_str() == "light"
+    assert DeviceSpec.new("Device", .None, .Relay)?.kind().as_str() == "relay"
+    assert DeviceSpec.new("Device", .None, .Sensor)?.kind().as_str() == "sensor"
+    assert DeviceSpec.new("Device", .None, .AirPurifier)?.kind().as_str() == "air-purifier"
+    assert DeviceSpec.new("Device", .None, .Lock)?.kind().as_str() == "lock"
+    assert DeviceSpec.new("Device", .None, .Cover)?.kind().as_str() == "cover"
+    assert DeviceSpec.new("Device", .None, .Thermostat)?.kind().as_str() == "thermostat"
+    assert DeviceSpec.new("Device", .None, .Speaker)?.kind().as_str() == "speaker"
+    assert (try DeviceSpec.new("", .None)) is .Err(.InvalidName)
+    assert (try DeviceSpec.new("Device", .Some(""))) is .Err(.InvalidExternalId)
+}
+
+test "unified support type ids match the entity type vocabulary" {
+    let numeric: Support = .Numeric(Category.new(1, 5)?.numeric(.None)?)
+    let power: Support = .Power
+    let cover: Support = .Cover(CoverSupport { set: true, stop: false })
+    let light: Support = .Light(.Brightness)
+    let bounds = ClimateRange.new(MilliCelsius(0), MilliCelsius(30000))?
+    let climate: Support = .Climate(ClimateSupport.new([.Heat], [], bounds, .Some(HumidityRange.new(ClimateHumidity(0.0), ClimateHumidity(100.0))?), [.Mode])?)
+    let media: Support = .Media(MediaSupport.new([.SetMuted], [])?)
+    let setting: Support = .Setting(SettingSupport.enumeration(["quiet"])?)
+    let sensor: Support = .Sensor(.RelativeHumidity)
+    let forecast: Support = .Forecast(.Hourly)
+    let outlook: Support = .DailyOutlook(outlook_support()?)
+    let event: Support = .EnumEvent(EventSupport.new([EventName.parse("press")?])?)
+    let supports: Vec<Support> = [move numeric, move power, move cover, move light, move climate,
+        move media, move setting, move sensor, move forecast, move outlook, move event]
+    let ids: Vec<str> = ["hearth.numericsensor/v1", "hearth.power/v1", "hearth.cover/v1",
+        "hearth.brightness/v1", "hearth.thermostat/v1", "hearth.mediaplayer/v1",
+        "hearth.enumsetting/v1", "hearth.relativehumidity/v1", "hearth.hourlyforecast/v1",
+        "hearth.dailyoutlook/v1", "hearth.enumevent/v1"]
+    for i in 0..supports.len() {
+        assert supports[i].type_id() == ids[i]
+    }
+}
+
+test "unified support compatibility follows each subsystem rule" {
+    let old_numeric: Support = .Numeric(NumericSupport.sensor(.None, "%", 0.0, 100.0, .None)?)
+    let next_numeric: Support = .Numeric(NumericSupport.sensor(.Some(.RelativeHumidity), "%", 10.0, 90.0, .None)?)
+    assert old_numeric.compatible(next_numeric)
+    assert !next_numeric.compatible(old_numeric)
+    assert !old_numeric.compatible(.Numeric(NumericSupport.sensor(.None, "V", 0.0, 100.0, .None)?))
+    assert old_numeric.compatible(old_numeric)
+    let power: Support = .Power
+    let cover: Support = .Cover(CoverSupport { set: true, stop: false })
+    let light: Support = .Light(.Brightness)
+    let climate: Support = .Climate(ClimateSupport.new([.Heat], [], ClimateRange.new(MilliCelsius(0), MilliCelsius(0))?, .Some(HumidityRange.new(ClimateHumidity(50.0), ClimateHumidity(50.0))?), [])?)
+    let media: Support = .Media(MediaSupport.new([], [])?)
+    let setting: Support = .Setting(SettingSupport.enumeration(["a"])?)
+    let binary: Support = .Sensor(.Binary(.None))
+    let contact: Support = .Sensor(.Binary(.Some(.Contact)))
+    let pressure: Support = .Sensor(.Pressure)
+    let daily: Support = .Forecast(.Daily)
+    let outlook: Support = .DailyOutlook(outlook_support()?)
+    let event: Support = .EnumEvent(EventSupport.new([EventName.parse("press")?])?)
+    assert power.compatible(.Power)
+    assert !power.compatible(.Cover(CoverSupport { set: true, stop: true }))
+    assert cover.compatible(.Cover(CoverSupport { set: false, stop: true }))
+    assert light.compatible(.Light(.Brightness))
+    assert !light.compatible(.Light(.Hs))
+    assert climate.compatible(.Climate(ClimateSupport.new([.Off], [], ClimateRange.new(MilliCelsius(0), MilliCelsius(0))?, .Some(HumidityRange.new(ClimateHumidity(50.0), ClimateHumidity(50.0))?), [])?))
+    assert media.compatible(.Media(MediaSupport.new([.SetMuted], [])?))
+    assert setting.compatible(.Setting(SettingSupport.enumeration(["b"])?))
+    assert !setting.compatible(.Setting(SettingSupport.action(["a"])?))
+    assert binary.compatible(.Sensor(.Binary(.Some(.Contact))))
+    assert !contact.compatible(.Sensor(.Binary(.None)))
+    assert !pressure.compatible(.Sensor(.Speed))
+    assert daily.compatible(.Forecast(.Daily))
+    assert !daily.compatible(.Forecast(.Hourly))
+    assert outlook.compatible(.DailyOutlook(outlook_support()?))
+    assert !outlook.compatible(.Power)
+    assert event.compatible(.EnumEvent(EventSupport.new([EventName.parse("release")?])?))
+    assert !event.compatible(.Power)
+}
+
+test "unified support acceptance requires the matching reportable state" {
+    let numeric: Support = .Numeric(Category.new(1, 5)?.numeric(.None)?)
+    assert numeric.accepts(.Numeric(Category.new(1, 5)?.numeric(.None)?.measure(3.0)?))
+    let outside = Category.new(1, 10)?.numeric(.None)?.measure(6.0)?
+    assert !numeric.accepts(.Numeric(move outside))
+    assert !numeric.accepts(.Power(true))
+    let power: Support = .Power
+    let cover: Support = .Cover(CoverSupport { set: true, stop: true })
+    let light: Support = .Light(.Brightness)
+    let media: Support = .Media(MediaSupport.new([], [])?)
+    assert power.accepts(.Power(false))
+    assert !power.accepts(.Numeric(Category.new(1, 5)?.numeric(.None)?.measure(3.0)?))
+    assert cover.accepts(.Cover(CoverState { position: CoverPosition(1), motion: .Idle }))
+    assert !cover.accepts(.Power(true))
+    assert light.accepts(.Light(.Brightness(Brightness(50))))
+    assert !light.accepts(.Light(.Mode(.Hs)))
+    let bounds = ClimateRange.new(MilliCelsius(0), MilliCelsius(30000))?
+    let climate: Support = .Climate(ClimateSupport.new([.Heat], [], bounds, .Some(HumidityRange.new(ClimateHumidity(0.0), ClimateHumidity(100.0))?), [.Mode])?)
+    assert climate.accepts(.Climate(ClimateState { mode: .Heat }))
+    assert !climate.accepts(.Climate(ClimateState { mode: .Off }))
+    assert media.accepts(.Media(MediaState.new(.Unknown, .Unknown)?))
+    assert !media.accepts(.Power(true))
+    let enumeration: Support = .Setting(SettingSupport.enumeration(["quiet"])?)
+    assert enumeration.accepts(.Setting(.Enumeration(SettingLabel.new("quiet")?)))
+    assert !enumeration.accepts(.Setting(.Enumeration(SettingLabel.new("loud")?)))
+    let action: Support = .Setting(SettingSupport.action(["press"])?)
+    assert !action.accepts(.Setting(.Enumeration(SettingLabel.new("press")?)))
+    assert !action.accepts(.Setting(.Lock(.Locked)))
+    let humidity: Support = .Sensor(.RelativeHumidity)
+    let pressure: Support = .Sensor(.Pressure)
+    assert humidity.accepts(.Sensor(SensorState.number(.RelativeHumidity, 50.0)?))
+    assert !pressure.accepts(.Sensor(SensorState.number(.RelativeHumidity, 50.0)?))
+    let weather = ForecastWeather.new(ForecastStart.parse("2026-11-09T19:00:00Z")?, .None, .None, Map.new())?
+    let hour = HourlyPeriod.new(weather, .None, .None)?
+    let forecast: Support = .Forecast(.Hourly)
+    assert forecast.accepts(.Forecast(.Hourly(HourlyForecast.new([move hour])?)))
+    assert !forecast.accepts(.Forecast(.Daily(DailyForecast.new([DailyPeriod.new(ForecastWeather.new(ForecastStart.parse("2026-11-09T19:00:00Z")?, .None, .None, Map.new())?, Date.parse("2026-11-09")?, .None, .None)?])?)))
+    let event: Support = .EnumEvent(EventSupport.new([EventName.parse("press")?])?)
+    assert !event.accepts(.Power(true))
+    assert !event.accepts(.Setting(.Enumeration(SettingLabel.new("press")?)))
+    let outlook: Support = .DailyOutlook(OutlookSupport.new([
+        Series.new(SeriesKey.parse("level")?, "Level",
+            Category.new(1, 2)?.numeric(.Some(Scale.new(.Category, [Band.new(1.0, "Low", .Normal)?, Band.new(2.0, "High", .High)?])?))?, .None)?,
+    ])?)
+    let declared = OutlookSupport.new([
+        Series.new(SeriesKey.parse("level")?, "Level",
+            Category.new(1, 2)?.numeric(.Some(Scale.new(.Category, [Band.new(1.0, "Low", .Normal)?, Band.new(2.0, "High", .High)?])?))?, .None)?,
+    ])?
+    let day = declared.period(Date.parse("2026-12-25")?, Map.new(), Map.new())?
+    let outlook_value: StateValue = .DailyOutlook(declared.forecast([move day])?)
+    assert outlook.accepts(outlook_value)
+    assert !outlook.accepts(.Power(true))
+}

@@ -1,0 +1,44 @@
+namespace hearthd.core.automations
+
+test "recorded Event groups two triggers and retains only Event provenance" {
+    provide { hearthd.telemetry.Completion.Discard, std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("event.db")?, .Create)?
+        defer db.close()?
+        let site = hearthd.core.devices.garden(mut db, timer_at(0))?
+        provide { hearthd.storage.AdmissionCommit.Live } {
+            db.execute("UPDATE entities SET type_id='hearth.enumevent/v1',support_json=?",
+                [.Text(r#"{"state":{},"operations":{},"events":{"names":["press","hold"]}}"#)])?
+            let raw = """
+                {"name":"Button","enabled":true,"triggers":[
+                {"id":"z","kind":"entity_event","entity_id":"ENTITY","event_name":"press"},
+                {"id":"a","kind":"entity_event","entity_id":"ENTITY","event_name":"press"}],
+                "steps":[{"id":"send","kind":"notification","destination_id":"ndst_01950000-0000-7000-8000-000000000002","title":"","message":"ok"}]}
+                """
+            let _ = create(mut db, parse_create(raw.replace("ENTITY", site.entity.as_str()))?, timer_at(1))?
+            let support = sdk.EventSupport.new([sdk.EventName.parse("press")?])?
+            let event = support.event(sdk.EventId.parse("evt_01950000-0000-7000-8000-000000000001")?,
+                site.entity.clone(), sdk.EventName.parse("press")?, timer_at(2),
+                sdk.CorrelationId.parse("cor_01912345-6789-7abc-8def-0123456789ac")?)?
+            let projection = hearthd.core.devices.record_event(mut db, "home", site.runtime, move event, timer_at(3))?
+            let item = hearthd.core.devices.recorded_fact(move projection)?
+            let emitted = item.body().emitted_at()
+            let id = item.body().fact_id().as_str().to_owned()
+            assert admit(mut db, move item, emitted)?.len() == 1
+            let seen = false
+            db.query("""
+                SELECT fact_id,fact_family,fact_entity_id,fact_variant,fact_causation_id,fact_value_json,
+                    fact_previous_value_json,fact_emitted_at,run_matched_trigger_ids_json FROM automation_history
+                """, []) { row =>
+                let expected: Vec<hearthd.storage.Value> = [.Text(id.clone()), .Text("entity_event"),
+                    .Text(site.entity.as_str().to_owned()), .Text("press"), .Text("evt_01950000-0000-7000-8000-000000000001"),
+                    .Null, .Null, .Text(hearthd.core.storage_time(emitted)), .Text("[\"z\",\"a\"]")]
+                assert !seen && row == expected
+                seen = true
+                .Ok(())
+            }?
+            assert seen && emitted.ns > timer_at(3).ns
+        }
+    }
+}

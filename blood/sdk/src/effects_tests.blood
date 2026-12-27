@@ -1,0 +1,109 @@
+namespace sdk
+
+priv const ATTEMPT: str = "ntf_01912345-1234-7123-8123-123456789abc"
+
+priv fn send_request(until: Deadline) -> Send fails { IdentityError, SendError } {
+    let id = AttemptId.parse(ATTEMPT)?
+    Send.new(move id, "room-1", "", "Body", until,
+        std.time.Timestamp { ns: 1777687200000000123 })?
+}
+
+priv fn send_reply(cell: view std.sync.Channel<Published<SendOutcome>>, until: Deadline)
+    -> SendReply needs { std.sys.Clock } fails { IdentityError, SendError, ReceiveError } {
+    let work = notification(send_request(until)?, cell.sink())
+    match move work {
+        .Notification { request: _, reply } => move reply,
+        .Function { request: _, reply } => {
+            let _ = discard_call(move reply)
+            fail .Closed
+        }
+        .Command { request: _, reply } => {
+            let _ = discard_command(move reply)
+            fail .Closed
+        }
+    }
+}
+
+priv fn receive_send(cell: view std.sync.Channel<Published<SendOutcome>>) -> Published<SendOutcome> {
+    let .Ok(item) = cell.try_recv() else {
+        assert false
+        return Published { outcome: .Abandoned, submitted_ns: 0, submitted_at: std.time.Timestamp { ns: 0 } }
+    }
+    item
+}
+
+test "send bounds count Unicode scalars and preserve text" {
+    let id = AttemptId.parse(ATTEMPT)?
+    let until = Deadline { monotonic_ns: 77 }
+    let recorded_deadline = std.time.Timestamp { ns: 1777687200000000123 }
+    let title = ""
+    let body = ""
+    for _ in 0..256 { title.push("é") }
+    for _ in 0..2000 { body.push("🍎") }
+    let request = Send.new(move id.clone(), "room-1", title, body, until, recorded_deadline)?
+    assert request.id() == id
+    assert request.title() == title
+    assert request.message() == body
+    assert request.destination() == "room-1"
+    assert request.content().destination() == "room-1"
+    assert request.until().monotonic_ns == 77
+    assert request.recorded_deadline().ns == recorded_deadline.ns
+    assert ProviderReceipt.parse(title)?.as_str() == title
+    assert (try ProviderReceipt.parse("${title}x")) is .Err(.InvalidReceipt)
+    assert (try ProviderReceipt.parse("")) is .Err(.InvalidReceipt)
+    assert (try Send.new(move id.clone(), "room", "${title}x", body, until, recorded_deadline)) is .Err(.InvalidTitle)
+    assert (try Send.new(move id.clone(), "room", title, "${body}x", until, recorded_deadline)) is .Err(.InvalidMessage)
+    assert (try Send.new(move id.clone(), "room", "", " \t\n", until, recorded_deadline)) is .Err(.InvalidMessage)
+    assert (try Send.new(move id.clone(), "room", "", "　 ", until, recorded_deadline)) is .Err(.InvalidMessage)
+    assert (try Send.new(move id.clone(), "Bad", "", body, until, recorded_deadline)) is .Err(.InvalidDestination)
+    assert Deadline.at(0).is_none()
+    let simple = Send.new(AttemptId.parse(ATTEMPT)?, "room", "", " hi ", until, recorded_deadline)?
+    assert simple.message() == " hi "
+}
+
+test "notification publication records timeliness and abandonment" {
+    provide { std.sys.Clock.Test } {
+        let cell = std.sync.Channel.new<Published<SendOutcome>>(1)
+        defer std.sync.Channel.release(move cell)
+        let anchor = cell.sink()
+        defer std.sync.Sink.release(move anchor)
+        let until = Deadline { monotonic_ns: DeadlineNs(std.sys.Clock.now() + 10) }
+        let reply = send_reply(cell, until)?
+        let sent_ns = std.sys.Clock.now()
+        let sent_at = std.sys.Clock.wall()
+        assert finish_send(move reply, .Accepted(.None)) is .Submitted
+        let first = receive_send(cell)
+        assert first.outcome() is .Answered(.Accepted(.None))
+        assert first.submitted_ns() == sent_ns && first.submitted_at().ns == sent_at.ns
+        let discard = send_reply(cell, until)?
+        assert discard_send(move discard) is .Submitted
+        let abandoned = receive_send(cell)
+        assert abandoned.outcome() is .Abandoned
+        let stopped = send_reply(cell, until)?
+        cell.close()
+        assert finish_send(move stopped, .NotSent(.AdapterBusy)) is .Stopped
+        assert cell.len() == 0
+        let stopped_cell = std.sync.Channel.new<Published<SendOutcome>>(1)
+        defer std.sync.Channel.release(move stopped_cell)
+        let stopped_discard = send_reply(stopped_cell, until)?
+        stopped_cell.close()
+        assert discard_send(move stopped_discard) is .Stopped
+    }
+}
+
+test "notification publication rejects expired deadlines and reports late delivery" {
+    provide { std.sys.Clock.Test } {
+        let cell = std.sync.Channel.new<Published<SendOutcome>>(1)
+        defer std.sync.Channel.release(move cell)
+        let anchor = cell.sink()
+        defer std.sync.Sink.release(move anchor)
+        let until = Deadline { monotonic_ns: DeadlineNs(std.sys.Clock.now() + 10) }
+        let reply = send_reply(cell, until)?
+        std.sys.Clock.Test.advance(std.time.nanos(10))
+        assert finish_send(move reply, .Unknown(.OutcomeTimeout)) is .Late
+        assert cell.len() == 0
+        let cancelled = send_reply(cell, Deadline { monotonic_ns: DeadlineNs(std.sys.Clock.now()) })?
+        assert discard_send(move cancelled) is .Late
+        assert cell.len() == 0
+    }
+}

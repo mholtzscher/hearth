@@ -1,0 +1,230 @@
+namespace hearthd.core.automations
+
+priv fn inspect_triggers_schema(mut scan: DiagnosticScan, root: DiagnosticObject, path: str) {
+    if scan.stopped { return }
+    let .Some(cursor_raw) = object_field(root, "triggers") else { return }
+    let cursor = std.json.Cursor.new(cursor_raw)
+    if !raw_is_array(cursor) {
+        scan_push(mut scan, invalid_at(path))
+        return
+    }
+    let items = cursor
+    for i in 0..33 {
+        if scan.stopped { return }
+        let item_next_0 = items.next_elem() ?? return
+        let .Some(item) = item_next_0 else { return }
+        if i == 32 {
+            scan_abort(mut scan, invalid_at(path))
+            return
+        }
+        inspect_trigger_schema(mut scan, item, "$path/$i")
+    }
+}
+
+priv fn inspect_trigger_schema(mut scan: DiagnosticScan, cursor: std.json.Cursor, path: str) {
+    if scan.stopped { return }
+    if !raw_is_object(cursor) {
+        scan_push(mut scan, invalid_at(path))
+        return
+    }
+    let .Some(object) = read_object_view(cursor) else {
+        scan_push(mut scan, invalid_at(path))
+        return
+    }
+    let .Some(kind) = select_trigger_kind(mut scan, object, path) else { return }
+    match kind {
+        "cron" => inspect_cron_trigger_schema(mut scan, object, path),
+        "entity_event" => inspect_event_trigger_schema(mut scan, object, path),
+        "sequence" => inspect_sequence_trigger_schema(mut scan, object, path),
+        _ => inspect_observation_trigger_schema(mut scan, object, path),
+    }
+}
+
+priv fn inspect_cron_trigger_schema(mut scan: DiagnosticScan, object: DiagnosticObject, path: str) {
+    object_begin(mut scan, object, path, ["id", "kind", "expression"])
+    inspect_expression_only_id_schema(mut scan, object, path)
+    check_string_range(mut scan, object, "expression", "$path/expression", 1, 512)
+    object_end(mut scan, object, path, ["expression", "id", "kind"])
+}
+
+priv fn inspect_expression_only_id_schema(mut scan: DiagnosticScan, object: DiagnosticObject, path: str) {
+    check_slug_field(mut scan, object, "id", "$path/id")
+}
+
+priv fn inspect_event_trigger_schema(mut scan: DiagnosticScan, object: DiagnosticObject, path: str) {
+    object_begin(mut scan, object, path, ["id", "kind", "entity_id", "event_name"])
+    inspect_expression_only_id_schema(mut scan, object, path)
+    check_string_range(mut scan, object, "entity_id", "$path/entity_id", 1, std.u64.MAX)
+    check_slug_field(mut scan, object, "event_name", "$path/event_name")
+    object_end(mut scan, object, path, ["entity_id", "event_name", "id", "kind"])
+}
+
+priv fn inspect_observation_trigger_schema(mut scan: DiagnosticScan, object: DiagnosticObject, path: str) {
+    object_begin(mut scan, object, path, ["id", "kind", "entity_id", "dispositions"])
+    inspect_expression_only_id_schema(mut scan, object, path)
+    check_string_range(mut scan, object, "entity_id", "$path/entity_id", 1, std.u64.MAX)
+    inspect_dispositions_schema(mut scan, object, "$path/dispositions")
+    inspect_optional_comparisons_schema(mut scan, object, "comparisons", "$path/comparisons")
+    inspect_optional_comparisons_schema(mut scan, object, "previous_comparisons", "$path/previous_comparisons")
+    object_end(mut scan, object, path, ["comparisons", "dispositions", "entity_id", "id", "kind", "previous_comparisons"])
+}
+
+priv fn inspect_dispositions_schema(mut scan: DiagnosticScan, object: DiagnosticObject, path: str) {
+    if scan.stopped { return }
+    let .Some(cursor_raw) = object_field(object, "dispositions") else { return }
+    let cursor = std.json.Cursor.new(cursor_raw)
+    if !raw_is_array(cursor) {
+        scan_push(mut scan, invalid_at(path))
+        return
+    }
+    let items = cursor
+    let seen: Vec<str> = []
+    for i in 0..3 {
+        if scan.stopped { return }
+        let item_next_1 = items.next_elem() ?? return
+        let .Some(item) = item_next_1 else {
+            if i == 0 { scan_push(mut scan, invalid_at(path)) }
+            return
+        }
+        if i == 2 {
+            scan_abort(mut scan, invalid_at(path))
+            return
+        }
+        let text_raw = diagnostic_raw(item) ?? {
+            scan_push(mut scan, invalid_at("$path/$i"))
+            continue
+        }
+        let item_cursor = std.json.Cursor.new(text_raw)
+        let text = item_cursor.as_str() ?? {
+            scan_push(mut scan, invalid_at("$path/$i"))
+            continue
+        }
+        if seen.contains(text) { scan_push(mut scan, invalid_at(path)) }
+        else { seen.push(text.clone()) }
+        if text != "applied" && text != "unchanged" {
+            scan_push(mut scan, invalid_at("$path/$i"))
+        }
+    }
+}
+
+priv fn inspect_optional_comparisons_schema(
+    mut scan: DiagnosticScan,
+    object: DiagnosticObject,
+    key: str,
+    path: str,
+) {
+    if scan.stopped { return }
+    let .Some(cursor_raw) = object_field(object, key) else { return }
+    let cursor = std.json.Cursor.new(cursor_raw)
+    if !raw_is_array(cursor) {
+        scan_push(mut scan, invalid_at(path))
+        return
+    }
+    inspect_comparisons_array_schema(mut scan, cursor, path, false)
+}
+
+priv fn inspect_comparisons_array_schema(
+    mut scan: DiagnosticScan,
+    array: std.json.Cursor,
+    path: str,
+    required: bool,
+) {
+    if scan.stopped { return }
+    let items = array
+    for i in 0..9 {
+        if scan.stopped { return }
+        let item_next_2 = items.next_elem() ?? return
+        let .Some(item) = item_next_2 else {
+            if required && i == 0 { scan_push(mut scan, invalid_at(path)) }
+            return
+        }
+        if i == 8 {
+            scan_abort(mut scan, invalid_at(path))
+            return
+        }
+        inspect_comparison_schema(mut scan, item, "$path/$i")
+    }
+}
+
+priv fn inspect_comparison_schema(mut scan: DiagnosticScan, cursor: std.json.Cursor, path: str) {
+    if scan.stopped { return }
+    if !raw_is_object(cursor) {
+        scan_push(mut scan, invalid_at(path))
+        return
+    }
+    let .Some(object) = read_object_view(cursor) else {
+        scan_push(mut scan, invalid_at(path))
+        return
+    }
+    object_begin(mut scan, object, path, ["value_pointer", "operator", "operand"])
+    check_string_range(mut scan, object, "value_pointer", "$path/value_pointer", 0, 256)
+    check_enum_field(mut scan, object, "operator", "$path/operator", ["eq", "ne", "lt", "lte", "gt", "gte"])
+    object_end(mut scan, object, path, ["operand", "operator", "value_pointer"])
+}
+
+priv fn inspect_sequence_trigger_schema(mut scan: DiagnosticScan, object: DiagnosticObject, path: str) {
+    object_begin(mut scan, object, path, ["id", "kind", "stages"])
+    inspect_expression_only_id_schema(mut scan, object, path)
+    let stage_count = inspect_stages_schema(mut scan, object, "$path/stages")
+    if scan.stopped { return }
+    if object_has(object, "within_seconds") {
+        check_integer_field(mut scan, object, "within_seconds", "$path/within_seconds", 1, 2592000)
+        if stage_count <= 1 {
+            scan_push(mut scan, invalid_at("$path/within_seconds"))
+        }
+    }
+    object_end(mut scan, object, path, ["id", "kind", "stages", "within_seconds"])
+}
+
+priv fn inspect_stages_schema(mut scan: DiagnosticScan, object: DiagnosticObject, path: str) -> u64 {
+    if scan.stopped { return 0 }
+    let .Some(cursor_raw) = object_field(object, "stages") else { return 0 }
+    let cursor = std.json.Cursor.new(cursor_raw)
+    if !raw_is_array(cursor) {
+        scan_push(mut scan, invalid_at(path))
+        return 0
+    }
+    let items = cursor
+    let count: u64 = 0
+    for i in 0..9 {
+        if scan.stopped { return count }
+        let item_next_0 = items.next_elem() ?? return count
+        let .Some(item) = item_next_0 else {
+            if i == 0 { scan_push(mut scan, invalid_at(path)) }
+            return count
+        }
+        if i == 8 {
+            scan_abort(mut scan, invalid_at(path))
+            return count
+        }
+        count += 1
+        inspect_stage_schema(mut scan, item, "$path/$i")
+    }
+    count
+}
+
+priv fn inspect_stage_schema(mut scan: DiagnosticScan, cursor: std.json.Cursor, path: str) {
+    if scan.stopped { return }
+    if !raw_is_object(cursor) {
+        scan_push(mut scan, invalid_at(path))
+        return
+    }
+    let .Some(object) = read_object_view(cursor) else {
+        scan_push(mut scan, invalid_at(path))
+        return
+    }
+    object_begin(mut scan, object, path, ["entity_id", "comparisons", "for_seconds"])
+    check_string_range(mut scan, object, "entity_id", "$path/entity_id", 1, std.u64.MAX)
+    if scan.stopped { return }
+    if object_has(object, "comparisons") {
+        let .Some(comparisons_raw) = object_field(object, "comparisons") else { return }
+        let comparisons = std.json.Cursor.new(comparisons_raw)
+        if !raw_is_array(comparisons) {
+            scan_push(mut scan, invalid_at("$path/comparisons"))
+        } else {
+            inspect_comparisons_array_schema(mut scan, comparisons, "$path/comparisons", true)
+        }
+    }
+    check_integer_field(mut scan, object, "for_seconds", "$path/for_seconds", 1, 2592000)
+    object_end(mut scan, object, path, ["comparisons", "entity_id", "for_seconds"])
+}

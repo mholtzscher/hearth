@@ -1,0 +1,28 @@
+namespace hearthd.tools
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct HistoryCursor {
+    v: i64, resource: str, parent_id: str, receive_order: i64,
+    @std.Json(omit_empty: true) filter: Option<str>,
+}
+
+priv fn history_before(page: Page, entity: sdk.EntityId, resource: str, filter: Option<str>)
+    -> Option<i64> fails { ParameterError } {
+    let .Some(token) = page.cursor else { return .None }
+    let document = decode_cursor(token)?
+    let fields = Parameters.parse(document)?
+    if fields.keys.len() != (if filter.is_some() { 5 } else { 4 }) { fail .ConstraintViolation("cursor") }
+    let c = std.json.decode<HistoryCursor>(document) ?? fail .ConstraintViolation("cursor")
+    if c.v != 1 || c.resource != resource || c.parent_id != entity.as_str() ||
+        c.filter != filter || c.receive_order < 1 { fail .ConstraintViolation("cursor") }
+    .Some(c.receive_order)
+}
+
+priv fn history_next(order: Option<i64>, entity: sdk.EntityId, resource: str, filter: Option<str>)
+    -> Option<str> fails { ParameterError } {
+    let .Some(n) = order else { return .None }
+    let c = HistoryCursor { v: 1, resource: resource.clone(), parent_id: entity.as_str().to_owned(),
+        receive_order: n, filter: filter.clone() }
+    .Some(encode_cursor(std.json.encode(c))?)
+}

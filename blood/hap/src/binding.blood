@@ -1,0 +1,18 @@
+namespace hap;
+
+/// On setup failure preserve the original error; close consumes even on failure.
+pub fn start(config: Config, interfaces: Vec<str>, accessories: Vec<Accessory>) -> Server needs { Hap } fails { Error } {
+    let server = Server.new()
+    errdefer { let _ = try Hap.close(move server) }
+    Hap.prepare(mut server, interfaces, accessories)?
+    Hap.start(mut server, config)?
+    move server
+}
+
+pub fn browse(interfaces: Vec<str>) -> Browser needs { Dns } fails { Error } {
+    let browser = Browser.new()
+    errdefer { let _ = try Dns.close(move browser) }
+    Dns.prepare(mut browser, interfaces)?
+    Dns.open(mut browser)?
+    move browser
+}

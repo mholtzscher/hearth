@@ -1,0 +1,99 @@
+namespace hearthd.storage
+
+test "live admission commits once and a detached commit error cannot prove rollback" {
+    provide { std.sys.Host, SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = Database.boot(dir.join("live.db")?, .Create)?
+        defer db.close()?
+        db.batch("CREATE TABLE records(id INTEGER PRIMARY KEY)")?
+        db.begin()?
+        db.execute("INSERT INTO records VALUES(1)", [])?
+        assert db.transaction_open()
+        provide { AdmissionCommit.Live } {
+            assert AdmissionCommit.finish(mut db) is .Committed
+        }
+        assert !db.transaction_open()
+        expect(mut db, "SELECT count(*) FROM records", .Integer(1))?
+        assert db.commit_write() is .Indeterminate(.SQLiteCode(1))
+        assert !db.transaction_open()
+    }
+}
+
+test "deferred foreign key failure at commit rolls back the whole write" {
+    provide { std.sys.Host, SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = Database.boot(dir.join("deferred.db")?, .Create)?
+        defer db.close()?
+        db.batch("""
+            CREATE TABLE parent(id INTEGER PRIMARY KEY);
+            CREATE TABLE child(parent_id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);
+            """)?
+        db.begin()?
+        db.execute("INSERT INTO parent VALUES(1)", [])?
+        db.execute("INSERT INTO child VALUES(2)", [])?
+        expect(mut db, "SELECT count(*) FROM child", .Integer(1))?
+        assert db.commit_write() is .RolledBack(.SQLiteCode(19))
+        assert !db.transaction_open()
+        expect(mut db, "SELECT count(*) FROM parent", .Integer(0))?
+        expect(mut db, "SELECT count(*) FROM child", .Integer(0))?
+    }
+}
+
+// Each layer handles one live transaction. A second finish would fail the guard.
+priv layer HideCommit: AdmissionCommit needs { SQLite } {
+    fn finish(mut db: Database) -> Commit {
+        assert db.transaction_open()
+        assert db.commit_write() is .Committed
+        .Indeterminate(.SQLiteCode(10))
+    }
+}
+
+priv layer HideRollback: AdmissionCommit needs { SQLite } {
+    fn finish(mut db: Database) -> Commit {
+        assert db.transaction_open()
+        assert (try db.rollback()).is_ok()
+        .Indeterminate(.SQLiteCode(10))
+    }
+}
+
+priv fn uncertain_write(mut db: Database) needs { SQLite, AdmissionCommit } fails { StorageError } {
+    db.batch("CREATE TABLE records(id INTEGER PRIMARY KEY)")?
+    db.begin()?
+    db.execute("INSERT INTO records VALUES(1)", [])?
+    assert AdmissionCommit.finish(mut db) is .Indeterminate(.SQLiteCode(10))
+    assert !db.transaction_open()
+}
+
+test "lost commit result leaves one durable row" {
+    provide { std.sys.Host, SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let path = dir.join("committed.db")?
+        {
+            let db = Database.boot(path, .Create)?
+            defer db.close()?
+            provide { HideCommit } { uncertain_write(mut db)? }
+        }
+        let reader = Database.open(path, .ReadOnly)?
+        defer reader.close()?
+        expect(mut reader, "SELECT count(*) FROM records", .Integer(1))?
+    }
+}
+
+test "lost rollback result leaves no durable row" {
+    provide { std.sys.Host, SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let path = dir.join("rolled-back.db")?
+        {
+            let db = Database.boot(path, .Create)?
+            defer db.close()?
+            provide { HideRollback } { uncertain_write(mut db)? }
+        }
+        let reader = Database.open(path, .ReadOnly)?
+        defer reader.close()?
+        expect(mut reader, "SELECT count(*) FROM records", .Integer(0))?
+    }
+}

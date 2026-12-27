@@ -1,0 +1,40 @@
+namespace hearthd.simulator
+
+pub linear struct ControlPending {
+    priv cell: std.sync.Channel<Output>,
+    priv until: sdk.Deadline,
+    priv cancelled: Shared<Atomic<bool>>,
+    priv stopped: Shared<Atomic<bool>>,
+}
+
+pub enum Poll { Waiting(ControlPending), Answer(Output), Expired, Closed }
+
+pub fn ControlPending.cancel(move pending: ControlPending) {
+    let ControlPending { cell, until: _, cancelled, stopped } = move pending
+    cancelled.with { flag => flag.store(true, .Release) }
+    Shared.release_atomic(move cancelled)
+    Shared.release_atomic(move stopped)
+    cell.close()
+    std.sync.Channel.release(move cell)
+}
+
+/// A fence invalidates uncollected answers. Plain expiry preserves timely answers. Cancellation cannot undo a started effect.
+pub fn ControlPending.poll(move pending: ControlPending) -> Poll needs { std.sys.Clock } {
+    let expired = std.sys.Clock.now() >= pending.until.monotonic_ns
+    let result = pending.cell.try_recv()
+    if (pending.stopped.with { flag => flag.load(.Acquire) }) {
+        ControlPending.cancel(move pending)
+        return .Closed
+    }
+    match move result {
+        .Ok(output) => {
+            ControlPending.cancel(move pending)
+            .Answer(move output)
+        }
+        .Err(reason) => {
+            if !expired && reason is .Empty { return .Waiting(move pending) }
+            ControlPending.cancel(move pending)
+            if expired { .Expired } else { .Closed }
+        }
+    }
+}

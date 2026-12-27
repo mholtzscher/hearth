@@ -1,0 +1,28 @@
+namespace hearthd.core.automations
+
+// Ingress is strict even when a pointer would hide a bad number. Keep
+// integral reals distinct from integers until the persistence boundary.
+priv fn evaluation_error(error: hearthd.core.expr.EvalError) -> BindingError {
+    match error {
+        .Limit => .Limit,
+        .InvalidValue => .Invalid,
+        .Runtime => .Unsupported,
+    }
+}
+
+priv fn typed_fragment(value: sdk.Value) -> hearthd.core.expr.Value fails { BindingError } {
+    match try hearthd.core.expr.Value.from_sdk(value) {
+        .Ok(v) => move v,
+        .Err(error) => fail evaluation_error(error),
+    }
+}
+
+priv fn run_fragment(value: sdk.Value) -> sdk.Value fails { BindingError } {
+    typed_fragment(value)?.to_sdk() ?? fail .Limit
+}
+
+priv fn run_root(root: sdk.Object) -> Map<str, hearthd.core.expr.Value> fails { BindingError } {
+    let fields: Map<str, hearthd.core.expr.Value> = Map.new()
+    for m in root.members() { fields.insert(m.key().to_owned(), typed_fragment(m.value())?) }
+    fields
+}

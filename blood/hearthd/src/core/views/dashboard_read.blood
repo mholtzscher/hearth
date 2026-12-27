@@ -1,0 +1,35 @@
+namespace hearthd.core.views
+
+pub fn get_dashboard(mut db: hearthd.storage.Database, id: DashboardId) -> Dashboard
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, DashboardError } {
+    let found: Option<Dashboard> = .None
+    db.query("${dashboard_query()} WHERE id=?", [.Text(id.value.clone())]) { row =>
+        let .Ok(item) = try dashboard_from_row(row) else { return .Err(.InvalidColumn) }
+        found = .Some(move item)
+        .Ok(())
+    }?
+    let .Some(item) = move found else { fail .NotFound }
+    move item
+}
+
+pub fn list_dashboards(mut db: hearthd.storage.Database, cursor: str, limit: u64) -> DashboardPage
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, DashboardError } {
+    if limit > 200 { fail .InvalidLimit }
+    let size = if limit == 0 { 50 } else { limit }
+    let after = dashboard_after(cursor)?
+    let items: Vec<DashboardSummary> = []
+    let next: Option<str> = .None
+    db.query("${dashboard_query()} WHERE id>? ORDER BY id LIMIT ?", [.Text(move after), .Integer(size.to_i64() + 1)]) { row =>
+        if items.len() == size {
+            next = .Some(dashboard_cursor(items[size - 1].id))
+            return .Ok(())
+        }
+        let .Ok(d) = try dashboard_from_row(row) else { return .Err(.InvalidColumn) }
+        items.push(DashboardSummary {
+            id: d.id, revision: d.revision, title: d.definition.title().to_owned(),
+            created_at: d.created_at, updated_at: d.updated_at,
+        })
+        .Ok(())
+    }?
+    DashboardPage { items: move items, next_cursor: move next }
+}

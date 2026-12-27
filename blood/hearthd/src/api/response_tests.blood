@@ -1,0 +1,16 @@
+namespace hearthd.api
+
+test "problem preserves Huma fields and escapes public detail" {
+    assert problem(404, "").body == "{\"title\":\"Not Found\",\"status\":404}"
+    let r = problem(422, "bad \"limit\"\n")
+    assert r.status == 422 && r.content_type == "application/problem+json"
+    assert r.body == "{\"title\":\"Unprocessable Entity\",\"status\":422,\"detail\":\"bad \\\"limit\\\"\\n\"}"
+}
+
+test "readiness withdrawal leaves liveness independent" {
+    assert healthz().body == "{\"status\":\"ok\"}"
+    assert readyz(true).status == 200
+    let r = readyz(false)
+    assert r.status == 503 && r.content_type == "application/json"
+    assert r.body == "{\"status\":\"not_ready\"}"
+}

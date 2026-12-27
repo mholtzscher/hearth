@@ -1,0 +1,134 @@
+namespace hearthd.core.automations
+
+priv fn read_owner(step: Step, e: ReadEvidence, failed: bool) fails { ValueEvidenceError } {
+    let .ReadState { value_pointer, max_age_seconds, on_unusable, .. } = step.body() else { fail .Invalid }
+    if e.at.ns < 0 { fail .Invalid }
+    if e.reason is .Some(reason) {
+        if failed != (on_unusable == .Fail) || !(e.output is .Null) { fail .Invalid }
+        if reason == .EntityMissing || reason == .StateMissing {
+            if e.observation.is_some() { fail .Invalid }
+            return
+        }
+        if reason == .TypeMismatch || (reason == .PointerMissing && value_pointer.is_empty()) { fail .Invalid }
+    } else if failed { fail .Invalid }
+    let .Some(obs) = e.observation else { fail .Invalid }
+    let age = read_age(max_age_seconds, obs.observed_at_ns, e.at.ns.to_u64())
+    if age.is_some() || e.reason != .Some(.PointerMissing) {
+        if age != e.reason { fail .Invalid }
+    }
+}
+
+priv fn read_fields(e: ReadEvidence) -> str {
+    let fields = "\"read_at\":\"${std.time.format_rfc3339(e.at)}\""
+    if e.observation is .Some(obs) {
+        fields.push(",\"observation\":{\"observation_id\":\"${obs.id.as_str()}\",\"observed_at\":\"${evidence_time(obs.observed_at_ns)}\"}")
+    }
+    if e.reason is .Some(reason) { fields.push(",\"unusable_reason\":\"${reason_name(reason)}\"") }
+    fields
+}
+
+pub fn encode_read_evidence(step: Step, e: ReadEvidence) -> str fails { ValueEvidenceError } {
+    read_owner(step, e, false)?
+    "{\"output\":${persisted_value(e.output)?},${read_fields(e)}}"
+}
+
+pub fn encode_read_unusable(step: Step, e: ReadEvidence) -> str fails { ValueEvidenceError } {
+    read_owner(step, e, true)?
+    let .ReadState { entity_id, value_pointer, .. } = step.body() else { fail .Invalid }
+    let state = "{\"entity_id\":\"${entity_id.as_str()}\",\"value_pointer\":${go_json(std.json.encode(value_pointer))},${read_fields(e)}}"
+    "{\"value_failure\":{\"failure_code\":\"read_state_unusable\",\"state\":$state}}"
+}
+
+priv fn retained_read(doc: std.json.Cursor, step: Step, failed: bool) -> ReadEvidence fails { ValueEvidenceError } {
+    let allowed: Vec<str> = if failed { ["entity_id", "value_pointer", "read_at", "observation", "unusable_reason"] }
+        else { ["output", "read_at", "observation", "unusable_reason"] }
+    let keys = payload_fields(doc, allowed) ?? fail .Invalid
+    let at = retained_time(doc, "read_at")?
+    let result = ReadEvidence { at, output: .Null, reason: .None, observation: .None }
+    if failed {
+        let .ReadState { entity_id, value_pointer, .. } = step.body() else { fail .Invalid }
+        let entity = payload_text(doc, "entity_id") ?? fail .Invalid
+        let path = payload_text(doc, "value_pointer") ?? fail .Invalid
+        if entity != entity_id.as_str() || path != value_pointer { fail .Invalid }
+    } else {
+        let output = doc.field("output") ?? fail .Invalid
+        let raw = raw_value(output) ?? fail .Invalid
+        let nodes: u64 = 0
+        result.output = binding_value(raw, 1, mut nodes) ?? fail .Invalid
+        check_fragment(result.output) ?? fail .Invalid
+    }
+    if keys.contains("observation") {
+        let obs = doc.field("observation") ?? fail .Invalid
+        let _ = payload_fields(obs, ["observation_id", "observed_at"]) ?? fail .Invalid
+        let key = payload_text(obs, "observation_id") ?? fail .Invalid
+        let id = sdk.ObservationId.parse(key) ?? fail .Invalid
+        let observed = retained_time(obs, "observed_at")?
+        result.observation = .Some(ConditionObservation { id: move id, observed_at_ns: observed.ns.to_u64() })
+    }
+    if keys.contains("unusable_reason") {
+        let token = payload_text(doc, "unusable_reason") ?? fail .Invalid
+        let reason: UnknownReason = match token {
+            "entity_missing" => .EntityMissing,
+            "state_missing" => .StateMissing,
+            "pointer_missing" => .PointerMissing,
+            "evidence_in_future" => .EvidenceInFuture,
+            "evidence_expired" => .EvidenceExpired,
+            _ => fail .Invalid,
+        }
+        result.reason = .Some(reason)
+    }
+    read_owner(step, result, failed)?
+    result
+}
+
+pub fn decode_read_evidence(raw: str, step: Step) -> ReadEvidence fails { ValueEvidenceError } {
+    check_document(raw) ?? fail .Invalid
+    retained_read(std.json.Cursor.new(raw), step, false)?
+}
+
+priv fn decode_read_unusable(raw: str, step: Step) -> ReadEvidence fails { ValueEvidenceError } {
+    let failure = decode_read_failure(raw, step)?
+    failure.state ?? fail .Invalid
+}
+
+pub fn encode_read_failure(step: Step, error: ReadError) -> str fails { ValueEvidenceError } {
+    if !(step.body() is .ReadState { .. }) { fail .Invalid }
+    let code = match error {
+        .Unusable(e) => return encode_read_unusable(step, e)?,
+        .ReadFailed => "read_state_read_failed",
+        .Corrupt => "read_state_corrupt",
+        .Value(e) => binding_failure_code(e),
+    }
+    "{\"value_failure\":{\"failure_code\":\"$code\"}}"
+}
+
+// Retain the historical code, including retired failure modes, without
+// constructing a new execution error or retrying a read.
+pub struct ReadFailureEvidence {
+    pub code: str
+    pub state: Option<ReadEvidence>
+}
+
+pub fn decode_read_failure(raw: str, step: Step) -> ReadFailureEvidence fails { ValueEvidenceError } {
+    if !(step.body() is .ReadState { .. }) { fail .Invalid }
+    check_document(raw) ?? fail .Invalid
+    let doc = std.json.Cursor.new(raw)
+    let _ = payload_fields(doc, ["value_failure"]) ?? fail .Invalid
+    let failure = doc.field("value_failure") ?? fail .Invalid
+    let keys = payload_fields(failure, ["failure_code", "state"]) ?? fail .Invalid
+    let code = payload_text(failure, "failure_code") ?? fail .Invalid
+    let state: Option<ReadEvidence> = match code {
+        "read_state_unusable" => {
+            let data = failure.field("state") ?? fail .Invalid
+            .Some(retained_read(data, step, true)?)
+        },
+        "read_state_corrupt" | "read_state_read_failed" | "read_state_snapshot_incomplete" |
+        "expression_limit" | "expression_value_invalid" | "expression_missing" | "expression_type" |
+        "expression_evaluation" | "resolved_input_invalid" | "run_data_limit" => {
+            if keys.contains("state") { fail .Invalid }
+            .None
+        },
+        _ => fail .Invalid,
+    }
+    ReadFailureEvidence { code: move code, state: move state }
+}

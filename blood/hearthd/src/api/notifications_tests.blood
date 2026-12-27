@@ -1,0 +1,97 @@
+namespace hearthd.api
+
+test "attempt list and detail agree across acceptance, running and restart uncertainty" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.telemetry.Completion.Discard } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("attempts.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T23:59:57.123456789Z")?
+        let run = hearthd.core.adapters.activate(mut db, "discord", "discord", "1", at)?
+        let batch = sdk.Destinations.new([sdk.DestinationSpec.new(sdk.DestinationKey.parse("home")?, "Household alerts")?])?
+        let map = hearthd.core.notifications.register(mut db, "discord", run, batch)?
+        let dest = map.entries()[0].id.clone()
+        let filter = dest.as_str().to_owned()
+        let done = "ntf_01950000-0000-7000-8000-000000000001"
+        let pending = "ntf_01950000-0000-7000-8000-000000000002"
+        let _ = hearthd.core.notifications.start(mut db, done, dest, "Title", "Message", at)?
+        let accepted = hearthd.core.notifications.complete(mut db, done, .Accepted(.Some(sdk.ProviderReceipt.parse("receipt-7")?)), at)?
+        let _ = hearthd.core.notifications.start(mut db, pending, dest, "", "Pending", at)?
+        let path = "/v1/notifications?destination_id=$filter&limit=1"
+        let first = list_notifications(mut db, Target.parse(path)?)
+        assert first.status == 200
+        let page = std.json.decode<AttemptPage>(first.body)?
+        let cursor = page.next_cursor ?? ""
+        assert page.items.len() == 1 && page.items[0].id == pending
+        let target = Target.parse("/v1/notifications/$pending")?
+        let running = get_notification(mut db, target)
+        assert running.status == 200 && first.body.contains(running.body)
+        assert running.body.contains("\"status\":\"running\"") && running.body.contains("\"completed_at\":null")
+        assert !running.body.contains("receipt") && !running.body.contains("reason_code")
+        let second = list_notifications(mut db, Target.parse("$path&cursor=$cursor")?)
+        let detail = get_notification(mut db, Target.parse("/v1/notifications/$done")?)
+        assert detail.status == 200 && detail.body == encode_notification(accepted)
+        assert second.body == "{\"items\":[${detail.body}],\"next_cursor\":null}"
+        let item = std.json.decode<AttemptBody>(detail.body)?
+        assert item.id == done && item.destination_id == filter && item.destination_name == "Household alerts"
+        assert item.title == "Title" && item.message == "Message" && item.status == "accepted"
+        assert item.started_at == "2026-01-01T23:59:57.123456789Z" && item.deadline == "2026-01-02T00:00:07.123456789Z"
+        assert item.completed_at == .Some(item.started_at.clone()) && item.receipt == "receipt-7"
+        assert !detail.body.contains("adapter_id") && !detail.body.contains("local_key") && !detail.body.contains("runtime_id")
+        assert list_notifications(mut db, Target.parse("/v1/notifications?cursor=$cursor")?).status == 422
+        hearthd.core.notifications.recover(mut db, at)?
+        let interrupted = get_notification(mut db, target)
+        assert interrupted.body.contains("\"status\":\"unknown\"") && interrupted.body.contains("\"reason_code\":\"core_restarted\"")
+        assert !interrupted.body.contains("receipt")
+        assert list_notifications(mut db, Target.parse(path)?).body.contains(interrupted.body)
+    }
+}
+
+test "invalid notification inputs are distinct from a missing attempt" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("empty.db")?, .Create)?
+        defer db.close()?
+        let path = "/v1/notifications"
+        assert list_notifications(mut db, Target.parse(path)?).body == "{\"items\":[],\"next_cursor\":null}"
+        let invalid_limit = list_notifications(mut db, Target.parse("$path?limit=201")?)
+        assert invalid_limit.status == 422
+        assert invalid_limit.body == r#"{"title":"Unprocessable Entity","status":422,"detail":"validation failed","errors":[{"message":"expected number <= 200","location":"query.limit","value":201}]}"#
+        let repeated = list_notifications(mut db, Target.parse("$path?limit=1&limit=2")?)
+        assert repeated.status == 200 && repeated.body == "{\"items\":[],\"next_cursor\":null}"
+        let escaped = list_notifications(mut db, Target.parse("$path?limit=1&%6cimit=201")?)
+        assert escaped.status == 200 && escaped.body == "{\"items\":[],\"next_cursor\":null}"
+        let repeated_first_invalid = list_notifications(mut db, Target.parse("$path?limit=201&limit=1")?)
+        assert repeated_first_invalid.status == 422 && repeated_first_invalid.body == invalid_limit.body
+        let empty = list_notifications(mut db, Target.parse("$path?limit=")?)
+        assert empty.status == 200 && empty.body == "{\"items\":[],\"next_cursor\":null}"
+        let plus = list_notifications(mut db, Target.parse("$path?limit=%2B1")?)
+        assert plus.status == 200
+        let negative = list_notifications(mut db, Target.parse("$path?limit=-1")?)
+        assert negative.status == 422 && negative.body.contains(r#""message":"expected number >= 1","location":"query.limit","value":-1"#)
+        let overflow = list_notifications(mut db, Target.parse("$path?limit=18446744073709551616")?)
+        assert overflow.status == 422 && overflow.body.contains(r#""message":"invalid integer","location":"query.limit","value":"18446744073709551616""#)
+        for query in ["cursor=not-json", "destination_id=bad", "destination_id=bad&destination_id=other"] {
+            let r = list_notifications(mut db, Target.parse("$path?$query")?)
+            assert r.status == 422 && r.body == problem(422, "invalid notification input").body
+        }
+        let destinations = "/v1/notification-destinations"
+        let empty_destinations = list_notification_destinations(mut db, Target.parse("$destinations?limit=")?)
+        assert empty_destinations.status == 200 && empty_destinations.body == "{\"items\":[],\"next_cursor\":null}"
+        let bad_destinations = list_notification_destinations(mut db, Target.parse("$destinations?limit=abc")?)
+        assert bad_destinations.status == 422
+        assert bad_destinations.body == r#"{"title":"Unprocessable Entity","status":422,"detail":"validation failed","errors":[{"message":"invalid integer","location":"query.limit","value":"abc"}]}"#
+        let repeated_destinations = list_notification_destinations(mut db, Target.parse("$destinations?limit=1&%6cimit=201")?)
+        assert repeated_destinations.status == 200
+        let id = "ntf_01950000-0000-7000-8000-000000000001"
+        let fields = "\"version\":1,\"kind\":\"attempt\",\"id\":\"$id\",\"filter\":\"\""
+        for extra in ["\"time\":\"2026-01-01T00:00:00Z\"", "\"time\":\"2026-01-01T00:00:00.000000000Z\",\"other\":0"] {
+            let cursor = encode_cursor("{$fields,$extra}")?
+            assert list_notifications(mut db, Target.parse("$path?cursor=$cursor")?).status == 422
+        }
+        assert get_notification(mut db, Target.parse("$path/bad")?).status == 422
+        let missing = get_notification(mut db, Target.parse("$path/$id")?)
+        assert missing.status == 404 && missing.body == problem(404, "notification attempt not found").body
+    }
+}

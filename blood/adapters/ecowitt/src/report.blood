@@ -1,0 +1,110 @@
+namespace ecowitt
+
+@derive(Copy, Eq)
+pub enum ReportError {
+    TooLarge
+    Malformed
+    FieldLimit
+    DuplicateField
+    MissingIdentity
+    WrongPasskey
+    UnexpectedStationType
+}
+
+@derive(std.Eq)
+pub struct ReportSignature {
+    pub dateutc: str
+    pub payload_sha: Vec<u8>
+}
+
+pub struct Report {
+    pub fields: Map<str, str>
+    pub source_at: Option<std.time.Timestamp>
+    pub signature: ReportSignature
+}
+
+/// Only structural or identity failures reject a report. Measurement values
+/// remain independent so the catalog can use every valid sibling.
+pub fn parse_report(payload: [u8], received: std.time.Timestamp, expected_passkey: Passkey) -> Report needs { Identity } fails { ReportError } {
+    if payload.len > 65_536 { fail .TooLarge }
+    let fields = decode_form(payload)?
+    let key = fields.remove("PASSKEY") ?? { fail .MissingIdentity }
+    expected_passkey.verify(key) catch {
+        PasskeyError.MissingIdentity => fail .MissingIdentity,
+        PasskeyError.Malformed => fail .Malformed,
+        PasskeyError.WrongPasskey => fail .WrongPasskey,
+    }
+    let station = fields.lookup("stationtype") ?? ""
+    if station.is_empty() { fail .MissingIdentity }
+    if !station.starts_with("GW2000") { fail .UnexpectedStationType }
+    let date = fields.lookup("dateutc") ?? ""
+    if date.is_empty() { fail .MissingIdentity }
+    let source = source_time(date, received)
+    Report {
+        fields: move fields,
+        source_at: source,
+        signature: ReportSignature { dateutc: move date, payload_sha: fingerprint(payload) },
+    }
+}
+
+priv fn decode_form(payload: [u8]) -> Map<str, str> fails { ReportError } {
+    let fields: Map<str, str> = Map.new()
+    // Unknown non-text names participate in duplicate and count checks only.
+    let opaque: Set<Vec<u8>> = Set.new()
+    let start: u64 = 0
+    while start < payload.len {
+        let end = std.bytes.find_byte(payload, start, payload.len, '&')
+        if end > start {
+            if std.bytes.find_byte(payload, start, end, ';') < end { fail .Malformed }
+            let split = std.bytes.find_byte(payload, start, end, '=')
+            let key_bytes = form_bytes(payload[start..split])?
+            if key_bytes.is_empty() { fail .Malformed }
+            let value = if split < end { form_bytes(payload[split + 1..end])? } else { [] }
+            if (try std.text.from_utf8(key_bytes)) is .Ok(key) {
+                if fields.contains(key) { fail .DuplicateField }
+                // Non-text readings stay nonnumeric without losing healthy siblings.
+                fields.insert(move key, std.text.from_utf8_lossy(value))
+            } else if !opaque.insert(move key_bytes) {
+                fail .DuplicateField
+            }
+            if fields.len() + opaque.len() > 256 { fail .FieldLimit }
+        }
+        start = end + 1
+    }
+    fields
+}
+
+priv fn form_bytes(raw: [u8]) -> Vec<u8> fails { ReportError } {
+    std.enc.percent_decode_form_bytes(raw) ?? { fail .Malformed }
+}
+
+priv fn source_time(date: str, received: std.time.Timestamp) -> Option<std.time.Timestamp> {
+    // Go's "2006-01-02 15:04:05" allows runs of spaces, one or two
+    // hour digits and optional decimal fractions. Slice only ASCII input.
+    let n = date.len()
+    if n < 18 || !std.text.is_ascii(date) || date.byte(10) != ' ' { return .None }
+    let hour: u64 = 11
+    while hour < n && date.byte(hour) == ' ' { hour += 1 }
+    if n - hour < 7 { return .None }
+    let short = date.byte(hour + 1) == ':'
+    let end = hour + if short { 7 } else { 8 }
+    // RFC 3339 can admit leap seconds; the station layout cannot.
+    if end > n || date.byte(end - 2) >= '6' { return .None }
+    let pad = if short { "0" } else { "" }
+    let utc = "${date[0..10]}T$pad${date[hour..end]}"
+    if end < n {
+        let separator = date.byte(end)
+        if (separator != '.' && separator != ',') || end + 1 == n { return .None }
+        for i in end + 1..n {
+            if !std.text.is_ascii_digit(date.byte(i)) { return .None }
+        }
+        utc.push(".")
+        utc.push(date[end + 1..std.num.min(n, end + 10)])
+    }
+    let parsed = std.time.parse_rfc3339("${utc}Z") ?? { return .None }
+    // Subtract from the floor-checked source to avoid overflowing late receipt times.
+    if parsed.ns < 946_684_800_000_000_000 || parsed.ns - 300_000_000_000 > received.ns {
+        return .None
+    }
+    .Some(parsed)
+}

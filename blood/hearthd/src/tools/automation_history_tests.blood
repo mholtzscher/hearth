@@ -1,0 +1,92 @@
+namespace hearthd.tools
+
+test "automation history keeps immutable evidence out of compact pages" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("trace.db")?, .Create)?
+        defer db.close()?
+        let args = Parameters.parse(r#"{"automation_id":"aut_01950000-0000-7000-8000-000000000010","entry_id":"arn_01950000-0000-7000-8000-000000000020"}"#)?
+        assert get_automation_history_entry(mut db, args).text().contains("automation_history_entry_not_found")
+        hearthd.core.automations.seed_history(mut db)?
+        let parent = Parameters.parse(r#"{"automation_id":"aut_01950000-0000-7000-8000-000000000010"}"#)?
+        let page = list_automation_history(mut db, parent)
+        assert page.text() == r#"{"items":[{"entry_id":"arn_01950000-0000-7000-8000-000000000020","automation_id":"aut_01950000-0000-7000-8000-000000000010","kind":"run","revision":1,"recorded_at":"2026-10-11T10:00:00Z","source":"device_fact","status":"running"}]}"#
+        let detail = get_automation_history_entry(mut db, args)
+        assert detail.text() == r#"{"entry_id":"arn_01950000-0000-7000-8000-000000000020","automation_id":"aut_01950000-0000-7000-8000-000000000010","automation_name":"High tree pollen","kind":"run","revision":1,"recorded_at":"2026-10-11T10:00:00Z","cause":{"kind":"device_fact","fact":{"fact_id":"fct_01950000-0000-7000-8000-000000000030","family":"observation","entity_id":"ent_01950000-0000-7000-8000-000000000001","emitted_at":"2026-10-11T10:00:00Z","observation_id":"obs_01950000-0000-7000-8000-000000000040","disposition":"applied","value":4}},"condition_decision":{"mode":"not_configured","bypass_requested":false},"status":"running","started_at":"2026-10-11T10:00:00Z","snapshot":{"name":"High tree pollen","enabled":true,"triggers":[{"id":"tree-high","kind":"observation","entity_id":"ent_01950000-0000-7000-8000-000000000001","dispositions":["applied"],"comparisons":[{"value_pointer":"","operator":"gte","operand":4}]}],"steps":[{"id":"notify","kind":"notification","destination_id":"ndst_01950000-0000-7000-8000-000000000002","title":"High tree pollen","message":"Tree pollen is high today"}]},"matched_trigger_ids":["tree-high"],"executions":[{"step_id":"notify","sequence":0,"kind":"notification","phase":"running","started_at":"2026-10-11T10:00:00Z","evidence":{"attempt_id":"ntf_01980000-0000-7000-8000-000000000001","inputs":{"title":"High tree pollen","message":"Tree pollen is high today"}}}],"data_evidence":"recorded","value_initialization":{"kind":"initialized","recorded_at":"2026-10-11T10:00:00Z","values":{}}}"#
+        hearthd.core.automations.seed_acceptance(mut db)?
+        let accepted = get_automation_history_entry(mut db, args)
+        assert accepted.text().contains(r#""outcome":"accepted""#) && !accepted.text().contains("receipt")
+        hearthd.core.automations.seed_invalid_receipt(mut db)?
+        assert get_automation_history_entry(mut db, args).text() == internal_error().text()
+    }
+}
+
+test "busy skips retain matched triggers and pagination is scoped to the automation" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("busy.db")?, .Create)?
+        defer db.close()?
+        hearthd.core.automations.seed_history(mut db)?
+        hearthd.core.automations.seed_busy_skip(mut db)?
+        let args = Parameters.parse(r#"{"automation_id":"aut_01950000-0000-7000-8000-000000000010","entry_id":"ask_01950000-0000-7000-8000-000000000020"}"#)?
+        let detail = get_automation_history_entry(mut db, args)
+        assert detail.text().contains(r#""reason":"automation_busy""#)
+        assert detail.text().contains(r#""matched_triggers":[{"id":"tree-high""#)
+        assert detail.text().contains(r#""previous_value":null"#)
+        assert !detail.text().contains("executions")
+        let page = list_automation_history(mut db, Parameters.parse(r#"{"automation_id":"aut_01950000-0000-7000-8000-000000000010","limit":1}"#)?)
+        let cursor = Parameters.parse(page.text().to_owned())?.text("next_cursor")?
+        let next = "{\"automation_id\":\"aut_01950000-0000-7000-8000-000000000010\",\"cursor\":\"$cursor\"}"
+        assert list_automation_history(mut db, Parameters.parse(next)?).text().contains(r#""status":"running""#)
+        assert list_automation_history(mut db, Parameters.parse(next.replace("0010\"", "0011\""))?).text().contains("invalid_cursor")
+    }
+}
+
+test "unknown condition evidence remains specific to the retained skip" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("decision.db")?, .Create)?
+        defer db.close()?
+        hearthd.core.automations.seed_history(mut db)?
+        hearthd.core.automations.seed_busy_skip(mut db)?
+        db.batch("""
+            UPDATE automation_history SET skip_source='manual',skip_reason='conditions_unknown',
+                fact_id=NULL,fact_family=NULL,fact_variant=NULL,fact_entity_id=NULL,fact_emitted_at=NULL,
+                fact_causation_id=NULL,fact_value_json=NULL,fact_previous_value_json=NULL,
+                skip_matched_triggers_json='[]',condition_mode='evaluated',condition_result='unknown',
+                condition_decision_json='{"mode":"evaluated","bypass_requested":false,"snapshot":{"id":"a","kind":"entity_state","entity_id":"ent_01950000-0000-7000-8000-000000000001","value_pointer":"","operator":"eq","operand":4,"max_age_seconds":1},"evaluation":{"evaluated_at":"2026-10-11T10:00:00Z","result":"unknown","nodes":[{"id":"a","kind":"entity_state","result":"unknown","unknown_reason":"entity_missing"}]}}'
+                WHERE kind='skip';
+            """)?
+        let args = Parameters.parse(r#"{"automation_id":"aut_01950000-0000-7000-8000-000000000010","entry_id":"ask_01950000-0000-7000-8000-000000000020"}"#)?
+        let result = get_automation_history_entry(mut db, args)
+        assert result.text().contains(r#""reason":"conditions_unknown""#)
+        assert result.text().contains(r#""unknown_reason":"entity_missing""#)
+        assert result.text().contains(r#""matched_triggers":[]"#)
+        db.batch("UPDATE automation_history SET condition_decision_json=replace(condition_decision_json,'entity_missing','invalid') WHERE kind='skip'")?
+        assert get_automation_history_entry(mut db, args).text() == internal_error().text()
+    }
+}
+
+test "legacy failed step preserves reason without synthesizing inputs" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("legacy.db")?, .Create)?
+        defer db.close()?
+        hearthd.core.automations.seed_history(mut db)?
+        db.batch("""
+            UPDATE automation_history SET data_evidence='legacy_unavailable',value_initialization_json=NULL,
+                run_status='failed',run_failure_code='provider_forbidden',run_completed_at=run_started_at;
+            UPDATE automation_step_executions SET phase='failed',completed_at=started_at,
+                evidence_json=json_set(json_remove(evidence_json,'$.inputs'),'$.outcome','rejected','$.reason_code','provider_forbidden');
+            """)?
+        let args = Parameters.parse(r#"{"automation_id":"aut_01950000-0000-7000-8000-000000000010","entry_id":"arn_01950000-0000-7000-8000-000000000020"}"#)?
+        let result = get_automation_history_entry(mut db, args)
+        assert result.text().contains(r#""data_evidence":"legacy_unavailable","value_initialization":null"#)
+        assert result.text().contains(r#""failure_code":"provider_forbidden""#)
+        assert !result.text().contains("inputs")
+    }
+}

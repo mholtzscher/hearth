@@ -1,0 +1,142 @@
+namespace hearthd.core.devices
+
+@derive(Eq)
+pub enum EffectiveStatus { Unknown(str), Available, Unavailable(str) }
+pub struct EffectiveAvailability {
+    pub status: EffectiveStatus,
+    pub since: std.time.Timestamp,
+    pub evidence_at: std.time.Timestamp,
+}
+pub struct AvailabilityChange {
+    pub receive_order: i64,
+    pub status: EffectiveStatus,
+    pub since: std.time.Timestamp,
+    pub source: str,
+    pub source_observed_at: Option<std.time.Timestamp>,
+}
+
+priv fn persisted_cutoff() -> str {
+    "(SELECT legacy_receive_order FROM hearth_schema)"
+}
+
+// The first Entity row establishes registration order. Legacy Entity rows
+// already reflect projected Adapter changes through the cutover marker.
+// Normal reads and cutover overlay Adapter transitions after the cutoff even
+// when no Entity row exists yet. Registration suppresses that overlay until
+// the baseline is written, so a new Entity never borrows prior Adapter rows.
+priv fn timeline(cutoff: str, overlay_unregistered: bool) -> str {
+    let empty_bound = if overlay_unregistered { "o.legacy_receive_order" } else { "NULL" }
+    """
+    WITH owner AS (
+        SELECT m.adapter_id, ${cutoff} AS legacy_receive_order,
+            (SELECT min(receive_order) FROM health_transitions
+             WHERE resource_kind='entity' AND entity_id=?1) AS baseline
+        FROM adapter_entity_mappings m WHERE m.entity_id=?1
+    ), events AS (
+        SELECT receive_order,status,reason_code,observed_at,source,source_observed_at
+        FROM health_transitions WHERE resource_kind='entity' AND entity_id=?1
+        UNION ALL
+        SELECT t.receive_order,
+            CASE t.status WHEN 'unhealthy' THEN 'unavailable' ELSE 'unknown' END,
+            CASE t.status WHEN 'healthy' THEN 'hearth.awaiting_entity_report' ELSE t.reason_code END,
+            t.observed_at,'adapter_health',t.source_observed_at
+        FROM owner o JOIN health_transitions t ON t.adapter_id=o.adapter_id
+        WHERE t.resource_kind='adapter' AND t.receive_order>
+            CASE WHEN o.baseline IS NULL THEN ${empty_bound}
+                 ELSE max(o.baseline,o.legacy_receive_order) END
+    ), compared AS (
+        SELECT *,lag(status) OVER w AS previous,lag(reason_code) OVER w AS prior_reason
+        FROM events WINDOW w AS (ORDER BY receive_order)
+    ), changes AS (
+        SELECT * FROM compared WHERE status IS NOT previous OR reason_code IS NOT prior_reason
+    )
+    """
+}
+
+/// Newest first. Pass None for the first page, then the last receive_order.
+pub fn availability_history(mut db: hearthd.storage.Database, entity: sdk.EntityId, before: Option<i64>, limit: i64) -> Vec<AvailabilityChange> needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    if limit < 1 { fail .InvalidInput }
+    let cursor: hearthd.storage.Value = match before {
+        .Some(value) => .Integer(value),
+        .None => .Null,
+    }
+    let sql = timeline(persisted_cutoff(), true)
+    sql.push("""
+         SELECT receive_order,status,reason_code,observed_at,source,source_observed_at
+         FROM changes WHERE ?2 IS NULL OR receive_order<?2 ORDER BY receive_order DESC LIMIT ?3
+        """)
+    let page: Vec<AvailabilityChange> = []
+    db.query(sql, [.Text(entity.as_str().to_owned()), move cursor, .Integer(limit)]) { row =>
+        match try transition(row) {
+            .Ok(change) => {
+                page.push(move change)
+                .Ok(())
+            },
+            .Err(e) => .Err(e),
+        }
+    }?
+    move page
+}
+
+// Resolve the pair from live evidence. History supplies only its start time.
+priv fn snapshot_with(cutoff: str, overlay_unregistered: bool) -> str {
+    let sql = timeline(cutoff, overlay_unregistered)
+    sql.push("""
+        , current_pair AS (
+            SELECT a.adapter_id,a.health_runtime_id,a.health_revision,
+                CASE a.health_status WHEN 'unhealthy' THEN 'unavailable'
+                  WHEN 'unknown' THEN 'unknown' ELSE coalesce(c.status,'unknown') END AS status,
+                CASE WHEN a.health_status!='healthy' THEN a.health_reason_code
+                  WHEN c.entity_id IS NULL THEN 'hearth.awaiting_entity_report' ELSE c.reason_code END AS reason_code,
+                coalesce(c.evidence_at,a.health_evidence_at) AS evidence_at
+            FROM owner o JOIN adapter_instances a ON a.adapter_id=o.adapter_id
+            LEFT JOIN entity_availability_current c ON c.entity_id=?1 AND c.adapter_id=a.adapter_id
+              AND a.health_status='healthy' AND c.runtime_id=a.active_runtime_id
+              AND c.runtime_id=a.health_runtime_id AND c.health_revision=a.health_revision
+        ), latest AS (SELECT * FROM changes ORDER BY receive_order DESC LIMIT 1)
+        """)
+    move sql
+}
+
+priv fn snapshot() -> str {
+    snapshot_with(persisted_cutoff(), true)
+}
+
+priv fn mapped_owner(mut db: hearthd.storage.Database, entity: sdk.EntityId) -> bool needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let mapped = false
+    db.query("""
+        SELECT 1 FROM adapter_entity_mappings m JOIN adapter_instances a ON a.adapter_id=m.adapter_id
+        WHERE m.entity_id=?
+        """, [.Text(entity.as_str().to_owned())]) { row =>
+        mapped = row[0] == .Integer(1)
+        .Ok(())
+    }?
+    mapped
+}
+
+priv fn baseline_insert(cutoff: str, overlay_unregistered: bool) -> str {
+    let sql = snapshot_with(cutoff, overlay_unregistered)
+    sql.push("""
+         INSERT INTO health_transitions(resource_kind,adapter_id,entity_id,runtime_id,status,
+             reason_code,source,observed_at,source_health_revision)
+         SELECT 'entity',p.adapter_id,?1,p.health_runtime_id,p.status,p.reason_code,'core',?2,p.health_revision
+         FROM current_pair p LEFT JOIN latest l ON 1
+         WHERE p.status IS NOT l.status OR p.reason_code IS NOT l.reason_code
+        """)
+    move sql
+}
+
+/// Call after inserting the mapping, inside the registration transaction.
+pub fn establish_availability(mut db: hearthd.storage.Database, entity: sdk.EntityId, received: std.time.Timestamp) needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    if !mapped_owner(mut db, entity)? { fail .InvalidInput }
+    let sql = baseline_insert(persisted_cutoff(), false)
+    db.execute(sql, [.Text(entity.as_str().to_owned()), .Text(hearthd.core.storage_time(received))])?
+}
+
+/// Migration cutover for one preexisting mapped Entity in unmarked storage.
+pub fn establish_cutover(mut db: hearthd.storage.Database, entity: sdk.EntityId, received: std.time.Timestamp, legacy_receive_order: i64) needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    if legacy_receive_order < 0 { fail .InvalidInput }
+    if !mapped_owner(mut db, entity)? { fail .InvalidInput }
+    let sql = baseline_insert("?3", true)
+    db.execute(sql, [.Text(entity.as_str().to_owned()), .Text(hearthd.core.storage_time(received)), .Integer(legacy_receive_order)])?
+}

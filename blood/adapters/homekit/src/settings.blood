@@ -1,0 +1,23 @@
+namespace homekit
+
+@derive(Copy)
+pub enum Display { Celsius, Fahrenheit }
+
+pub struct Settings {
+    priv bridge_name: str,
+    priv data_dir: str,
+    priv interfaces: Vec<str>,
+    priv resync_interval_ns: u64,
+    priv display: Display,
+    priv listen_port: u16,
+}
+
+pub fn Settings.new(move bridge_name: str, move data_dir: str, move interfaces: Vec<str>,
+    resync_interval_ns: u64, display: Display, listen_port: u16) -> Option<Settings> {
+    if !data_dir.starts_with("/") || bridge_name.trim().is_empty() || listen_port < 1024 { return .None }
+    if resync_interval_ns < 15000000000 || resync_interval_ns > 600000000000 { return .None }
+    let count: u64 = 0
+    for _ in bridge_name.chars() { count += 1 }
+    if count > 64 { return .None }
+    .Some(Settings { bridge_name, data_dir, interfaces, resync_interval_ns, display, listen_port })
+}

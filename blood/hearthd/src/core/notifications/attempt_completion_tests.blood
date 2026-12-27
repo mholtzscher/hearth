@@ -1,0 +1,38 @@
+namespace hearthd.core.notifications
+
+test "only the first committed terminal update changes the attempt" {
+    let counts = hearthd.telemetry.counters()
+    defer { Shared.release_mutex(move counts) }
+    provide { hearthd.telemetry.Completion.Recording(counts), std.sys.Host, hearthd.storage.SQLite, hearthd.storage.AdmissionCommit.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let path = dir.join("notification.db")?
+        let db = hearthd.storage.Database.boot(path, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T23:59:57.123456789Z")?
+        let run = hearthd.core.adapters.activate(mut db, "discord", "discord", "1", at)?
+        let batch = sdk.Destinations.new([sdk.DestinationSpec.new(sdk.DestinationKey.parse("home")?, "Home")?])?
+        let map = register(mut db, "discord", run, batch)?
+        let id = map.entries()[0].id.clone()
+        let key = reserve_attempt_id()?
+        let _ = start(mut db, key, id, "", "Message", at)?
+        let first = finish_attempt(mut db, key, .Accepted(.None), at)?
+        assert first.changed && first.attempt.id == key
+        let repeated = finish_attempt(mut db, key, .Accepted(.None), at)?
+        assert !repeated.changed && repeated.attempt.state is .Terminal { completed_at: _, evidence: .Accepted(.None) }
+        assert !db.transaction_open()
+    }
+    assert hearthd.telemetry.total(counts, "hearth.notification.attempts hearth.status=accepted") == 1
+    assert hearthd.telemetry.skipped_count(counts) == 0
+}
+
+pub fn complete(mut db: hearthd.storage.Database, id: str, outcome: sdk.SendOutcome, at: std.time.Timestamp)
+    -> Attempt needs { hearthd.telemetry.Completion, hearthd.storage.SQLite } fails { hearthd.storage.StorageError, Error } {
+    provide { hearthd.storage.AdmissionCommit.Live } {
+        let result = finish_attempt(mut db, id, outcome, at) catch {
+            UncertainCompletion { cause } => fail cause,
+            _ => ?,
+        }
+        move result.attempt
+    }
+}

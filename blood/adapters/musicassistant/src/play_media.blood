@@ -1,0 +1,124 @@
+namespace musicassistant
+
+priv struct Target { id: str, uri: str, mode: str, volume: Option<sdk.MediaVolume> }
+
+priv fn argument(args: sdk.Object, key: str) -> str {
+    if args.lookup(key) is .Some(.Text(s)) { return s.clone() }
+    ""
+}
+
+priv fn target(args: sdk.Object) -> Option<Target> {
+    let id = argument(args, "player_id")
+    let uri = argument(args, "media_uri")
+    let mode = argument(args, "queue_mode")
+    if !bounded(id, 128) || id.trim() != id || !uri.starts_with("library://track/") ||
+        uri.len() > 36 || !digits(uri[16..uri.len()]) || (mode != "play" && mode != "replace") { return .None }
+    let volume: Option<sdk.MediaVolume> = .None
+    if args.lookup("volume_percent") is .Some(value) {
+        let .Number(n) = value else { return .None }
+        let percent = n.cardinality() ?? return .None
+        volume = sdk.MediaVolume.check(percent.to_i64())
+        if volume.is_none() { return .None }
+    }
+    .Some(Target { id, uri, mode, volume })
+}
+
+priv fn rejection(p: Player, require_volume: bool) -> Option<str> {
+    if p.available != .Some(true) { return .Some("player_unavailable") }
+    if p.r#type != .Some("player") || grouping(p) == .Grouped { return .Some("player_grouped_or_unsupported") }
+    if grouping(p) == .Unknown || p.volume_muted.is_none() || (require_volume && volume(p).is_none()) {
+        return .Some("player_state_incomplete")
+    }
+    if p.volume_muted == .Some(true) { return .Some("player_muted") }
+    .None
+}
+
+@derive(std.Json)
+priv struct Item { uri: Option<str> }
+@derive(std.Json)
+priv struct Current { media_item: Option<Item> }
+@derive(std.Json)
+priv struct Queue { queue_id: Option<str>, active: Option<bool>, state: Option<str>, current_item: Option<Current> }
+
+priv fn confirmed(t: Target, p: Player, queue: Queue) -> bool {
+    if p.player_id != .Some(t.id.clone()) || p.active_source != p.player_id ||
+        p.playback_state != .Some("playing") || queue.queue_id != p.player_id ||
+        queue.active != .Some(true) || queue.state != .Some("playing") { return false }
+    if t.volume is .Some(want) && !(volume(p) is .Some(got) && got == want) { return false }
+    queue.current_item is .Some(c) && c.media_item is .Some(m) && m.uri == .Some(t.uri.clone())
+}
+
+priv fn playing(t: Target, p: Player) -> str {
+    let id = std.json.encode(t.id)
+    let uri = std.json.encode(t.uri)
+    let extra = if volume(p) is .Some(n) { ",\"volume_percent\":${n + 0}" } else { "" }
+    "{\"status\":\"playing\",\"player_id\":$id,\"media_uri\":$uri$extra}"
+}
+
+priv enum Playback {
+    Verify, Waiting, Inspect, Volume(sdk.MediaVolume), CheckVolume, Play, ReadQueue, CheckPlayer(Queue),
+}
+
+priv fn rpc(step: Playback, t: Target) -> Rpc {
+    let id = std.json.encode(t.id)
+    let uri = std.json.encode(t.uri)
+    match step {
+        .Verify => Rpc { method: "music/verify_item_uri", args: "{\"uri\":$uri}" }
+        .Volume(n) => player_call("players/cmd/volume_set", t.id, ",\"volume_level\":${n + 0}")
+        .Play => Rpc { method: "player_queues/play_media", args: "{\"queue_id\":$id,\"media\":$uri,\"option\":\"${t.mode}\"}" }
+        .ReadQueue => Rpc { method: "player_queues/get", args: "{\"queue_id\":$id}" }
+        .Waiting | .Inspect | .CheckVolume | .CheckPlayer(_) => player_call("players/get", t.id)
+    }
+}
+
+priv enum Outcome { NotExecuted(str), Failed(str), Unknown(str), Success(str) }
+priv enum Progress { Next(Playback), Retry(Playback), Done(Outcome) }
+
+priv fn playback(step: Playback, t: Target, response: Response) -> Progress {
+    match step {
+        .Verify => {
+            let .Body(body) = response else { return .Done(.NotExecuted("media_read_failed")) }
+            let ok = std.json.decode<bool>(body) ?? return .Done(.NotExecuted("media_read_failed"))
+            if !ok { return .Done(.NotExecuted("media_unavailable")) }
+            .Next(.Waiting)
+        }
+        .Waiting => .Done(.NotExecuted("player_busy"))
+        .Volume(_) | .Play => {
+            if response is .Refused {
+                let reason = if step is .Volume(_) { "volume_rejected" } else { "playback_rejected" }
+                return .Done(.Failed(move reason))
+            }
+            if response is .Body(body) && acknowledged(body) {
+                if step is .Volume(_) { return .Next(.CheckVolume) }
+                return .Next(.ReadQueue)
+            }
+            .Done(.Unknown("mutation_unconfirmed"))
+        }
+        .ReadQueue => {
+            let .Body(body) = response else { return .Done(.Unknown("playback_unconfirmed")) }
+            let q = std.json.decode<Queue>(body) ?? return .Done(.Unknown("playback_unconfirmed"))
+            if q.queue_id != .Some(t.id.clone()) { return .Done(.Unknown("playback_unconfirmed")) }
+            .Next(.CheckPlayer(move q))
+        }
+        .Inspect | .CheckVolume | .CheckPlayer(_) => {
+            let .Some(p) = read_player(response, t.id) else {
+                if step is .Inspect { return .Done(.NotExecuted("player_read_failed")) }
+                if step is .CheckVolume { return .Done(.Unknown("volume_unconfirmed")) }
+                return .Done(.Unknown("playback_unconfirmed"))
+            }
+            if rejection(p, t.volume.is_some()) is .Some(reason) {
+                if step is .Inspect { return .Done(.NotExecuted(reason.clone())) }
+                return .Done(.Unknown(reason.clone()))
+            }
+            if step is .CheckPlayer(q) {
+                if confirmed(t, p, q) { return .Done(.Success(playing(t, p))) }
+                return .Retry(.ReadQueue)
+            }
+            if t.volume is .Some(want) && !(volume(p) is .Some(got) && got == want) {
+                if step is .Inspect { return .Next(.Volume(want)) }
+                return .Retry(.CheckVolume)
+            }
+            .Next(.Play)
+        }
+    }
+}

@@ -1,0 +1,40 @@
+namespace sdk
+
+@derive(Copy, Eq)
+pub enum SchemaError { InvalidSchema, InvalidValue }
+
+// The validated schema document is retained with sorted members and exact
+// NumberLiteral spellings; each check walks that document directly.
+pub struct ObjectSchema { priv source: Object }
+pub struct CheckedObject {
+    priv data: Object
+    priv contract: SchemaId
+}
+
+// Preserve provenance including number spellings. Live calls still need
+// to check the pinned output schema.
+priv struct SchemaId { priv source: Object }
+
+pub fn ObjectSchema.parse(bytes: [u8]) -> ObjectSchema fails { SchemaError } {
+    let .Ok(doc) = try read_object(bytes, 48, 16384) else { fail .InvalidSchema }
+    let .Some(.Text(kind)) = doc.lookup("type") else { fail .InvalidSchema }
+    if kind != "object" { fail .InvalidSchema }
+    let nodes: u64 = 0
+    prepare_schema(doc, 1, mut nodes)?
+    ObjectSchema { source: move doc }
+}
+
+pub fn ObjectSchema.document(s: ObjectSchema) -> view Object { s.source }
+
+pub fn ObjectSchema.accepts(s: ObjectSchema, object: Object) -> bool {
+    // Checked values allow 16 nested containers; schema documents may nest to 48.
+    object_depth_ok(object, 16) && matches_object(s.source, object)
+}
+
+pub fn ObjectSchema.check(s: ObjectSchema, move object: Object) -> CheckedObject fails { SchemaError } {
+    if !s.accepts(object) { fail .InvalidValue }
+    CheckedObject { data: move object, contract: SchemaId { source: s.source.clone() } }
+}
+
+pub fn CheckedObject.object(c: CheckedObject) -> view Object { c.data }
+priv fn CheckedObject.contract_document(c: CheckedObject) -> view Object { c.contract.source }

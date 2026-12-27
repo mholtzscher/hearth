@@ -1,0 +1,25 @@
+namespace hearthd.api
+
+priv fn automation_problem(status: i32, code: str, detail: str) -> Response {
+    let response = problem(status, detail)
+    let body = response.body[0..response.body.len() - 1].clone()
+    body.push(",\"type\":\"about:blank\",\"code\":${std.json.encode(code)}}")
+    response.body = move body
+    move response
+}
+
+priv fn automation_failure() -> Response {
+    automation_problem(500, "internal_error", "internal error")
+}
+
+priv fn invalid_automation_id() -> Response {
+    automation_problem(400, "invalid_automation_id", "automation_id is not canonical")
+}
+
+priv fn management_problem(reason: hearthd.core.automations.ManagementError) -> Response {
+    match reason {
+        .NotFound => automation_problem(404, "not_found", "automation resource not found"),
+        .RevisionConflict => automation_problem(409, "revision_conflict", "automation revision conflict"),
+        .InvalidPosition => automation_problem(400, "invalid_cursor", "automation cursor is invalid"),
+    }
+}

@@ -1,0 +1,131 @@
+namespace hearthd.core.devices
+
+@derive(Copy)
+pub enum HistoryRequestError { InvalidBody, InvalidDuration, InvalidMetricOperation }
+
+priv fn history_object(raw: str, limit: u64) -> Map<str, str> fails { HistoryRequestError } {
+    let cursor = std.json.Cursor.new(raw)
+    let fields: Map<str, str> = Map.new()
+    loop {
+        let .Some(pair) = cursor.next_field() ?? fail .InvalidBody else { break }
+        let name = pair.key_str() ?? fail .InvalidBody
+        if fields.len() >= limit || fields.contains(name) { fail .InvalidBody }
+        let bytes = pair.value.raw() ?? fail .InvalidBody
+        fields.insert(move name, std.text.from_utf8_slice(bytes) ?? fail .InvalidBody)
+    }
+    if !cursor.at_end() { fail .InvalidBody }
+    move fields
+}
+
+priv fn history_string(mut fields: Map<str, str>, key: str) -> str fails { HistoryRequestError } {
+    let raw = fields.remove(key) ?? fail .InvalidBody
+    std.json.Cursor.new(raw).as_str() ?? fail .InvalidBody
+}
+
+priv fn history_metrics(raw: str) -> Map<str, HistoryMetric> fails { HistoryRequestError } {
+    let fields = history_object(raw, 16)?
+    if fields.is_empty() { fail .InvalidBody }
+    let metrics: Map<str, HistoryMetric> = Map.new()
+    // Check every metric shape before reporting an unsupported operation.
+    let unsupported = false
+    for name in fields.keys_view() {
+        let item = history_object(fields.lookup(name) ?? fail .InvalidBody, 1)?
+        let op: HistoryMetric = match history_string(mut item, "operation")? {
+            "min" => .Minimum,
+            "max" => .Maximum,
+            "sample_mean" => .SampleMean,
+            _ => {
+                unsupported = true
+                continue
+            },
+        }
+        metrics.insert(name.clone(), op)
+    }
+    if unsupported { fail .InvalidMetricOperation }
+    move metrics
+}
+
+/// Parse the three common query fields after the caller validates its outer object.
+pub fn parse_history_options(entity: sdk.EntityId, range_json: str, field: str, result_json: str)
+    -> HistoryQuery fails { HistoryRequestError } {
+    if !history_selector(field) { fail .InvalidBody }
+    let bounds = history_object(range_json, 2)?
+    let from = history_string(mut bounds, "from")?
+    let to = history_string(mut bounds, "to")?
+    let result = history_object(result_json, 4)?
+    if history_string(mut result, "kind")? != "summary" { fail .InvalidBody }
+    let raw_metrics = result.remove("metrics") ?? fail .InvalidBody
+    let nulls: HistoryNullPolicy = .Reject
+    if result.contains("nulls") {
+        nulls = match history_string(mut result, "nulls")? {
+            "reject" => .Reject,
+            "gap" => .Gap,
+            _ => fail .InvalidBody,
+        }
+    }
+    let bucket = result.remove("bucket")
+    if !result.is_empty() { fail .InvalidBody }
+    let duration: Option<str> = .None
+    if bucket is .Some(raw) {
+        let spec = history_object(raw, 2)?
+        if history_string(mut spec, "alignment")? != "range_start" { fail .InvalidBody }
+        duration = .Some(history_string(mut spec, "duration")?)
+    }
+    let metrics = history_metrics(raw_metrics)?
+    let start = std.time.parse_rfc3339(from) ?? fail .InvalidBody
+    let end = std.time.parse_rfc3339(to) ?? fail .InvalidBody
+    let bucket_ns: Option<i64> = .None
+    if duration is .Some(value) { bucket_ns = .Some(history_duration_ns(value)?) }
+    HistoryQuery { entity: entity.clone(), range: HistoryRange { start, end }, field: field.clone(),
+        metrics: move metrics, bucket_ns, nulls }
+}
+
+priv fn history_duration_ns(value: str) -> i64 fails { HistoryRequestError } {
+    if value == "0" || value == "+0" || value == "-0" { return 0 }
+    let i: u64 = if value.starts_with("+") || value.starts_with("-") { 1 } else { 0 }
+    if i == value.len() { fail .InvalidDuration }
+    let negative = value.starts_with("-")
+    let limit = std.i64.MAX.to_u64() + if negative { 1 } else { 0 }
+    let total: u64 = 0
+    while i < value.len() {
+        let start = i
+        while i < value.len() && std.text.is_ascii_digit(value.byte(i)) { i += 1 }
+        let integer = i > start
+        let count: u64 = if integer { std.num.parse_u64(value[start..i]) ?? fail .InvalidDuration } else { 0 }
+        if i < value.len() && value.byte(i) == '.' { i += 1 }
+        let point = i
+        while i < value.len() && std.text.is_ascii_digit(value.byte(i)) { i += 1 }
+        if !integer && point == i { fail .InvalidDuration }
+        let unit = i
+        while i < value.len() && !std.text.is_ascii_digit(value.byte(i)) && value.byte(i) != '.' { i += 1 }
+        let scale: u64 = match value[unit..i] {
+            "h" => 3_600_000_000_000,
+            "m" => 60_000_000_000,
+            "s" => 1_000_000_000,
+            "ms" => 1_000_000,
+            "us" => 1000,
+            "µs" => 1000,
+            "μs" => 1000,
+            "ns" => 1,
+            _ => fail .InvalidDuration,
+        }
+        if count > (limit - total) / scale { fail .InvalidDuration }
+        total += count * scale
+        // Match time.ParseDuration's leadingFraction and floating-point scaling.
+        let digits: u64 = 0
+        let divisor: f64 = 1.0
+        for j in point..unit {
+            let d = (value.byte(j) - '0').to_u64()
+            if digits > (std.i64.MAX.to_u64() + 1 - d) / 10 { break }
+            digits = digits * 10 + d
+            divisor *= 10.0
+        }
+        let nanos = digits.to_f64() * (scale.to_f64() / divisor)
+        if !(nanos >= 0.0 && nanos <= scale.to_f64()) { fail .InvalidDuration }
+        let fraction = nanos.to_u64()
+        if fraction > limit - total { fail .InvalidDuration }
+        total += fraction
+    }
+    if total > std.i64.MAX.to_u64() { return std.i64.MIN }
+    if negative { -total.to_i64() } else { total.to_i64() }
+}

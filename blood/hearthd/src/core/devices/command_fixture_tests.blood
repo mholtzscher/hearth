@@ -1,0 +1,30 @@
+namespace hearthd.core.devices
+
+pub fn satisfy_command(mut db: hearthd.storage.Database, identity: CommandIdentity, entity: sdk.EntityId,
+    adapter_id: str, runtime_id: str, observation: sdk.ObservationId, at: std.time.Timestamp)
+    -> bool needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    if !db.transaction_open() { fail .InvalidInput }
+    let .Some(item) = command_if_present(mut db, identity.id)? else { return false }
+    satisfy_pinned(mut db, identity, entity, adapter_id, runtime_id, observation, at, item.operation)?
+}
+
+pub fn accept_command(mut db: hearthd.storage.Database, id: sdk.CommandId, at: std.time.Timestamp)
+    -> CommandRecord needs { hearthd.storage.SQLite, hearthd.telemetry.Completion } fails { hearthd.storage.StorageError, CommandError } {
+    transition_command(mut db, id, .None, at)?
+}
+
+pub fn fail_command(mut db: hearthd.storage.Database, id: sdk.CommandId, reason: CommandFailure, at: std.time.Timestamp)
+    -> CommandRecord needs { hearthd.storage.SQLite, hearthd.telemetry.Completion } fails { hearthd.storage.StorageError, CommandError } {
+    transition_command(mut db, id, .Some(reason), at)?
+}
+
+priv fn transition_command(mut db: hearthd.storage.Database, id: sdk.CommandId,
+    failure: Option<CommandFailure>, at: std.time.Timestamp) -> CommandRecord
+    needs { hearthd.storage.SQLite, hearthd.telemetry.Completion } fails { hearthd.storage.StorageError, CommandError } {
+    provide { hearthd.storage.AdmissionCommit.Live } {
+        match move complete_command(mut db, id, failure, at)? {
+            .Accepted(item) | .Terminal(item) | .AlreadyRecorded(item) => move item
+            .RolledBack(error) | .Indeterminate(error) => fail error
+        }
+    }
+}

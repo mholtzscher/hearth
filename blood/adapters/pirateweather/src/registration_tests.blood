@@ -1,0 +1,39 @@
+namespace pirateweather
+
+priv fn registered_site_mode(mode: u64) -> sdk.Registration fails { WeatherError, sdk.IdentityError } {
+    let site = binding("Home")?
+    let entities: Map<sdk.EntityKey, sdk.Registered> = Map.new()
+    for i in 0..site.entities().len() {
+        if mode == 1 && i == 0 { continue }
+        let n = if mode == 3 && i == 1 { 10 } else { i + 10 }
+        let id = sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789$n")?
+        entities.insert(site.entities()[i].key().to_owned(), sdk.Registered.new(move id))
+    }
+    if mode == 2 {
+        let id = sdk.EntityId.parse("ent_01912345-6789-7abc-8def-012345678910")?
+        entities.insert(sdk.EntityKey.parse("other")?, sdk.Registered.new(move id))
+    }
+    sdk.Registration.new(sdk.DeviceId.parse("dev_01912345-6789-7abc-8def-0123456789ab")?, move entities)
+}
+
+priv fn registered_site() -> sdk.Registration fails { WeatherError, sdk.IdentityError } {
+    registered_site_mode(0)?
+}
+
+test "location uses exact ordered keys and rejects incomplete or aliased routes" {
+    let site = binding("Cabin")?
+    assert site.device().name() == "Cabin"
+    assert site.device().external_id() == .Some("location")
+    let keys = ["temperature","apparent-temperature","relative-humidity","pressure","wind-speed","wind-gust","wind-direction","precipitation-rate","precipitation-probability","cloud-cover","uv-index","hourly-forecast","daily-forecast"]
+    assert site.entities().len() == keys.len()
+    for i in 0..keys.len() {
+        assert site.entities()[i].key().as_str() == keys[i]
+        assert site.entities()[i].external_id() == "location/${keys[i]}"
+    }
+    assert site.entities()[11].support() is .Forecast(.Hourly)
+    assert site.entities()[12].support() is .Forecast(.Daily)
+    let _ = routes(registered_site_mode(0)?)?
+    assert (try routes(registered_site_mode(1)?)).is_err()
+    assert (try routes(registered_site_mode(2)?)).is_err()
+    assert (try routes(registered_site_mode(3)?)).is_err()
+}

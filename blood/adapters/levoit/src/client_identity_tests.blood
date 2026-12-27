@@ -1,0 +1,10 @@
+namespace levoit
+
+// Synthetic vectors from Python uuid.uuid5 and hashlib.
+test "VeSync terminal and login fields preserve exact spelling and UTF-8" {
+    provide { ClientIdentity } {
+        assert terminal_id("Test@example.invalid")? == "2ade58903a0195fcf96a013181746dbde"
+        assert terminal_id("téšt@example.invalid")? == "23d48cde9a5d55d56961aab2a578d67e1"
+        assert login_digest("fixture-灯")? == "71eb84cfc0baf1818661cfe756d91f45"
+    }
+}

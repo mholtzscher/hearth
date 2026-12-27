@@ -1,0 +1,46 @@
+namespace hearthd
+
+priv fn starter_token(mut s: api.Server, fd: std.os.Fd, post: bool) -> api.Token
+    needs { api.Http, std.sys.Net, std.sys.Clock } fails { api.HttpError, std.sys.IoError } {
+    let path = "/v1/agent/starter-questions"
+    if post { path.push("/refresh") }
+    std.sys.Net.send(fd, wire(if post { "POST" } else { "GET" }, path, "", ""))?
+    let req = request(mut s)?
+    let target = api.Target.parse(req.target) ?? fail .Invalid
+    assert s.check_route(mut req, target)?
+    req.token
+}
+
+test "disabled starters stay idle past startup and keep contract headers" {
+    provide { std.sys.Host, std.sys.Threads.Live, api.Http, storage.SQLite, transport.Live, StarterModel(false, false) } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("disabled.db")?, .Create)?
+        defer db.close()?
+        let s = api.Server.open("127.0.0.1", 0)?
+        defer s.close()
+        let cfg = cycle_settings()?
+        cfg.starter_questions = false
+        provide { std.sys.Clock.Test } {
+            let c = StarterClients.new(cfg)
+            defer c.close()
+            std.sys.Clock.Test.advance(std.time.nanos(3600000000000))
+            c.advance(mut s, mut db, core.automations.ScheduleZone.utc(), "metric")
+            for post in [true, false] {
+                let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(s.bound_port()), .None)?
+                defer std.sys.Net.close_quiet(move fd)
+                let token = starter_token(mut s, fd, post)?
+                let reply = if post { c.manual(token, true) ?? fail NotFound {} } else { c.list() }
+                s.respond(token, move reply)?
+                let text = response(mut s, fd)?
+                if post {
+                    assert text.starts_with("HTTP/1.1 503") && text.contains("starter questions are off")
+                    assert text.contains("Link: </schemas/ErrorModel.json>")
+                } else {
+                    assert text.starts_with("HTTP/1.1 200") && text.contains(r#""enabled":false"#)
+                    assert text.contains("Link: </schemas/StarterQuestionsBody.json>")
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,110 @@
+namespace hearthd.upgrade
+
+priv fn trace_hex(c: u8) -> bool {
+    (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')
+}
+
+priv fn trace_hex_range(text: str, start: u64, length: u64) -> bool {
+    for i in start..start + length {
+        if !trace_hex(text.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn trace_all_zero(text: str, start: u64, length: u64) -> bool {
+    for i in start..start + length {
+        if text.byte(i) != '0' { return false }
+    }
+    true
+}
+
+priv fn trace_key_char(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '*' || c == '/'
+}
+
+priv fn trace_key_system(key: str, start: u64, end: u64, limit: u64) -> bool {
+    if start >= end { return false }
+    let length = end - start
+    if length > limit { return false }
+    let first = key.byte(start)
+    if !(first >= 'a' && first <= 'z') { return false }
+    for i in start + 1..end {
+        if !trace_key_char(key.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn trace_key_tenant(key: str, start: u64, end: u64, limit: u64) -> bool {
+    if start >= end { return false }
+    let length = end - start
+    if length > limit { return false }
+    let first = key.byte(start)
+    if !((first >= 'a' && first <= 'z') || (first >= '0' && first <= '9')) { return false }
+    for i in start + 1..end {
+        if !trace_key_char(key.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn trace_key(key: str) -> bool {
+    if key.is_empty() { return false }
+    let at = key.find("@") ?? key.len()
+    if at == key.len() { return trace_key_system(key, 0, key.len(), 256) }
+    if !trace_key_tenant(key, 0, at, 241) { return false }
+    // A system-id cannot contain another '@'.
+    if at + 1 >= key.len() { return false }
+    trace_key_system(key, at + 1, key.len(), 14)
+}
+
+priv fn trace_value(value: str) -> bool {
+    if value.is_empty() || value.len() > 256 { return false }
+    for i in 0..value.len() - 1 {
+        let c = value.byte(i)
+        if c < ' ' || c > '~' || c == ',' || c == '=' { return false }
+    }
+    let last = value.byte(value.len() - 1)
+    if last < '!' || last > '~' || last == ',' || last == '=' { return false }
+    true
+}
+
+priv fn valid_trace_state(value: str) -> bool {
+    if value.is_empty() { return true }
+    let keys: Vec<str> = []
+    for member in value.split(",") {
+        if member.is_empty() { return false }
+        let eq = member.find("=") ?? member.len()
+        if eq == member.len() { return false }
+        let key = member[0..eq]
+        let part = member[eq + 1..member.len()]
+        if !trace_key(key) || !trace_value(part) { return false }
+        if keys.contains(key) { return false }
+        keys.push(key.clone())
+        if keys.len() > 32 { return false }
+    }
+    true
+}
+
+priv fn valid_trace_parent(value: str) -> bool {
+    if value.len() != 55 { return false }
+    if value.byte(2) != '-' || value.byte(35) != '-' || value.byte(52) != '-' {
+        return false
+    }
+    // ValidateHealthTraceMetadata round-trips through OTel Inject, which emits
+    // only version 00 with canonical lower-case hex, zero-offset flags and no
+    // extension fields. All-zero trace and span IDs are invalid.
+    if value.byte(0) != '0' || value.byte(1) != '0' { return false }
+    if !trace_hex_range(value, 3, 32) || trace_all_zero(value, 3, 32) { return false }
+    if !trace_hex_range(value, 36, 16) || trace_all_zero(value, 36, 16) { return false }
+    if value.byte(53) != '0' || value.byte(54) < '0' || value.byte(54) > '3' {
+        return false
+    }
+    true
+}
+
+/// Retained head tracing accepts the same canonical W3C subset as the Go
+/// publication validator, or both fields empty. Outbox tracing is not copied.
+priv fn valid_health_trace(parent: str, state: str) -> bool {
+    if parent.is_empty() && state.is_empty() { return true }
+    if parent.is_empty() { return false }
+    valid_trace_parent(parent) && valid_trace_state(state)
+}

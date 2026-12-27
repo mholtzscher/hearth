@@ -1,0 +1,122 @@
+namespace esphome
+
+pub enum Incoming {
+    Hello(ServerInfo), Authentication { invalid_password: bool },
+    Disconnect, Disconnected, Ping, Pong, DeviceInfo(DeviceInfo),
+    Entity(EntityInfo), Done, State(StateUpdate), Ignored,
+}
+
+pub struct ServerInfo {
+    pub major: u32 = 0,
+    pub minor: u32 = 0,
+    pub name: str = "",
+}
+
+pub fn ServerInfo.compatible(server: ServerInfo) -> bool {
+    server.major == 1 && server.minor >= 10
+}
+
+pub struct DeviceInfo {
+    pub mac: str = "",
+    pub name: str = "",
+    pub friendly_name: str = "",
+    pub esphome_version: str = "",
+    pub model: str = "",
+    pub manufacturer: str = "",
+    pub project_name: str = "",
+    pub project_version: str = "",
+    pub has_deep_sleep: bool = false,
+}
+
+@derive(Copy, Eq)
+pub enum Platform {
+    BinarySensor, Cover, Light, Sensor, Switch, TextSensor, Climate, Number, Select, Lock, Other,
+}
+
+pub struct EntityInfo {
+    pub platform: Platform,
+    pub upstream_type: str,
+    pub key: u32 = 0,
+    pub device_id: u32 = 0,
+    pub name: str = "",
+    pub category: i32 = 0,
+    pub disabled_by_default: bool = false,
+    pub device_class: str = "",
+    pub unit: str = "",
+    pub accuracy_decimals: i32 = 0,
+    pub assumed_state: bool = false,
+    pub color_modes: Vec<i32> = [],
+    pub effects: Vec<str> = [],
+    pub supports_position: bool = false,
+    pub supports_stop: bool = false,
+    pub requires_code: bool = false,
+    pub climate: Option<ClimateInfo> = .None,
+    pub number: Option<NumberInfo> = .None,
+    pub options: Vec<str> = [],
+}
+
+@derive(Copy)
+pub struct NumberInfo {
+    pub minimum: f64 = 0.0,
+    pub maximum: f64 = 0.0,
+    pub step: f64 = 0.0,
+}
+
+pub struct ClimateInfo {
+    pub modes: Vec<str> = [],
+    pub standard_fan_modes: Vec<str> = [],
+    pub custom_fan_modes: Vec<str> = [],
+    pub temperature_unit: str = "Cel",
+    pub current_temperature: bool = false,
+    pub two_point_target: bool = false,
+    pub requires_two_point: bool = false,
+    pub current_humidity: bool = false,
+    pub target_humidity: bool = false,
+    pub activity: bool = false,
+    pub minimum_temperature: f64 = 0.0,
+    pub maximum_temperature: f64 = 0.0,
+    pub target_temperature_step: f64 = 0.0,
+    pub minimum_humidity: f64 = 0.0,
+    pub maximum_humidity: f64 = 0.0,
+}
+
+pub struct StateUpdate {
+    pub key: u32,
+    pub device_id: u32,
+    pub missing: bool,
+    pub value: NativeState,
+}
+
+pub enum NativeState {
+    BinarySensor(bool), Switch(bool), Sensor(f64), Number(f64), TextSensor(str), Select(str),
+    Light(LightState), Climate(ClimateState), Cover { position: f64, operation: str }, Lock(str),
+}
+
+@derive(Copy)
+pub struct RGB {
+    pub red: f64 = 0.0,
+    pub green: f64 = 0.0,
+    pub blue: f64 = 0.0,
+}
+
+pub struct LightState {
+    pub on: bool = false,
+    pub brightness: f64 = 0.0,
+    pub color_mode: u32 = 0,
+    pub rgb: RGB = RGB {},
+    pub color_brightness: f64 = 0.0,
+    pub effect: str = "",
+}
+
+pub struct ClimateState {
+    pub mode: str = "off",
+    pub activity: Option<str> = .Some("off"),
+    pub standard_fan_mode: Option<str> = .None,
+    pub custom_fan_mode: Option<str> = .None,
+    pub current_temperature: Option<f64> = .Some(0.0),
+    pub target_temperature: Option<f64> = .Some(0.0),
+    pub target_temperature_low: Option<f64> = .Some(0.0),
+    pub target_temperature_high: Option<f64> = .Some(0.0),
+    pub current_humidity: Option<f64> = .Some(0.0),
+    pub target_humidity: Option<f64> = .Some(0.0),
+}

@@ -1,9 +1,9 @@
 {
-  "name": "Error logs",
+  "name": "Completion reporting gaps",
   "sourceId": "$logs",
-  "where": "SeverityNumber >= 17",
+  "where": "LogAttributes['event'] = 'completion.report_skipped'",
   "whereLanguage": "sql",
-  "select": "Timestamp, SeverityText, ServiceName, Body, TraceId, SpanId",
+  "select": "Timestamp, ServiceName, SeverityText, LogAttributes['event'], LogAttributes['error_code']",
   "orderBy": "Timestamp DESC",
   "tags": [
     "hearth"

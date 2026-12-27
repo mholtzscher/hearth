@@ -14,9 +14,10 @@ which considers admission at a household-local clock time.
 {"id":"wait-five-minutes","kind":"delay","duration_ms":300000}
 ```
 
-`duration_ms` is a required positive integer in milliseconds, bounded per Step by
-the [Delay implementation](../../internal/modules/automations/delay.go). Omitted,
-null, zero, negative, fractional, and out-of-range values, wrappers, and
+`duration_ms` is a required positive integer in milliseconds from 1 to
+86,400,000 (one day), parsed by
+[Delay step validation](../../blood/hearthd/src/core/automations/step_mapping.blood).
+Omitted, null, zero, negative, fractional, and out-of-range values, wrappers, and
 expression fields are invalid. A Delay accepts no Command or branch fields. Its
 Step ID must be unique throughout the definition. Commands require `kind: "command"`.
 
@@ -111,7 +112,7 @@ does not turn the light off or undo the earlier Command.
 ## MCP authoring and evidence
 
 The existing `/mcp` tools use the same canonical definition schema and service
-behavior. There is no new delay tool, endpoint, configuration, or NATS resource.
+behavior. There is no dedicated delay tool, endpoint, or configuration.
 
 | HTTP operation | Existing MCP tool and arguments |
 | --- | --- |
@@ -127,16 +128,18 @@ reached. Manual `bypass_conditions` affects
 only admission Conditions, never busy checks, branch evaluation, or execution
 gates.
 
-MCP create/replace and manual admission return compact receipts rather than
+MCP create/replace and manual admission return compact results rather than
 complete HTTP bodies. Follow `run_id` as `entry_id` with
 `get_automation_history_entry` for direct Run detail and canonical Delay
 evidence. MCP publishes input schemas only.
 
-MCP and HTTP without a `filter` return plain history summaries. To request
-Activity summaries over HTTP, add `?filter=all` to the history list URL.
-Run summaries then include timing and context when available. For example,
-`context: "waiting"` means a Delay is running. The first page also includes
-counts for all filters across the Automation's saved history.
+MCP history lists and HTTP history lists without `filter` return plain
+summaries. Adding `?filter=all` (or another filter) to the HTTP history URL
+includes Run start/completion timing when available and `context` on an
+interrupted Run (its failure code), plus first-page counts for every filter
+across the Automation's saved history. It does not report a waiting context.
+Follow Run detail or MCP `get_automation_history_entry` for current Step phase
+and Delay evidence.
 
 ## Active Runs and interruption
 
@@ -169,14 +172,16 @@ Completed delays remain completed even if shutdown interrupts the Run before
 its following Step.
 
 Start and completion writes are required gates. A persistence fault prevents
-later Steps and makes one bounded, atomic interruption attempt scoped to that Run,
-then logs. There are no cleanup retries or busy-waits. Terminal evidence remains
-unchanged; Core never retries execution or invents a Command attempt. Module
-admission/readiness and other waits remain unaffected. If cleanup fails, only the
-affected Automation may remain busy until startup interruption; independent
-Automations can proceed after their own admission writes succeed. Check storage
-health and logs; a missing completion is not permission to
-continue manually without checking earlier effects.
+later Steps and starts one Run-scoped cleanup under the same five-second write
+budget; SQLite busy may be retried within that budget, but no external effect or
+interruption intent is re-executed. Terminal evidence remains unchanged and Core
+never invents a Command attempt. Module admission, readiness, and other waits
+remain unaffected. If cleanup cannot establish interruption, only the affected
+Automation may remain busy until startup recovery; independent Automations can
+proceed after their own admission writes succeed. Core logs
+`automation run cleanup failed` or `automation run outcome uncertain`. Check
+storage health and logs; a missing completion is not permission to continue
+manually without checking earlier effects.
 
 ## Reading history and the browser
 
@@ -208,21 +213,21 @@ elapsed Run time when available, not a countdown to the end of the Delay.
 
 ## Compatibility and rollback
 
-Ship the schema, runtime, migration, HTTP/MCP mappings, and browser reader types
-together. Definition and history schemas are v1. Migration 23 preserves post-22
-revisions/history and keeps stored Delay durations as plain integers. Public
-provenance uses a required `cause` object. See
+Definition and history schemas are v1, stored Delay durations remain plain
+integers in the immutable definition revision, and public provenance uses a
+required `cause` object. Fresh Blood storage is created only by explicit
+`--create`; stopped synthetic Goose36 originals convert offline with
+`hearthd migrate --from SOURCE --to TARGET` into a new path, preserving retained
+definitions, history, and Delay evidence. There are no numbered in-place
+migrations or Down conversions. Keep the stopped source or a matching
+pre-upgrade backup with its older binary for rollback; an older binary must not
+open the migrated target. See
 [expression upgrade guidance](../reference/automation-expressions.md#unified-history-and-upgrade).
-
-Keep the old database intact if binary rollback matters. Migration
-`00011_automation_run_delays.sql` adds only
-delay evidence. Its Down drops the child table and index, not delay nodes in
-definitions or snapshots. Rolling back to an older binary requires restoring
-the pre-feature database backup. Down is not a binary rollback procedure, and
-Down/Up cannot recover dropped evidence. Terminal history pruning cascades delay
-evidence deletion; running Runs retain their existing protection.
+Terminal history pruning cascades Delay evidence deletion; running Runs retain
+their existing protection.
 
 State waits, calculated durations, resumable suspended Runs, loops, parallel
 Steps, retries, compensation, and durable continuation scheduling remain out of
-scope. See the [module ownership guide](../../internal/modules/automations/README.md)
+scope. See the [automation storage schema](../../blood/hearthd/src/storage/automations_schema.blood)
+and [Delay history](../../blood/hearthd/src/core/automations/delay_history.blood)
 for implementation boundaries.

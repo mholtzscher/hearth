@@ -1,0 +1,28 @@
+namespace hearthd.api
+
+test "destination detail distinguishes unavailable, missing and malformed identities" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("detail.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let run = hearthd.core.adapters.activate(mut db, "discord", "discord", "1", at)?
+        let batch = sdk.Destinations.new([sdk.DestinationSpec.new(sdk.DestinationKey.parse("home")?, "Home")?])?
+        let mappings = hearthd.core.notifications.register(mut db, "discord", run, batch)?
+        let id = mappings.entries()[0].id.as_str().to_owned()
+        let base = "/v1/notification-destinations"
+        let target = Target.parse("$base/$id")?
+        let found = get_notification_destination(mut db, target)
+        assert found.status == 200 && found.content_type == "application/json"
+        assert found.body == "{\"id\":\"$id\",\"name\":\"Home\",\"available\":true}"
+        let _ = hearthd.core.adapters.record_health(mut db, "discord", run, .Unhealthy("discord.down"), at, at)?
+        let down = get_notification_destination(mut db, target)
+        assert down.status == 200 && down.body == "{\"id\":\"$id\",\"name\":\"Home\",\"available\":false}"
+        let missing = get_notification_destination(mut db, Target.parse("$base/ndst_01950000-0000-7000-8000-000000000001")?)
+        assert missing.status == 404 && missing.content_type == "application/problem+json"
+        assert missing.body.contains("\"detail\":\"notification destination not found\"")
+        let invalid = get_notification_destination(mut db, Target.parse("$base/bad")?)
+        assert invalid.status == 422 && invalid.body.contains("\"detail\":\"invalid notification input\"")
+    }
+}

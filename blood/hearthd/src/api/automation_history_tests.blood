@@ -1,0 +1,42 @@
+namespace hearthd.api
+
+test "notification history shows running and accepted evidence without provider receipts" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("history.db")?, .Create)?
+        defer db.close()?
+        hearthd.core.automations.seed_history(mut db)?
+        let path = "/v1/automations/aut_01950000-0000-7000-8000-000000000010/history"
+        let detail = Target.parse("$path/arn_01950000-0000-7000-8000-000000000020")?
+        let running = get_automation_history_entry(mut db, detail)
+        assert running.status == 200 && running.body.contains("\"phase\":\"running\"")
+        let expected = """
+            {"kind":"run","run":{"id":"arn_01950000-0000-7000-8000-000000000020","automation_id":"aut_01950000-0000-7000-8000-000000000010","automation_name":"High tree pollen","revision":1,"cause":{"kind":"device_fact","fact":{"fact_id":"fct_01950000-0000-7000-8000-000000000030","family":"observation","entity_id":"ent_01950000-0000-7000-8000-000000000001","emitted_at":"2026-10-11T10:00:00Z","observation_id":"obs_01950000-0000-7000-8000-000000000040","disposition":"applied","value":4}},"condition_decision":{"mode":"not_configured","bypass_requested":false},"status":"running","started_at":"2026-10-11T10:00:00Z","matched_trigger_ids":["tree-high"],"snapshot":{"name":"High tree pollen","enabled":true,"triggers":[{"id":"tree-high","kind":"observation","entity_id":"ent_01950000-0000-7000-8000-000000000001","dispositions":["applied"],"comparisons":[{"value_pointer":"","operator":"gte","operand":4}]}],"steps":[{"id":"notify","kind":"notification","destination_id":"ndst_01950000-0000-7000-8000-000000000002","title":"High tree pollen","message":"Tree pollen is high today"}]},"data_evidence":"recorded","value_initialization":{"kind":"initialized","recorded_at":"2026-10-11T10:00:00Z","values":{}},"executions":[{"step_id":"notify","sequence":0,"kind":"notification","phase":"running","started_at":"2026-10-11T10:00:00Z","evidence":{"attempt_id":"ntf_01980000-0000-7000-8000-000000000001","inputs":{"title":"High tree pollen","message":"Tree pollen is high today"}}}]}}
+            """
+        assert std.json.Value.parse(running.body)? == std.json.Value.parse(expected)?
+        hearthd.core.automations.seed_acceptance(mut db)?
+        let success = get_automation_history_entry(mut db, detail)
+        assert success.status == 200 && success.body.contains("\"outcome\":\"accepted\"")
+        assert !success.body.contains("receipt")
+        let accepted = """
+            {"kind":"run","run":{"id":"arn_01950000-0000-7000-8000-000000000020","automation_id":"aut_01950000-0000-7000-8000-000000000010","automation_name":"High tree pollen","revision":1,"cause":{"kind":"device_fact","fact":{"fact_id":"fct_01950000-0000-7000-8000-000000000030","family":"observation","entity_id":"ent_01950000-0000-7000-8000-000000000001","emitted_at":"2026-10-11T10:00:00Z","observation_id":"obs_01950000-0000-7000-8000-000000000040","disposition":"applied","value":4}},"condition_decision":{"mode":"not_configured","bypass_requested":false},"status":"succeeded","started_at":"2026-10-11T10:00:00Z","completed_at":"2026-10-11T10:00:01Z","matched_trigger_ids":["tree-high"],"snapshot":{"name":"High tree pollen","enabled":true,"triggers":[{"id":"tree-high","kind":"observation","entity_id":"ent_01950000-0000-7000-8000-000000000001","dispositions":["applied"],"comparisons":[{"value_pointer":"","operator":"gte","operand":4}]}],"steps":[{"id":"notify","kind":"notification","destination_id":"ndst_01950000-0000-7000-8000-000000000002","title":"High tree pollen","message":"Tree pollen is high today"}]},"data_evidence":"recorded","value_initialization":{"kind":"initialized","recorded_at":"2026-10-11T10:00:00Z","values":{}},"executions":[{"step_id":"notify","sequence":0,"kind":"notification","phase":"succeeded","started_at":"2026-10-11T10:00:00Z","completed_at":"2026-10-11T10:00:01Z","evidence":{"attempt_id":"ntf_01980000-0000-7000-8000-000000000001","inputs":{"title":"High tree pollen","message":"Tree pollen is high today"},"outcome":"accepted"}}]}}
+            """
+        assert std.json.Value.parse(success.body)? == std.json.Value.parse(accepted)?
+        let page = list_automation_history(mut db, Target.parse(path)?)
+        assert page.status == 200 && !page.body.contains("counts")
+        let summary = """
+            {"items":[{"id":"arn_01950000-0000-7000-8000-000000000020","automation_id":"aut_01950000-0000-7000-8000-000000000010","automation_name":"High tree pollen","revision":1,"cause":{"kind":"device_fact","fact":{"fact_id":"fct_01950000-0000-7000-8000-000000000030","family":"observation","entity_id":"ent_01950000-0000-7000-8000-000000000001","emitted_at":"2026-10-11T10:00:00Z","observation_id":"obs_01950000-0000-7000-8000-000000000040","disposition":"applied","value":4}},"recorded_at":"2026-10-11T10:00:00Z","condition_mode":"not_configured","bypass_requested":false,"kind":"run","status":"succeeded"}]}
+            """
+        assert std.json.Value.parse(page.body)? == std.json.Value.parse(summary)?
+        hearthd.core.automations.seed_interruption(mut db)?
+        let interrupted = get_automation_history_entry(mut db, detail)
+        let restarted = """
+            {"kind":"run","run":{"id":"arn_01950000-0000-7000-8000-000000000020","automation_id":"aut_01950000-0000-7000-8000-000000000010","automation_name":"High tree pollen","revision":1,"cause":{"kind":"device_fact","fact":{"fact_id":"fct_01950000-0000-7000-8000-000000000030","family":"observation","entity_id":"ent_01950000-0000-7000-8000-000000000001","emitted_at":"2026-10-11T10:00:00Z","observation_id":"obs_01950000-0000-7000-8000-000000000040","disposition":"applied","value":4}},"condition_decision":{"mode":"not_configured","bypass_requested":false},"status":"interrupted","started_at":"2026-10-11T10:00:00Z","completed_at":"2026-10-11T10:00:01Z","failure_code":"core_restarted","matched_trigger_ids":["tree-high"],"snapshot":{"name":"High tree pollen","enabled":true,"triggers":[{"id":"tree-high","kind":"observation","entity_id":"ent_01950000-0000-7000-8000-000000000001","dispositions":["applied"],"comparisons":[{"value_pointer":"","operator":"gte","operand":4}]}],"steps":[{"id":"notify","kind":"notification","destination_id":"ndst_01950000-0000-7000-8000-000000000002","title":"High tree pollen","message":"Tree pollen is high today"}]},"data_evidence":"recorded","value_initialization":{"kind":"initialized","recorded_at":"2026-10-11T10:00:00Z","values":{}},"executions":[{"step_id":"notify","sequence":0,"kind":"notification","phase":"interrupted","started_at":"2026-10-11T10:00:00Z","completed_at":"2026-10-11T10:00:01Z","evidence":{"attempt_id":"ntf_01980000-0000-7000-8000-000000000001","inputs":{"title":"High tree pollen","message":"Tree pollen is high today"},"reason_code":"core_restarted"}}]}}
+            """
+        assert std.json.Value.parse(interrupted.body)? == std.json.Value.parse(restarted)?
+        hearthd.core.automations.seed_invalid_receipt(mut db)?
+        let invalid = get_automation_history_entry(mut db, detail)
+        assert invalid.status == 500 && !invalid.body.contains("123456789")
+    }
+}

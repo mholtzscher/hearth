@@ -1,0 +1,63 @@
+namespace hearthd.config
+
+priv fn discovery_policy(doc: yaml.Doc, fields: Map<str, yaml.NodeId>) -> esphome.Discovery fails { Error } {
+    let .Some(node) = fields.lookup("discovery") else { return .Disabled }
+    let flags = mapping(doc, node, ["enabled", "allow_insecure_plaintext"])?
+    let enabled = setting_flag(doc, flags, "enabled")?
+    if setting_flag(doc, flags, "allow_insecure_plaintext")? {
+        if !enabled { fail .InvalidAdapter }
+        return .AllowPlaintext
+    }
+    if enabled { .RequireKeyByDefault } else { .Disabled }
+}
+
+priv struct DeviceInput {
+    mac: str, address: str, port: Option<u16>, path: str, plaintext: bool, include: Vec<str>, exclude: Vec<str>
+}
+
+priv fn device_input(doc: yaml.Doc, node: yaml.NodeId, discovery: esphome.Discovery) -> DeviceInput fails { Error } {
+    let fields = mapping(doc, node, ["mac", "address", "port", "encryption_key_file", "insecure_plaintext", "include", "exclude"])?
+    let mac = std.text.ascii_lower_str(setting(doc, fields, "mac", "")?)
+    let address = setting(doc, fields, "address", "")?
+    let port = setting_port(doc, fields, "port")?
+    let path = setting(doc, fields, "encryption_key_file", "")?
+    let plaintext = setting_flag(doc, fields, "insecure_plaintext")?
+    if fields.contains("encryption_key_file") && (plaintext || path.trim().is_empty() || path.contains("://")) {
+        fail .InvalidAdapter
+    }
+    if address.is_empty() {
+        if discovery == .Disabled { fail .InvalidAdapter }
+    } else if !provider_host(address, true) || (!plaintext && path.is_empty()) { fail .InvalidAdapter }
+    let include = setting_list(doc, fields, "include")?
+    let exclude = setting_list(doc, fields, "exclude")?
+    // Validate MAC and exposure as a discovery override before reading any device key.
+    let _ = esphome.Device.new(mac, "", port, .None, false, include.clone(), exclude.clone()) ?? fail .InvalidAdapter
+    DeviceInput { mac, address, port, path, plaintext, include, exclude }
+}
+
+priv fn esphome_settings(doc: yaml.Doc, node: yaml.NodeId) -> esphome.Settings needs { std.sys.Fs } fails { Error } {
+    let fields = mapping(doc, node, ["discovery", "blocklist", "devices"])?
+    let discovery = discovery_policy(doc, fields)?
+    let blocked: Vec<str> = []
+    for mac in setting_list(doc, fields, "blocklist")? { blocked.push(std.text.ascii_lower_str(mac)) }
+    let _ = esphome.Settings.new(.RequireKeyByDefault, [], blocked) ?? fail .InvalidAdapter
+    let rows = setting_rows(doc, fields, "devices")?
+    if rows.len() > 64 || (rows.is_empty() && discovery == .Disabled) { fail .InvalidAdapter }
+    let seen = Set.new<str>()
+    let inputs: Vec<DeviceInput> = []
+    for row in rows {
+        let input = device_input(doc, row, discovery)?
+        if !seen.insert(input.mac.clone()) { fail .InvalidAdapter }
+        if !blocked.contains(input.mac) { inputs.push(move input) }
+    }
+    if discovery == .Disabled && inputs.is_empty() {
+        return esphome.Settings.all_blocked(seen, blocked) ?? fail .InvalidAdapter
+    }
+    let devices: Vec<esphome.Device> = []
+    for input in inputs {
+        let key: Option<Vec<u8>> = if input.path.is_empty() { .None } else { .Some(esphome_key(input.path)?.bytes) }
+        devices.push(esphome.Device.new(input.mac, input.address.clone(), input.port, move key, input.plaintext,
+            input.include.clone(), input.exclude.clone()) ?? fail .InvalidAdapter)
+    }
+    esphome.Settings.new(discovery, move devices, blocked) ?? fail .InvalidAdapter
+}

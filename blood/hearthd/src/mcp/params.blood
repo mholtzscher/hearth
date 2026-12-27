@@ -1,0 +1,36 @@
+namespace hearthd.mcp
+
+priv fn nullable_string(document: str, key: str) -> bool {
+    let .Some(raw) = raw_field(document, key) else { return true }
+    raw == "null" || raw.starts_with("\"")
+}
+
+priv fn quoted_label(label: str) -> str {
+    if label.len() > 128 { return "\"[redacted]\"" }
+    for c in label.chars() {
+        if (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) ||
+            c == '/' || c == '.' || c == '-' || c == '_' { continue }
+        return "\"[redacted]\""
+    }
+    std.json.encode(label)
+}
+
+priv fn parameter_error(id: jsonrpc.Id, method: str, params: str, modern: bool) -> Option<Reply> {
+    let status: i32 = if modern { 400 } else { 200 }
+    if params == "null" {
+        if method == "initialize" || method == "tools/call" {
+            return .Some(rpc_error(id, status, -32600, "handling '$method': invalid request: missing required \"params\""))
+        }
+        return .None
+    }
+    if !params.starts_with("{") {
+        return .Some(rpc_error(id, status, -32602, "handling '$method': invalid params: expected an object"))
+    }
+    if method == "tools/call" && !nullable_string(params, "name") {
+        return .Some(rpc_error(id, status, -32602, "handling 'tools/call': invalid params: name must be a string"))
+    }
+    if method == "initialize" && !nullable_string(params, "protocolVersion") {
+        return .Some(rpc_error(id, status, -32602, "handling 'initialize': invalid params: protocolVersion must be a string"))
+    }
+    .None
+}

@@ -1,0 +1,153 @@
+namespace sdk
+
+/// Positive monotonic deadline instant.
+pub type DeadlineNs = u64 where self > 0
+
+/// Absolute monotonic time shared by admission and acknowledgement.
+@derive(Copy, Eq)
+pub struct Deadline { pub monotonic_ns: DeadlineNs }
+
+pub fn Deadline.at(ns: u64) -> Option<Deadline> {
+    let .Some(monotonic_ns) = DeadlineNs.check(ns) else { return .None }
+    .Some(Deadline { monotonic_ns })
+}
+
+pub fn Deadline.after_ns(ns: u64) -> Deadline needs { std.sys.Clock } {
+    let at = std.num.max(std.sys.Clock.now().saturating_add(ns), 1)
+    Deadline { monotonic_ns: DeadlineNs(at) }
+}
+
+pub fn Deadline.after_ms(ms: u64) -> Deadline needs { std.sys.Clock } {
+    let add = if ms > std.u64.MAX / 1_000_000 { std.u64.MAX } else { ms * 1_000_000 }
+    let at = std.num.max(std.sys.Clock.now().saturating_add(add), 1)
+    Deadline { monotonic_ns: DeadlineNs(at) }
+}
+
+pub fn Deadline.expired_at(d: Deadline, now_ns: u64) -> bool {
+    now_ns >= d.monotonic_ns
+}
+
+pub fn Deadline.remaining_ns_at(d: Deadline, now_ns: u64) -> u64 {
+    d.monotonic_ns.saturating_sub(now_ns)
+}
+
+pub fn Deadline.remaining_ms_ceil_at(d: Deadline, now_ns: u64) -> u64 {
+    let rem = d.remaining_ns_at(now_ns)
+    if rem == 0 { 0 } else { (rem - 1) / 1_000_000 + 1 }
+}
+
+pub fn Deadline.expired(d: Deadline) -> bool needs { std.sys.Clock } {
+    d.expired_at(std.sys.Clock.now())
+}
+
+pub fn Deadline.remaining_ns(d: Deadline) -> u64 needs { std.sys.Clock } {
+    d.remaining_ns_at(std.sys.Clock.now())
+}
+
+pub fn Deadline.remaining_ms_ceil(d: Deadline) -> u64 needs { std.sys.Clock } {
+    d.remaining_ms_ceil_at(std.sys.Clock.now())
+}
+
+pub fn Deadline.earlier(a: Deadline, b: Deadline) -> Deadline {
+    if a.monotonic_ns <= b.monotonic_ns { a } else { b }
+}
+
+@derive(Copy, Eq)
+pub enum RegistrationError { InvalidMapping, Busy, Closed, StaleGeneration, Deadline, Storage, Indeterminate }
+
+pub struct Registered { priv id: EntityId }
+
+pub fn Registered.new(move id: EntityId) -> Registered { Registered { id: move id } }
+pub fn Registered.id(item: Registered) -> view EntityId { item.id }
+
+pub struct Registration { priv device: DeviceId, priv entities: Map<EntityKey, Registered> }
+
+pub fn Registration.new(move device: DeviceId, move entities: Map<EntityKey, Registered>) -> Registration {
+    Registration { device: move device, entities: move entities }
+}
+
+pub fn Registration.device(r: Registration) -> view DeviceId { r.device }
+pub fn Registration.entities(r: Registration) -> view Map<EntityKey, Registered> { r.entities }
+
+@derive(Copy, Eq)
+pub enum ObservationError { UnsupportedValue }
+
+pub struct Observation {
+    priv id: ObservationId,
+    priv entity: EntityId,
+    priv value: StateValue,
+    priv adapter_received_at: std.time.Timestamp,
+    priv source_updated_at: Option<std.time.Timestamp>,
+    priv proof: Option<Evidence>,
+}
+
+pub fn Observation.new(move id: ObservationId, move entity: EntityId, move value: StateValue,
+    adapter_received_at: std.time.Timestamp, source_updated_at: Option<std.time.Timestamp>) -> Observation {
+    Observation { id: move id, entity: move entity, value: move value, adapter_received_at, source_updated_at, proof: .None }
+}
+
+pub fn Observation.id(reading: Observation) -> view ObservationId { reading.id }
+pub fn Observation.entity(reading: Observation) -> view EntityId { reading.entity }
+pub fn Observation.value(reading: Observation) -> view StateValue { reading.value }
+pub fn Observation.adapter_received_at(reading: Observation) -> std.time.Timestamp { reading.adapter_received_at }
+pub fn Observation.source_updated_at(reading: Observation) -> Option<std.time.Timestamp> { reading.source_updated_at }
+pub fn Observation.evidence(reading: Observation) -> view Option<Evidence> { reading.proof }
+
+priv fn same_state_variant(a: StateValue, b: StateValue) -> bool {
+    match a {
+        .Numeric(_) => b is .Numeric(_),
+        .DailyOutlook(_) => b is .DailyOutlook(_),
+        .Power(_) => b is .Power(_),
+        .Cover(_) => b is .Cover(_),
+        .Light(_) => b is .Light(_),
+        .Climate(_) => b is .Climate(_),
+        .Media(_) => b is .Media(_),
+        .Setting(_) => b is .Setting(_),
+        .Sensor(_) => b is .Sensor(_),
+        .Forecast(_) => b is .Forecast(_),
+    }
+}
+
+pub fn Observation.with_normalized_value(move reading: Observation, move value: StateValue)
+    -> Observation fails { ObservationError } {
+    let Observation { id, entity, value: original, adapter_received_at, source_updated_at, proof } = move reading
+    if proof.is_some() && !same_state_variant(original, value) { fail .UnsupportedValue }
+    Observation {
+        id: move id, entity: move entity, value: move value,
+        adapter_received_at, source_updated_at, proof: move proof,
+    }
+}
+
+pub fn Support.observation(support: Support, move id: ObservationId, move entity: EntityId,
+    move value: StateValue, adapter_received_at: std.time.Timestamp,
+    source_updated_at: Option<std.time.Timestamp>) -> Observation fails { ObservationError } {
+    if !support.accepts(value) { fail .UnsupportedValue }
+    Observation.new(move id, move entity, move value, adapter_received_at, source_updated_at)
+}
+
+@derive(Copy, Eq)
+pub enum RejectionCode { UnknownEntity, WrongAdapter, Disabled, UnsupportedValue, StaleRuntime }
+@derive(Copy, Eq)
+pub enum Decision { Applied, Unchanged, Duplicate, Rejected(RejectionCode) }
+pub struct Receipt { priv id: ObservationId, priv decision: Decision }
+
+pub fn Receipt.observation(move id: ObservationId, decision: Decision) -> Receipt {
+    Receipt { id: move id, decision }
+}
+
+pub fn Receipt.id(receipt: Receipt) -> view ObservationId { receipt.id }
+pub fn Receipt.decision(receipt: Receipt) -> Decision { receipt.decision }
+
+/// Busy means no handoff; Indeterminate preserves the identity after a lost reply.
+pub enum ReportError { Busy, Closed, StaleGeneration, Deadline, Storage, Indeterminate(ObservationId) }
+
+/// The consumer supplies one layer bound to the current adapter generation.
+pub service CorePort {
+    fn register(move site: Binding, until: Deadline) -> Registration fails { RegistrationError };
+    fn report(move reading: Observation, until: Deadline) -> Receipt fails { ReportError };
+    fn event(move event: EntityEvent, until: Deadline) -> EventReceipt fails { EventError };
+    fn catalog(move catalog: Catalog, until: Deadline) -> Revision fails { CatalogError };
+    fn health(move status: Health, until: Deadline) -> HealthRevision fails { HealthError };
+    fn availability(revision: HealthRevision, move update: Availability, until: Deadline) -> AvailabilityReceipt fails { AvailabilityError };
+    fn destinations(move entries: Destinations, until: Deadline) -> DestinationMap fails { DestinationError };
+}

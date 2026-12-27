@@ -1,0 +1,19 @@
+namespace hearthd.tools
+
+pub fn replace_automation(mut db: hearthd.storage.Database, p: Parameters) -> ToolResult
+    needs { hearthd.storage.SQLite, hearthd.core.Digest, std.sys.Clock } {
+    if (try p.only(["automation_id", "expected_revision", "definition"])) is .Err(e) { return invalid_parameters(e) }
+    let id = write_target(p) catch { e => return move e }
+    let revision = write_revision(p) catch { e => return move e }
+    let definition = write_definition(p) catch { e => return move e }
+    let saved = hearthd.core.automations.replace(mut db, id, revision, move definition, std.sys.Clock.wall()) catch {
+        hearthd.core.automations.ManagementError.NotFound => return missing_automation(),
+        hearthd.core.automations.ManagementError.RevisionConflict => return stale_automation(),
+        hearthd.core.automations.DefinitionFailure.Invalid(issues) => return definition_failure(issues),
+        hearthd.core.automations.ManagementError.InvalidPosition |
+        hearthd.storage.StorageError.Create(_) | hearthd.storage.StorageError.InvalidInput |
+        hearthd.storage.StorageError.SQLiteCode(_) | hearthd.storage.StorageError.Parameters |
+        hearthd.storage.StorageError.InvalidColumn | hearthd.storage.StorageError.Configuration => return internal_error(),
+    }
+    automation_receipt(saved.automation)
+}

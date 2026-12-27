@@ -1,0 +1,28 @@
+namespace pirateweather
+
+priv const MAX_WAIT: i64 = 2_678_400
+
+priv fn cooldown(mut client: Client, now: std.time.Timestamp, retry: str, remaining: str, reset: str) {
+    let delay = retry_after(retry, now)
+    if remaining == "0" {
+        let seconds = std.num.parse_i64(reset) ?? -1
+        if seconds >= 0 && seconds <= MAX_WAIT {
+            let wait = std.time.seconds(seconds)
+            if delay.is_none() || wait > (delay ?? wait) { delay = .Some(wait) }
+        }
+    }
+    let until = std.time.add(now, delay ?? client.interval) ?? std.time.Timestamp { ns: std.i64.MAX }
+    if until > client.until { client.until = until }
+}
+
+priv fn retry_after(value: str, now: std.time.Timestamp) -> Option<std.time.Duration> {
+    let delta: Option<i64> = try std.num.parse_i64(value)
+    if delta is .Some(seconds) {
+        if seconds < 0 || seconds > MAX_WAIT { return .None }
+        return .Some(std.time.seconds(seconds))
+    }
+    let .Some(at) = transport.http_date(value) else { return .None }
+    let wait = std.time.between(now, at)
+    if wait.ns < 0 || wait > std.time.seconds(MAX_WAIT) { return .None }
+    .Some(wait)
+}

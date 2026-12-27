@@ -1,0 +1,25 @@
+namespace hearthd
+
+test "only explicitly configured simulator controls bypass the HTTP contract until drain" {
+    provide { telemetry.Completion.Discard, telemetry.Traffic.Discard, std.sys.Host, std.sys.Threads.Live, api.Http, api.Assets,
+        transport.Live, storage.SQLite, storage.AdmissionCommit.Live, core.Digest } {
+        let guard = std.sys.ignore_sigpipe_scoped()?
+        defer guard.restore()
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("controls.db")?, .Create)?
+        defer db.close()?
+        assert !simulator_configured([])
+        assert !simulator_configured([settings("east")])
+        let enabled = simulator_configured([settings("east"), simulator_fixture("west")?])
+        assert enabled
+        let get = wire("GET", "/v1/sim/entities", "", "")
+        for ready in [true, false] {
+            assert dispatch_exchange(mut db, get, ready, false)?.contains(" 404 ")
+        }
+        assert dispatch_exchange(mut db, get, true, enabled)?.ends_with("[]\n")
+        assert dispatch_exchange(mut db, get, false, enabled)?.contains(" 503 ")
+        let near = wire("GET", "/v1/similar/entities", "", "")
+        assert dispatch_exchange(mut db, near, true, enabled)?.contains(" 404 ")
+    }
+}

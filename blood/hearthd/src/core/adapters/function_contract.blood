@@ -1,0 +1,22 @@
+namespace hearthd.core.adapters
+
+@derive(Eq)
+pub struct ContractFingerprint { priv text: str }
+
+pub fn ContractFingerprint.parse(text: str) -> ContractFingerprint fails { std.Malformed } {
+    if text.len() != 74 || !text.starts_with("sha256-v1:") { fail std.Malformed { at: 0 } }
+    for i in 10..74 {
+        let c = text.byte(i)
+        if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') { fail std.Malformed { at: 0 } }
+    }
+    ContractFingerprint { text: text.clone() }
+}
+
+pub fn ContractFingerprint.as_str(value: ContractFingerprint) -> view str { value.text }
+
+pub fn fingerprint(spec: sdk.FunctionSpec) -> ContractFingerprint
+    needs { hearthd.core.Digest } fails { hearthd.core.DigestError } {
+    let bytes = "hearth.adapter-function-contract.v1\n"
+    bytes.push(descriptor_document(spec, false))
+    ContractFingerprint { text: "sha256-v1:${hearthd.core.sha256_hex(bytes)?}" }
+}

@@ -1,0 +1,207 @@
+namespace hearthd.upgrade
+
+priv fn fixture(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("tests/migration/$name")?
+}
+
+priv fn build_legacy(path: str, scripts: Vec<str>)
+    needs { hearthd.storage.SQLite, std.sys.Fs }
+    fails { hearthd.storage.StorageError, std.sys.IoError, std.Malformed } {
+    hearthd.storage.create_exclusive(path)?
+    let db = hearthd.storage.Database.open(path, .ReadWrite)?
+    defer db.close()?
+    for script in scripts {
+        db.batch(fixture("$script.sql"))?
+    }
+}
+
+priv fn mutate(path: str, sql: str)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let db = hearthd.storage.Database.open(path, .ReadWrite)?
+    defer db.close()?
+    db.batch(sql)?
+}
+
+priv fn sql_quote(value: str) -> str {
+    let out = "'"
+    out.push(value.replace("'", "''"))
+    out.push("'")
+    out
+}
+
+priv fn attached(legacy: str, target: str) -> hearthd.storage.Database
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    hearthd.storage.create_exclusive(target)?
+    let db = hearthd.storage.Database.open(target, .ReadWrite)?
+    let sql = "ATTACH DATABASE ${sql_quote(legacy)} AS legacy"
+    if (try db.batch(sql)) is .Err(error) {
+        defer db.close()?
+        fail error
+    }
+    move db
+}
+
+priv fn accepts(legacy: str, target: str, expected: i64)
+    needs { hearthd.storage.SQLite, hearthd.core.Digest } fails { hearthd.storage.StorageError } {
+    let db = attached(legacy, target)?
+    defer db.close()?
+    assert recognize_legacy(mut db)? == expected
+}
+
+priv fn refuses(legacy: str, target: str)
+    needs { hearthd.storage.SQLite, hearthd.core.Digest } fails { hearthd.storage.StorageError } {
+    let db = attached(legacy, target)?
+    defer db.close()?
+    assert (try recognize_legacy(mut db)) is .Err(.Configuration)
+}
+
+test "recognizes audited v046 fixtures and fixed legacy receive_order" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let cases: Vec<(str, i64)> = [
+            ("goose36", 0), ("devices", 20), ("functions", 3), ("records", 1), ("sequences", 5),
+        ]
+        for (name, expected) in cases {
+            let legacy = dir.join("$name.db")?
+            if name == "goose36" {
+                build_legacy(legacy, ["goose36"])?
+            } else {
+                build_legacy(legacy, ["goose36", name.clone()])?
+            }
+            accepts(legacy, dir.join("$name-target.db")?, expected)?
+        }
+    }
+}
+
+test "boundary uses highest actual health transition not sqlite_sequence history" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let legacy = dir.join("trimmed.db")?
+        build_legacy(legacy, ["goose36", "devices"])?
+        mutate(legacy, "UPDATE entity_availability_effective SET latest_transition_receive_order = NULL; DELETE FROM health_transitions WHERE receive_order > 5")?
+        accepts(legacy.clone(), dir.join("trimmed-target.db")?, 5)?
+        mutate(legacy, "DELETE FROM health_transitions")?
+        accepts(legacy, dir.join("empty-target.db")?, 0)?
+    }
+}
+
+test "ignores only SQLite ANALYZE statistics and accepts Goose delete history" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let analyzed = dir.join("analyzed.db")?
+        build_legacy(analyzed, ["goose36"])?
+        mutate(analyzed, "ANALYZE")?
+        accepts(analyzed, dir.join("analyzed-target.db")?, 0)?
+
+        let rolled = dir.join("rolled.db")?
+        build_legacy(rolled, ["goose36"])?
+        mutate(rolled, """
+            DELETE FROM goose_db_version WHERE version_id IN (35, 36);
+            INSERT INTO goose_db_version(version_id, is_applied, tstamp)
+            VALUES (35, 1, '2026-01-01 00:00:00'), (36, 1, '2026-01-01 00:00:00');
+            """)?
+        accepts(rolled, dir.join("rolled-target.db")?, 0)?
+    }
+}
+
+test "rejects wrong sqlite_schema including extra tables, indexes, views and triggers" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let mutations: Vec<str> = [
+            "CREATE TABLE unexpected_schema(id INTEGER)",
+            "CREATE INDEX unexpected_idx ON devices(kind)",
+            "CREATE VIEW unexpected_view AS SELECT 1",
+            """
+            DROP TRIGGER automation_schedule_history_update;
+            CREATE TRIGGER automation_schedule_history_update BEFORE UPDATE ON automation_history
+            BEGIN SELECT 1; END;
+            """,
+            """
+            DROP VIEW entity_effective_labels;
+            CREATE VIEW entity_effective_labels AS SELECT 1;
+            """,
+        ]
+        let i: u64 = 0
+        for sql in mutations {
+            let legacy = dir.join("schema-$i.db")?
+            build_legacy(legacy, ["goose36"])?
+            mutate(legacy, sql)?
+            refuses(legacy, dir.join("schema-target-$i.db")?)?
+            i += 1
+        }
+    }
+}
+
+test "rejects incoherent Goose ledger and sqlite_sequence high-water" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let mutations: Vec<str> = [
+            "DELETE FROM goose_db_version WHERE version_id = 36",
+            "INSERT INTO goose_db_version(version_id, is_applied, tstamp) VALUES (37, 1, '2026-01-01 00:00:00')",
+            "UPDATE goose_db_version SET is_applied = 0 WHERE version_id = 20",
+            "UPDATE goose_db_version SET tstamp = 123 WHERE id = 2",
+            "UPDATE goose_db_version SET version_id = CASE WHEN id = 2 THEN 2 WHEN id = 3 THEN 1 ELSE version_id END WHERE id IN (2, 3)",
+            "UPDATE sqlite_sequence SET seq = 36 WHERE name = 'goose_db_version'",
+            "UPDATE sqlite_sequence SET seq = 38 WHERE name = 'goose_db_version'",
+            "DELETE FROM sqlite_sequence WHERE name = 'goose_db_version'",
+        ]
+        let i: u64 = 0
+        for sql in mutations {
+            let legacy = dir.join("ledger-$i.db")?
+            build_legacy(legacy, ["goose36"])?
+            mutate(legacy, sql)?
+            refuses(legacy, dir.join("ledger-target-$i.db")?)?
+            i += 1
+        }
+    }
+}
+
+test "rejects foreign-key violations and check_integrity checks only target main" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let good = dir.join("good.db")?
+        build_legacy(good, ["goose36"])?
+        let broken = dir.join("broken.db")?
+        build_legacy(broken, ["goose36"])?
+        mutate(broken, """
+            PRAGMA foreign_keys = OFF;
+            INSERT INTO entities (id, device_id, name, type_id, support_json, created_at, updated_at)
+            VALUES ('ent_missing_parent', 'dev_missing', 'x', 't', '{}',
+                    '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+            """)?
+        refuses(broken.clone(), dir.join("broken-target.db")?)?
+
+        let main_good = hearthd.storage.Database.open(good, .ReadWrite)?
+        defer main_good.close()?
+        main_good.batch("ATTACH DATABASE ${sql_quote(broken)} AS legacy")?
+        check_integrity(mut main_good)?
+
+        let main_broken = hearthd.storage.Database.open(broken, .ReadWrite)?
+        defer main_broken.close()?
+        assert (try check_integrity(mut main_broken)) is .Err(.Configuration)
+    }
+}
+
+test "storage failures stay explicit instead of becoming configuration errors" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let target = dir.join("no-legacy.db")?
+        hearthd.storage.create_exclusive(target)?
+        let db = hearthd.storage.Database.open(target, .ReadWrite)?
+        defer db.close()?
+        assert (try recognize_legacy(mut db)) is .Err(.SQLiteCode(1))
+
+        let invalid = dir.join("invalid.db")?
+        std.sys.write_text(invalid, "not a SQLite database")?
+        let bad = hearthd.storage.Database.open(invalid, .ReadOnly)?
+        defer bad.close()?
+        assert (try check_integrity(mut bad)) is .Err(.SQLiteCode(26))
+    }
+}

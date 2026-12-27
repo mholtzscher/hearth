@@ -1,0 +1,60 @@
+namespace hearthd.core.notifications
+
+pub struct AttemptChange { pub attempt: Attempt, pub changed: bool }
+
+/// Keep the cause for callers without authorizing another write on BUSY.
+@derive(Copy)
+pub struct UncertainCompletion { pub cause: hearthd.storage.StorageError }
+
+pub fn finish_attempt(mut db: hearthd.storage.Database, id: str, outcome: sdk.SendOutcome, at: std.time.Timestamp)
+    -> AttemptChange needs { hearthd.telemetry.Completion, hearthd.storage.SQLite, hearthd.storage.AdmissionCommit }
+    fails { hearthd.storage.StorageError, Error, UncertainCompletion } {
+    if db.transaction_open() { fail UncertainCompletion { cause: .Configuration } }
+    if !valid_id(id, "ntf_") { fail Error.InvalidInput }
+    let proposal = encode_outcome(outcome)
+    db.begin()?
+    defer {
+        if db.transaction_open() {
+            if (try db.rollback()) is .Err(error) { fail UncertainCompletion { cause: error } }
+        }
+    }
+    let report: Option<hearthd.telemetry.Published> = .None
+    let changed = false
+    db.query("""
+        UPDATE notification_attempts SET outcome=?,reason_code=?,receipt=?,completed_at=?
+        WHERE id=? AND outcome='' RETURNING id
+        """, [.Text(proposal.outcome.clone()), .Text(proposal.reason.clone()), .Text(proposal.receipt.clone()),
+              .Text(hearthd.core.storage_time(at)), .Text(id.clone())]) { _ =>
+        changed = true
+        .Ok(())
+    }?
+    let retained: Option<Attempt> = .None
+    let same = false
+    db.query("SELECT ${attempt_columns()} FROM notification_attempts WHERE id=?", [.Text(id.clone())]) { row =>
+        let .Ok(item) = try attempt_from_row(row) else { return .Err(.InvalidColumn) }
+        if item.state is .Terminal { completed_at, evidence: _ } {
+            same = completed_at == at && row[11] == .Text(proposal.outcome.clone())
+                && row[12] == .Text(proposal.reason.clone()) && row[13] == .Text(proposal.receipt.clone())
+        }
+        if changed { report = attempt_report_from_row(row) }
+        retained = .Some(move item)
+        .Ok(())
+    }?
+    let .Some(result) = retained else { fail .AttemptNotFound }
+    if !same { fail .CompletionConflict }
+    if changed {
+        let commit = hearthd.storage.AdmissionCommit.finish(mut db)
+        match commit {
+            .Committed => if db.transaction_open() { fail UncertainCompletion { cause: .Configuration } },
+            .RolledBack(error) => {
+                if db.transaction_open() { fail UncertainCompletion { cause: error } }
+                fail error
+            }
+            .Indeterminate(error) => fail UncertainCompletion { cause: error },
+        }
+        publish_attempt(report)
+    } else {
+        if (try db.rollback()) is .Err(error) { fail UncertainCompletion { cause: error } }
+    }
+    AttemptChange { attempt: move result, changed }
+}

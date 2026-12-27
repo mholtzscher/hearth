@@ -1,0 +1,42 @@
+namespace hearthd.tools
+
+pub fn list_devices(mut db: hearthd.storage.Database, p: Parameters) -> ToolResult needs { hearthd.storage.SQLite } {
+    match try read_devices(mut db, p) {
+        .Ok(result) => move result,
+        .Err(reason) => device_parameter_error(reason),
+    }
+}
+
+priv fn read_devices(mut db: hearthd.storage.Database, p: Parameters) -> ToolResult
+    needs { hearthd.storage.SQLite } fails { ParameterError } {
+    p.only(["limit", "cursor"])?
+    let page = p.page()?
+    let after: Option<sdk.DeviceId> = .None
+    if page.cursor is .Some(token) {
+        let .Ok(key) = try device_position(token, .None) else { return failure("invalid_request", "invalid cursor", "{}") }
+        let .Ok(id) = try sdk.DeviceId.parse(key) else { return failure("invalid_request", "invalid cursor", "{}") }
+        after = .Some(move id)
+    }
+    let result = match try hearthd.core.devices.list_devices(mut db, after, page.limit) {
+        .Ok(items) => move items,
+        .Err(.InvalidInput) => return failure("invalid_request", "invalid page", "{}"),
+        .Err(_) => return internal_error(),
+    }
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.key("items")
+    w.begin_array()
+    for item in result.items {
+        w.begin_object()
+        device_fields(mut w, item, false)
+        w.end_object()
+    }
+    w.end_array()
+    if result.has_more {
+        let last = result.items[result.items.len()-1].id
+        let .Ok(next) = try device_cursor(last.as_str(), .None) else { return internal_error() }
+        w.field_str("next_cursor", next)
+    }
+    w.end_object()
+    success_json(w.finish())
+}

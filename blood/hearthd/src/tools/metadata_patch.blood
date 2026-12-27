@@ -1,0 +1,25 @@
+namespace hearthd.tools
+
+priv fn nullable_edit(p: Parameters, key: str) -> hearthd.core.devices.Edit fails { ParameterError } {
+    let .Some(value) = p.lookup(key) else { return .Omitted }
+    if value is .Null { return .Clear }
+    .Set(p.text(key)?)
+}
+
+priv fn metadata_patch(p: Parameters) -> hearthd.core.devices.DevicePatch fails { ParameterError } {
+    let area = nullable_edit(p, "area_id")?
+    if area is .Set(id) && !hearthd.core.devices.valid_label_id(id) { fail .ConstraintViolation("area_id") }
+    let tags = p.strings("tag_ids")?
+    if tags is .Some(ids) {
+        for id in ids {
+            if !hearthd.core.devices.valid_label_id(id) { fail .ConstraintViolation("tag_ids") }
+        }
+    }
+    hearthd.core.devices.DevicePatch {
+        name_override: nullable_edit(p, "name_override")?, area_id: move area, tag_ids: move tags,
+    }
+}
+
+priv fn unchanged_metadata(patch: hearthd.core.devices.DevicePatch) -> bool {
+    patch.name_override is .Omitted && patch.area_id is .Omitted && patch.tag_ids.is_none()
+}

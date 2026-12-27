@@ -1,0 +1,41 @@
+namespace hearthd.core.automations
+
+test "rejected proposals expose verified step kinds and compiler spans" {
+    let bad = household().replace("notification", "unknown")
+    let .Err(.Invalid(group)) = try parse_proposal(bad) else { fail DefinitionError.Invalid }
+    assert group.rest.is_empty()
+    let issue = group.first
+    assert issue.path == "/steps/0/kind" && issue.allowed.contains("notification")
+    assert issue.code == "unknown_kind" && issue.step_id.is_none()
+    let expr = household().replace(r#""message":"Tree pollen is high today""#, r#""message_expr":"'私' + )""#)
+    let .Err(.Invalid(expression_group)) = try parse_proposal(expr) else { fail DefinitionError.Invalid }
+    assert expression_group.rest.is_empty()
+    let detail = expression_group.first
+    assert detail.path == "/steps/0/message_expr" && detail.code == "expression_type"
+    let .Some(error) = detail.expression else { fail DefinitionError.Invalid }
+    assert error.located && error.start == 8 && error.end == 9
+    let .Err(.Invalid(other_group)) = try parse_proposal("{}") else { fail DefinitionError.Invalid }
+    assert aggregate_count(other_group) == 4
+    assert other_group.first.path == "/name" && other_group.first.code == "missing_property" &&
+        other_group.first.expression.is_none() && other_group.first.allowed.is_empty()
+    assert aggregate_has(other_group, "/name", "missing_property")
+    assert aggregate_has(other_group, "/enabled", "missing_property")
+    assert aggregate_has(other_group, "/triggers", "missing_property")
+    assert aggregate_has(other_group, "/steps", "missing_property")
+}
+test "rejected variable expressions retain owners and condition kinds omit caller IDs" {
+    let step = r#""id":"notify","kind":"notification","destination_id":"ndst_01950000-0000-7000-8000-000000000002","title":"High tree pollen","message":"Tree pollen is high today""#
+    let source = household().replace(step, r#""id":"notify","kind":"set_variables","assignments_expr":{"safe":"'私' +"}"#)
+    let .Err(.Invalid(group)) = try parse_proposal(source) else { fail DefinitionError.Invalid }
+    assert group.rest.is_empty()
+    let issue = group.first
+    assert issue.path == "/steps/0/assignments_expr/safe" && issue.step_id == .Some("notify")
+    let .Some(error) = issue.expression else { fail DefinitionError.Invalid }
+    assert error.located && error.start == 6 && error.end == 7
+    let branch = household().replace(step, r#""id":"route","kind":"if","conditions":{"id":"gate","kind":"pressed"},"then":[{"id":"wait","kind":"delay","duration_ms":1}]"#)
+    let .Err(.Invalid(branch_group)) = try parse_proposal(branch) else { fail DefinitionError.Invalid }
+    assert branch_group.rest.is_empty()
+    let detail = branch_group.first
+    assert detail.condition_id.is_none() && detail.step_id.is_none() && detail.allowed.contains("trigger")
+    assert detail.path == "/steps/0/conditions/kind"
+}

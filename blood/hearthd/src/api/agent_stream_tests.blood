@@ -1,0 +1,11 @@
+namespace hearthd.api
+
+test "large terminal frames split before a multi-byte character at the native chunk limit" {
+    let data = "x"
+    for i in 0..20 { data = "$data$data" }
+    data = "${data[0..1048575]}界\n\n"
+    assert chunk_end(data, 0) == 1048575
+    assert chunk_end(data, 1048575) == data.len()
+    let pending = AgentFrame.new(.Started)
+    assert pending.offset == 0 && pending.data == "event: turn.started\ndata: {\"type\":\"turn.started\"}\n\n"
+}

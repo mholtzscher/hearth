@@ -1,0 +1,93 @@
+#!/bin/sh
+set -eu
+
+if [ "$#" -lt 1 ] || [ "$#" -gt 3 ] || [ -z "$1" ]; then
+    echo "usage: $0 PREFIX [ARCHIVE [MDNS_ARCHIVE]]" >&2
+    exit 2
+fi
+native=$(CDPATH= cd -- "$(dirname "$0")/../blood/hap/native" && pwd)
+work=$(mktemp -d "${TMPDIR:-/tmp}/blood-hap.XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+
+verify() {
+    if command -v sha256sum >/dev/null; then
+        sha256sum -c "$1"
+    else
+        shasum -a 256 -c "$1"
+    fi
+}
+
+prepare() (
+    dir=$1
+    crate=$2
+    version=$3
+    sha=$4
+    if [ -n "$5" ]; then
+        cp -- "$5" "$work/$dir.crate"
+    elif [ "${CARGO_NET_OFFLINE:-false}" = true ]; then
+        echo "offline build requires $crate archive" >&2
+        exit 2
+    else
+        curl -q -fsSL --proto '=https' --proto-redir '=https' \
+            "https://static.crates.io/crates/$crate/$crate-$version.crate" -o "$work/$dir.crate"
+    fi
+    cd "$work"
+    echo "$sha  $dir.crate" > checksum
+    verify checksum
+    mkdir "$dir"
+    tar -xzf "$dir.crate" -C "$dir" --strip-components=1
+)
+
+run_tests() {
+    if ! cargo test --locked --release --jobs 2 --lib "$@" > test.log; then
+        cat test.log >&2
+        exit 1
+    fi
+    cat test.log
+    if ! grep -Eq '^test result: ok\. [1-9][0-9]* passed; 0 failed; 0 ignored;' test.log; then
+        echo "expected passing tests with none ignored: $*" >&2
+        exit 1
+    fi
+}
+
+# Regenerate with scripts/blood-hap-notices after Cargo.lock changes.
+(
+    cd "$native"
+    verify - <<'CHECKSUMS'
+87bb5adfd78ad8470cd06437a832de0664d3a2771b6f820721184605c86b1f68  Cargo.lock
+48c10188d74aa5537a77da5ba3d0452b2ae31f20c4457e26766e74ac4bc4d5a0  THIRD-PARTY-NOTICES
+CHECKSUMS
+)
+
+prepare hap edgelink-hap 0.1.1 \
+    aade91db13d263ad81cc209b3bfd9758f4be4772b169eddcdef65ce1c7277607 "${2-}"
+prepare mdns mdns-sd 0.23.1 \
+    8f8b7c8adf0f20ef79dcd97e3d53ef9b733ed47496611a9abbccd2f8fd4eeaef "${3-}"
+(
+    cd "$work"
+    (
+        cd mdns
+        patch -f -p1 < "$native/mdns.patch"
+    )
+    (
+        cd hap
+        patch -f -p1 < "$native/lifecycle.patch"
+        patch -f -p1 < "$native/managed.patch"
+    )
+    cp "$native/Cargo.toml" "$native/Cargo.lock" .
+    cp -R "$native/src" .
+    export CARGO_TARGET_DIR="$PWD/target"
+    cargo build --locked --release --jobs 2 --lib
+    if [ "${HEARTH_HAP_TEST:-0}" = 1 ]; then
+        run_tests -p hearth_hap
+        run_tests -p edgelink-hap -- managed
+        run_tests -p edgelink-hap -- lifecycle
+    fi
+)
+licenses="$1/share/licenses/edgelink-hap"
+mdns_licenses="$1/share/licenses/mdns-sd"
+mkdir -p -- "$1/lib" "$licenses" "$mdns_licenses"
+cp "$work/target/release/libhearth_hap.a" "$1/lib/"
+cp "$work/hap/LICENSE-APACHE" "$work/hap/LICENSE-MIT" "$work/hap/PATCHES.md" "$licenses/"
+cp "$work/mdns/LICENSE-APACHE" "$work/mdns/LICENSE-MIT" "$mdns_licenses/"
+cp "$native/MODIFICATIONS" "$native/THIRD-PARTY-NOTICES" "$licenses/"

@@ -1,0 +1,19 @@
+namespace hearthd.tools
+
+priv fn history_missing() -> ToolResult { failure("entity_not_found", "entity not found", "{}") }
+
+priv fn history_invalid(message: str) -> ToolResult { failure("invalid_request", message, "{}") }
+
+priv fn history_entity(p: Parameters) -> sdk.EntityId fails { ParameterError } {
+    sdk.EntityId.parse(p.text("entity_id")?) ?? fail .ConstraintViolation("entity_id")
+}
+
+priv fn history_argument_error(err: ParameterError) -> ToolResult {
+    match err {
+        .TypeMismatch("limit") | .ConstraintViolation("limit") =>
+            failure("invalid_limit", "limit must be an integer between 1 and 200", "{}"),
+        .TypeMismatch("entity_id") | .ConstraintViolation("entity_id") =>
+            failure("invalid_entity_id", "entity_id must be a canonical Hearth Entity ID", "{}"),
+        _ => invalid_parameters(err),
+    }
+}

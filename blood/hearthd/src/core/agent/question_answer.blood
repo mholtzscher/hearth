@@ -1,0 +1,61 @@
+namespace hearthd.core.agent
+
+pub fn retained_question(call: ToolCall) -> Option<Question> {
+    if call.name != "ask_user" { return .None }
+    (try decode_question(call.arguments)).ok()
+}
+
+pub fn question_shown(message: Message, id: str) -> bool {
+    let .Tool { call_id, content, modeled_failure, .. } = message else { return false }
+    call_id == id && !modeled_failure && content == ASK_USER_RESULT
+}
+
+pub fn open_question(reply: [Message], id: str) -> Option<Question> {
+    let question: Option<Question> = .None
+    let shown = false
+    for message in reply {
+        match message {
+            .Assistant(response) => {
+                for call in response.calls {
+                    if call.id == id {
+                        question = retained_question(call)
+                        shown = false
+                    }
+                }
+            },
+            .Tool { call_id, .. } => {
+                if call_id == id { shown = question_shown(message, id) }
+            },
+            .User { .. } => {
+                question = .None
+                shown = false
+            },
+        }
+    }
+    if !shown { return .None }
+    move question
+}
+
+@derive(Copy)
+pub enum AnswerError { Closed, Invalid }
+
+pub fn AnswerError.detail(error: AnswerError) -> str {
+    match error {
+        .Closed => "this question is no longer open",
+        .Invalid => "invalid question answer",
+    }
+}
+
+priv fn valid_answer_shape(id: str, count: u64) -> bool {
+    !clean_text(id).is_empty() && count >= 1 && count <= 6
+}
+
+// Hold the conversation through this check and the following user append.
+pub fn check_question_answer(mut db: hearthd.storage.Database, id: str, answer: Option<Answer>)
+needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, DialogError, AnswerError } {
+    let .Some(a) = answer else { return }
+    if !valid_answer_shape(a.call_id, a.selected.len()) { fail .Invalid }
+    let reply = latest_reply(mut db, id)?
+    let .Some(q) = open_question(reply, a.call_id) else { fail .Closed }
+    if !q.accepts(a.selected) || !valid_answer(a) { fail .Invalid }
+}

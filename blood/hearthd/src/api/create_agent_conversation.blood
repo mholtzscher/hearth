@@ -1,0 +1,11 @@
+namespace hearthd.api
+
+pub fn create_agent_conversation(mut db: hearthd.storage.Database) -> Response
+needs { hearthd.storage.SQLite, std.sys.Clock, std.sys.Random } {
+    let conversation = hearthd.core.agent.create_conversation(mut db, std.sys.Clock.wall()) ?? return problem(500, "internal error")
+    let w = std.json.Writer.new()
+    w.begin_object()
+    conversation_fields(mut w, conversation)
+    w.end_object()
+    json(200, w.finish())
+}

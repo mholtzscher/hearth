@@ -1,0 +1,40 @@
+namespace hearthd.api
+
+priv struct FunctionBody {
+    contract_fingerprint: str,
+    adapter_id: str,
+    function_key: str,
+    catalog_revision: str,
+    description: str,
+    input_schema: sdk.ObjectSchema,
+    output_schema: sdk.ObjectSchema,
+    timeout_ms: u64,
+    callable: bool,
+}
+
+priv fn function_body(item: hearthd.core.adapters.Function) -> FunctionBody {
+    FunctionBody {
+        contract_fingerprint: item.fingerprint.as_str().to_owned(),
+        adapter_id: item.adapter_id.clone(),
+        function_key: item.descriptor.key().as_str().to_owned(),
+        catalog_revision: item.revision.as_str().to_owned(),
+        description: item.descriptor.description().to_owned(),
+        input_schema: item.descriptor.input().to_owned(),
+        output_schema: item.descriptor.output().to_owned(),
+        timeout_ms: item.descriptor.timeout_ms(),
+        callable: item.callable,
+    }
+}
+
+// Embed only SDK-validated documents, preserving numeric tokens beyond f64 precision.
+priv fn encode_function_body(f: FunctionBody) -> str {
+    let out = "{\"contract_fingerprint\":${std.json.encode(f.contract_fingerprint)}"
+    out.push(",\"adapter_id\":${std.json.encode(f.adapter_id)}")
+    out.push(",\"function_key\":${std.json.encode(f.function_key)}")
+    out.push(",\"catalog_revision\":${std.json.encode(f.catalog_revision)}")
+    out.push(",\"description\":${std.json.encode(f.description)}")
+    out.push(",\"input_schema\":${f.input_schema.document().normalized()}")
+    out.push(",\"output_schema\":${f.output_schema.document().normalized()}")
+    out.push(",\"timeout_ms\":${f.timeout_ms},\"callable\":${f.callable}}")
+    out
+}

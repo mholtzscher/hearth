@@ -348,7 +348,7 @@ export const AutomationReplacePreview: Story = {
       await log.findByText("Changes to revision 3 · not saved")
     ).toBeVisible();
     await expect(log.getByText("Unsaved draft")).toBeVisible();
-    await expect(await log.findByText(/· Changed/u)).toBeVisible();
+    await waitFor(() => expect(log.getByText(/· Changed/u)).toBeVisible());
     await expect(
       await log.findByRole("heading", {
         name: "Hallway light before dinner",

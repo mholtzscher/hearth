@@ -1,0 +1,173 @@
+namespace transport;
+
+test "reject a second GET while the first is pending" {
+    provide { Live } {
+        let get = Handle.new()
+        defer Https.close(move get)
+        Https.start(mut get, .Get, "https://example.invalid/", "key", [], 1024, 1000)?
+        Https.start(mut get, .Get, "https://example.invalid/next", "key", [], 1024, 1000) catch {
+            StartError {} => { return },
+        }
+        assert false
+    }
+}
+
+test "cancel a queued POST before network access" {
+    provide { Live } {
+        let post = Handle.new()
+        defer cancel(move post)
+        Https.start(mut post, .Post, "https://example.invalid/", "key", std.bytes.of_str("{}"), 1024, 1000)?
+    }
+}
+
+priv fn rejected(method: Method, url: str, bearer: str, limit: u64, timeout: u64) -> bool needs { Https } {
+    let handle = Handle.new()
+    defer Https.close(move handle)
+    Https.start(mut handle, method, url, bearer, [], limit, timeout) catch {
+        StartError {} => { return true }
+    }
+    false
+}
+
+test "reject unsafe or unbounded requests before admission" {
+    provide { Live } {
+        let url = "https://example.invalid/"
+        assert rejected(.Get, "http://example.invalid/", "key", 10, 100)
+        assert rejected(.Get, url, "", 10, 100)
+        assert rejected(.Post, url, "", 10, 100)
+        assert rejected(.PostNoAuth, url, "key", 10, 100)
+        assert rejected(.Get, url, "key\r\nOther: bad", 10, 100)
+        assert rejected(.Post, url, "key\r\nOther: bad", 10, 100)
+        assert rejected(.Get, url, "key", std.u64.MAX, 100)
+        assert rejected(.Get, url, "key", 10, 0)
+        assert rejected(.Get, url, "key", 10, std.u64.MAX)
+    }
+}
+
+test "malformed IPv6 URL completes without DNS or an HTTP status" {
+    provide { Live } {
+        let handle = Handle.new()
+        defer Https.close(move handle)
+        Https.start(mut handle, .Get, "https://[", "key", [], 1024, 1000)?
+        let result = Https.poll(mut handle, 0)
+        assert result.is_some()
+        if result is .Some(response) {
+            assert response.status == 0
+            assert response.read_error
+            assert !response.timed_out
+            assert !response.over_limit
+            assert response.body.is_empty()
+            assert response.retry_after.is_empty()
+        }
+    }
+}
+
+priv fn cancel_other(pending: Handle) needs { Https } fails { StartError } {
+    let other = Handle.new()
+    defer cancel(move other)
+    Https.start(mut other, .PostNoAuth, "https://example.invalid/", "", std.bytes.of_str("{}"), 1024, 1000)?
+    assert other.id != pending.id
+}
+
+test "cancel one PostNoAuth independently and reject reuse after the other finishes" {
+    provide { Live } {
+        let remaining = Handle.new(200)
+        defer Https.close(move remaining)
+        let body = std.bytes.of_str("{}")
+        Https.start(mut remaining, .PostNoAuth, "https://[", "", body, 1024, 1000)?
+        cancel_other(remaining)?
+        let result = Https.poll(mut remaining, 0)
+        assert result.is_some()
+        if result is .Some(response) {
+            assert response.status == 0
+            assert response.read_error
+        }
+        Https.start(mut remaining, .PostNoAuth, "https://example.invalid/", "", body, 1024, 1000) catch {
+            StartError {} => { return },
+        }
+        assert false
+    }
+}
+
+priv fn transfer(ready: std.sync.Shared<std.sync.Latch>) -> bool needs { Https } {
+    let handle = Handle.new()
+    defer Https.close(move handle)
+    // Malformed authority fails before DNS. Both threads must own live
+    // requests before either proceeds to poll and clean up.
+    Https.start(mut handle, .Post, "https://[", "key", std.bytes.of_str("{}"), 1024, 1000) catch {
+        StartError {} => { return false }
+    }
+    let together = ready.with { latch =>
+        latch.count_down()
+        latch.wait_timeout(std.time.nanos(5000000000))
+    }
+    if !together { return false }
+    if Https.poll(mut handle, 0) is .Some(response) {
+        return response.status == 0 && response.read_error
+    }
+    false
+}
+
+test "dedicated threads independently start poll and close overlapping POST handles" {
+    provide { std.sys.Threads.Live, Live } {
+        let ready = std.sync.Shared.new(std.sync.Latch.new(2))
+        let threads = Vec.new_linear<std.sys.Thread<bool>>()
+        for _ in 0..2 {
+            let spawned = std.sys.Thread.spawn(ready.share()) { move shared =>
+                let ok = transfer(shared)
+                std.sync.Shared.release(move shared)
+                ok
+            }
+            match move spawned {
+                .Ok(thread) => threads.push_linear(move thread)
+                .Err(failure) => {
+                    let std.sys.Thread.SpawnError { arg, error: _ } = move failure
+                    std.sync.Shared.release(move arg)
+                }
+            }
+        }
+        std.sync.Shared.release(move ready)
+        let passed: u64 = 0
+        Vec.drain_with(move threads) { move thread =>
+            if std.sys.Thread.join(move thread) { passed += 1 }
+        }
+        assert passed == 2
+    }
+}
+
+priv fn queued(method: Method, url: str, bearer: str, body: [u8]) -> bool needs { Https } {
+    let handle = Handle.new()
+    defer cancel(move handle)
+    Https.start(mut handle, method, url, bearer, body, 1024, 1000) catch {
+        StartError {} => { return false }
+    }
+    true
+}
+
+test "within Https only model permits authenticated HTTP and requires a bearer" {
+    provide { Live } {
+        let url = "http://example.invalid/"
+        let body = std.bytes.of_str("{}")
+        assert queued(.Model, url, "key", body)
+        assert queued(.Model, "https://example.invalid/", "key", body)
+        assert !queued(.Model, url, "", body)
+        assert !queued(.Model, url, "key\r\nOther: bad", body)
+        assert !queued(.Model, "ftp://example.invalid/", "key", body)
+        assert !queued(.Post, url, "key", body)
+        assert !queued(.PostNoAuth, url, "", body)
+    }
+}
+
+test "artwork rejects credentials and uploads and permits HTTP" {
+    provide { Live } {
+        let url = "https://example.invalid/path@2"
+        assert queued(.Artwork, "http://example.invalid/", "", [])
+        assert queued(.Artwork, url, "", [])
+        assert !queued(.Artwork, url, "key", [])
+        assert !queued(.Artwork, "https://user@example.invalid/", "", [])
+        assert !queued(.Artwork, "file:///image", "", [])
+        assert !queued(.Artwork, url, "", std.bytes.of_str("{}"))
+        assert rejected(.Artwork, url, "", 16777217, 100)
+        assert rejected(.Artwork, url, "", 10, 0)
+    }
+}

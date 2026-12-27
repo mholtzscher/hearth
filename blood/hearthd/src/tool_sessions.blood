@@ -1,0 +1,45 @@
+namespace hearthd
+
+pub enum ToolTarget {
+    Mcp { token: api.Token, request: mcp.Request },
+    Agent { turn: u64, call_id: str },
+}
+
+pub struct ToolOutcome {
+    pub target: ToolTarget
+    pub result: tools.ToolResult
+}
+
+// Only the writer holds this table. A disconnected caller can discard its
+// outcome after completion; the durable effect still runs to completion.
+pub struct ToolSessions {
+    priv waiters: ToolWaiters
+    priv targets: Map<u64, ToolTarget>
+    priv next: u64
+}
+
+pub fn ToolSessions.new() -> ToolSessions {
+    ToolSessions { waiters: ToolWaiters.new(), targets: Map.new(), next: 0 }
+}
+
+priv fn resolve_tool(mut sessions: ToolSessions, move reply: Option<ToolReply>) -> Option<ToolOutcome> {
+    let .Some(item) = move reply else { return .None }
+    let target = sessions.targets.remove(item.slot) ?? return .None
+    .Some(ToolOutcome { target: move target, result: move item.result })
+}
+
+pub fn ToolSessions.command(mut sessions: ToolSessions, mut db: storage.Database, result: CommandResult)
+    -> Option<ToolOutcome> needs { storage.SQLite } {
+    let reply = sessions.waiters.command(mut db, result)
+    resolve_tool(mut sessions, move reply)
+}
+
+pub fn ToolSessions.delivery(mut sessions: ToolSessions, result: DeliveryResult) -> Option<ToolOutcome> {
+    let reply = sessions.waiters.delivery(result)
+    resolve_tool(mut sessions, move reply)
+}
+
+pub fn ToolSessions.invocation(mut sessions: ToolSessions, result: InvocationResult) -> Option<ToolOutcome> {
+    let reply = sessions.waiters.invocation(result)
+    resolve_tool(mut sessions, move reply)
+}

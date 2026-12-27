@@ -1,0 +1,47 @@
+namespace hearthd.upgrade
+
+priv fn command_refused(args: [str]) {
+    assert (try command(args)) is .Err(.Invalid)
+}
+
+test "migrate accepts the harness flags in either order and preserves literal paths" {
+    let source = "/tmp/hearth migration/source db.sqlite"
+    let target = "./target-数据/with space.sqlite"
+    let .Some(forward) = command(["migrate", "--from", source.clone(), "--to", target.clone()])? else { fail UsageError.Invalid }
+    assert forward.source == source && forward.target == target
+    let .Some(swapped) = command(["migrate", "--to", target.clone(), "--from", source.clone()])? else { fail UsageError.Invalid }
+    assert swapped.source == source && swapped.target == target
+    let .Some(alias) = command(["migrate", "--from", "./same.sqlite", "--to", "same.sqlite"])? else { fail UsageError.Invalid }
+    assert alias.source == "./same.sqlite" && alias.target == "same.sqlite"
+}
+
+test "non-migrate dispatch returns None without parsing remaining arguments" {
+    assert command([])? is .None
+    assert command(["--help"])? is .None
+    assert command(["serve", "--from", "a", "--to", "b"])? is .None
+    assert command(["Migrate", "--from", "a", "--to", "b"])? is .None
+    assert command(["migrate-other", "--from", "a", "--to", "b"])? is .None
+}
+
+test "migrate refuses malformed, duplicate, empty and colliding arguments" {
+    command_refused(["migrate"])
+    command_refused(["migrate", "--from", "source.sqlite"])
+    command_refused(["migrate", "--to", "target.sqlite"])
+    command_refused(["migrate", "--from", "source.sqlite", "--to"])
+    command_refused(["migrate", "--from", "--to", "target.sqlite"])
+    command_refused(["migrate", "--from", "source.sqlite", "--to", "--other"])
+    command_refused(["migrate", "--from", "", "--to", "target.sqlite"])
+    command_refused(["migrate", "--from", "source.sqlite", "--to", ""])
+    command_refused(["migrate", "--from", "source.sqlite", "--to", "target.sqlite", "extra"])
+    command_refused(["migrate", "--from", "source.sqlite", "--to", "target.sqlite", "--force"])
+    command_refused(["migrate", "--from", "source.sqlite", "--from", "other.sqlite"])
+    command_refused(["migrate", "--to", "target.sqlite", "--to", "other.sqlite"])
+    command_refused(["migrate", "--from", "source.sqlite", "--from", "other.sqlite", "--to", "target.sqlite"])
+    command_refused(["migrate", "--from=source.sqlite", "--to=target.sqlite"])
+    command_refused(["migrate", "--from", "source.sqlite", "--to", "target.sqlite", "--to", "other.sqlite"])
+    command_refused(["migrate", "--from", "source.sqlite", "--to", "target.sqlite", "--from", "other.sqlite"])
+    command_refused(["migrate", "--from", "same.sqlite", "--to", "same.sqlite"])
+    command_refused(["migrate", "--to", "same.sqlite", "--from", "same.sqlite"])
+    command_refused(["migrate", "--from", "source.sqlite", "--unknown", "target.sqlite"])
+    command_refused(["migrate", "--from", "source.sqlite", "--", "target.sqlite"])
+}

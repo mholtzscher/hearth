@@ -374,7 +374,7 @@ export const ifInsideChoose = automation("If inside a Choose branch", {
 
 /**
  * Seven checks inside each other: their innermost Step is at depth 8, the
- * deepest Core accepts (`automationStepMaxDepth` in branching.go).
+ * deepest Core accepts.
  */
 const nested = (level: number): AutomationStep[] =>
   level > 7

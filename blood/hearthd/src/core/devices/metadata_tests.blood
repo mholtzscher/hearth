@@ -1,0 +1,36 @@
+namespace hearthd.core.devices
+
+test "metadata patch distinguishes omitted, clear and set and preserves disabled state on unrelated edits" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let later = std.time.parse_rfc3339("2026-01-02T00:00:00Z")?
+        let _ = hearthd.core.adapters.activate(mut db, "one", "sensor", "1", at)?
+        let id = seed_entity(mut db, at)?
+        assert (try patch_entity(mut db, id, EntityPatch {}, at)) is .Err(.InvalidPatch)
+        let named = patch_entity(mut db, id, EntityPatch {
+            metadata: DevicePatch { name_override: .Set("　床  ") },
+        }, at)?
+        assert !named.enabled && named.name_override == .Some("床")
+        let enabled = patch_entity(mut db, id, EntityPatch { enabled: .Some(true) }, at)?
+        assert enabled.enabled && enabled.name_override == .Some("床")
+        let _ = patch_entity(mut db, id, EntityPatch { enabled: .Some(true) }, later)?
+        db.query("SELECT updated_at FROM entities", []) { row =>
+            assert row[0] == .Text(hearthd.core.storage_time(at))
+            .Ok(())
+        }?
+        let disabled = patch_entity(mut db, id, EntityPatch {
+            metadata: DevicePatch { name_override: .Clear }, enabled: .Some(false),
+        }, later)?
+        assert !disabled.enabled && disabled.name_override.is_none() && disabled.adapter_name == "Temp"
+        let device = disabled.device_id
+        assert (try patch_device(mut db, device, DevicePatch {}, at)) is .Err(.InvalidPatch)
+        let renamed = patch_device(mut db, device, DevicePatch { name_override: .Set(" Loft ") }, at)?
+        assert renamed.name_override == .Some("Loft") && renamed.adapter_name == "Station"
+        let cleared = patch_device(mut db, device, DevicePatch { name_override: .Clear }, later)?
+        assert cleared.name_override.is_none() && cleared.adapter_name == "Station"
+    }
+}

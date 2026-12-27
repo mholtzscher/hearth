@@ -1,0 +1,26 @@
+namespace hearthd.api
+
+pub fn create_label(mut db: hearthd.storage.Database, content_type: Option<str>, body: [u8]) -> Response
+    needs { hearthd.storage.SQLite, std.sys.Clock, std.sys.Random } {
+    if content_type is .Some(header) && !header.is_empty() {
+        let media = std.text.ascii_lower_str(std.text.splitn(header, ";", 2)[0].trim())
+        if media != "application/json" && media != "json" && !media.ends_with("+json") {
+            return problem(415, "unsupported media type")
+        }
+    }
+    let fields = public_strings(body, [
+        StringField { key: "kind", required: true, choices: ["area", "tag"] },
+        StringField { key: "name", required: true },
+    ]) catch { error => return error }
+    let name = fields.lookup("name") ?? return metadata_problem(.Shape)
+    let raw = fields.lookup("kind") ?? return metadata_problem(.Shape)
+    let kind: hearthd.core.devices.LabelKind = match raw {
+        "area" => .Area,
+        "tag" => .Tag,
+        _ => return metadata_problem(.Shape),
+    }
+    match try hearthd.core.devices.create_label(mut db, kind, name, std.sys.Clock.wall()) {
+        .Ok(label) => json(201, std.json.encode(label_body(label))),
+        .Err(error) => metadata_error(error),
+    }
+}

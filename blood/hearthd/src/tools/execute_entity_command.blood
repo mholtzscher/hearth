@@ -1,0 +1,112 @@
+namespace hearthd.tools
+
+pub fn execute_entity_command(mut db: hearthd.storage.Database, mut supervisor: hearthd.Supervisor,
+    mut commands: hearthd.Commands, p: Parameters, accepting: bool) -> Result<str, ToolResult>
+    needs { hearthd.telemetry.Completion, hearthd.storage.SQLite, std.sys.Clock, std.sys.Random } {
+    p.only(["entity_id", "operation", "parameters"]) catch { e => return .Err(invalid_parameters(e)) }
+    let raw = p.text("entity_id") catch {
+        ParameterError.TypeMismatch(_) => return .Err(failure("invalid_entity_id", "entity_id must be a canonical Hearth Entity ID", "{}")),
+        e => return .Err(invalid_parameters(e)),
+    }
+    let entity = sdk.EntityId.parse(raw) ?? return .Err(failure("invalid_entity_id", "entity_id must be a canonical Hearth Entity ID", "{}"))
+    let name = p.text("operation") catch { e => return .Err(invalid_parameters(e)) }
+    let args = p.required("parameters") catch { e => return .Err(invalid_parameters(e)) }
+    if !(args is .Object { .. }) { return .Err(invalid_parameters(.TypeMismatch("parameters"))) }
+    if !accepting { return .Err(command_closed()) }
+    let target = hearthd.core.devices.command_target(mut db, entity) catch {
+        hearthd.core.devices.CommandError.EntityNotFound => return .Err(failure("entity_not_found", "entity not found", "{}")),
+        _ => return .Err(internal_error()),
+    }
+    let document = std.json.encode(args)
+    let op = hearthd.core.devices.decode_operation(target.support, name, document) catch {
+        hearthd.core.devices.MappingError.InvalidParameters => return .Err(command_diagnostics(target.support, name, document)),
+        _ => return .Err(failure("invalid_request", "invalid command", "{}")),
+    }
+    let key = commands.start(mut db, mut supervisor, entity, op) catch {
+        hearthd.CommandAdmissionError.Unavailable => return .Err(command_closed()),
+        hearthd.core.devices.CommandError.EntityNotFound => return .Err(failure("entity_not_found", "entity not found", "{}")),
+        hearthd.core.devices.CommandError.UnsupportedOperation => return .Err(failure("invalid_request", "invalid command", "{}")),
+        _ => return .Err(internal_error()),
+    }
+    .Ok(key.id.as_str().to_owned())
+}
+
+priv fn command_closed() -> ToolResult { failure("command_unavailable", "command admission is unavailable", "{}") }
+
+priv fn command_keys(support: sdk.Support, name: str) -> Vec<str> {
+    match name {
+        "stop" | "next_track" | "previous_track" => [],
+        "set_target" => ["temperature"],
+        "set_range" => ["high", "low"],
+        "set_mode" => ["mode"],
+        "set_fan_mode" => ["fan_mode"],
+        "set_humidity" => ["humidity"],
+        "set_playback" => ["state"],
+        "set_volume" => ["percent"],
+        "set_muted" => ["muted"],
+        "seek" => ["position_seconds"],
+        "trigger" => ["name"],
+        _ => match hearthd.core.devices.type_id(support) {
+            "hearth.cover/v1" => ["position"],
+            "hearth.colorhs/v1" => ["hue", "saturation"],
+            "hearth.colorrgb/v1" => ["blue", "green", "red"],
+            "hearth.colorxy/v1" => ["x", "y"],
+            id if id == sdk.NUMERIC_SETTING => ["choice", "mode", "value"],
+            _ => ["value"],
+        },
+    }
+}
+
+priv fn command_field_type(support: sdk.Support, key: str, value: std.json.Value) -> bool {
+    if key == "muted" || support is .Power { return value is .Bool(_) }
+    if key == "value" && support is .Setting(setting) {
+        return if setting is .Numeric(_) { value is .Number(_) } else { value is .Str(_) }
+    }
+    match key {
+        "state" | "mode" | "fan_mode" | "choice" | "name" => value is .Str(_),
+        _ => value is .Number(_),
+    }
+}
+
+priv fn command_diagnostics(support: sdk.Support, name: str, document: str) -> ToolResult {
+    let fields = Parameters.parse(document) ?? return internal_error()
+    let keys = command_keys(support, name)
+    let items: Vec<str> = []
+    if (try fields.only(keys)).is_err() {
+        if keys.is_empty() { items.push(diagnostic("unknown_property", "")) }
+        else { items.push(std.json.encode(Choices { code: "unknown_property", path: "", allowed: keys.clone() })) }
+    }
+    for key in keys {
+        if keys.contains("mode") && key != "mode" && (fields.text("mode") ?? "") != key { continue }
+        let .Some(value) = fields.lookup(key) else { items.push(diagnostic("missing_property", key)); continue }
+        if !command_field_type(support, key, value) { items.push(diagnostic("type_mismatch", key)) }
+    }
+    if items.is_empty() { items.push(diagnostic("constraint_violation", if keys.len() == 1 { keys[0].clone() } else { "" })) }
+    failure("invalid_request", "invalid command parameters", "{\"diagnostics\":[${std.text.join(items, ",")}]}")
+}
+
+priv fn command_failure(id: str, code: str, message: str) -> ToolResult {
+    let status = if code == "upstream_rejected" { "rejected" } else { code.clone() }
+    failure(code, message, "{\"command_id\":\"$id\",\"status\":\"$status\"}")
+}
+
+pub fn command_receipt(mut db: hearthd.storage.Database, item: hearthd.core.devices.CommandRecord)
+    -> ToolResult needs { hearthd.storage.SQLite } {
+    let id = item.identity.id.as_str()
+    match item.state {
+        .Satisfied(obs) => {
+            let value = hearthd.core.devices.command_evidence(mut db, item.entity, obs) ?? return internal_error()
+            success_json("{\"command_id\":\"$id\",\"status\":\"satisfied\",\"observation_id\":\"${obs.as_str()}\",\"value\":$value}")
+        },
+        .Dispatched => success_json("{\"command_id\":\"$id\",\"status\":\"dispatched\"}"),
+        .EntityDisabled => command_failure(id, "entity_disabled", "entity is disabled"),
+        .Failed(reason) => match reason {
+            .AdapterUnhealthy => command_failure(id, "adapter_unhealthy", "adapter unhealthy"),
+            .EntityUnavailable => command_failure(id, "entity_unavailable", "entity unavailable"),
+            .Rejected => command_failure(id, "upstream_rejected", "upstream rejected command"),
+            .OutcomeTimeout => command_failure(id, "outcome_timeout", "command outcome timed out"),
+            .InternalFailure => internal_error(),
+        },
+        .Requested | .Accepted | .Interrupted => internal_error(),
+    }
+}

@@ -1,0 +1,52 @@
+namespace homekit
+
+@derive(Copy)
+priv struct HueSaturation { hue: f64, saturation: f64 }
+
+priv fn rgb_to_hs(r: f64, g: f64, b: f64) -> HueSaturation {
+    let high = std.num.max(r, std.num.max(g, b))
+    let delta = high - std.num.min(r, std.num.min(g, b))
+    if delta == 0.0 { return HueSaturation { hue: 0.0, saturation: 0.0 } }
+    let sector = if high == r { (g - b) / delta }
+        else if high == g { (b - r) / delta + 2.0 }
+        else { (r - g) / delta + 4.0 }
+    let hue = if sector < 0.0 { sector * 60.0 + 360.0 } else { sector * 60.0 }
+    HueSaturation { hue, saturation: 100.0 * delta / high }
+}
+
+priv fn srgb_encode(v: f64) -> f64 {
+    if v <= 0.0031308 { return 12.92 * v }
+    1.055 * std.f64.pow(v, 1.0 / 2.4) - 0.055
+}
+
+// IEC 61966-2-1 D65, normalized to the brightest in-gamut color.
+priv fn xy_to_hs(color: sdk.ColorXy) -> HueSaturation fails { hap.Status } {
+    if color.y() == 0 { fail .Communication }
+    let x = color.x().to_f64() / 10000.0
+    let y = color.y().to_f64() / 10000.0
+    let z = (1.0 - x - y) / y
+    let r = std.num.max(0.0, 3.2404542 * (x / y) - 1.5371385 - 0.4985314 * z)
+    let g = std.num.max(0.0, -0.9692660 * (x / y) + 1.8760108 + 0.0415560 * z)
+    let b = std.num.max(0.0, 0.0556434 * (x / y) - 0.2040259 + 1.0572252 * z)
+    let high = std.num.max(r, std.num.max(g, b))
+    if high == 0.0 { return rgb_to_hs(r, g, b) }
+    rgb_to_hs(srgb_encode(r / high), srgb_encode(g / high), srgb_encode(b / high))
+}
+
+priv fn current_color(s: sdk.LightState) -> HueSaturation fails { hap.Status } {
+    match s {
+        .Hs { color, .. } => HueSaturation { hue: color.hue().to_f64(), saturation: color.saturation().to_f64() },
+        .Rgb { color, .. } => rgb_to_hs(color.red().to_f64(), color.green().to_f64(), color.blue().to_f64()),
+        .Xy { color, .. } => xy_to_hs(color)?,
+        _ => fail .Communication,
+    }
+}
+
+priv fn light_value(c: Characteristic, s: sdk.LightState) -> hap.Value fails { hap.Status } {
+    if c is .Brightness && s is .Brightness(n) { return .Int(n) }
+    if c is .ColorTemperature && s is .Temperature { value, .. } { return .UInt(value.to_u64()) }
+    let color = current_color(s)?
+    if c is .Hue { return .Float((std.f64.round(color.hue).to_u64() % 360).to_f64()) }
+    if c is .Saturation { return .Float(std.f64.round(color.saturation)) }
+    fail .Communication
+}

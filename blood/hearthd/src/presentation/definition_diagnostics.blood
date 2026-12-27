@@ -1,0 +1,24 @@
+namespace hearthd.presentation
+
+pub fn definition_diagnostic_entry(issue: hearthd.core.automations.DefinitionDiagnostic, prefix: str) -> str {
+    let code = if issue.code.is_empty() { "invalid_definition" } else { issue.code.clone() }
+    let path = "$prefix${issue.path}"
+    let item = "{\"code\":${std.json.encode(code)},\"path\":${std.json.encode(path)}"
+    if issue.step_id is .Some(id) { item.push(",\"step_id\":${std.json.encode(id)}") }
+    if issue.condition_id is .Some(id) { item.push(",\"condition_id\":${std.json.encode(id)}") }
+    if issue.expression is .Some(failure) {
+        if failure.located { item.push(",\"span\":{\"start\":${failure.start},\"end\":${failure.end}}") }
+    }
+    if !issue.allowed.is_empty() { item.push(",\"allowed\":${std.json.encode(issue.allowed)}") }
+    item.push("}")
+    move item
+}
+
+pub fn definition_diagnostic_entries(issues: hearthd.core.automations.DefinitionIssues, prefix: str) -> str {
+    let items: Vec<str> = []
+    items.push(definition_diagnostic_entry(issues.first, prefix))
+    for i in 0..issues.rest.len() {
+        items.push(definition_diagnostic_entry(issues.rest[i], prefix))
+    }
+    "[${std.text.join(items, ",")}]"
+}

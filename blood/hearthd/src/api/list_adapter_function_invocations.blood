@@ -1,0 +1,62 @@
+namespace hearthd.api
+
+pub fn list_invocations(mut db: hearthd.storage.Database, target: Target) -> Response needs { hearthd.storage.SQLite } {
+    if target.segments.len() != 4 { return problem(404, "not found") }
+    let adapter = target.segments[2]
+    let limit = page_limit_or_problem(target) catch { error => return error }
+    let filter = target.query("function_key") ?? return invalid_function_input()
+    let raw = filter ?? ""
+    let key: Option<sdk.FunctionKey> = .None
+    if !raw.is_empty() { key = .Some(sdk.FunctionKey.parse(raw) ?? return invalid_function_input()) }
+    let before = invocation_before(target, adapter, raw, key) ?? return invalid_function_input()
+    let page = hearthd.core.adapters.list_invocations(mut db, adapter, key, before, limit) catch {
+        hearthd.core.adapters.InvocationError.AdapterNotFound => return discovery_error(.AdapterNotFound),
+        hearthd.core.adapters.InvocationError.InvalidFilter => return invalid_function_input(),
+        hearthd.core.adapters.InvocationError.InvalidArguments | hearthd.core.adapters.InvocationError.CatalogChanged
+        | hearthd.core.adapters.InvocationError.AdapterUnavailable | hearthd.core.adapters.InvocationError.DeadlineExpired
+        | hearthd.core.adapters.InvocationError.IdConflict | hearthd.core.adapters.InvocationError.NotFound
+        | hearthd.core.adapters.InvocationError.Indeterminate | hearthd.storage.StorageError.Create(_)
+        | hearthd.storage.StorageError.InvalidInput | hearthd.storage.StorageError.SQLiteCode(_)
+        | hearthd.storage.StorageError.Parameters | hearthd.storage.StorageError.InvalidColumn
+        | hearthd.storage.StorageError.Configuration => return discovery_error(.Storage),
+    }
+    let out = "{\"items\":["
+    for i in 0..page.items.len() {
+        if i > 0 { out.push(",") }
+        out.push(invocation_body(page.items[i]))
+    }
+    out.push("]")
+    if page.next is .Some(c) { out.push(",\"next_cursor\":\"${invocation_cursor(c)}\"") }
+    out.push("}")
+    json(200, move out)
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct InvocationPosition {
+    version: u64, kind: str, adapter_id: str,
+    @std.Json(omit_empty: true) revision: str = "",
+    @std.Json(omit_empty: true) key: str = "",
+    time: str, id: str,
+}
+
+priv fn invocation_cursor(c: hearthd.core.adapters.InvocationCursor) -> str {
+    let key = match c.function_key { .Some(k) => k.as_str().to_owned(), .None => "" }
+    let position = InvocationPosition { version: 1, kind: "invocations", adapter_id: c.adapter_id.clone(),
+        key, time: hearthd.core.storage_time(c.started_at), id: c.id.as_str().to_owned() }
+    std.enc.base64_str(std.json.encode(position), .UrlNoPad)
+}
+
+priv fn invocation_before(target: Target, adapter: str, filter: str, key: Option<sdk.FunctionKey>)
+    -> Option<hearthd.core.adapters.InvocationCursor> fails { RequestError } {
+    let token = target.query("cursor")? ?? ""
+    if token.is_empty() { return .None }
+    if token.len() > 2048 { fail .InvalidCursor }
+    let p = std.json.decode<InvocationPosition>(decode_cursor(token)?) ?? fail .InvalidCursor
+    let at = std.time.parse_rfc3339(p.time) ?? fail .InvalidCursor
+    if p.version != 1 || p.kind != "invocations" || p.adapter_id != adapter || p.key != filter
+        || !p.revision.is_empty() || hearthd.core.storage_time(at) != p.time { fail .InvalidCursor }
+    let id = sdk.InvocationId.parse(p.id) ?? fail .InvalidCursor
+    .Some(hearthd.core.adapters.InvocationCursor { adapter_id: adapter.clone(), function_key: key.clone(),
+        started_at: at, id })
+}

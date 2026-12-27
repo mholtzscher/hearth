@@ -1,0 +1,25 @@
+namespace hearthd.core.views
+
+// Bound the JSON before copying it out of SQLite. Read historical envelopes
+// without revalidating the graph or consulting today's resource catalog.
+priv fn dashboard_query() -> str {
+    """
+    SELECT id,revision,CASE WHEN length(CAST(definition_json AS BLOB))<=16384 THEN definition_json END,
+           created_at,updated_at FROM dashboards
+    """
+}
+
+priv fn dashboard_from_row(row: Vec<hearthd.storage.Value>) -> Dashboard fails { hearthd.storage.StorageError } {
+    let .Text(key) = row[0] else { fail .InvalidColumn }
+    let .Integer(revision) = row[1] else { fail .InvalidColumn }
+    let .Text(raw) = row[2] else { fail .InvalidColumn }
+    let .Text(created) = row[3] else { fail .InvalidColumn }
+    let .Text(updated) = row[4] else { fail .InvalidColumn }
+    Dashboard {
+        id: DashboardId.parse(key) ?? fail .InvalidColumn,
+        revision,
+        definition: read_definition(raw) ?? fail .InvalidColumn,
+        created_at: std.time.parse_rfc3339(created) ?? fail .InvalidColumn,
+        updated_at: std.time.parse_rfc3339(updated) ?? fail .InvalidColumn,
+    }
+}

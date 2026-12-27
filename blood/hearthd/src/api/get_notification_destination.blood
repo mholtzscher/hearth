@@ -1,0 +1,21 @@
+namespace hearthd.api
+
+pub fn get_notification_destination(mut db: hearthd.storage.Database, target: Target)
+    -> Response needs { hearthd.storage.SQLite } {
+    if target.segments.len() != 3 { return invalid_notification() }
+    let .Ok(id) = try sdk.DestinationId.parse(target.segments[2]) else { return invalid_notification() }
+    let destination = hearthd.core.notifications.get_destination(mut db, id) catch {
+        hearthd.core.notifications.Error.DestinationNotFound => return problem(404, "notification destination not found"),
+        hearthd.core.notifications.Error.InvalidInput
+        | hearthd.core.notifications.Error.AttemptNotFound
+        | hearthd.core.notifications.Error.AttemptIdConflict
+        | hearthd.core.notifications.Error.CompletionConflict
+        | hearthd.storage.StorageError.Create(_)
+        | hearthd.storage.StorageError.InvalidInput
+        | hearthd.storage.StorageError.SQLiteCode(_)
+        | hearthd.storage.StorageError.Parameters
+        | hearthd.storage.StorageError.InvalidColumn
+        | hearthd.storage.StorageError.Configuration => return problem(500, "internal error"),
+    }
+    json(200, std.json.encode(destination_body(destination)))
+}

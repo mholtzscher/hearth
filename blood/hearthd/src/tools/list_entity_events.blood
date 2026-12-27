@@ -1,0 +1,52 @@
+namespace hearthd.tools
+
+@derive(std.Json)
+priv struct EventBody {
+    event_id: str, entity_id: str, name: str, disposition: str,
+    emitted_at: str, received_at: str, recorded_at: str,
+    @std.Json(omit_empty: true) rejection_code: Option<str>,
+}
+
+@derive(std.Json)
+priv struct EventCollection {
+    items: Vec<EventBody>,
+    @std.Json(omit_empty: true) next_cursor: Option<str>,
+}
+
+priv fn event_body(entity: sdk.EntityId, item: hearthd.core.devices.EventHistoryEntry) -> EventBody {
+    let rejection_code: Option<str> = .None
+    let name = match item.evidence {
+        .Accepted(key) => key.as_str().to_owned(),
+        .Rejected(code) => {
+            rejection_code = .Some(hearthd.core.devices.event_rejection_text(code))
+            "rejected"
+        },
+    }
+    EventBody {
+        event_id: item.id.as_str().to_owned(), entity_id: entity.as_str().to_owned(), name,
+        disposition: if rejection_code.is_some() { "rejected" } else { "accepted" }, rejection_code,
+        emitted_at: std.time.format_rfc3339(item.emitted_at),
+        received_at: std.time.format_rfc3339(item.received_at),
+        recorded_at: std.time.format_rfc3339(item.recorded_at),
+    }
+}
+
+pub fn list_entity_events(mut db: hearthd.storage.Database, p: Parameters) -> ToolResult needs { hearthd.storage.SQLite } {
+    if (try p.only(["entity_id", "limit", "cursor"])) is .Err(err) { return history_argument_error(err) }
+    let entity = match try history_entity(p) { .Ok(v) => v, .Err(err) => return history_argument_error(err) }
+    let paging = match try p.page() { .Ok(v) => v, .Err(err) => return history_argument_error(err) }
+    let resource = "entity_events"
+    let scope: Option<str> = .None
+    let before = history_before(paging, entity, resource, scope) ?? return history_invalid("invalid cursor")
+    let page = hearthd.core.devices.list_entity_events(mut db, entity, .All, before, paging.limit) catch {
+        hearthd.core.devices.HistoryError.InvalidPage => return history_invalid("invalid page"),
+        hearthd.core.devices.HistoryError.EntityNotFound => return history_missing(),
+        hearthd.storage.StorageError.Create(_) | hearthd.storage.StorageError.InvalidInput |
+        hearthd.storage.StorageError.SQLiteCode(_) | hearthd.storage.StorageError.Parameters |
+        hearthd.storage.StorageError.InvalidColumn | hearthd.storage.StorageError.Configuration => return internal_error(),
+    }
+    let next_cursor = history_next(page.next, entity, resource, scope) ?? return internal_error()
+    let items: Vec<EventBody> = []
+    for item in page.items { items.push(event_body(entity, item)) }
+    success(EventCollection { items, next_cursor })
+}

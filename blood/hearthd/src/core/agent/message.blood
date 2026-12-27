@@ -1,0 +1,78 @@
+namespace hearthd.core.agent
+
+pub enum Message {
+    User { text: str, context: Option<Context>, answer: Option<Answer>, provider: hearthd.config.Provider },
+    Assistant(Response),
+    Tool { call_id: str, name: str, content: str, modeled_failure: bool },
+}
+
+pub struct Response {
+    pub text: str
+    pub calls: Vec<ToolCall> = []
+    pub continuation: Option<Continuation> = .None
+    pub usage: Option<Usage> = .None
+    pub retained: Option<Retained> = .None
+}
+
+// Opaque Eino metadata; only the storage codec interprets it.
+pub struct Retained {
+    priv reasoning: str
+    priv fields: Map<str, std.json.Value>
+}
+
+pub struct ToolCall {
+    pub id: str
+    pub name: str
+    pub arguments: str
+}
+
+@derive(Copy)
+pub enum InputError { Required, TooLong, InvalidAnswer, InvalidContext }
+
+pub fn Message.role(m: Message) -> str {
+    match m {
+        .User { .. } => "user",
+        .Assistant(_) => "assistant",
+        .Tool { .. } => "tool",
+    }
+}
+
+priv fn within_limit(text: str, limit: u64) -> bool {
+    let length: u64 = 0
+    for c in text.chars() {
+        length += 1
+        if length > limit { return false }
+    }
+    true
+}
+
+priv fn clean_text(text: str) -> str {
+    let start = text.len()
+    let end: u64 = 0
+    let offset: u64 = 0
+    for c in text.chars() {
+        let next = offset + 1
+        while !text.is_char_boundary(next) { next += 1 }
+        if !std.text.is_whitespace(c) {
+            if start == text.len() { start = offset }
+            end = next
+        }
+        offset = next
+    }
+    if start >= end { return "" }
+    text[start..end].clone()
+}
+
+pub fn user_message(text: str, move context: Option<Context>, move answer: Option<Answer>,
+    provider: hearthd.config.Provider) -> Message fails { InputError } {
+    let clean = clean_text(text)
+    if clean.is_empty() { fail .Required }
+    if !within_limit(clean, 4000) { fail .TooLong }
+    if answer is .Some(a) && !valid_answer(a) { fail .InvalidAnswer }
+    if context is .Some(c) && !valid_context(c) { fail .InvalidContext }
+    .User { text: move clean, context: move context, answer: move answer, provider }
+}
+
+pub fn ToolCall.valid(call: ToolCall) -> bool {
+    !call.id.is_empty() && !call.name.is_empty() && (try std.json.Value.parse(call.arguments)).is_ok()
+}

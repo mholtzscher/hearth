@@ -1,0 +1,46 @@
+namespace hearthd.simulator
+
+pub enum CommandRule {
+    Accept { publish: bool, apply_parameters: bool, mark_available: bool },
+    Reject(str),
+    DefaultCoverSet,
+    Unhealthy,
+}
+
+pub fn EntityPlan.command(p: EntityPlan, operation: str) -> CommandRule {
+    p.commands.lookup(operation) ?? CommandRule.Accept { publish: true, apply_parameters: true, mark_available: false }
+}
+
+priv fn commands(raw: str, support: str) -> Map<str, CommandRule> fails { ScenarioError } {
+    let result: Map<str, CommandRule> = Map.new()
+    let declared = fields(support, [])?
+    let operations = fields(declared.lookup("operations") ?? "{}", [])?
+    let rules = fields(raw, [])?
+    for key in rules.keys_view() {
+        if !operations.contains(key) { fail .Command }
+        let rule = parse_rule(rules.get(key) ?? fail .Command)?
+        result.insert(key.clone(), move rule)
+    }
+    result
+}
+
+priv fn parse_rule(raw: str) -> CommandRule fails { ScenarioError } {
+    let row = fields(raw, ["behavior", "reason", "apply_parameters", "mark_available"])?
+    let behavior = text(row, "behavior")?
+    let reason = text(row, "reason")?
+    let mark_available = flag(row, "mark_available", false)?
+    let apply_parameters = flag(row, "apply_parameters", true)?
+    if behavior == "reject" {
+        if mark_available { fail .Command }
+        if reason.is_empty() { return .Reject("simulated rejection") }
+        return .Reject(move reason)
+    }
+    if !reason.trim().is_empty() { fail .Command }
+    let publish = match behavior {
+        "" => true,
+        "accept-and-publish" => true,
+        "accept-no-publish" => false,
+        _ => fail .Command,
+    }
+    .Accept { publish, apply_parameters, mark_available }
+}

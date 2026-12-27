@@ -1,0 +1,21 @@
+namespace hearthd.config
+
+priv fn opaque_text(value: str) -> bool {
+    for c in value.chars() {
+        if std.text.is_whitespace(c) || c < 32 || (c >= 127 && c <= 159) { return false }
+    }
+    !value.is_empty()
+}
+
+priv fn whatsapp(doc: yaml.Doc, node: yaml.NodeId) -> Settings needs { std.sys.Env, std.sys.Fs } fails { Error } {
+    let fields = mapping(doc, node, ["recipient_id", "destination", "token_env", "token_file"])?
+    let recipient_id = scalar(doc, fields.lookup("recipient_id") ?? fail .InvalidAdapter)?
+    if !recipient_id.starts_with("user:") || recipient_id.len() <= 5 || !opaque_text(recipient_id) { fail .InvalidAdapter }
+    let dest = mapping(doc, fields.lookup("destination") ?? fail .InvalidAdapter, ["key", "name"])?
+    let key = scalar(doc, dest.lookup("key") ?? fail .InvalidAdapter)?
+    if !slug(key) { fail .InvalidAdapter }
+    let name = label(doc, dest, 200, "name")?
+    let token = reference(doc, fields, "token")?
+    if !opaque_text(token.expose()) { fail .SecretUnavailable }
+    .WhatsApp { recipient_id, key, name, token }
+}

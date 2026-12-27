@@ -1,0 +1,88 @@
+namespace hearthd.core.agent
+
+priv fn starter_fixture() -> str {
+    """
+    {"starter_questions":[{"title":"  Café? ","prompt":" Why  today? "},
+    {"title":"CAFÉ?","prompt":"Duplicate"},{"title":"B","prompt":"‘Unlock’ it"},
+    {"title":"C","prompt":"What?"},{"title":"D","prompt":"What?"},{"title":"E","prompt":"What?"}]}
+    """
+}
+
+test "starter cache vets both fields and publishes only entire successful batches" {
+    let cache = StarterCache.new(true)
+    let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+    assert cache.read().generated_at.is_none()
+    cache.commit_after_result(at, .Reply("Here: ${starter_fixture()} End"))?
+    assert cache.read().questions.len() == 4
+    assert cache.read().questions[0].title == "Café?" && cache.read().questions[0].prompt == "Why  today?"
+    assert cache.read().questions[1].title == "C" && cache.read().questions[3].title == "E"
+    let later = std.time.parse_rfc3339("2026-01-02T00:00:00Z")?
+    assert (try cache.commit_after_result(later, .Timeout)) is .Err(.Timeout)
+    assert (try cache.commit_after_result(later, .Cancelled)) is .Err(.Cancelled)
+    assert (try cache.commit_after_result(later, .ModelFailure)) is .Err(.Model)
+    for bad in ["", "{}", "{bad}", starter_fixture().replace("What?", "SET lights")] {
+        assert (try cache.commit_after_result(later, .Reply(bad.clone()))) is .Err(.Reply)
+    }
+    assert cache.read().generated_at == .Some(at) && cache.read().questions.len() == 4
+    cache.commit_after_result(later, .Reply(starter_fixture().replace("\"D\"", "\"(TURN)\"")))?
+    assert cache.read().questions.len() == 3 && cache.read().generated_at == .Some(later)
+}
+
+test "starter bounds count scalars and command checks trim punctuation only around the first word" {
+    let text = ""
+    for i in 0..60 { text.push("é") }
+    assert starter_text(text, 60) && !starter_text("${text}?", 60)
+    assert starter_text("$text$text$text$text", 240) && !starter_text("$text$text$text${text}?", 240)
+    assert !starter_text("🔒LOCK!\tfront door", 60) && starter_text("Is it locked?", 60)
+}
+
+test "starter questions keep the first four of six valid candidates in reply order inside a fence" {
+    let reply = starter_fixture().replace("CAFÉ?", "New").replace("‘Unlock’ it", "How?")
+    let items = parse_starters("```json\n$reply\n```")?
+    assert items.len() == 4 && items[0].title == "Café?" && items[1].title == "New"
+    assert items[2].title == "B" && items[3].title == "C"
+}
+
+test "starter pass reads eight nonempty previews and previous titles into one fresh user message" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("starter.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T05:03:00Z")?
+        let zone = hearthd.core.automations.ScheduleZone.utc()
+        let cache = StarterCache.new(false)
+        assert !cache.read().enabled
+        assert (try cache.prepare(mut db, at, zone, "metric", .OpenAI)) is .Err(.Disabled)
+        assert (try cache.commit_after_result(at, .Reply(starter_fixture()))) is .Err(.Disabled)
+        cache = StarterCache.new(true)
+        for i in 0..10 {
+            let c = create_conversation(mut db, at)?
+            if i == 9 { continue }
+            db.execute("""
+                INSERT INTO agent_messages(conversation_id,role,message_json,created_at)
+                VALUES(?,'user',?,?)
+                """, [.Text(c.id.clone()), .Text("{\"role\":\"user\",\"content\":\"Preview $i\"}"),
+                    .Text("2026-01-01T00:00:0${i}Z")])?
+        }
+        cache.commit_after_result(at, .Reply(starter_fixture()))?
+        let pass = cache.prepare(mut db, at, zone, "metric", .OpenAI)?
+        assert pass.conversation == "starter-questions" && pass.history.len() == 1
+        assert pass.system.starts_with("You write starter questions") && pass.system.contains("Write exactly 6")
+        assert pass.system.ends_with("\"prompt\":\"...\"}]}")
+        let .User { text, provider, context, answer } = pass.history[0] else { fail NotFound {} }
+        assert provider == .OpenAI && context.is_none() && answer.is_none()
+        assert text == "Local time: Thursday 2026-01-01 05:03 (morning)\nUnit system: metric\n\nOffline Devices: none\n\nAutomations: 0 enabled, 0 disabled\nAutomation problems in the last 24 hours: none\n\nEntities: none\n\nRecent conversations, newest first:\n- Preview 8\n- Preview 7\n- Preview 6\n- Preview 5\n- Preview 4\n- Preview 3\n- Preview 2\n- Preview 1\n\nPrevious starter questions:\n- Café?\n- C\n- D\n- E\n"
+        assert list_conversations(mut db)?.len() == 10
+    }
+}
+test "digest truncates on scalar boundaries and drops whole lines after the byte budget" {
+    let text = ""
+    for i in 0..200 { text.push("😃") }
+    let line = digest_line(text)
+    assert line.len() <= 400 && line.ends_with(" …(cut)")
+    let digest = HouseholdDigest { local: "Thursday 2026-01-01 17:00", units: "us" }
+    for i in 0..90 { digest.readings.push(DigestLine { kind: "temperature", index: i, text: line.clone() }) }
+    let output = render_digest(digest, [], [])
+    assert output.len() <= 16384 && output.ends_with(" more lines omitted)\n") && output.contains("(evening)")
+}

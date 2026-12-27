@@ -1,0 +1,44 @@
+namespace hearthd.api
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct AutomationCursor { v: u64, resource: str, id: str }
+
+priv fn automation_after(target: Target) -> Option<str> fails { RequestError } {
+    let token = target.query("cursor")? ?? ""
+    if token.is_empty() { return .None }
+    if token.len() > 2048 { fail .InvalidCursor }
+    let c = std.json.decode<AutomationCursor>(decode_cursor(token)?) ?? fail .InvalidCursor
+    if c.v != 1 || c.resource != "automations" || !hearthd.core.automations.automation_id_valid(c.id) { fail .InvalidCursor }
+    .Some(c.id)
+}
+
+priv fn automation_cursor(id: str) -> str {
+    std.enc.base64_str(std.json.encode(AutomationCursor { v: 1, resource: "automations", id: id.clone() }), .UrlNoPad)
+}
+
+pub fn list_automations(mut db: hearthd.storage.Database, target: Target) -> Response needs { hearthd.storage.SQLite } {
+    if target.segments != ["v1","automations"] { return problem(404, "Not Found") }
+    let limit = page_limit_or_problem(target) catch { error => return error }
+    let .Ok(after) = try automation_after(target) else { return management_problem(.InvalidPosition) }
+    let page = hearthd.core.automations.list(mut db, after, limit) catch {
+        hearthd.core.automations.ManagementError.NotFound => return management_problem(.NotFound),
+        hearthd.core.automations.ManagementError.RevisionConflict => return management_problem(.RevisionConflict),
+        hearthd.core.automations.ManagementError.InvalidPosition => return management_problem(.InvalidPosition),
+        hearthd.storage.StorageError.Create(_) | hearthd.storage.StorageError.InvalidInput |
+            hearthd.storage.StorageError.SQLiteCode(_) | hearthd.storage.StorageError.Parameters |
+            hearthd.storage.StorageError.InvalidColumn | hearthd.storage.StorageError.Configuration => return automation_failure(),
+    }
+    let body = "{\"items\":["
+    for i in 0..page.items.len() {
+        if i > 0 { body.push(",") }
+        body.push(automation_body(page.items[i]))
+    }
+    body.push("]")
+    if page.more && !page.items.is_empty() {
+        let token = automation_cursor(page.items[page.items.len() - 1].automation.id)
+        body.push(",\"next_cursor\":\"$token\"")
+    }
+    body.push("}")
+    json(200, move body)
+}

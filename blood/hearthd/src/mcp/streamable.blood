@@ -1,0 +1,87 @@
+namespace hearthd.mcp
+
+priv fn notification(method: str) -> bool {
+    method == "notifications/initialized" || method == "notifications/cancelled" ||
+        method == "notifications/progress" || method == "notifications/roots/list_changed"
+}
+
+priv fn accepted() -> Reply {
+    Reply { status: 202, content_type: "", body: "" }
+}
+
+priv fn unsupported(method: str) -> str {
+    "JSON RPC not handled: ${quoted_label(method)} unsupported"
+}
+
+priv fn reject_request(h: Headers, request: jsonrpc.Request) -> Option<Reply> {
+    let method = request.method
+    let id = request.id
+    let modern = h.version >= MODERN
+    if id.is_null() { return reject_note(method) }
+    if notification(method) {
+        return .Some(plain(400, "invalid request: unexpected id for ${std.json.encode(method)}"))
+    }
+    if method != "tools/list" && method != "tools/call" && method != "ping" &&
+        method != "initialize" && method != "server/discover" {
+        if modern { return .Some(rpc_error(id, 404, -32601, unsupported(method))) }
+        return .Some(plain(400, unsupported(method)))
+    }
+    if request.params.is_none() && (method == "initialize" || method == "tools/call") {
+        return .Some(plain(400, "invalid request: missing required \"params\""))
+    }
+    let params = request.params ?? "{}"
+    metadata(h, id, method, params)
+}
+
+priv fn route(modern: bool, request: jsonrpc.Request, catalog: str) -> Action {
+    let method = request.method
+    let id = request.id
+    let params = request.params ?? "{}"
+    if modern && (method == "ping" || method == "initialize") {
+        return .Immediate(rpc_error(id, 404, -32601, "\"$method\" is not supported in the new protocol"))
+    }
+    if parameter_error(id, method, params, modern) is .Some(reply) { return .Immediate(move reply) }
+    if method == "ping" { return .Immediate(result(id, "{}")) }
+    if method == "initialize" { return .Immediate(initialize(id, params)) }
+    if method == "server/discover" {
+        if modern { return .Immediate(discover(id)) }
+        return .Immediate(rpc_error(id, 200, -32601, "\"server/discover\" is only supported in protocol version >= $MODERN"))
+    }
+    if method == "tools/list" {
+        let kind = completion(modern)
+        return .Immediate(result(id, "{$kind\"ttlMs\":0,\"cacheScope\":\"public\",\"tools\":$catalog}"))
+    }
+    call(id, params, modern, catalog)
+}
+
+/// The catalog is the trusted JSON array from tool registration. No session state
+/// survives a POST; notifications/cancelled cannot target another client's call.
+pub fn receive(method: str, headers: Headers, body: [u8], catalog: str) -> Action {
+    if reject(method, headers, body.len()) is .Some(response) { return .Immediate(move response) }
+    if body.is_empty() { return .Immediate(plain(400, "POST requires a non-empty body")) }
+    for byte in body {
+        if byte == '[' { return receive_batch(headers, body) }
+        if byte != ' ' && byte != '\t' && byte != '\r' && byte != '\n' { break }
+    }
+    let message = match decode_element(body) {
+        .Ok(value) => move value
+        .Err(reply) => { return .Immediate(move reply) }
+    }
+    match message {
+        .Request(request) => {
+            if reject_request(headers, request) is .Some(reply) { return .Immediate(move reply) }
+            if request.id.is_null() { return .Immediate(accepted()) }
+            route(headers.version >= MODERN, request, catalog)
+        },
+        .Response(_) => .Immediate(accepted()),
+        .Notification(note) => .Immediate(reject_note(note.method) ?? accepted()),
+    }
+}
+
+priv fn reject_note(method: str) -> Option<Reply> {
+    if notification(method) { return .None }
+    if method == "tools/call" || method == "tools/list" || method == "ping" || method == "initialize" || method == "server/discover" {
+        return .Some(plain(400, "invalid request: missing id for ${std.json.encode(method)}"))
+    }
+    .Some(plain(400, unsupported(method)))
+}

@@ -1,0 +1,24 @@
+namespace hearthd.core.expr
+
+priv fn precedence(op: str) -> i64 {
+    match op {
+        "|" => 0,
+        "or" | "||" => 10,
+        "and" | "&&" => 15,
+        "==" | "!=" | "<" | ">" | "<=" | ">=" | "in" | "matches" | "contains" | "startsWith" | "endsWith" => 20,
+        ".." => 25,
+        "+" | "-" => 30,
+        "*" | "/" | "%" => 60,
+        "^" | "**" => 100,
+        "??" => 500,
+        _ => -1,
+    }
+}
+
+priv fn comparison(op: str) -> bool {
+    op == "<" || op == ">" || op == "<=" || op == ">="
+}
+
+priv fn negatable(op: str) -> bool {
+    op == "in" || op == "matches" || op == "contains" || op == "startsWith" || op == "endsWith"
+}

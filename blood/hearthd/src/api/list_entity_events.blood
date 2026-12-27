@@ -1,0 +1,69 @@
+namespace hearthd.api
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct EventCursor { v: i64, resource: str, parent_id: str, receive_order: i64 }
+
+priv fn event_before(target: Target, entity: sdk.EntityId) -> Option<i64> fails { RequestError } {
+    let raw = target.query("cursor")? ?? ""
+    if raw.is_empty() { return .None }
+    let c = std.json.decode<EventCursor>(decode_cursor(raw)?) ?? fail .InvalidCursor
+    if c.v != 1 || c.resource != "entity_events" || c.parent_id != entity.as_str() || c.receive_order < 1 {
+        fail .InvalidCursor
+    }
+    .Some(c.receive_order)
+}
+
+@derive(std.Json)
+priv struct EventBody {
+    event_id: str, entity_id: str, name: str, disposition: str,
+    @std.Json(omit_empty: true) rejection_code: Option<str>,
+    emitted_at: str, received_at: str, recorded_at: str,
+}
+
+@derive(std.Json)
+priv struct EventCollection {
+    items: Vec<EventBody>,
+    @std.Json(omit_empty: true) next_cursor: Option<str>,
+}
+
+priv fn event_body(entity: sdk.EntityId, item: hearthd.core.devices.EventHistoryEntry) -> EventBody {
+    let rejection_code: Option<str> = .None
+    let name = match item.evidence {
+        .Accepted(key) => key.as_str().to_owned(),
+        .Rejected(code) => {
+            rejection_code = .Some(hearthd.core.devices.event_rejection_text(code))
+            "rejected"
+        },
+    }
+    EventBody {
+        event_id: item.id.as_str().to_owned(), entity_id: entity.as_str().to_owned(), name,
+        disposition: if rejection_code.is_some() { "rejected" } else { "accepted" }, rejection_code,
+        emitted_at: std.time.format_rfc3339(item.emitted_at),
+        received_at: std.time.format_rfc3339(item.received_at),
+        recorded_at: std.time.format_rfc3339(item.recorded_at),
+    }
+}
+
+pub fn list_entity_events(mut db: hearthd.storage.Database, target: Target) -> Response needs { hearthd.storage.SQLite } {
+    let limit = page_limit_or_problem(target) catch { error => return error }
+    if target.segments.len() != 4 { return problem(404, "entity not found") }
+    let entity = sdk.EntityId.parse(target.segments[2]) ?? return problem(400, "entity_id must be a canonical Hearth Entity ID")
+    let before = event_before(target, entity) ?? return problem(400, "invalid cursor")
+    let page = hearthd.core.devices.list_entity_events(mut db, entity, .All, before, limit) catch {
+        hearthd.core.devices.HistoryError.InvalidPage => return problem(400, "invalid page"),
+        hearthd.core.devices.HistoryError.EntityNotFound => return problem(404, "entity not found"),
+        hearthd.storage.StorageError.Create(_) | hearthd.storage.StorageError.InvalidInput
+        | hearthd.storage.StorageError.SQLiteCode(_) | hearthd.storage.StorageError.Parameters
+        | hearthd.storage.StorageError.InvalidColumn | hearthd.storage.StorageError.Configuration => return problem(500, "internal error"),
+    }
+    let items: Vec<EventBody> = []
+    for item in page.items { items.push(event_body(entity, item)) }
+    let next_cursor: Option<str> = .None
+    if page.next is .Some(order) {
+        let c = EventCursor { v: 1, resource: "entity_events", parent_id: entity.as_str().to_owned(), receive_order: order }
+        let encoded = encode_cursor(std.json.encode(c)) ?? return problem(500, "internal error")
+        next_cursor = .Some(move encoded)
+    }
+    json(200, std.json.encode(EventCollection { items, next_cursor }))
+}

@@ -1,0 +1,13 @@
+Package {
+    name: "esphome",
+    deps: [
+        Dep { name: "hap", allow_ffi: true },
+        Dep { name: "providerid", allow_ffi: true },
+        Dep { name: "sdk" },
+        Dep { name: "proto", source: .Blood },
+    ],
+    ffi: Ffi {
+        symbols: ["hearth_esp_*"],
+        common: Link { c_sources: ["native/connection.c"], libs: ["noise_c", "sodium", "curl"] },
+    },
+}

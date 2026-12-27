@@ -1,0 +1,57 @@
+namespace hearthd.core.automations
+
+test "reopen drops future and overdue timers, retains confirmation, cursor and rearming until deadline" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let path = dir.join("timers.db")?
+        {
+            let db = hearthd.storage.Database.boot(path, .Create)?
+            defer db.close()?
+            seed_timers(mut db)?
+            db.begin()?
+            save_sequence_in_transaction(mut db, timer_key("a"), confirmed_state()?)?
+            save_sequence_in_transaction(mut db, timer_key("b"), timed_state(1)?)?
+            let state = timed_state(2)?
+            let _ = state.advance(timer_at(5), timer_at(5), .Some(sequence.Current { receive_order: 9, matches: true }))?
+            save_sequence_in_transaction(mut db, timer_key("c"), state)?
+            activate_schedule_in_transaction(mut db, timer_at(121))?
+            db.commit()?
+        }
+        let db = hearthd.storage.Database.boot(path, .Existing)?
+        defer db.close()?
+        recover_timers(mut db, timer_at(13))?
+        assert schedule_watermark(mut db)? is .Some(mark) && mark.at().ns == timer_at(120).ns
+        let a = load_sequence(mut db, timer_key("a"))?
+        assert a.progress().phase is .Waiting && a.progress().cursor == 8 && a.progress().completed.len() == 1
+        assert a.progress().activated_at.ns == timer_at(4).ns
+        assert a.progress().deadline is .Some(end) && end.ns == timer_at(14).ns
+        let b = load_sequence(mut db, timer_key("b"))?
+        assert b.progress().phase is .Waiting && b.progress().cursor == 7
+        let c = load_sequence(mut db, timer_key("c"))?
+        assert c.progress().phase is .Rearming && c.progress().cursor == 9
+        assert due_sequences(mut db, timer_at(14), 10)?.len() == 1
+        recover_timers(mut db, timer_at(19))?
+        let expired = load_sequence(mut db, timer_key("a"))?
+        assert expired.progress().activated_at.ns == timer_at(14).ns && expired.progress().cursor == 0
+        assert expired.progress().completed.is_empty() && expired.progress().deadline.is_none()
+    }
+}
+
+test "invalid pending duration fails recovery before erasing evidence" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let path = dir.join("timers.db")?
+        let db = hearthd.storage.Database.boot(path, .Create)?
+        defer db.close()?
+        seed_timers(mut db)?
+        db.begin()?
+        save_sequence_in_transaction(mut db, timer_key("b"), timed_state(1)?)?
+        db.execute("UPDATE automation_sequences SET due_at='1970-01-01T00:00:04.000000000Z'", [])?
+        db.commit()?
+        assert (try recover_timers(mut db, timer_at(10))) is .Err(.InvalidColumn)
+        assert due_sequences(mut db, timer_at(10), 2)?.len() == 1
+        assert schedule_watermark(mut db)?.is_none()
+    }
+}

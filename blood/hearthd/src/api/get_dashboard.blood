@@ -1,0 +1,19 @@
+namespace hearthd.api
+
+pub fn get_dashboard(mut db: hearthd.storage.Database, target: Target) -> Response
+    needs { hearthd.storage.SQLite, std.sys.Stdio } {
+    if target.segments.len() != 3 { return problem(404, "not found") }
+    let id = hearthd.core.views.DashboardId.parse(target.segments[2]) ?? return invalid_dashboard()
+    let item = hearthd.core.views.get_dashboard(mut db, id) catch {
+        hearthd.core.views.DashboardError.NotFound => return problem(404, "dashboard not found")
+        hearthd.core.views.DashboardError.InvalidId |
+            hearthd.core.views.DashboardError.InvalidRevision | hearthd.core.views.DashboardError.InvalidLimit |
+            hearthd.core.views.DashboardError.InvalidCursor | hearthd.core.views.DashboardError.RevisionConflict |
+            hearthd.core.views.DashboardError.Indeterminate(_) |
+            hearthd.storage.StorageError.Create(_) | hearthd.storage.StorageError.InvalidInput |
+            hearthd.storage.StorageError.SQLiteCode(_) | hearthd.storage.StorageError.Parameters |
+            hearthd.storage.StorageError.InvalidColumn | hearthd.storage.StorageError.Configuration =>
+            return dashboard_failure("get-dashboard", "StorageError")
+    }
+    dashboard_response(200, item)
+}

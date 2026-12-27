@@ -1,0 +1,57 @@
+namespace hearthd.tools
+
+priv const FIRST_DEVICE: str = "dev_01950000-0000-7000-8000-000000000001"
+priv const SECOND_DEVICE: str = "dev_01950000-0000-7000-8000-000000000002"
+
+test "Device and embedded Entity pages isolate resources, names and parents" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let run = hearthd.core.adapters.activate(mut db, "custom", "monitor", "1", at)?
+        let _ = hearthd.core.adapters.record_health(mut db, "custom", run, .Healthy, at, at)?
+        entity_fixture(mut db)?
+        db.batch("""
+            UPDATE devices SET name_override='Desk';
+            INSERT INTO devices(id,kind,name,created_at,updated_at)
+            SELECT 'dev_01950000-0000-7000-8000-000000000002',kind,'Other',created_at,updated_at FROM devices;
+            """)?
+        let first = list_devices(mut db, Parameters.parse(r#"{"limit":1}"#)?)
+        assert first.text().contains(r#""name":"Desk","kind":"monitor""#)
+        assert !first.text().contains("adapter_name") && !first.text().contains("source")
+        let token = std.json.Cursor.new(first.text()).field("next_cursor")?.as_str()?
+        assert decode_cursor(token)? == "{\"v\":1,\"resource\":\"devices\",\"id\":\"$FIRST_DEVICE\"}"
+        let rest = list_devices(mut db, Parameters.parse("{\"cursor\":\"$token\"}")?)
+        assert rest.text() == "{\"items\":[{\"device_id\":\"$SECOND_DEVICE\",\"name\":\"Other\",\"kind\":\"monitor\",\"area\":null,\"tags\":[]}]}"
+        let detail = get_device(mut db, Parameters.parse("{\"device_id\":\"$FIRST_DEVICE\",\"entity_limit\":1}")?, "us")
+        assert detail.text().contains(FIRST_ENTITY) && !detail.text().contains(SECOND_ENTITY)
+        let next = std.json.Cursor.new(detail.text()).field("next_entity_cursor")?.as_str()?
+        assert decode_cursor(next)? == "{\"v\":1,\"resource\":\"device_entities\",\"id\":\"$FIRST_ENTITY\",\"device_id\":\"$FIRST_DEVICE\"}"
+        let args = Parameters.parse("{\"device_id\":\"$FIRST_DEVICE\",\"entity_cursor\":\"$next\"}")?
+        let last = get_device(mut db, args, "us")
+        assert last.text().contains("\"indoor\":68") && !last.text().contains("next_entity_cursor")
+        assert get_device(mut db, Parameters.parse("{\"device_id\":\"$SECOND_DEVICE\",\"entity_cursor\":\"$next\"}")?, "us").text().contains("invalid entity cursor")
+        assert list_devices(mut db, Parameters.parse("{\"cursor\":\"$next\"}")?).text().contains("invalid cursor")
+        let page = hearthd.core.devices.list_devices(mut db, .None, 1)?
+        let receipt = device_receipt(page.items[0])
+        assert receipt.text().contains(r#""adapter_name":"Monitor","name_override":"Desk""#)
+        assert !receipt.text().contains("source") && !receipt.text().contains("kind")
+    }
+}
+
+test "Device requests distinguish validation, misses and private storage failures" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+        defer db.close()?
+        assert get_device(mut db, Parameters.parse("{\"device_id\":\"$FIRST_DEVICE\"}")?, "us").text().contains("device_not_found")
+        assert get_device(mut db, Parameters.parse("{\"device_id\":\"$FIRST_DEVICE\",\"entity_limit\":201}")?, "us").text().contains("invalid_limit")
+        assert list_devices(mut db, Parameters.parse(r#"{"limit":null}"#)?).text().contains("invalid_limit")
+        assert list_devices(mut db, Parameters.parse(r#"{"cursor":5}"#)?).text().contains("type_mismatch")
+        db.batch("INSERT INTO devices(id,kind,name,created_at,updated_at) VALUES('dev_bad','sensor','Private','bad','bad')")?
+        assert list_devices(mut db, Parameters.parse("{}")?).text() == internal_error().text()
+    }
+}

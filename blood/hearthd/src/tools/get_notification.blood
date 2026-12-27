@@ -1,0 +1,15 @@
+namespace hearthd.tools
+
+pub fn get_notification(mut db: hearthd.storage.Database, p: Parameters) -> ToolResult needs { hearthd.storage.SQLite } {
+    p.only(["id"]) catch { e => return invalid_parameters(e) }
+    let id = p.text("id") catch { e => return invalid_parameters(e) }
+    let loaded: Option<hearthd.core.notifications.Attempt> = try {
+        hearthd.core.notifications.get_attempt(mut db, id) catch {
+            hearthd.core.notifications.Error.InvalidInput => return invalid_notification(),
+            hearthd.core.notifications.Error.AttemptNotFound => return missing_notification(),
+            _ => ?,
+        }
+    }
+    let .Some(item) = loaded else { return internal_error() }
+    success(attempt_body(item, true))
+}

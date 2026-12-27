@@ -1,0 +1,13 @@
+namespace whatsapp
+
+test "opaque creator recipient preserves punctuation and Unicode" {
+    let text = "user:É:123/+"
+    let .Some(recipient) = Recipient.check(text) else { assert false; return }
+    assert recipient.as_str() == text
+}
+
+test "reject incomplete recipients, Unicode whitespace and controls" {
+    for text in ["user:", "User:1", " user:1", "user:a b", "user:a b", "user:a\0", "user:\u{9f}"] {
+        assert Recipient.check(text).is_none()
+    }
+}

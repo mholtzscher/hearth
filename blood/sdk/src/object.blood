@@ -1,0 +1,63 @@
+namespace sdk
+
+pub enum Value {
+    Null
+    Boolean(bool)
+    Number(NumberLiteral)
+    Text(str)
+    Items(Vec<Value>)
+    Object(Object)
+}
+
+/// Function enum and uniqueItems compare mathematical values, including inside containers.
+pub fn Value.equivalent(a: Value, b: Value) -> bool {
+    match a {
+        .Null => b is .Null
+        .Boolean(x) => b is .Boolean(y) && x == y
+        .Number(x) => b is .Number(y) && x.compare(y) is .Equal
+        .Text(x) => b is .Text(y) && x == y
+        .Object(x) => b is .Object(y) && x.equivalent(y)
+        .Items(xs) => {
+            let .Items(ys) = b else { return false }
+            if xs.len() != ys.len() { return false }
+            for i in 0..xs.len() {
+                if !xs[i].equivalent(ys[i]) { return false }
+            }
+            true
+        }
+    }
+}
+
+pub struct Object { priv entries: Vec<Member> }
+pub struct Member {
+    priv name: str
+    priv data: Value
+}
+
+pub fn Member.key(m: Member) -> view str { m.name }
+pub fn Member.value(m: Member) -> view Value { m.data }
+pub fn Object.members(o: Object) -> [Member] { o.entries.view_of() }
+
+pub fn Object.lookup(o: Object, key: str) -> Option<view Value> {
+    let lo: u64 = 0
+    let hi = o.entries.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        match o.entries[mid].name.cmp(key) {
+            .Less => lo = mid + 1
+            .Greater => hi = mid
+            .Equal => return .Some(o.entries[mid].data)
+        }
+    }
+    .None
+}
+
+pub fn Object.equivalent(a: Object, b: Object) -> bool {
+    if a.entries.len() != b.entries.len() { return false }
+    for i in 0..a.entries.len() {
+        let x = a.entries[i]
+        let y = b.entries[i]
+        if x.name != y.name || !x.data.equivalent(y.data) { return false }
+    }
+    true
+}

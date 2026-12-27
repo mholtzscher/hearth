@@ -1,0 +1,38 @@
+namespace hearthd.simulator
+
+priv enum FunctionResult {
+    Echo,
+    Fixed(sdk.CallOutcome),
+}
+
+priv struct FunctionBehavior {
+    hold: bool,
+    result: FunctionResult,
+}
+
+priv fn scripted_result(behavior: FunctionBehavior, request: sdk.Call) -> sdk.CallOutcome {
+    match behavior.result {
+        .Echo => request.result(request.arguments().object().to_owned()),
+        .Fixed(outcome) => outcome.clone(),
+    }
+}
+
+priv fn function_result(row: Map<str, str>, output: sdk.ObjectSchema) -> FunctionResult fails { ScenarioError } {
+    let outcome = text(row, "outcome")?
+    let reason = text(row, "reason_code")?
+    let echo = flag(row, "echo_arguments", false)?
+    let result = row.lookup("result") ?? "null"
+    if outcome == "" || outcome == "succeeded" {
+        if reason != "" || (echo && result != "null") { fail .Value }
+        if echo { return .Echo }
+        let value = sdk.Object.parse(if result == "null" { "{}" } else { result }) ?? fail .Value
+        return .Fixed(.Succeeded(output.check(move value) ?? fail .Value))
+    }
+    if echo || result != "null" { fail .Value }
+    match outcome {
+        "failed" => .Fixed(.Failed(sdk.CallFailure.parse(reason) ?? fail .Value)),
+        "unknown" => .Fixed(.Unknown(sdk.CallUncertainty.parse(reason) ?? fail .Value)),
+        "not_executed" => .Fixed(.NotExecuted(sdk.NoCall.parse(reason) ?? fail .Value)),
+        _ => fail .Value,
+    }
+}

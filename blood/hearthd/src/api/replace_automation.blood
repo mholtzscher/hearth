@@ -1,0 +1,57 @@
+namespace hearthd.api
+
+priv struct Replacement { revision: i64, definition: Option<str> }
+@derive(Copy)
+priv enum EnvelopeError { Invalid }
+
+priv fn replacement(body: Vec<u8>) -> Replacement fails { EnvelopeError } {
+    std.bytes.validate_utf8(body) ?? fail .Invalid
+    let cursor = std.json.Cursor.new(body)
+    let revision: Option<i64> = .None
+    let definition: Option<str> = .None
+    loop {
+        let .Some(field) = cursor.next_field() ?? fail .Invalid else { break }
+        let key = field.key_str() ?? fail .Invalid
+        let raw = std.text.from_utf8_slice(field.value.raw() ?? fail .Invalid) ?? fail .Invalid
+        if key == "expected_revision" && revision.is_none() {
+            revision = .Some(if raw == "null" { 0 } else { std.json.decode<i64>(raw) ?? fail .Invalid })
+        } else if key == "definition" && definition.is_none() {
+            definition = .Some(move raw)
+        } else { fail .Invalid }
+    }
+    if !cursor.at_end() { fail .Invalid }
+    Replacement { revision: revision ?? 0, definition: move definition }
+}
+
+pub fn replace_automation(mut db: hearthd.storage.Database, request: Request, at: std.time.Timestamp) -> Response needs { hearthd.storage.SQLite, hearthd.core.Digest } {
+    let .Ok(target) = try Target.parse(request.target) else { return problem(400, "invalid target") }
+    if request.method != .Put { return problem(405, "Method Not Allowed") }
+    if request.body.len() > 196608 { return problem(413, "request body is too large limit=196608 bytes") }
+    if request.body.is_empty() { return problem(400, "request body is required") }
+    if !automation_path(target) { return problem(404, "Not Found") }
+    let text = std.text.from_utf8_slice(request.body) ?? return validation_failure("invalid JSON")
+    match json_syntax_failure(text) {
+        .Some(problem) => return move problem,
+        .None => (),
+    }
+    let id = target.segments[2]
+    if !hearthd.core.automations.automation_id_valid(id) { return invalid_automation_id() }
+    let .Ok(input) = try replacement(request.body) else {
+        return automation_problem(400, "invalid_request_body", "replacement body is invalid")
+    }
+    if input.revision < 1 { return automation_problem(400, "invalid_revision", "expected_revision must be at least 1") }
+    let .Some(raw) = input.definition else { return automation_problem(400, "invalid_definition", "definition body is required") }
+    let record = try {
+        let definition = hearthd.core.automations.parse_proposal(raw)?
+        hearthd.core.automations.replace(mut db, id, input.revision, move definition, at)?
+    } catch {
+        hearthd.core.automations.DefinitionFailure.Invalid(issues) => return definition_issue_problem(issues, "/definition"),
+        hearthd.core.automations.ManagementError.NotFound => return management_problem(.NotFound),
+        hearthd.core.automations.ManagementError.RevisionConflict => return management_problem(.RevisionConflict),
+        hearthd.core.automations.ManagementError.InvalidPosition => return management_problem(.InvalidPosition),
+        hearthd.storage.StorageError.Create(_) | hearthd.storage.StorageError.InvalidInput |
+            hearthd.storage.StorageError.SQLiteCode(_) | hearthd.storage.StorageError.Parameters |
+            hearthd.storage.StorageError.InvalidColumn | hearthd.storage.StorageError.Configuration => return automation_failure(),
+    }
+    json(200, automation_body(record))
+}

@@ -1,0 +1,12 @@
+namespace hearthd.core.devices
+
+pub fn FactBody.emitted_at(body: FactBody) -> std.time.Timestamp {
+    match body {
+        .Reading(r) => r.emitted_at(),
+        .Occurrence(o) => o.emitted_at(),
+    }
+}
+
+pub fn Occurrence.event(o: Occurrence) -> view sdk.EntityEvent { o.event }
+pub fn Occurrence.adapter_id(o: Occurrence) -> view str { o.adapter_id }
+pub fn Occurrence.runtime_id(o: Occurrence) -> view str { o.runtime_id }

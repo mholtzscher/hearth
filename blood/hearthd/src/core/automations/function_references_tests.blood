@@ -1,0 +1,68 @@
+namespace hearthd.core.automations
+
+test "Function saves pin retained contracts while child references check only the head" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("functions.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:01Z")?
+        let run = hearthd.core.adapters.activate(mut db, "bridge", "bridge", "1", at)?
+        let key = sdk.FunctionKey.parse("inspect")?
+        let input = sdk.ObjectSchema.parse(r#"{"type":"object","properties":{"flag":{"type":"boolean"}},"required":["flag"]}"#)?
+        let output = sdk.ObjectSchema.parse(r#"{"type":"object"}"#)?
+        let spec = sdk.FunctionSpec.new(key.clone(), "Inspect", input.clone(), output.clone(), 1000)?
+        let _ = hearthd.core.adapters.register_catalog(mut db, "bridge", run, sdk.Catalog.new([move spec])?, at)?
+        let found = hearthd.core.adapters.get_function(mut db, "bridge", key)?
+        let digest = found.fingerprint.as_str()
+        let prefix = r#"{"name":"Test","enabled":false,"triggers":[{"id":"clock","kind":"cron","expression":"0 7 * * *"}],"steps":["#
+        let args = r#""arguments":{"flag":true}"#
+        let text = "$prefix{\"id\":\"call\",\"kind\":\"function\",\"adapter_id\":\"bridge\",\"function_key\":\"inspect\",\"contract_fingerprint\":\"$digest\",$args}]}"
+        let dynamic = text.replace(args, r#""arguments_expr":"vars.args""#)
+        assert (try parse_create(text.replace("\"contract_fingerprint\":\"$digest\",", ""))).is_err()
+        hearthd.core.adapters.fence(mut db, "bridge", run, .Stopped, at)?
+        assert !hearthd.core.adapters.get_function(mut db, "bridge", key)?.callable
+        let child = create(mut db, parse_create(text)?, at)?
+        assert encode_definition(child.definition).contains(digest)
+        let id = child.id
+        validate_references(mut db, parse_create(dynamic)?)?
+        for bad in [text.replace("true", "1"), dynamic.replace("inspect", "missing"), text.replace("bridge", "missing")] {
+            let d = parse_create(bad)?
+            assert try {
+                validate_references(mut db, d)?
+                false
+            } catch {
+                DefinitionFailure.Invalid(group) => {
+                    let issue = group.first
+                    issue.error is .Invalid && issue.path == "/steps/0" && issue.step_id == .Some("call") &&
+                        issue.function_reference.is_some()
+                },
+                _ => ?,
+            }
+        }
+        let next = hearthd.core.adapters.activate(mut db, "bridge", "bridge", "2", at)?
+        let changed = sdk.FunctionSpec.new(key.clone(), "Inspect", move input, move output, 2000)?
+        let _ = hearthd.core.adapters.register_catalog(mut db, "bridge", next, sdk.Catalog.new([move changed])?, at)?
+        for stale in [text, dynamic] {
+            let d = parse_create(stale)?
+            assert try {
+                let _ = replace(mut db, id, 1, move d, at)?
+                false
+            } catch {
+                DefinitionFailure.Invalid(group) => {
+                    let issue = group.first
+                    issue.error is .Invalid && issue.path == "/steps/0" && issue.step_id == .Some("call") &&
+                        issue.code == "function_contract_changed" && issue.function_reference is .Some(.FunctionContractChanged)
+                },
+                _ => ?,
+            }
+        }
+        let parent = "$prefix{\"id\":\"call\",\"kind\":\"sub_automation\",\"automation_id\":\"$id\"}]}"
+        let _ = create(mut db, parse_create(parent)?, at)?
+        db.batch("UPDATE adapter_function_catalogs SET functions_json='[]'")?
+        assert try {
+            validate_references(mut db, child.definition)?
+            false
+        } catch { hearthd.storage.StorageError.InvalidColumn => true, _ => ? }
+    }
+}

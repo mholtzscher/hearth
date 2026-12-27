@@ -1,0 +1,178 @@
+namespace hearthd.core.automations
+
+@derive(Copy, Eq)
+pub enum ConditionPayloadError { Invalid }
+
+priv fn raw_value(doc: std.json.Cursor) -> str fails { ConditionPayloadError } {
+    let bytes = doc.raw() ?? fail .Invalid
+    std.text.from_utf8_slice(bytes) ?? fail .Invalid
+}
+
+priv fn check_document(json: str) fails { ConditionPayloadError } {
+    if raw_value(std.json.Cursor.new(json))? != json.trim() { fail .Invalid }
+}
+
+priv fn exact_number(raw: str) -> ScalarNumber fails { ConditionPayloadError } {
+    let parts = raw.replace("E", "e").split("e")
+    let exponent: i64 = 0
+    if parts.len() == 2 {
+        exponent = std.num.parse_i64(parts[1].replace("+", "")) ?? return unconvertible(raw)
+    }
+    let mantissa = parts[0].replace("-", "")
+    let dot = mantissa.find(".") ?? mantissa.len()
+    let scale: i64 = if dot == mantissa.len() { 0 } else { (mantissa.len() - dot - 1).to_i64() }
+    if exponent < -1000000 + scale || exponent > 1000000 + scale {
+        if mantissa.replace(".", "").replace("0", "").is_empty() { return ScalarNumber.new(false, "0", 0) ?? fail .Invalid }
+        return unconvertible(raw)
+    }
+    ScalarNumber.new(raw.starts_with("-"), mantissa.replace(".", ""), (exponent - scale).to_i32()) ?? fail .Invalid
+}
+
+// Go big.Rat.SetString rejects decimal scales outside ±1,000,000.
+priv fn unconvertible(raw: str) -> ScalarNumber {
+    ScalarNumber { negative: false, digits: "", point: 0, spelling: raw.clone(), convertible: false }
+}
+
+pub fn decode_scalar(json: str) -> Scalar fails { ConditionPayloadError } {
+    decode_comparison_value(json, false)?
+}
+
+priv fn decode_comparison_value(json: str, evidence: bool) -> Scalar fails { ConditionPayloadError } {
+    if json.len() > 1048576 { fail .Invalid }
+    check_document(json)?
+    let count: u64 = 0
+    read_operand(json.trim(), 0, evidence, mut count)?
+}
+
+priv fn read_operand(raw: str, depth: u64, evidence: bool, mut count: u64) -> Scalar fails { ConditionPayloadError } {
+    if depth > 64 || count >= 16384 { fail .Invalid }
+    count += 1
+    let doc = std.json.Cursor.new(raw)
+    if raw.starts_with("{") {
+        let fields: Map<str, Scalar> = Map.new()
+        loop {
+            let .Some(field) = doc.next_field() ?? fail .Invalid else { break }
+            let key = field.key_str() ?? fail .Invalid
+            fields.insert(move key, read_operand(raw_value(field.value)?, depth + 1, evidence, mut count)?)
+        }
+        return .Object(move fields)
+    }
+    if raw.starts_with("[") {
+        let items: Vec<Scalar> = []
+        loop {
+            let .Some(item) = doc.next_elem() ?? fail .Invalid else { break }
+            items.push(read_operand(raw_value(item)?, depth + 1, evidence, mut count)?)
+        }
+        return .Array(move items)
+    }
+    match raw {
+        "null" => .Null,
+        "true" => .Boolean(true),
+        "false" => .Boolean(false),
+        _ => {
+            if raw.starts_with("\"") { return .Text(std.json.decode<str>(raw) ?? fail .Invalid) }
+            let n = exact_number(raw)?
+            if evidence || depth > 0 { n.spelling = raw.clone() }
+            .Number(move n)
+        },
+    }
+}
+
+priv fn payload_fields(doc: std.json.Cursor, allowed: Vec<str>) -> Vec<str> fails { ConditionPayloadError } {
+    let seen: Vec<str> = []
+    let cursor = doc
+    loop {
+        let .Some(field) = cursor.next_field() ?? fail .Invalid else { break }
+        let key = field.key_str() ?? fail .Invalid
+        if !allowed.contains(key) || seen.contains(key) { fail .Invalid }
+        seen.push(move key)
+    }
+    seen
+}
+
+priv fn payload_text(doc: std.json.Cursor, key: str) -> str fails { ConditionPayloadError } {
+    let value = doc.field(key) ?? fail .Invalid
+    value.as_str() ?? fail .Invalid
+}
+
+priv fn comparison_fields(doc: std.json.Cursor) -> ScalarComparison fails { ConditionPayloadError } {
+    let op: Operator = match payload_text(doc, "operator")? {
+        "eq" => .Eq, "ne" => .Ne, "lt" => .Lt,
+        "lte" => .Lte, "gt" => .Gt, "gte" => .Gte,
+        _ => fail .Invalid,
+    }
+    let operand = doc.field("operand") ?? fail .Invalid
+    ScalarComparison.new(payload_text(doc, "value_pointer")?, op, decode_scalar(raw_value(operand)?)?) ?? fail .Invalid
+}
+
+pub fn decode_scalar_comparison(json: str) -> ScalarComparison fails { ConditionPayloadError } {
+    check_document(json)?
+    let doc = std.json.Cursor.new(json)
+    let _ = payload_fields(doc, ["value_pointer", "operator", "operand"])?
+    comparison_fields(doc)?
+}
+
+priv fn go_json(s: str) -> str {
+    s.replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e")
+        .replace(" ", "\\u2028").replace(" ", "\\u2029")
+}
+
+pub fn encode_scalar(value: Scalar) -> str {
+    encode_value(value, false)
+}
+
+// Go re-marshals selected State with sorted keys and the original number tokens.
+priv fn encode_value(value: Scalar, evidence: bool) -> str {
+    let parts: Vec<str> = []
+    match value {
+        .Null => "null", .Boolean(b) => std.json.encode(b),
+        .Text(s) => go_json(std.json.encode(s)), .Number(n) => if n.spelling.is_empty() { scalar_decimal(n) } else { n.spelling.clone() },
+        .Array(items) => {
+            for item in items { parts.push(encode_value(item, evidence)) }
+            "[${std.text.join(parts, ",")}]"
+        },
+        .Object(fields) => {
+            let keys: Vec<str> = []
+            for key in fields.keys_view() { keys.push(key.clone()) }
+            if evidence { keys.sort() }
+            for key in keys {
+                let .Some(item) = fields.get_view(key) else { continue }
+                parts.push("${go_json(std.json.encode(key))}:${encode_value(item, evidence)}")
+            }
+            "{${std.text.join(parts, ",")}}"
+        },
+    }
+}
+
+priv fn comparison_json(c: ScalarComparison, operand: str) -> str {
+    let op = match c.operator() {
+        .Eq => "eq", .Ne => "ne", .Lt => "lt", .Lte => "lte", .Gt => "gt", .Gte => "gte",
+    }
+    "\"value_pointer\":${go_json(std.json.encode(c.value_pointer()))},\"operator\":\"$op\",\"operand\":$operand"
+}
+
+priv fn encode_scalar_comparison(c: ScalarComparison) -> str {
+    "{${comparison_json(c, encode_scalar(c.operand()))}}"
+}
+// Use plain decimals for common values. Avoid expanding very large powers.
+priv fn scalar_decimal(n: ScalarNumber) -> str {
+    if n.digits.is_empty() { return "0" }
+    if n.point < -5 || n.point > 21 { return n.decimal() }
+    let text = if n.negative { "-" } else { "" }
+    if n.point <= 0 {
+        text.push("0.")
+        for _ in 0..(0 - n.point).to_u64() { text.push("0") }
+        text.push(n.digits)
+    } else {
+        let point = n.point.to_u64()
+        if point >= n.digits.len() {
+            text.push(n.digits)
+            for _ in n.digits.len()..point { text.push("0") }
+        } else {
+            text.push(n.digits[0..point])
+            text.push(".")
+            text.push(n.digits[point..n.digits.len()])
+        }
+    }
+    text
+}

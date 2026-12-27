@@ -1,0 +1,83 @@
+namespace hearthd.core.devices
+
+pub struct CommandPosition { pub requested_at: std.time.Timestamp, pub id: sdk.CommandId }
+pub struct CommandPage { pub items: Vec<CommandRecord>, pub more: bool }
+
+pub fn command_evidence(mut db: hearthd.storage.Database, entity: sdk.EntityId, obs: sdk.ObservationId)
+    -> str needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let value = ""
+    db.query("""
+        SELECT state_value_json FROM observations WHERE entity_id=? AND observation_id=?
+          AND disposition IN ('applied','unchanged')
+        """, [.Text(entity.as_str().to_owned()), .Text(obs.as_str().to_owned())]) { row =>
+        let .Text(raw) = row[0] else { return .Err(.InvalidColumn) }
+        value = raw.clone()
+        .Ok(())
+    }?
+    let _ = std.json.Value.parse(value) ?? fail .InvalidColumn
+    move value
+}
+
+pub fn command_status(state: CommandState) -> str {
+    match state {
+        .Requested => "requested", .Accepted => "accepted", .Satisfied(_) => "satisfied",
+        .Dispatched => "dispatched", .Failed(reason) => failure_columns(reason).status,
+        .EntityDisabled => "entity_disabled", .Interrupted => "interrupted",
+    }
+}
+
+pub fn command_failure_code(state: CommandState) -> Option<str> {
+    match state {
+        .Failed(reason) => .Some(failure_columns(reason).code),
+        .EntityDisabled => .Some("entity_disabled"),
+        .Interrupted => .Some("core_restarted"),
+        _ => .None,
+    }
+}
+
+pub fn list_commands(mut db: hearthd.storage.Database, entity: Option<sdk.EntityId>, status: str,
+    before: Option<CommandPosition>, limit: u64, require_entity: bool)
+    -> CommandPage needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, HistoryError } {
+    if limit < 1 || limit > 200 { fail .InvalidPage }
+    if require_entity {
+        let .Some(id) = entity else { fail .InvalidPage }
+        let found = false
+        db.query("SELECT 1 FROM entities WHERE id=?", [.Text(id.as_str().to_owned())]) { row =>
+            found = row.len() == 1
+            .Ok(())
+        }?
+        if !found { fail .EntityNotFound }
+    }
+    let sql = """
+        SELECT c.id,c.correlation_id,c.entity_id,c.adapter_id,c.runtime_id,c.operation,c.parameters_json,
+            c.requested_at,c.deadline_at,c.accepted_at,c.completed_at,c.status,c.outcome_observation_id,e.type_id
+        FROM commands c JOIN entities e ON e.id=c.entity_id WHERE 1=1
+        """
+    let args: Vec<hearthd.storage.Value> = []
+    if entity is .Some(id) {
+        sql.push(" AND c.entity_id=?")
+        args.push(.Text(id.as_str().to_owned()))
+    }
+    if !status.is_empty() {
+        sql.push(" AND c.status=?")
+        args.push(.Text(status.clone()))
+    }
+    if before is .Some(key) {
+        sql.push(" AND (c.requested_at,c.id)<(?,?)")
+        args.push(.Text(hearthd.core.storage_time(key.requested_at)))
+        args.push(.Text(key.id.as_str().to_owned()))
+    }
+    sql.push(" ORDER BY c.requested_at DESC,c.id DESC LIMIT ?")
+    args.push(.Integer(limit.to_i64() + 1))
+    let items: Vec<CommandRecord> = []
+    let more = false
+    db.query(sql, args) { row =>
+        if items.len() == limit { more = true }
+        else {
+            let .Ok(item) = try command_from_row(row) else { return .Err(.InvalidColumn) }
+            items.push(move item)
+        }
+        .Ok(())
+    }?
+    CommandPage { items: move items, more }
+}

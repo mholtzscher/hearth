@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+"""Embed checked-in contracts and generated public API documents in a new C source."""
+import argparse
+import json
+from pathlib import Path
+import re
+
+ROOT = Path(__file__).resolve().parents[1] / "blood/hearthd"
+JSON_MEDIA = "application/json"
+OPENAPI_JSON_MEDIA = "application/openapi+json"
+OPENAPI_YAML_MEDIA = "application/openapi+yaml"
+FILES = (
+    ("agent/system_prompt.md", "assets/agent/system_prompt.md", "text/plain; charset=utf-8"),
+    ("agent/hearth-automations.md", "assets/agent/hearth-automations.md", "text/plain; charset=utf-8"),
+    ("agent/compose_view.schema.json", "assets/agent/compose_view.schema.json", JSON_MEDIA),
+    ("agent/propose_automation_changes.schema.json",
+     "assets/agent/propose_automation_changes.schema.json", JSON_MEDIA),
+    ("mcp", "assets/mcp.json", JSON_MEDIA),
+    ("/openapi.json", "assets/openapi.json", OPENAPI_JSON_MEDIA),
+    ("/docs", "assets/docs.html", "text/html"),
+)
+SIMPLE_TYPES = {"string", "number", "integer", "boolean", "array", "object", "null"}
+SCHEMA_MAPS = {"properties", "$defs"}
+SCHEMA_SINGLE = {"additionalProperties", "items", "contains", "propertyNames", "not", "if", "then", "else"}
+SCHEMA_LISTS = {"allOf", "anyOf", "oneOf"}
+COMPONENT_REF = re.compile(r"^#/components/schemas/([^/]+)(/.*)?$")
+
+
+def read_asset(relative):
+    file = ROOT / relative
+    if file.is_symlink() or not file.is_file():
+        raise SystemExit(f"missing or unsafe backend asset: {relative}")
+    return file.read_bytes()
+
+
+def compact(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+def downgrade_schema(node):
+    if isinstance(node, bool):
+        return node
+    if not isinstance(node, dict):
+        raise SystemExit(f"unsupported OpenAPI schema shape: {type(node).__name__}")
+    if "nullable" in node:
+        raise SystemExit("unsupported OpenAPI 3.1 schema already containing nullable")
+    if "example" in node and "examples" in node:
+        raise SystemExit("unsupported OpenAPI schema containing example and examples")
+    if "contentMediaType" in node and "x-contentMediaType" in node:
+        raise SystemExit("unsupported OpenAPI schema containing both contentMediaType keys")
+    result = {}
+    for key, value in node.items():
+        if key == "type":
+            if isinstance(value, list):
+                if (len(value) != 2 or value[1] != "null" or value[0] not in SIMPLE_TYPES
+                        or value[0] == "null" or not all(isinstance(item, str) for item in value)):
+                    raise SystemExit(f"unsupported OpenAPI type array: {value!r}")
+                result["type"] = value[0]
+                result["nullable"] = True
+            elif isinstance(value, str) and value in SIMPLE_TYPES:
+                result["type"] = value
+            else:
+                raise SystemExit(f"unsupported OpenAPI type: {value!r}")
+        elif key == "examples":
+            if not isinstance(value, list) or not value:
+                raise SystemExit(f"unsupported OpenAPI examples: {value!r}")
+            result["example"] = value[0]
+            if len(value) > 1:
+                result["examples"] = value
+        elif key == "contentMediaType":
+            if not isinstance(value, str) or not value:
+                raise SystemExit(f"unsupported contentMediaType: {value!r}")
+            result["x-contentMediaType"] = value
+        elif key in SCHEMA_MAPS:
+            if not isinstance(value, dict):
+                raise SystemExit(f"unsupported OpenAPI {key} value")
+            result[key] = {name: downgrade_schema(child) for name, child in value.items()}
+        elif key in SCHEMA_SINGLE:
+            if isinstance(value, bool):
+                result[key] = value
+            else:
+                result[key] = downgrade_schema(value)
+        elif key in SCHEMA_LISTS:
+            if not isinstance(value, list):
+                raise SystemExit(f"unsupported OpenAPI {key} value")
+            result[key] = [downgrade_schema(child) for child in value]
+        else:
+            result[key] = value
+    return result
+
+
+def downgrade_part(node):
+    if isinstance(node, list):
+        return [downgrade_part(item) for item in node]
+    if not isinstance(node, dict):
+        return node
+    return {
+        key: downgrade_schema(value) if key == "schema" else downgrade_part(value)
+        for key, value in node.items()
+    }
+
+
+def downgrade_openapi(document):
+    if not isinstance(document, dict) or document.get("openapi") != "3.1.0":
+        raise SystemExit("unsupported OpenAPI version for 3.0 downgrade")
+    result = {}
+    for key, value in document.items():
+        if key == "openapi":
+            result[key] = "3.0.3"
+        elif key == "components":
+            if not isinstance(value, dict):
+                raise SystemExit("unsupported OpenAPI components value")
+            components = {}
+            for name, item in value.items():
+                if name == "schemas":
+                    if not isinstance(item, dict):
+                        raise SystemExit("unsupported OpenAPI schemas value")
+                    components[name] = {schema_name: downgrade_schema(schema)
+                                        for schema_name, schema in item.items()}
+                else:
+                    components[name] = downgrade_part(item)
+            result[key] = components
+        else:
+            result[key] = downgrade_part(value)
+    return result
+
+
+def localize_refs(node):
+    if isinstance(node, list):
+        return [localize_refs(item) for item in node]
+    if not isinstance(node, dict):
+        return node
+    result = {}
+    for key, value in node.items():
+        if key == "$ref":
+            if not isinstance(value, str):
+                raise SystemExit("unsupported OpenAPI $ref value")
+            if value.startswith("#/components/schemas/"):
+                match = COMPONENT_REF.match(value)
+                if not match:
+                    raise SystemExit(f"unsupported component reference: {value}")
+                name, suffix = match.groups()
+                result[key] = f"/schemas/{name}.json{suffix or ''}"
+            else:
+                result[key] = value
+        else:
+            result[key] = localize_refs(value)
+    return result
+
+
+def build_assets():
+    blobs = []
+    rows = []
+    data_by_key = {}
+
+    def add(key, mime, data):
+        index = len(blobs)
+        blobs.append(data)
+        rows.append((key, mime, index))
+        data_by_key[key] = index
+
+    def share(key, mime, target):
+        rows.append((key, mime, data_by_key[target]))
+
+    for key, relative, mime in FILES:
+        add(key, mime, read_asset(relative))
+    openapi = json.loads(blobs[data_by_key["/openapi.json"]])
+    components = openapi.get("components", {}).get("schemas")
+    if not isinstance(components, dict) or not components:
+        raise SystemExit("OpenAPI has no component schemas")
+
+    share("/openapi.yaml", OPENAPI_YAML_MEDIA, "/openapi.json")
+    add("/openapi-3.0.json", OPENAPI_JSON_MEDIA, compact(downgrade_openapi(openapi)))
+    share("/openapi-3.0.yaml", OPENAPI_YAML_MEDIA, "/openapi-3.0.json")
+    for name in sorted(components):
+        add(f"/schemas/{name}.json", JSON_MEDIA, compact(localize_refs(components[name])))
+    return blobs, rows
+
+
+def literal(data):
+    return '"' + "".join(f"\\{b:03o}" for b in data) + '"'
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    template = (ROOT / "native/assets.c").read_text(encoding="ascii")
+    before, rest = template.split("// BEGIN TEST DATA")
+    _, after = rest.split("// END TEST DATA")
+    blobs, rows = build_assets()
+    with args.output.open("x", encoding="ascii", newline="\n") as out:
+        out.write(before)
+        for i, data in enumerate(blobs):
+            out.write(f"static const unsigned char data_{i}[] =\n")
+            for offset in range(0, len(data), 128):
+                out.write(literal(data[offset:offset + 128]) + "\n")
+            out.write('"";\n')
+        table = []
+        for name, mime, index in rows:
+            key = literal(name.encode("utf-8"))
+            table.append(f'    {{{key}, "{mime}", data_{index}, sizeof data_{index} - 1}},\n')
+        out.write("static const struct asset assets[] = {\n")
+        out.writelines(table)
+        out.write("};\n" + after)
+
+
+if __name__ == "__main__":
+    main()

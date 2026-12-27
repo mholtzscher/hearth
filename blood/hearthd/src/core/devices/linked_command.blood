@@ -1,0 +1,36 @@
+namespace hearthd.core.devices
+
+// The writer binds generation to a live runtime. Only that runtime can
+// present the dispatch proof for an active, pinned observed operation.
+priv fn linked_command(mut db: hearthd.storage.Database, adapter_id: str, run: str, generation: u64,
+    reading: sdk.Observation, received: std.time.Timestamp, expected_token: Option<u64>) -> Option<CommandRecord>
+    needs { hearthd.storage.SQLite, std.sys.Clock } fails { hearthd.storage.StorageError } {
+    let .Some(proof) = reading.evidence() else { return .None }
+    let .Some(tok) = expected_token else { return .None }
+    if tok == 0 || proof.token() != tok { return .None }
+    let request = proof.command()
+    let entity = reading.entity()
+    let adapter_received_at = reading.adapter_received_at()
+    if request.generation() != generation || request.entity() != entity
+        || request.dispatched_at().ns > adapter_received_at.ns
+        || adapter_received_at.ns > received.ns
+        || request.until().expired_at(std.sys.Clock.now()) { return .None }
+    let .Some(item) = command_if_present(mut db, request.id())? else { return .None }
+    if !(item.state is .Requested || item.state is .Accepted)
+        || item.identity.correlation != request.correlation() || item.entity != entity
+        || item.adapter_id != adapter_id || item.runtime_id != .Some(run.clone())
+        || item.requested_at.ns > request.dispatched_at().ns || received.ns > item.deadline.ns
+        || item.operation != request.operation() || item.operation.policy().outcome != .Observed { return .None }
+    .Some(move item)
+}
+
+priv fn command_if_present(mut db: hearthd.storage.Database, id: sdk.CommandId) -> Option<CommandRecord>
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let item = get_command(mut db, id) catch {
+        CommandError.CommandNotFound => return .None,
+        CommandError.EntityNotFound | CommandError.UnsupportedOperation | CommandError.CommandIdConflict
+        | CommandError.InvalidTransition => fail .InvalidInput,
+        _ => ?,
+    }
+    .Some(move item)
+}

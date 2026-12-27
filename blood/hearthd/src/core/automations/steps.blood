@@ -1,0 +1,37 @@
+namespace hearthd.core.automations
+
+pub struct Step { priv id: str, priv body: StepBody }
+pub fn Step.id(step: Step) -> view str { step.id }
+pub fn Step.body(step: Step) -> view StepBody { step.body }
+
+@derive(Copy, Eq)
+pub enum UnusablePolicy { Fail, Null }
+
+pub enum StepBody {
+    Command { entity_id: sdk.EntityId, operation: str, parameters: ValueBinding },
+    Notification { destination_id: sdk.DestinationId, title: ValueBinding, message: ValueBinding },
+    Function { adapter_id: str, function_key: sdk.FunctionKey, contract_fingerprint: str, arguments: ValueBinding },
+    SubAutomation(str),
+    Delay(u64),
+    SetVariables(VariableBindings),
+    ReadState { entity_id: sdk.EntityId, value_pointer: str, max_age_seconds: Option<u64>, on_unusable: UnusablePolicy },
+    If { conditions: BranchCondition, then_steps: Vec<Step>, otherwise: Option<Vec<Step>> },
+    Choose { branches: Vec<ChooseBranch>, fallback: Option<Vec<Step>> },
+}
+
+pub struct ChooseBranch {
+    pub id: str,
+    pub conditions: BranchCondition,
+    pub steps: Vec<Step>,
+}
+
+// Trigger membership is resolved against the enclosing Definition's Trigger list.
+pub enum BranchCondition {
+    State(ConditionPayload),
+    Trigger(str, Vec<str>),
+    Expression(str, ValueBinding),
+    All(str, Vec<BranchCondition>),
+    Any(str, Vec<BranchCondition>),
+    Not(str, BranchCondition),
+}
+

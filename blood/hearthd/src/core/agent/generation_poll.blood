@@ -1,0 +1,71 @@
+namespace hearthd.core.agent
+
+priv fn stop_attempt(mut g: Generation) needs { transport.ModelIO } {
+    release_streams(std.mem.replace(mut g.active, Vec.new_linear<transport.ModelStream>()))
+}
+
+priv fn complete_model(mut g: Generation) -> Option<Response> fails { GenerationError } {
+    let decoder = std.mem.replace(mut g.decoder, ModelStream.new(.OpenAI))
+    let response = ModelStream.finish(move decoder, g.artifacts) catch { reason => fail .Model(reason) }
+    .Some(move response)
+}
+
+priv fn poll_model(mut g: Generation, now: u64, mut events: Vec<Preparing>) -> Option<Response>
+    needs { transport.ModelIO, std.sys.Clock, std.sys.Random } fails { GenerationError } {
+    if now >= g.deadline.monotonic_ns { fail .Timeout }
+    if g.phase is .Waiting(at) {
+        if now < at { return .None }
+        let stream = open_model(g.request, g.key, g.session, g.deadline, now)?
+        g.active.push_linear(move stream)
+        g.phase = .Streaming
+        return .None
+    }
+    let stream = g.active.pop_linear() ?? fail .Transport
+    let result = transport.ModelIO.poll(mut stream)
+    g.active.push_linear(move stream)
+    match move result {
+        .Pending => .None,
+        .Chunk { status, bytes } => {
+            if status < 200 || status >= 300 { return .None }
+            g.retryable = false
+            g.decoder.feed(bytes, mut events) catch { reason => fail .Model(reason) }
+            if g.decoder.done() { return complete_model(mut g)? }
+            .None
+        },
+        .Done(end) => {
+            if end.timed_out { fail .Timeout }
+            if end.over_limit { fail .TooLarge }
+            if g.retryable && retry_delay_ns(end) is .Some(delay) {
+                stop_attempt(mut g)
+                g.retryable = false
+                g.phase = .Waiting(now + std.num.min(delay, g.deadline.monotonic_ns - now))
+                return .None
+            }
+            if end.read_error || end.status == 0 { fail .Transport }
+            if end.status < 200 || end.status >= 300 { fail .Status(end.status) }
+            complete_model(mut g)?
+        },
+    }
+}
+
+/// Poll at most once; completion and failure are delivered only once.
+pub fn Generation.advance(mut g: Generation, now: u64, mut events: Vec<Preparing>) -> Option<Response>
+    needs { transport.ModelIO, std.sys.Clock, std.sys.Random } fails { GenerationError } {
+    if g.phase is .Finished { return .None }
+    let added: Vec<Preparing> = []
+    let result = try poll_model(mut g, std.num.max(now, std.sys.Clock.now()), mut added)
+    let late = std.sys.Clock.now() >= g.deadline.monotonic_ns
+    if !late {
+        for event in added {
+            if g.announced.insert(event.id.clone()) { events.push(event.clone()) }
+        }
+        if result is .Ok(.None) { return .None }
+    }
+    stop_attempt(mut g)
+    g.phase = .Finished
+    if late { fail .Timeout }
+    match move result {
+        .Ok(response) => move response,
+        .Err(reason) => fail reason,
+    }
+}

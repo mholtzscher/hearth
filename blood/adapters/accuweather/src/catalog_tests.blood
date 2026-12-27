@@ -1,0 +1,17 @@
+namespace accuweather
+
+test "location declares category levels, bounded counts and matching outlook series" {
+    let site = location("Home Allergy")?
+    let entities = site.entities()
+    assert entities.len() == 10 && entities[0].external_id() == "location/tree-pollen-level"
+    let .Numeric(tree) = entities[0].support() else { assert false; return }
+    assert tree.quantity().kind() == .Some(.CategoryLevel) && tree.quantity().unit() == "1"
+    assert tree.quantity().minimum() == 1.0 && tree.quantity().maximum() == 5.0
+    let .Some(scale) = tree.scale() else { assert false; return }
+    assert scale.bands()[3].words() == "Very high" && scale.bands()[3].concern() is .High
+    let .Numeric(count) = entities[1].support() else { assert false; return }
+    assert count.quantity().unit() == "/m³" && count.quantity().maximum() == 1000000.0
+    let .DailyOutlook(outlook) = entities[9].support() else { assert false; return }
+    assert outlook.series().len() == 5 && outlook.series()[0].key().as_str() == "tree_pollen"
+    assert outlook.series()[4].support().quantity().maximum() == 6.0 && outlook.series()[4].detail().is_none()
+}

@@ -1,0 +1,67 @@
+namespace hearthd.api
+
+pub fn turn_failure_text(reason: hearthd.core.agent.TurnFailure) -> str {
+    match reason {
+        .Missing => "agent conversation not found",
+        .AdmissionClosed => "agent admission is unavailable",
+        .Cancelled => "agent turn canceled",
+        .Deadline => "agent turn timed out",
+        .Continues => "agent turn continues in the background",
+        .Failed => "agent turn failed",
+        .ProviderChanged => "agent provider changed; start a new conversation",
+        .BudgetExceeded => "agent model input exceeds history budget",
+        .QuestionClosed => "this question is no longer open",
+        .InvalidAnswer => "invalid question answer",
+    }
+}
+
+pub fn agent_artifact_json(item: hearthd.core.agent.Artifact) -> str {
+    std.json.encode(agent_artifact(item))
+}
+
+priv fn event_field(key: str, value: str) -> str {
+    if value.is_empty() { return "" }
+    ",\"$key\":${std.json.encode(value)}"
+}
+
+priv fn tool_fields(id: str, name: str) -> str {
+    let fields = event_field("call_id", id)
+    fields.push(event_field("name", name))
+    move fields
+}
+
+priv fn frame(kind: str, fields: str) -> str {
+    "event: $kind\ndata: {\"type\":\"$kind\"$fields}\n\n"
+}
+
+pub fn agent_frame(event: hearthd.core.agent.TurnEvent) -> str {
+    match event {
+        .Started => frame("turn.started", ""),
+        .Preparing(call) => frame("tool.preparing", tool_fields(call.id, call.name)),
+        .ToolStarted(call) => {
+            let fields = tool_fields(call.id, call.name)
+            fields.push(event_field("arguments", call.arguments))
+            frame("tool.started", fields)
+        },
+        .ToolFinished { call_id, name, result } => {
+            let fields = tool_fields(call_id, name)
+            fields.push(event_field("result", result))
+            frame("tool.finished", fields)
+        },
+        .Presented { call_id, artifact } => {
+            let kind = match artifact {
+                .View { .. } => "view.presented",
+                .Automation(_) | .Changes(_) => "automation.presented",
+            }
+            let fields = event_field("call_id", call_id)
+            fields.push(",\"artifact\":${agent_artifact_json(artifact)}")
+            frame(kind, fields)
+        },
+        .Finished { reply, tool_calls } => {
+            let fields = event_field("reply", reply)
+            if !tool_calls.is_empty() { fields.push(",\"tool_calls\":${std.json.encode(tool_calls)}") }
+            frame("turn.finished", fields)
+        },
+        .Failed(reason) => frame("turn.failed", event_field("error", turn_failure_text(reason))),
+    }
+}

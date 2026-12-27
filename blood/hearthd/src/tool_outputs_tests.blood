@@ -1,0 +1,41 @@
+namespace hearthd
+
+test "application delivers a deferred Agent command once by durable effect ID during drain" {
+    provide { storage.AdmissionCommit.Live, telemetry.Completion.Discard, std.sys.Host, std.sys.Threads.Live,
+        storage.SQLite, core.Digest, api.Http } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = storage.Database.boot(dir.join("effects.db")?, .Create)?
+        defer db.close()?
+        let server = api.Server.open("127.0.0.1", 0)?
+        defer server.close()
+        let app = new_application(boot_timers(mut db, "UTC")?)
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let commands = Commands.new()
+        defer finish_commands(move commands)
+        let deliveries = Deliveries.new()
+        defer finish_deliveries(move deliveries)
+        let invocations = Invocations.new()
+        defer finish_invocations(move invocations)
+        let _ = s.start(mut db, settings("one"), "controls", "1", std.sys.Clock.wall()) { move ctx =>
+            provide { std.sys.Clock.Live } { parked_delivery_worker(move ctx) }
+        }?
+        let entity = command_entity(mut db)?
+        db.batch("UPDATE entities SET enabled=0")?
+        let cmd = tools.Call.parse(.ExecuteEntityCommand, "{\"entity_id\":\"${entity.as_str()}\",\"operation\":\"stop\",\"parameters\":{}}")?
+        let immediate = dispatch_tool(mut app.sessions, mut db, mut s, mut commands, mut deliveries, mut invocations,
+            cmd, .Agent { turn: 7, call_id: "stop" }, "metric", true) { move _ => assert false }
+        assert immediate.is_none()
+        app.accepting = false
+        for _ in 0..2 {
+            completions(mut app, mut server, mut db, mut s, mut deliveries, mut commands, mut invocations)
+        }
+        assert app.pending_agent.len() == 1 && commands.is_empty()
+        let .Agent { turn, call_id } = app.pending_agent[0].target else { fail NotFound {} }
+        assert turn == 7 && call_id == "stop" && app.pending_agent[0].result.text().contains("entity_disabled")
+        s.stop(mut db, std.sys.Clock.wall())?
+        let limit = until_limit()
+        while !s.reap() { assert std.sys.Clock.now() < limit.monotonic_ns }
+    }
+}

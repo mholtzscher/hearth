@@ -1,0 +1,91 @@
+namespace hearthd
+
+// Keep whole turns, including every result paired with its assistant call.
+// Never discard the active user to make an oversized observation fit.
+priv fn fit_agent_history(mut messages: Vec<core.agent.Message>) -> bool {
+    let remaining: u64 = 262144
+    let start = messages.len()
+    let i = start
+    while i > 0 && messages.len() - i < 200 {
+        i -= 1
+        // Expanded drafts and legacy users need not meet new input limits.
+        let bytes = match messages[i] {
+            .User { text, answer, provider, .. } => {
+                let framing = core.agent.Message.User { text: "x", context: .None, answer: answer.clone(), provider }
+                let raw = core.agent.encode_message(framing) ?? return false
+                raw.len() - 3 + std.json.encode(text).len()
+            },
+            _ => {
+                let raw = core.agent.encode_message(messages[i]) ?? return false
+                raw.len()
+            },
+        }
+        if bytes > remaining { break }
+        remaining -= bytes
+        if messages[i] is .User { .. } { start = i }
+    }
+    if start == messages.len() { return false }
+    if start > 0 { messages = messages.slice(start, messages.len()) }
+    true
+}
+
+priv fn generation_failed(mut turn: AgentTurn, reason: core.agent.GenerationError,
+    mut events: Vec<core.agent.TurnEvent>) -> AgentStep
+    needs { transport.ModelIO, std.sys.Clock } {
+    terminate_agent_failed(mut turn, generation_failure(reason), mut events)
+}
+
+priv fn begin_generation(mut turn: AgentTurn, mut events: Vec<core.agent.TurnEvent>) -> AgentStep
+    needs { transport.ModelIO, std.sys.Clock } {
+    if turn.remaining == 0 { return terminate_agent_failed(mut turn, .Runner, mut events) }
+    if !fit_agent_history(mut turn.input.messages) { return terminate_agent(mut turn, .BudgetExceeded, mut events) }
+    turn.remaining -= 1
+    let g = core.agent.Generation.start(turn.settings, turn.agent.guidance(), turn.input.messages,
+        turn.agent.visible(), turn.input.deadline, turn.input.id.as_str().to_owned(), turn.presented) catch {
+        reason => return generation_failed(mut turn, reason, mut events)
+    }
+    turn.generations.push_linear(move g)
+    turn.phase = .Poll
+    .Progress
+}
+
+priv fn poll_generation(mut turn: AgentTurn, mut db: storage.Database, mut events: Vec<core.agent.TurnEvent>)
+    -> AgentStep needs { storage.SQLite, transport.ModelIO, std.sys.Clock, std.sys.Random } {
+    let g = turn.generations.pop_linear() ?? return terminate_agent_failed(mut turn, .Runner, mut events)
+    let added: Vec<core.agent.Preparing> = []
+    let result = try g.advance(std.sys.Clock.now(), mut added)
+    for item in added { events.push(.Preparing(item.clone())) }
+    if result is .Ok(.None) {
+        turn.generations.push_linear(move g)
+        return .Pending
+    }
+    g.close()
+    let response = match move result {
+        .Ok(.Some(value)) => move value,
+        .Ok(.None) => return terminate_agent_failed(mut turn, .Runner, mut events),
+        .Err(reason) => return generation_failed(mut turn, reason, mut events),
+    }
+    match response.usage {
+        .Some(usage) => {
+            turn.input_tokens = add_agent_tokens(turn.input_tokens, usage.prompt_tokens)
+            turn.output_tokens = add_agent_tokens(turn.output_tokens, usage.completion_tokens)
+        },
+        .None => (),
+    }
+    if agent_expired(turn) { return terminate_agent(mut turn, .Deadline, mut events) }
+    let message = core.agent.Message.Assistant(response.clone())
+    let _ = core.agent.append_message(mut db, turn.input.id.as_str().to_owned(), message, std.sys.Clock.wall())
+        ?? return terminate_agent_failed(mut turn, .TracePersist, mut events)
+    if agent_expired(turn) { return terminate_agent(mut turn, .Deadline, mut events) }
+    if response.calls.is_empty() { return finish_agent(mut turn, response.text, mut events) }
+    for call in response.calls {
+        if !turn.dispatched.insert(call.id.clone()) {
+            return terminate_agent_failed(mut turn, .ModelCall, mut events)
+        }
+    }
+    turn.input.messages.push(move message)
+    turn.calls = response.calls
+    turn.index = 0
+    turn.phase = .Dispatch
+    .Progress
+}

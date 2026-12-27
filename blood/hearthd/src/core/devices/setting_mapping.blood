@@ -1,0 +1,98 @@
+namespace hearthd.core.devices
+
+priv fn setting_names(doc: std.json.Cursor, key: str) -> Vec<str> fails { MappingError } {
+    let items = doc.field(key) ?? fail .InvalidSupport
+    let values: Vec<str> = []
+    loop {
+        let .Some(item) = items.next_elem() ?? fail .InvalidSupport else { break }
+        if values.len() == 128 { fail .InvalidSupport }
+        values.push(item.as_str() ?? fail .InvalidSupport)
+    }
+    values
+}
+
+priv fn decode_setting_support(id: str, json: str) -> sdk.SettingSupport fails { MappingError } {
+    if id != sdk.NUMERIC_SETTING && id != sdk.ENUM_SETTING && id != sdk.ENUM_ACTION && id != sdk.LOCK {
+        fail .UnknownType
+    }
+    let doc = std.json.Cursor.new(json)
+    let _ = members(doc, ["state", "operations"])?
+    let state = doc.field("state") ?? fail .InvalidSupport
+    let ops = doc.field("operations") ?? fail .InvalidSupport
+    if id == sdk.ENUM_ACTION {
+        let _ = members(state, [])?
+        let _ = members(ops, ["trigger"])?
+        let trigger = ops.field("trigger") ?? fail .InvalidSupport
+        let _ = members(trigger, ["values"])?
+        return sdk.SettingSupport.action(setting_names(trigger, "values")?) ?? fail .InvalidSupport
+    }
+    let fields = members(ops, ["set"])?
+    let writable = fields.contains("set")
+    if writable {
+        let set = ops.field("set") ?? fail .InvalidSupport
+        let _ = members(set, [])?
+    }
+    if id == sdk.LOCK {
+        let _ = members(state, [])?
+        return .Lock(if writable { .Controllable } else { .ReadOnly })
+    }
+    if !writable { fail .InvalidSupport }
+    if id == sdk.ENUM_SETTING {
+        let _ = members(state, ["choices"])?
+        return sdk.SettingSupport.enumeration(setting_names(state, "choices")?) ?? fail .InvalidSupport
+    }
+    let keys = members(state, ["minimum", "maximum", "quantity_kind", "unit", "choices"])?
+    let kind: Option<sdk.QuantityKind> = .None
+    let has_unit = keys.contains("unit")
+    let unit_name = if has_unit { text(state, "unit")? } else { "" }
+    if keys.contains("quantity_kind") {
+        kind = .Some(sdk.QuantityKind.parse(text(state, "quantity_kind")?) ?? fail .InvalidSupport)
+    }
+    let declared: sdk.SettingUnit = if kind is .Some(k) {
+        if !has_unit { fail .InvalidSupport }
+        .Typed { kind: k, unit: unit_name.clone() }
+    } else if has_unit {
+        .Unclassified(unit_name.clone())
+    } else {
+        .Unitless
+    }
+    sdk.SettingSupport.numeric(number(state, "minimum")?, number(state, "maximum")?,
+        move declared, setting_names(state, "choices")?) ?? fail .InvalidSupport
+}
+
+priv fn encode_setting_support(s: sdk.SettingSupport) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.key("state")
+    w.begin_object()
+    if s is .Numeric(n) {
+        w.field("choices", n.choices())
+        write_number(mut w, "maximum", n.maximum())
+        write_number(mut w, "minimum", n.minimum())
+        match n.unit() {
+            .Typed { kind, unit } => {
+                w.field_str("quantity_kind", kind.as_str())
+                w.field_str("unit", unit)
+            },
+            .Unclassified(unit) => w.field_str("unit", unit),
+            .Unitless => (),
+        }
+    }
+    if s is .Enumeration(e) { w.field("choices", e.values()) }
+    w.end_object()
+    w.key("operations")
+    w.begin_object()
+    if s is .Action(a) {
+        w.key("trigger")
+        w.begin_object()
+        w.field("values", a.values())
+        w.end_object()
+    } else if !(s is .Lock(control) && control == .ReadOnly) {
+        w.key("set")
+        w.begin_object()
+        w.end_object()
+    }
+    w.end_object()
+    w.end_object()
+    w.finish()
+}

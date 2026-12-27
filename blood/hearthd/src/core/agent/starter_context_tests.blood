@@ -1,0 +1,8 @@
+namespace hearthd.core.automations
+
+test "starter time resolves local calendar rollover and daylight offsets for each instant" {
+    let zone = ScheduleZone.parse(chicago_fixture())?
+    assert starter_local_time(zone, std.time.parse_rfc3339("2026-01-01T05:59:59Z")?)? == "Wednesday 2025-12-31 23:59"
+    assert starter_local_time(zone, std.time.parse_rfc3339("2026-03-08T07:59:59Z")?)? == "Sunday 2026-03-08 01:59"
+    assert starter_local_time(zone, std.time.parse_rfc3339("2026-03-08T08:00:00Z")?)? == "Sunday 2026-03-08 03:00"
+}

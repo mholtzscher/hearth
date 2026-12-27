@@ -1,0 +1,34 @@
+namespace homekit
+
+priv fn controller_read(plan: HapPlan, inv: sdk.BridgeInventory, q: WriteQueue,
+    request: hap.Request) -> hap.Value fails { hap.Status } {
+    let .Some(t) = hap_target(plan, request.aid, request.iid) else {
+        return hap_static(plan, request.aid, request.iid)?
+    }
+    let .Some(entity) = hap_find(inv, t.assignment) else { fail .Communication }
+    write_read(q, t, entity)?
+}
+
+priv fn controller_answer(plan: HapPlan, inv: sdk.BridgeInventory, mut q: WriteQueue,
+    request: hap.Request, now: u64) -> hap.Answer {
+    if request.write.is_some() { return submit_write(mut q, plan, inv, request, now) }
+    match try controller_read(plan, inv, q, request) {
+        .Ok(value) => .Read(value),
+        .Err(status) => .Failed(status),
+    }
+}
+
+priv fn serve_callbacks(mut server: hap.Server, plan: HapPlan, inv: sdk.BridgeInventory,
+    mut q: WriteQueue, now: u64) needs { hap.Hap } fails { hap.Error } {
+    for _ in 0..16 {
+        let .Some(request) = hap.Hap.take(mut server)? else { return }
+        // The callback holds the native database until answered or expired.
+        let answer: hap.Answer = if hap.Hap.live(mut server, request.id)? {
+            controller_answer(plan, inv, mut q, request, now)
+        } else { .Failed(.Timeout) }
+        // A late answer consumes the ID; an admitted write remains admitted.
+        if (try hap.Hap.answer(mut server, request.id, answer)) is .Err(e) {
+            if !(e is .Timeout) { fail e }
+        }
+    }
+}

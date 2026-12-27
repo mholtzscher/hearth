@@ -1,0 +1,50 @@
+namespace hearthd.core.devices
+
+@derive(Copy)
+pub enum CommandError { EntityNotFound, UnsupportedOperation, CommandIdConflict, CommandNotFound, InvalidTransition }
+pub struct CommandIdentity { pub id: sdk.CommandId, pub correlation: sdk.CorrelationId }
+
+pub fn reserve_command_identity() -> CommandIdentity needs { std.sys.Clock, std.sys.Random }
+    fails { std.os.Errno, sdk.IdentityError } {
+    CommandIdentity {
+        id: sdk.CommandId.parse("cmd_${std.Uuid.v7()?}")?,
+        correlation: sdk.CorrelationId.parse("cor_${std.Uuid.v7()?}")?,
+    }
+}
+
+@derive(Copy, Eq)
+pub enum CommandFailure { Rejected, AdapterUnhealthy, EntityUnavailable, OutcomeTimeout, InternalFailure }
+
+pub enum CommandState {
+    Requested, Accepted, Satisfied(sdk.ObservationId), Dispatched,
+    Failed(CommandFailure), EntityDisabled, Interrupted,
+}
+
+pub struct CommandRecord {
+    pub identity: CommandIdentity,
+    pub entity: sdk.EntityId,
+    pub adapter_id: str,
+    pub runtime_id: Option<str>,
+    pub operation: sdk.Operation,
+    pub requested_at: std.time.Timestamp,
+    pub deadline: std.time.Timestamp,
+    pub accepted_at: Option<std.time.Timestamp>,
+    pub completed_at: Option<std.time.Timestamp>,
+    pub state: CommandState,
+}
+
+pub fn get_command(mut db: hearthd.storage.Database, id: sdk.CommandId) -> CommandRecord
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError, CommandError } {
+    let result: Option<CommandRecord> = .None
+    db.query("""
+        SELECT c.id,c.correlation_id,c.entity_id,c.adapter_id,c.runtime_id,c.operation,c.parameters_json,
+            c.requested_at,c.deadline_at,c.accepted_at,c.completed_at,c.status,c.outcome_observation_id,e.type_id
+        FROM commands c JOIN entities e ON e.id=c.entity_id WHERE c.id=?
+        """, [.Text(id.as_str().to_owned())]) { row =>
+        let .Ok(item) = try command_from_row(row) else { return .Err(.InvalidColumn) }
+        result = .Some(move item)
+        .Ok(())
+    }?
+    let .Some(item) = result else { fail .CommandNotFound }
+    move item
+}

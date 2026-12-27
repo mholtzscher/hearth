@@ -1,0 +1,103 @@
+namespace hearthd.core.automations
+
+/// Same binding and SELECT order as the Run and Skip statements.
+pub const FACT_PROJECTION: str = "fact_id,fact_family,fact_entity_id,fact_variant,fact_causation_id,fact_value_json,fact_previous_value_json,fact_emitted_at"
+
+pub fn fact_bindings(source: FactSource) -> Vec<hearthd.storage.Value> {
+    match source {
+        .Reading(r) => {
+            let c = fact_columns(r)
+            let previous: hearthd.storage.Value = match c.fact_previous_value_json {
+                .Some(text) => .Text(text.clone()),
+                .None => .Null,
+            }
+            [.Text(c.fact_id), .Text(c.fact_family), .Text(c.fact_entity_id),
+                .Text(c.fact_variant), .Text(c.fact_causation_id), .Text(c.fact_value_json),
+                move previous, .Text(c.fact_emitted_at)]
+        },
+        .Occurrence(o) => [
+            .Text(o.fact_id().as_str().to_owned()), .Text("entity_event"),
+            .Text(o.entity().as_str().to_owned()), .Text(o.name().as_str().to_owned()),
+            .Text(o.id().as_str().to_owned()), .Null, .Null,
+            .Text(hearthd.core.storage_time(o.emitted_at())),
+        ],
+    }
+}
+
+/// Goose 36 has no type_id. Keep the validated token for public evidence
+/// alongside its tree; never reinterpret it with today's support.
+pub struct FactValue {
+    priv tree: std.json.Value,
+    priv token: str,
+}
+
+pub fn FactValue.value(v: FactValue) -> view std.json.Value { v.tree }
+pub fn FactValue.json(v: FactValue) -> view str { v.token }
+
+priv fn retained_token(text: str) -> FactValue fails { hearthd.storage.StorageError } {
+    let tree = std.json.Value.parse(text) ?? fail .InvalidColumn
+    FactValue { tree, token: text.clone() }
+}
+
+pub struct RetainedFactId { priv text: str }
+pub fn RetainedFactId.as_str(id: RetainedFactId) -> view str { id.text }
+
+pub enum FactEvidence {
+    Observation {
+        id: sdk.ObservationId,
+        disposition: hearthd.core.devices.AcceptedDisposition,
+        value: FactValue,
+        previous: Option<FactValue>,
+    },
+    EntityEvent { id: sdk.EventId, name: sdk.EventName },
+}
+
+pub struct FactSnapshot {
+    pub fact_id: RetainedFactId,
+    pub entity: sdk.EntityId,
+    pub emitted_at: std.time.Timestamp,
+    pub evidence: FactEvidence,
+}
+
+/// SQL enforces the basic column group. Check identity, timestamp and
+/// family-dependent fields, including the independently nullable predecessor.
+pub fn fact_from_row(row: Vec<hearthd.storage.Value>, start: u64) -> Option<FactSnapshot>
+    fails { hearthd.storage.StorageError } {
+    if start > row.len() || row.len() - start < 8 { fail .InvalidColumn }
+    if row[start] is .Null {
+        for i in 1..8 {
+            if !(row[start + i] is .Null) { fail .InvalidColumn }
+        }
+        return .None
+    }
+    let text = history_text(row, start)?
+    if !history_identity(text, "fct_") { fail .InvalidColumn }
+    let .Ok(entity) = try sdk.EntityId.parse(history_text(row, start + 2)?) else { fail .InvalidColumn }
+    let variant = history_text(row, start + 3)?
+    let cause = history_text(row, start + 4)?
+    let emitted_at = history_time(history_text(row, start + 7)?)?
+    let evidence: FactEvidence = match history_text(row, start + 1)? {
+        "observation" => {
+            let .Ok(id) = try sdk.ObservationId.parse(cause) else { fail .InvalidColumn }
+            let disposition: hearthd.core.devices.AcceptedDisposition = match variant {
+                "applied" => .Applied,
+                "unchanged" => .Unchanged,
+                _ => fail .InvalidColumn,
+            }
+            let previous: Option<FactValue> = match row[start + 6] {
+                .Null => .None,
+                .Text(raw) => .Some(retained_token(raw)?),
+                _ => fail .InvalidColumn,
+            }
+            .Observation { id, disposition, value: retained_token(history_text(row, start + 5)?)?, previous }
+        },
+        "entity_event" => {
+            if !(row[start + 5] is .Null) || !(row[start + 6] is .Null) { fail .InvalidColumn }
+            let .Ok(id) = try sdk.EventId.parse(cause) else { fail .InvalidColumn }
+            let .Ok(name) = try sdk.EventName.parse(variant) else { fail .InvalidColumn }
+            .EntityEvent { id, name }
+        },
+        _ => fail .InvalidColumn,
+    }
+    .Some(FactSnapshot { fact_id: RetainedFactId { text }, entity, emitted_at, evidence })
+}

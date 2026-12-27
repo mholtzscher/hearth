@@ -1,0 +1,40 @@
+namespace hearthd.core.agent
+
+pub enum Artifact {
+    View { artifact_id: str, definition: std.json.Value },
+    Automation(std.json.Value),
+    Changes(std.json.Value),
+}
+
+pub struct CommittedArtifact {
+    pub row_id: i64
+    pub artifact: Artifact
+}
+
+priv fn artifact_id_valid(id: str, prefix: str) -> bool {
+    id.len() == 41 && id.starts_with(prefix) && (try sdk.EntityId.parse("ent_${id[5..41]}")).is_ok()
+}
+
+priv fn project_artifact(message: Message, recovery: bool) -> Option<Artifact> {
+    let .Tool { name, content, modeled_failure: false, .. } = message else { return .None }
+    match name {
+        "compose_view" => view_artifact(content, recovery),
+        "present_view" if recovery => view_artifact(content, true),
+        "present_automation" => automation_artifact(content, recovery, false),
+        "propose_automation_changes" => automation_artifact(content, recovery, true),
+        _ => .None,
+    }
+}
+
+// Call after append_message succeeds. Event delivery may race other committed calls.
+pub fn accepted_artifact(row_id: i64, message: Message) -> Option<CommittedArtifact> {
+    let .Some(artifact) = project_artifact(message, false) else { return .None }
+    .Some(CommittedArtifact { row_id, artifact: artifact.clone() })
+}
+
+pub fn ordered_artifacts(move committed: Vec<CommittedArtifact>) -> Vec<Artifact> {
+    committed.sort_by { a, b => a.row_id.cmp(b.row_id) }
+    let out: Vec<Artifact> = []
+    for item in committed { out.push(item.artifact.clone()) }
+    move out
+}

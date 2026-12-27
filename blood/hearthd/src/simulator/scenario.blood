@@ -1,0 +1,56 @@
+namespace hearthd.simulator
+
+@derive(Copy, Eq)
+pub enum ScenarioError { Shape, Device, Entity, Support, Value, Interval, Fault, Command }
+
+// Preserve numeric tokens for the Core decoders. No raw JSON survives plan construction.
+priv fn fields(raw: str, allowed: Vec<str>) -> Map<str, str> fails { ScenarioError } {
+    let cursor = std.json.Cursor.new(raw)
+    let result: Map<str, str> = Map.new()
+    loop {
+        let .Some(field) = cursor.next_field() ?? fail .Shape else { break }
+        let key = field.key_str() ?? fail .Shape
+        if result.contains(key) || (!allowed.is_empty() && !allowed.contains(key)) { fail .Shape }
+        let bytes = field.value.raw() ?? fail .Shape
+        result.insert(move key, std.text.from_utf8_slice(bytes) ?? fail .Shape)
+    }
+    result
+}
+
+priv fn elements(raw: str) -> Vec<str> fails { ScenarioError } {
+    let docs = std.json.Cursor.new(raw)
+    let .Some(cursor) = docs.next_doc() ?? fail .Shape else { fail .Shape }
+    let result: Vec<str> = []
+    loop {
+        let .Some(item) = cursor.next_elem() ?? fail .Shape else { break }
+        result.push(std.text.from_utf8_slice(item.raw() ?? fail .Shape) ?? fail .Shape)
+    }
+    if (docs.next_doc() ?? fail .Shape).is_some() { fail .Shape }
+    result
+}
+
+priv fn text(row: Map<str, str>, key: str) -> str fails { ScenarioError } {
+    let .Some(raw) = row.get_view(key) else { return "" }
+    std.json.decode<str>(raw) ?? fail .Shape
+}
+
+priv fn flag(row: Map<str, str>, key: str, fallback: bool) -> bool fails { ScenarioError } {
+    let .Some(raw) = row.get_view(key) else { return fallback }
+    std.json.decode<bool>(raw) ?? fail .Shape
+}
+
+pub fn parse_devices(raw: str) -> Vec<DevicePlan> fails { ScenarioError } {
+    device_list(raw, ".")?
+}
+
+priv fn device_list(raw: str, separator: str) -> Vec<DevicePlan> fails { ScenarioError } {
+    let plans: Vec<DevicePlan> = []
+    let keys: Set<sdk.BindingKey> = Set.new()
+    for item in elements(raw)? {
+        let plan = parse_device(item, separator)?
+        if !keys.insert(plan.binding().key().to_owned()) { fail .Device }
+        plans.push(move plan)
+    }
+    if plans.is_empty() { fail .Device }
+    plans
+}

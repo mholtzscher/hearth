@@ -1,0 +1,27 @@
+namespace hearthd.core.devices
+
+test "MCP history separates rejected evidence from accepted null and binds disposition" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("history.db")?, .Create)?
+        defer db.close()?
+        let id = "ent_01890f47-7a6b-7c4d-8e9f-0123456789ab"
+        let p = hearthd.tools.Parameters.parse("{\"entity_id\":\"$id\",\"limit\":2,\"disposition\":\"all\"}")?
+        assert hearthd.tools.list_entity_state_history(mut db, p).text().contains("entity_not_found")
+        let bad = hearthd.tools.Parameters.parse("{\"entity_id\":\"$id\",\"limit\":201}")?
+        assert hearthd.tools.list_entity_state_history(mut db, bad).text().contains("invalid_limit")
+        let malformed = hearthd.tools.Parameters.parse(r#"{"entity_id":null}"#)?
+        assert hearthd.tools.list_entity_state_history(mut db, malformed).text().contains("invalid_entity_id")
+        seed_history(mut db)?
+        let head = hearthd.tools.list_entity_state_history(mut db, p)
+        let token = std.json.Cursor.new(head.text()).field("next_cursor")?.as_str()?
+        let rejected = r#"{"observation_id":"obs_01890f47-7a6b-7c4d-8e9f-0123456789ad","disposition":"rejected","rejection_code":"invalid_value","adapter_received_at":"2026-08-25T11:00:00Z","observed_at":"2026-08-25T11:00:01.1Z"}"#
+        let unchanged = r#"{"observation_id":"obs_01890f47-7a6b-7c4d-8e9f-0123456789ac","value":null,"disposition":"unchanged","adapter_received_at":"2026-08-25T09:00:00Z","observed_at":"2026-08-25T09:00:01Z"}"#
+        assert head.text() == "{\"items\":[$rejected,$unchanged],\"next_cursor\":\"$token\"}"
+        let request = "{\"entity_id\":\"$id\",\"cursor\":\"$token\"}"
+        assert hearthd.tools.list_entity_state_history(mut db, hearthd.tools.Parameters.parse(request)?).text().contains("invalid cursor")
+        let all = request.replace("}", ",\"disposition\":\"all\"}")
+        assert hearthd.tools.list_entity_state_history(mut db, hearthd.tools.Parameters.parse(all)?).text().contains("source_updated_at")
+    }
+}

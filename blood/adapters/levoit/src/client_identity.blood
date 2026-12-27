@@ -1,0 +1,28 @@
+namespace levoit
+
+@derive(Copy)
+pub struct IdentityError {}
+
+pub shareable extern service ClientIdentity {
+    fn terminal(name: [u8], mut out: [u8]) -> i32 = "hearth_vesync_terminal"
+    fn login(password: [u8], mut out: [u8]) -> i32 = "hearth_vesync_login"
+}
+
+// DNS namespace UUIDv5, prefixed by the VeSync terminal type.
+priv fn terminal_id(email: str) -> str needs { ClientIdentity } fails { IdentityError } {
+    let dns = std.enc.hex_decode_vec("6ba7b8109dad11d180b400c04fd430c8") ?? { fail IdentityError {} }
+    let name = std.bytes.Bytes.new()
+    name.push_bytes(dns)
+    name.push_str("hearth-adapter-levoit/$email")
+    let id: Vec<u8> = Vec.filled(20, 0)
+    if ClientIdentity.terminal(name.view_of(), mut id.items.slice_mut(0, 20)) != 1 { fail IdentityError {} }
+    id[6] = (id[6] & 15) | 80
+    id[8] = (id[8] & 63) | 128
+    "2${std.enc.hex_str(id.view_of()[0..16])}"
+}
+
+priv fn login_digest(password: str) -> str needs { ClientIdentity } fails { IdentityError } {
+    let out: Vec<u8> = Vec.filled(16, 0)
+    if ClientIdentity.login(password, mut out.items.slice_mut(0, 16)) != 1 { fail IdentityError {} }
+    std.enc.hex_str(out)
+}

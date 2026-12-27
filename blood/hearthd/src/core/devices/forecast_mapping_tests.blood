@@ -1,0 +1,38 @@
+namespace hearthd.core.devices
+
+test "forecast support requires empty declarations and classifies unknown types first" {
+    let json = r#"{"state":{},"operations":{}}"#
+    let daily = decode_forecast_support("hearth.dailyforecast/v1", json)?
+    assert daily == .Daily && encode_forecast_support(daily) == json
+    assert decode_forecast_support("hearth.hourlyforecast/v1", json)? == .Hourly
+    assert (try decode_forecast_support("hearth.dailyoutlook/v1", "{}")) is .Err(.UnknownType)
+    for bad in ["{}", r#"{"state":{},"operations":{"set":{}}}"#, r#"{"state":{},"state":{},"operations":{}}"#,
+        r#"{"state":{},"operations":{}}true"#] {
+        assert (try decode_forecast_support("hearth.dailyforecast/v1", bad)) is .Err(.InvalidSupport)
+    }
+}
+
+test "forecast storage preserves zeroes and omits absent fields for each kind" {
+    let day = r#"{"periods":[{"starts_at":"2026-11-09T06:00:00Z","precipitation_probability":0,"humidity":0,"date":"2026-11-09","temperature_max":0}]}"#
+    let hour = r#"{"periods":[{"starts_at":"2026-11-09T19:00:00Z","condition":"rain","summary":"Light rain","precipitation_probability":80,"precipitation_rate":1.2,"humidity":91,"pressure":1004.2,"wind_speed":5.5,"wind_gust":9.1,"wind_direction":140,"cloud_cover":100,"uv_index":0,"temperature":6.4,"apparent_temperature":3.1}]}"#
+    assert encode_forecast_state(decode_forecast_state(.Daily, day)?) == day
+    assert encode_forecast_state(decode_forecast_state(.Hourly, hour)?) == hour
+    assert (try decode_forecast_state(.Hourly, day)) is .Err(.InvalidState)
+    assert (try decode_forecast_state(.Daily, hour)) is .Err(.InvalidState)
+}
+
+test "forecast storage rejects malformed envelopes and period data" {
+    for bad in [r#"{"periods":[]}"#, r#"{"periods":[{}]}"#,
+        r#"{"periods":[{"starts_at":"2026-11-09T19:00:00Z"}]}[]"#,
+        r#"{"periods":[{"starts_at":"2026-11-09T19:00:00Z","temperature":null}]}"#,
+        r#"{"periods":[{"starts_at":"2026-11-09T19:00:00Z","humidity":1,"humidity":2}]}"#,
+        r#"{"periods":[{"starts_at":"2026-11-09T19:00:00Z","temperature_c":0}]}"#,
+        r#"{"periods":[{"starts_at":"2026-11-09T19:00:00Z","summary":""}]}"#,
+        r#"{"periods":[{"starts_at":"2026-11-09T19:00:00Z","condition":"hail"}]}"#,
+        r#"{"periods":[{"starts_at":"2026-11-09T19:00:00Z","pressure":1e400}]}"#,
+        r#"{"periods":[{"starts_at":"2026-11-09T19:00:00Z","wind_speed":-1}]}"#,
+        r#"{"periods":[{"starts_at":"2026-11-09T19:00:00Z","uv_index":101}]}"#] {
+        assert (try decode_forecast_state(.Hourly, bad)) is .Err(.InvalidState)
+    }
+    assert (try decode_forecast_state(.Daily, r#"{"periods":[{"starts_at":"2026-11-09T06:00:00Z"}]}"#)) is .Err(.InvalidState)
+}

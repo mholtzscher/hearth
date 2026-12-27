@@ -1,0 +1,11 @@
+namespace hearthd.api
+
+@derive(std.Json)
+priv struct HouseholdBody { timezone: str, unit_system: str }
+
+pub fn get_household(timezone: str, unit_system: str) -> Response {
+    json(200, std.json.encode(HouseholdBody {
+        timezone: timezone.clone(),
+        unit_system: if unit_system.is_empty() { "metric" } else { unit_system.clone() },
+    }))
+}

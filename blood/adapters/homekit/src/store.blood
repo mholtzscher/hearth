@@ -1,0 +1,127 @@
+namespace homekit
+
+pub shareable extern service PrivateFiles {
+    fn read(path: [u8], mut data: [u8]) -> i64 = "hearth_bridge_read"
+    fn clean(path: [u8], prior: [u8], active: u64) -> i32 = "hearth_bridge_clean"
+    fn write(path: [u8], prior: [u8], data: [u8], fresh_epoch: u64) -> i32 = "hearth_bridge_write"
+}
+
+@derive(Copy)
+pub enum StoreError { Invalid, Unavailable, DurabilityUncertain, RandomUnavailable, CapacityReached, Exhausted, MissingExposure }
+
+pub struct Pairing {
+    pub directory: str,
+    pub name: str,
+    pub pin: str,
+    pub setup_id: str,
+    pub epoch: u64,
+}
+
+/// One owner serializes edits. After DurabilityUncertain stop serving until recovery.
+pub struct Store {
+    priv path: str,
+    priv name: str,
+    priv prior: str,
+    priv data: BridgeFile,
+}
+
+pub fn Store.open(settings: Settings) -> Store needs { PrivateFiles, std.sys.Random } fails { StoreError } {
+    let path = settings.data_dir.clone()
+    let empty: Vec<u8> = []
+    let count = PrivateFiles.read(path, mut empty.items.slice_mut(0, 0))
+    if count < 0 { fail .Unavailable }
+    if count == 0 {
+        let data = BridgeFile { version: 1, setup: new_setup()?, next_aid: 2, exposures: Map.new(), retired: Map.new() }
+        let raw = std.json.encode(data)
+        check_write(PrivateFiles.write(path, "", raw, 0))?
+        return Store { path, name: settings.bridge_name.clone(), prior: move raw, data }
+    }
+    let size = count.to_u64()
+    let bytes: Vec<u8> = Vec.filled(size, 0)
+    if PrivateFiles.read(path, mut bytes.items.slice_mut(0, size)) != count { fail .Unavailable }
+    let prior = std.text.from_utf8(bytes) ?? fail .Invalid
+    let data = std.json.decode<BridgeFile>(prior) ?? fail .Invalid
+    validate_file(data)?
+    Store { path, name: settings.bridge_name.clone(), prior, data }
+}
+
+priv fn check_write(code: i32) fails { StoreError } {
+    if code == 1 { fail .DurabilityUncertain }
+    if code != 0 { fail .Unavailable }
+}
+
+priv fn commit(mut s: Store, move next: BridgeFile) needs { PrivateFiles } fails { StoreError } {
+    validate_file(next)?
+    let raw = std.json.encode(next)
+    let fresh = if next.pair_epoch != s.data.pair_epoch { next.pair_epoch } else { 0 }
+    let result = PrivateFiles.write(s.path, s.prior, raw, fresh)
+    if result >= 0 {
+        s.data = move next
+        s.prior = move raw
+    }
+    check_write(result)?
+}
+
+pub fn Store.pairing(s: Store) -> Pairing {
+    let epoch = s.data.pair_epoch
+    let folder = if epoch == 0 { "hap" } else { "hap-$epoch" }
+    Pairing { directory: std.path.join(s.path, folder), name: s.name.clone(), pin: s.data.setup.code.clone(),
+        setup_id: s.data.setup.id.clone(), epoch }
+}
+
+pub fn Store.rotate_pairing(mut s: Store) needs { PrivateFiles, std.sys.Random } fails { StoreError } {
+    let next = s.data.clone()
+    if next.pair_epoch == std.u64.MAX { fail .Exhausted }
+    next.pair_epoch += 1
+    next.setup = new_setup()?
+    commit(mut s, move next)?
+}
+
+/// Call after verifying the active identity on startup or successfully rotating.
+pub fn Store.clean_retired(s: Store) needs { PrivateFiles } fails { StoreError } {
+    if PrivateFiles.clean(s.path, s.prior, s.data.pair_epoch) != 0 { fail .Unavailable }
+}
+
+pub fn Store.exposures(s: Store) -> Map<str, Exposure> { s.data.exposures.clone() }
+
+/// The planner supplies validated role names and entity IDs in service order.
+pub fn Store.expose(mut s: Store, device: str, kind: str, name: str, entities: Vec<RoleAssignment>)
+    -> Exposure needs { PrivateFiles, std.sys.Clock } fails { StoreError } {
+    let next = s.data.clone()
+    let at = std.time.format_rfc3339(std.sys.Clock.wall())
+    let allocation = if next.exposures.remove(device) is .Some(old) {
+        at = old.exposed_at
+        Allocation { aid: old.aid, slots: old.slots }
+    } else {
+        if next.exposures.len() >= 149 { fail .CapacityReached }
+        if next.retired.remove(device) is .Some(r) { r } else {
+            if next.next_aid == std.u64.MAX { fail .Exhausted }
+            next.next_aid += 1
+            Allocation { aid: next.next_aid - 1, slots: Map.new() }
+        }
+    }
+    let high: u64 = 0
+    for key in allocation.slots.keys_view() {
+        high = std.num.max(high, allocation.slots.get(key) ?? fail .Invalid)
+    }
+    for a in entities {
+        let key = slot_key(a)?
+        if !allocation.slots.contains(key) {
+            if high >= 65534 { fail .Exhausted }
+            high += 1
+            allocation.slots.insert(move key, high)
+        }
+    }
+    let e = Exposure { device_id: device.clone(), kind: kind.clone(), name: name.clone(), entities: entities.clone(),
+        aid: allocation.aid, slots: allocation.slots, exposed_at: move at }
+    next.exposures.insert(device.clone(), e.clone())
+    commit(mut s, move next)?
+    e
+}
+
+pub fn Store.unexpose(mut s: Store, device: str) needs { PrivateFiles } fails { StoreError } {
+    let next = s.data.clone()
+    let .Some(old) = next.exposures.remove(device) else { fail .MissingExposure }
+    next.retired.insert(device.clone(), Allocation { aid: old.aid, slots: old.slots })
+    commit(mut s, move next)?
+}

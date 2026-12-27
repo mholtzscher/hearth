@@ -1,0 +1,535 @@
+namespace hearthd.upgrade
+
+priv struct AdapterRow {
+    adapter_id: str,
+    active_runtime_id: Option<str>,
+    health_runtime_id: Option<str>,
+    health_status: str,
+    health_reason_code: Option<str>,
+    health_source: str,
+    health_since: str,
+    health_evidence_at: str,
+    health_source_observed_at: Option<str>,
+    retired_at: Option<str>,
+    since: Instant,
+    revision: i64,
+    head_present: bool,
+    head_source: Option<str>,
+    head_evidence_at: Instant,
+    head_observed_at: Option<Instant>,
+}
+
+priv struct RuntimeRow {
+    runtime_id: str,
+    adapter_id: str,
+    software_name: str,
+    software_version: str,
+    claimed_at: str,
+    ended_at: Option<str>,
+    end_reason: Option<str>,
+    ended: bool,
+}
+
+priv struct HeadBinding {
+    present: bool,
+    revision: i64,
+    source: Option<str>,
+    evidence_at: Instant,
+    observed_at: Option<Instant>,
+}
+
+priv struct LatestTransition {
+    runtime_id: Option<str>,
+    status: str,
+    source: str,
+    reason_code: Option<str>,
+    source_observed_at: Option<Instant>,
+    observed_at: Instant,
+}
+
+priv fn adapter_from_row(row: Vec<hearthd.storage.Value>) -> AdapterRow fails { hearthd.storage.StorageError } {
+    let adapter_id = required_text(row[0])?
+    if !valid_adapter_id(adapter_id) { fail .Configuration }
+    let active_runtime_id = optional_text(row[1])?
+    let health_runtime_id = optional_text(row[2])?
+    if active_runtime_id is .Some(run) {
+        if !valid_runtime_id(run) { fail .Configuration }
+    }
+    if health_runtime_id is .Some(run) {
+        if !valid_runtime_id(run) { fail .Configuration }
+    }
+    let health_status = required_text(row[3])?
+    let health_reason_code = optional_text(row[4])?
+    let health_source = required_text(row[5])?
+    let health_since = required_text(row[6])?
+    let health_evidence_at = required_text(row[7])?
+    let health_source_observed_at = optional_text(row[8])?
+    let retired_at = optional_text(row[9])?
+    if health_status == "healthy" {
+        if health_reason_code.is_some() { fail .Configuration }
+    } else if health_status == "unknown" || health_status == "unhealthy" {
+        let .Some(code) = health_reason_code else { fail .Configuration }
+        if !valid_reason_code(code) { fail .Configuration }
+    } else {
+        fail .Configuration
+    }
+    if health_source == "core" {
+        if health_source_observed_at.is_some() { fail .Configuration }
+    } else if health_source == "adapter" {
+        if health_source_observed_at.is_none() { fail .Configuration }
+    } else {
+        fail .Configuration
+    }
+    let since = parse_utc_instant(health_since)?
+    let _ = parse_utc_instant(health_evidence_at)?
+    match health_source_observed_at {
+        .None => {},
+        .Some(text) => { let _ = parse_utc_instant(text)? },
+    }
+    match retired_at {
+        .None => {},
+        .Some(text) => { let _ = parse_utc_instant(text)? },
+    }
+    AdapterRow {
+        adapter_id: move adapter_id,
+        active_runtime_id: move active_runtime_id,
+        health_runtime_id: move health_runtime_id,
+        health_status: move health_status,
+        health_reason_code: move health_reason_code,
+        health_source: move health_source,
+        health_since: move health_since,
+        health_evidence_at: move health_evidence_at,
+        health_source_observed_at: move health_source_observed_at,
+        retired_at: move retired_at,
+        since,
+        revision: 0,
+        head_present: false,
+        head_source: .None,
+        head_evidence_at: Instant { seconds: 0, nanos: 0 },
+        head_observed_at: .None,
+    }
+}
+
+priv fn runtime_from_row(row: Vec<hearthd.storage.Value>) -> RuntimeRow fails { hearthd.storage.StorageError } {
+    let runtime_id = required_text(row[0])?
+    if !valid_runtime_id(runtime_id) { fail .Configuration }
+    let adapter_id = required_text(row[1])?
+    if !valid_adapter_id(adapter_id) { fail .Configuration }
+    let software_name = required_text(row[2])?
+    if !valid_adapter_id(software_name) { fail .Configuration }
+    let software_version = required_text(row[3])?
+    let version_len: u64 = 0
+    for _ in software_version.chars() { version_len += 1 }
+    if version_len == 0 || version_len > 128 { fail .Configuration }
+    let claimed_at = required_text(row[4])?
+    let _ = parse_utc_instant(claimed_at)?
+    let heartbeat = optional_text(row[5])?
+    match heartbeat {
+        .None => {},
+        .Some(text) => { let _ = parse_utc_instant(text)? },
+    }
+    let lease = required_text(row[6])?
+    let _ = parse_utc_instant(lease)?
+    let ended_at = optional_text(row[7])?
+    let end_reason = optional_text(row[8])?
+    let ended = ended_at.is_some()
+    if ended != end_reason.is_some() { fail .Configuration }
+    if ended_at is .Some(text) {
+        let _ = parse_utc_instant(text)?
+        let .Some(reason) = end_reason else { fail .Configuration }
+        if reason != "stopped" && reason != "heartbeat_expired" { fail .Configuration }
+    }
+    RuntimeRow {
+        runtime_id: move runtime_id,
+        adapter_id: move adapter_id,
+        software_name: move software_name,
+        software_version: move software_version,
+        claimed_at: move claimed_at,
+        ended_at: move ended_at,
+        end_reason: move end_reason,
+        ended,
+    }
+}
+
+priv fn head_from_row(row: Vec<hearthd.storage.Value>) -> HealthSnapshot fails { hearthd.storage.StorageError } {
+    let adapter_id = required_text(row[0])?
+    if !valid_adapter_id(adapter_id) { fail .Configuration }
+    let .Integer(revision) = row[1] else { fail .Configuration }
+    if revision < 1 { fail .Configuration }
+    let snapshot_text = required_text(row[2])?
+    let snapshot = decode_health_snapshot(snapshot_text)?
+    if snapshot.adapter_id != adapter_id || snapshot.revision != revision { fail .Configuration }
+    let traceparent = required_text(row[3])?
+    let tracestate = required_text(row[4])?
+    if !valid_health_trace(traceparent, tracestate) { fail .Configuration }
+    move snapshot
+}
+
+priv fn latest_transition_from_row(row: Vec<hearthd.storage.Value>) -> LatestTransition fails { hearthd.storage.StorageError } {
+    if !(row[0] is .Null) { fail .Configuration }
+    let runtime_id = optional_text(row[1])?
+    if runtime_id is .Some(run) {
+        if !valid_runtime_id(run) { fail .Configuration }
+    }
+    let status = required_text(row[2])?
+    let source = required_text(row[3])?
+    let reason_code = optional_text(row[4])?
+    let source_observed_text = optional_text(row[5])?
+    let observed_text = required_text(row[6])?
+    if status == "healthy" {
+        if reason_code.is_some() { fail .Configuration }
+    } else if status == "unknown" || status == "unhealthy" {
+        let .Some(code) = reason_code else { fail .Configuration }
+        if !valid_reason_code(code) { fail .Configuration }
+    } else {
+        fail .Configuration
+    }
+    if source == "core" {
+        if source_observed_text.is_some() { fail .Configuration }
+    } else if source == "adapter" {
+        if source_observed_text.is_none() { fail .Configuration }
+    } else {
+        fail .Configuration
+    }
+    let source_observed: Option<Instant> = match source_observed_text {
+        .None => .None,
+        .Some(text) => .Some(parse_utc_instant(text)?),
+    }
+    let observed = parse_utc_instant(observed_text)?
+    LatestTransition {
+        runtime_id: move runtime_id,
+        status: move status,
+        source: move source,
+        reason_code: move reason_code,
+        source_observed_at: source_observed,
+        observed_at: observed,
+    }
+}
+
+priv fn load_adapters(mut db: hearthd.storage.Database) -> Vec<AdapterRow>
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let rows: Vec<AdapterRow> = []
+    db.query("""
+        SELECT adapter_id, active_runtime_id, health_runtime_id, health_status,
+               health_reason_code, health_source, health_since, health_evidence_at,
+               health_source_observed_at, retired_at
+        FROM legacy.adapter_instances ORDER BY adapter_id
+        """, []) { row =>
+        match try adapter_from_row(row) {
+            .Ok(item) => {
+                rows.push(move item)
+                .Ok(())
+            },
+            .Err(error) => .Err(error),
+        }
+    }?
+    move rows
+}
+
+priv fn load_runtimes(mut db: hearthd.storage.Database) -> Vec<RuntimeRow>
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let rows: Vec<RuntimeRow> = []
+    db.query("""
+        SELECT runtime_id, adapter_id, software_name, software_version, claimed_at,
+               last_heartbeat_at, lease_expires_at, ended_at, end_reason
+        FROM legacy.adapter_runtimes ORDER BY runtime_id
+        """, []) { row =>
+        match try runtime_from_row(row) {
+            .Ok(item) => {
+                rows.push(move item)
+                .Ok(())
+            },
+            .Err(error) => .Err(error),
+        }
+    }?
+    move rows
+}
+
+priv fn load_heads(mut db: hearthd.storage.Database) -> Vec<HealthSnapshot>
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let rows: Vec<HealthSnapshot> = []
+    db.query("""
+        SELECT adapter_id, revision, snapshot_json, traceparent, tracestate
+        FROM legacy.adapter_health_heads ORDER BY adapter_id
+        """, []) { row =>
+        match try head_from_row(row) {
+            .Ok(item) => {
+                rows.push(move item)
+                .Ok(())
+            },
+            .Err(error) => .Err(error),
+        }
+    }?
+    move rows
+}
+
+priv fn adapter_exists(adapters: [AdapterRow], id: str) -> bool {
+    for item in adapters {
+        if item.adapter_id == id { return true }
+    }
+    false
+}
+
+priv fn adapter_index(adapters: [AdapterRow], id: str) -> Option<u64> {
+    let index: Option<u64> = .None
+    let position: u64 = 0
+    for item in adapters {
+        if item.adapter_id == id && index.is_none() { index = .Some(position) }
+        position += 1
+    }
+    index
+}
+
+priv fn runtime_index(runtimes: [RuntimeRow], id: str) -> Option<u64> {
+    let index: Option<u64> = .None
+    let position: u64 = 0
+    for item in runtimes {
+        if item.runtime_id == id && index.is_none() { index = .Some(position) }
+        position += 1
+    }
+    index
+}
+
+priv fn head_index(heads: [HealthSnapshot], id: str) -> Option<u64> {
+    let index: Option<u64> = .None
+    let position: u64 = 0
+    for item in heads {
+        if item.adapter_id == id && index.is_none() { index = .Some(position) }
+        position += 1
+    }
+    index
+}
+
+priv fn bind_adapter(adapter: AdapterRow, runtimes: [RuntimeRow], heads: [HealthSnapshot])
+    -> HeadBinding fails { hearthd.storage.StorageError } {
+    match adapter.active_runtime_id {
+        .Some(active) => {
+            if adapter.retired_at.is_some() { fail .Configuration }
+            let .Some(health) = adapter.health_runtime_id else { fail .Configuration }
+            if active != health { fail .Configuration }
+            let .Some(index) = runtime_index(runtimes, active) else { fail .Configuration }
+            if runtimes[index].adapter_id != adapter.adapter_id || runtimes[index].ended { fail .Configuration }
+            let open: u64 = 0
+            for item in runtimes {
+                if item.adapter_id == adapter.adapter_id && !item.ended { open += 1 }
+            }
+            if open != 1 { fail .Configuration }
+        },
+        .None => {
+            match adapter.health_runtime_id {
+                .None => {},
+                .Some(health) => {
+                    let .Some(index) = runtime_index(runtimes, health) else { fail .Configuration }
+                    if runtimes[index].adapter_id != adapter.adapter_id || !runtimes[index].ended { fail .Configuration }
+                },
+            }
+            for item in runtimes {
+                if item.adapter_id == adapter.adapter_id && !item.ended { fail .Configuration }
+            }
+        },
+    }
+    match head_index(heads, adapter.adapter_id) {
+        .Some(index) => {
+            let head = heads[index]
+            if head.status != adapter.health_status
+                || !pair_equal(head.reason_code, adapter.health_reason_code)
+                || !pair_equal(head.runtime_id, adapter.health_runtime_id)
+                || !same_instant(head.changed_at, adapter.since) {
+                fail .Configuration
+            }
+            HeadBinding {
+                present: true,
+                revision: head.revision,
+                source: .Some(head.source.clone()),
+                evidence_at: head.evidence_at,
+                observed_at: head.source_observed_at,
+            }
+        },
+        .None => {
+            if adapter.health_status == "healthy" && adapter.health_runtime_id.is_none() {
+                fail .Configuration
+            }
+            HeadBinding {
+                present: false,
+                revision: 1,
+                source: .None,
+                evidence_at: Instant { seconds: 0, nanos: 0 },
+                observed_at: .None,
+            }
+        },
+    }
+}
+
+priv fn check_latest_transition(mut db: hearthd.storage.Database, adapter: AdapterRow)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let latest: Option<LatestTransition> = .None
+    db.query("""
+        SELECT entity_id, runtime_id, status, source, reason_code,
+               source_observed_at, observed_at
+        FROM legacy.health_transitions
+        WHERE resource_kind='adapter' AND adapter_id=?
+        ORDER BY receive_order DESC LIMIT 1
+        """, [.Text(adapter.adapter_id.clone())]) { row =>
+        match try latest_transition_from_row(row) {
+            .Ok(item) => {
+                latest = .Some(move item)
+                .Ok(())
+            },
+            .Err(error) => .Err(error),
+        }
+    }?
+    let .Some(transition) = latest else {
+        if adapter.head_present && adapter.revision > 1 { fail .Configuration }
+        return
+    }
+    if !pair_equal(transition.runtime_id, adapter.health_runtime_id)
+        || transition.status != adapter.health_status
+        || !pair_equal(transition.reason_code, adapter.health_reason_code)
+        || !same_instant(transition.observed_at, adapter.since) {
+        fail .Configuration
+    }
+    if adapter.head_present && adapter.revision > 1 {
+        let .Some(source) = adapter.head_source else { fail .Configuration }
+        if source != transition.source
+            || !same_instant(adapter.head_evidence_at, transition.observed_at)
+            || !same_optional_instant(adapter.head_observed_at, transition.source_observed_at) {
+            fail .Configuration
+        }
+    }
+}
+
+priv fn check_derived_revision(adapters: [AdapterRow], adapter_id: str, revision: i64)
+    fails { hearthd.storage.StorageError } {
+    if revision < 0 { fail .Configuration }
+    let .Some(index) = adapter_index(adapters, adapter_id) else { fail .Configuration }
+    if !adapters[index].head_present {
+        if revision > 0 { fail .Configuration }
+    } else if revision > adapters[index].revision {
+        fail .Configuration
+    }
+}
+
+priv fn required_integer(value: hearthd.storage.Value) -> i64 fails { hearthd.storage.StorageError } {
+    let .Integer(revision) = value else { fail .Configuration }
+    revision
+}
+
+priv fn check_derived_revisions(mut db: hearthd.storage.Database, adapters: [AdapterRow])
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    db.query("""
+        SELECT adapter_id, revision FROM legacy.device_adapter_health_projection
+        """, []) { row =>
+        match try check_projection_row(row, adapters) {
+            .Ok(()) => .Ok(()),
+            .Err(error) => .Err(error),
+        }
+    }?
+    db.query("""
+        SELECT adapter_id, health_revision FROM legacy.entity_availability_current
+        """, []) { row =>
+        match try check_current_row(row, adapters) {
+            .Ok(()) => .Ok(()),
+            .Err(error) => .Err(error),
+        }
+    }?
+    db.query("""
+        SELECT adapter_id, source_health_revision FROM legacy.health_transitions
+        WHERE source_health_revision IS NOT NULL
+        """, []) { row =>
+        match try check_history_row(row, adapters) {
+            .Ok(()) => .Ok(()),
+            .Err(error) => .Err(error),
+        }
+    }?
+}
+
+priv fn check_projection_row(row: Vec<hearthd.storage.Value>, adapters: [AdapterRow])
+    fails { hearthd.storage.StorageError } {
+    let adapter_id = required_text(row[0])?
+    let revision = required_integer(row[1])?
+    if revision < 1 { fail .Configuration }
+    check_derived_revision(adapters, adapter_id, revision)?
+}
+
+priv fn check_current_row(row: Vec<hearthd.storage.Value>, adapters: [AdapterRow])
+    fails { hearthd.storage.StorageError } {
+    let adapter_id = required_text(row[0])?
+    let revision = required_integer(row[1])?
+    if revision < 0 { fail .Configuration }
+    check_derived_revision(adapters, adapter_id, revision)?
+}
+
+priv fn check_history_row(row: Vec<hearthd.storage.Value>, adapters: [AdapterRow])
+    fails { hearthd.storage.StorageError } {
+    let adapter_id = required_text(row[0])?
+    let revision = required_integer(row[1])?
+    if revision < 1 { fail .Configuration }
+    check_derived_revision(adapters, adapter_id, revision)?
+}
+
+/// Copy adapter instance and runtime evidence from the recognized `legacy`
+/// attachment into the caller's fresh unmarked transaction. Head revision and
+/// cross-table consistency are validated before any row is written.
+pub fn copy_adapters(mut db: hearthd.storage.Database)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let adapters = load_adapters(mut db)?
+    let runtimes = load_runtimes(mut db)?
+    let heads = load_heads(mut db)?
+    for head in heads {
+        if !adapter_exists(adapters, head.adapter_id) { fail .Configuration }
+    }
+    for runtime in runtimes {
+        if !adapter_exists(adapters, runtime.adapter_id) { fail .Configuration }
+    }
+    for i in 0..adapters.len() {
+        let binding = bind_adapter(adapters[i], runtimes, heads)?
+        adapters[i].revision = binding.revision
+        adapters[i].head_present = binding.present
+        adapters[i].head_source = move binding.source
+        adapters[i].head_evidence_at = binding.evidence_at
+        adapters[i].head_observed_at = binding.observed_at
+    }
+    check_derived_revisions(mut db, adapters)?
+    for i in 0..adapters.len() {
+        check_latest_transition(mut db, adapters[i])?
+    }
+    for i in 0..adapters.len() {
+        let adapter = adapters[i]
+        db.execute("""
+            INSERT INTO main.adapter_instances(
+                adapter_id, active_runtime_id, health_runtime_id, health_status,
+                health_reason_code, health_source, health_since, health_evidence_at,
+                health_source_observed_at, health_revision, retired_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, [
+            .Text(adapter.adapter_id.clone()),
+            optional_value(adapter.active_runtime_id),
+            optional_value(adapter.health_runtime_id),
+            .Text(adapter.health_status.clone()),
+            optional_value(adapter.health_reason_code),
+            .Text(adapter.health_source.clone()),
+            .Text(adapter.health_since.clone()),
+            .Text(adapter.health_evidence_at.clone()),
+            optional_value(adapter.health_source_observed_at),
+            .Integer(adapter.revision),
+            optional_value(adapter.retired_at),
+        ])?
+    }
+    for i in 0..runtimes.len() {
+        let runtime = runtimes[i]
+        db.execute("""
+            INSERT INTO main.adapter_runtimes(
+                runtime_id, adapter_id, software_name, software_version,
+                claimed_at, ended_at, end_reason
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """, [
+            .Text(runtime.runtime_id.clone()),
+            .Text(runtime.adapter_id.clone()),
+            .Text(runtime.software_name.clone()),
+            .Text(runtime.software_version.clone()),
+            .Text(runtime.claimed_at.clone()),
+            optional_value(runtime.ended_at),
+            optional_value(runtime.end_reason),
+        ])?
+    }
+}

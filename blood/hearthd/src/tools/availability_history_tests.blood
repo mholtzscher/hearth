@@ -1,0 +1,30 @@
+namespace hearthd.core.devices
+
+test "MCP availability projects reason codes and scopes the cursor" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("history.db")?, .Create)?
+        defer db.close()?
+        let a = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let b = std.time.parse_rfc3339("2026-01-02T00:00:00.120Z")?
+        let c = std.time.parse_rfc3339("2026-01-03T00:00:00Z")?
+        let d = std.time.parse_rfc3339("2026-01-04T00:00:00Z")?
+        let run = hearthd.core.adapters.activate(mut db, "one", "weather", "1", a)?
+        let rev = sdk.HealthRevision.new(hearthd.core.adapters.record_health(mut db, "one", run, .Healthy, a, a)?)?
+        let entity = seed_entity(mut db, a)?
+        let id = entity.as_str().to_owned()
+        let _ = report_availability(mut db, "one", run, rev, evidence(entity, "1", a)?, b)?
+        let _ = report_availability(mut db, "one", run, rev, evidence(entity, "2", b)?, c)?
+        let current = read_availability(mut db, entity)?
+        assert current.since == b && current.evidence_at == c
+        let _ = hearthd.core.adapters.record_health(mut db, "one", run, .Unhealthy("adapter.down"), c, d)?
+        let head = hearthd.tools.list_entity_availability_history(mut db, hearthd.tools.Parameters.parse("{\"entity_id\":\"$id\",\"limit\":2}")?)
+        assert head.text().contains(r#""reason_code":"adapter.down""#) && !head.text().contains("receive_order")
+        let token = std.json.Cursor.new(head.text()).field("next_cursor")?.as_str()?
+        let p = hearthd.tools.Parameters.parse("{\"entity_id\":\"$id\",\"cursor\":\"$token\"}")?
+        let tail = hearthd.tools.list_entity_availability_history(mut db, p)
+        assert tail.text() == r#"{"items":[{"status":"unknown","source":"core","reason_code":"hearth.awaiting_entity_report","observed_at":"2026-01-01T00:00:00Z"}]}"#
+        assert hearthd.tools.list_entity_events(mut db, p).text().contains("invalid cursor")
+    }
+}

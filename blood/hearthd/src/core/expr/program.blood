@@ -1,0 +1,67 @@
+namespace hearthd.core.expr
+
+pub struct CompileError {
+    pub code: str,
+    pub located: bool,
+    pub start: u64,
+    pub end: u64,
+}
+
+priv fn fault(code: str) -> CompileError {
+    CompileError { code: code.clone(), located: false, start: 0, end: 0 }
+}
+
+priv fn invalid(start: u64, end: u64) -> CompileError {
+    CompileError { code: "expression_type", located: true, start: start, end: end }
+}
+
+@derive(Copy)
+priv enum Form {
+    Nil, Bool, Integer, Float, Text, Bytes, Name, Pointer, Unary, Binary,
+    Array, Object, Pair, Member, Optional, Slice, Chain, Call, Predicate,
+    Conditional, Binding, Sequence,
+}
+
+@derive(Copy, std.Eq)
+priv enum Type { Dynamic, Nil, Bool, Int, Float, Text, Array, Object, Env, Bytes, Duration }
+
+priv struct Node {
+    // Child ids precede parents. Calls include a piped value at index zero.
+    // An optional access short-circuits to the enclosing Chain. Slice children
+    // are the base and present bounds in order, with flags for absent bounds.
+    priv form: Form,
+    priv token: Token,
+    priv children: Vec<u64>,
+    priv ty: Type,
+    priv element: Type = .Dynamic,
+    priv integer: i64 = 0,
+    priv decimal: f64 = 0.0,
+    priv bytes: Vec<u8> = [],
+    priv optional: bool = false,
+    priv open_start: bool = false,
+}
+
+pub struct Program {
+    priv original: str,
+    priv tree: Vec<Node>,
+    priv entry: u64,
+    priv initial: bool,
+}
+
+pub fn Program.source(program: Program) -> view str { program.original }
+// The evaluator must restrict dynamic $env lookups to the compiled scope.
+priv fn initial_scope(program: Program) -> bool { program.initial }
+priv fn root(program: Program) -> u64 { program.entry }
+priv fn node(program: Program, id: u64) -> view Node { program.tree[id] }
+
+pub fn Program.compile(source: str, initial: bool) -> Program fails { CompileError } {
+    if source.len() > 4096 { fail fault("expression_limit") }
+    let blank = for c in source.chars() {
+        if !whitespace(c) { break false }
+    } else { true }
+    if blank { fail fault("expression_value_invalid") }
+    let p = Parser { tokens: lex(source)?, initial: initial }
+    let root = sequence(mut p)?
+    expect(mut p, "")?
+    Program { original: source.clone(), tree: p.nodes, entry: root, initial: initial }
+}

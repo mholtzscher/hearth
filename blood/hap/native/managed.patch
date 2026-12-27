@@ -1,0 +1,372 @@
+--- a/src/storage/accessory_database.rs
++++ b/src/storage/accessory_database.rs
+@@ -1,7 +1,15 @@
+ use std::sync::Arc;
+ 
+ use log::debug;
+-use serde_json::json;
++use serde_json::{json, Value};
++use crate::event::Event;
++
++/// Controller operations run under the database lock. Do not reenter it.
++#[async_trait::async_trait]
++pub trait Managed: Send + Sync {
++    async fn read(&self, aid: u64, iid: u64) -> std::result::Result<Value, i32>;
++    async fn write(&self, aid: u64, iid: u64, value: Value) -> std::result::Result<(), i32>;
++}
+ 
+ use crate::{
+     accessory::HapAccessory,
+@@ -15,12 +23,22 @@
+ pub struct AccessoryDatabase {
+     pub accessories: Vec<pointer::Accessory>,
+     event_emitter: pointer::EventEmitter,
++    managed: Option<Arc<dyn Managed>>,
+ }
+ 
+ impl AccessoryDatabase {
+     /// Creates a new `AccessoryDatabase`.
+     pub fn new(event_emitter: pointer::EventEmitter) -> AccessoryDatabase {
+-        AccessoryDatabase { accessories: Vec::new(), event_emitter }
++        AccessoryDatabase { accessories: Vec::new(), event_emitter, managed: None }
++    }
++
++    pub fn set_managed(&mut self, managed: Arc<dyn Managed>) {
++        self.managed = Some(managed);
++    }
++
++    /// Emit an accepted projection without invoking controller callbacks.
++    pub async fn notify(&self, aid: u64, iid: u64, value: Value) {
++        self.event_emitter.lock().await.emit(&Event::CharacteristicValueChanged { aid, iid, value }).await;
+     }
+ 
+     /// Adds an accessory to the `AccessoryDatabase` and returns a pointer to the added accessory.
+@@ -67,6 +85,7 @@
+         perms: bool,
+         hap_type: bool,
+         ev: bool,
++        subscriptions: &pointer::EventSubscriptions,
+     ) -> Result<ReadResponseObject> {
+         let mut result_object = ReadResponseObject {
+             iid,
+@@ -81,7 +100,9 @@
+             min_value: None,
+             step_value: None,
+             max_len: None,
+-            status: Some(0),
++            valid_values: None,
++            valid_values_range: None,
++            status: Some(Status::ServiceCommunicationFailure as i32),
+         };
+ 
+         'l: for accessory in self.accessories.iter() {
+@@ -92,7 +113,18 @@
+                         if characteristic.get_id() == iid {
+                             let characteristic_perms = characteristic.get_perms();
+                             if characteristic_perms.contains(&Perm::PairedRead) {
+-                                result_object.value = Some(characteristic.get_value().await?);
++                                result_object.status = Some(0);
++                                result_object.value = Some(if let Some(managed) = &self.managed {
++                                    match managed.read(aid, iid).await {
++                                        Ok(value) => value,
++                                        Err(status) => {
++                                            result_object.status = Some(status);
++                                            break 'l;
++                                        }
++                                    }
++                                } else {
++                                    characteristic.get_value().await?
++                                });
+                                 if meta {
+                                     result_object.format = Some(characteristic.get_format());
+                                     result_object.unit = characteristic.get_unit();
+@@ -100,6 +132,8 @@
+                                     result_object.min_value = characteristic.get_min_value();
+                                     result_object.step_value = characteristic.get_step_value();
+                                     result_object.max_len = characteristic.get_max_len();
++                                    result_object.valid_values = characteristic.get_valid_values();
++                                    result_object.valid_values_range = characteristic.get_valid_values_range();
+                                 }
+                                 if perms {
+                                     result_object.perms = Some(characteristic_perms);
+@@ -108,7 +142,7 @@
+                                     result_object.hap_type = Some(characteristic.get_type());
+                                 }
+                                 if ev {
+-                                    result_object.ev = characteristic.get_event_notifications();
++                                    result_object.ev = Some(subscriptions.lock().await.contains(&(aid, iid)));
+                                 }
+                             } else {
+                                 result_object.status = Some(Status::WriteOnlyCharacteristic as i32);
+@@ -129,7 +163,7 @@
+         write_object: WriteObject,
+         event_subscriptions: &pointer::EventSubscriptions,
+     ) -> Result<WriteResponseObject> {
+-        let mut result_object = WriteResponseObject { aid: write_object.aid, iid: write_object.iid, status: 0 };
++        let mut result_object = WriteResponseObject { aid: write_object.aid, iid: write_object.iid, status: Status::ServiceCommunicationFailure as i32 };
+ 
+         'l: for accessory in self.accessories.iter_mut() {
+             let mut a = accessory.lock().await;
+@@ -138,9 +172,13 @@
+                     for characteristic in service.get_mut_characteristics() {
+                         if characteristic.get_id() == write_object.iid {
+                             let characteristic_perms = characteristic.get_perms();
++                            result_object.status = 0;
+                             if let Some(ev) = write_object.ev {
+                                 if characteristic_perms.contains(&Perm::Events) {
+-                                    characteristic.set_event_notifications(Some(ev));
++                                    // Keep native emission enabled; delivery is filtered per connection.
++                                    if ev && self.managed.is_none() {
++                                        characteristic.set_event_notifications(Some(true));
++                                    }
+                                     let subscription = (write_object.aid, write_object.iid);
+                                     let mut es = event_subscriptions.lock().await;
+                                     let pos = es.iter().position(|&s| s == subscription);
+@@ -157,9 +195,16 @@
+                                     result_object.status = Status::NotificationNotSupported as i32;
+                                 }
+                             }
+-                            if let Some(value) = write_object.value {
++                            let value = write_object.value.filter(|v| self.managed.is_some() || !v.is_null());
++                            if let Some(value) = value {
+                                 if characteristic_perms.contains(&Perm::PairedWrite) {
+-                                    characteristic.set_value(value).await?;
++                                    if let Some(managed) = &self.managed {
++                                        if let Err(status) = managed.write(write_object.aid, write_object.iid, value).await {
++                                            result_object.status = status;
++                                        }
++                                    } else {
++                                        characteristic.set_value(value).await?;
++                                    }
+                                 } else {
+                                     result_object.status = Status::ReadOnlyCharacteristic as i32;
+                                 }
+@@ -196,3 +241,108 @@
+ //     #[test]
+ //     fn test_json_serialization() {} // TODO: test it
+ // }
++
++#[cfg(test)]
++mod d7_managed {
++    use super::*;
++    use crate::{accessory::{lightbulb::LightbulbAccessory, AccessoryInformation}, characteristic::HapCharacteristic};
++    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
++
++    #[derive(Default)]
++    struct State {
++        accepted: AtomicBool,
++        writes: AtomicUsize,
++    }
++
++    #[async_trait::async_trait]
++    impl Managed for State {
++        async fn read(&self, _: u64, _: u64) -> std::result::Result<Value, i32> {
++            Ok(json!(self.accepted.load(SeqCst)))
++        }
++
++        async fn write(&self, _: u64, _: u64, value: Value) -> std::result::Result<(), i32> {
++            self.writes.fetch_add(1, SeqCst);
++            if value.is_null() { return Err(-70410); }
++            if value == json!(true) { Ok(()) } else { Err(-70403) }
++        }
++    }
++
++    #[tokio::test]
++    async fn independent_subscriptions_and_accepted_publication() {
++        let mut db = AccessoryDatabase::new(Default::default());
++        let bulb = LightbulbAccessory::new(7, AccessoryInformation::default()).unwrap();
++        let iid = bulb.lightbulb.power_state.get_id();
++        let name = bulb.accessory_information.name.get_id();
++        db.add_accessory(Box::new(bulb)).unwrap();
++        let state = Arc::new(State::default());
++        db.set_managed(state.clone());
++        let a = pointer::EventSubscriptions::default();
++        let b = pointer::EventSubscriptions::default();
++        let events = Arc::new(AtomicUsize::new(0));
++        let seen = events.clone();
++        db.event_emitter.lock().await.add_listener(Box::new(move |event| {
++            assert!(matches!(event, Event::CharacteristicValueChanged { aid: 7, iid: id, value }
++                if *id == iid && value == &json!(true)));
++            seen.fetch_add(1, SeqCst);
++            Box::pin(async {})
++        }));
++        for (conn, ev) in [(&a, true), (&b, true), (&a, false)] {
++            let put = serde_json::from_value(json!({"aid":7,"iid":iid,"ev":ev})).unwrap();
++            assert_eq!(db.write_characteristic(put, conn).await.unwrap().status, 0);
++        }
++        for (conn, expected) in [(&a, false), (&b, true)] {
++            let read = db.read_characteristic(7, iid, false, false, false, true, conn).await.unwrap();
++            assert_eq!(read.ev, Some(expected));
++        }
++        for (id, value, status) in [(name, true, -70404), (9999, true, -70402),
++                                     (iid, false, -70403), (iid, true, 0)] {
++            let put = serde_json::from_value(json!({"aid":7,"iid":id,"value":value})).unwrap();
++            assert_eq!(db.write_characteristic(put, &b).await.unwrap().status, status);
++        }
++        assert_eq!(db.read_characteristic(7, iid, false, false, false, false, &b).await.unwrap().value, Some(json!(false)));
++        assert_eq!(events.load(SeqCst), 0);
++        state.accepted.store(true, SeqCst);
++        db.notify(7, iid, json!(true)).await;
++        assert_eq!(db.read_characteristic(7, iid, false, false, false, false, &b).await.unwrap().value, Some(json!(true)));
++        assert_eq!(events.load(SeqCst), 1);
++        assert_eq!(state.writes.load(SeqCst), 2);
++    }
++
++    #[tokio::test]
++    async fn only_managed_explicit_null_reaches_the_writer() {
++        let mut db = AccessoryDatabase::new(Default::default());
++        let bulb = LightbulbAccessory::new(7, AccessoryInformation::default()).unwrap();
++        let iid = bulb.lightbulb.power_state.get_id();
++        db.add_accessory(Box::new(bulb)).unwrap();
++        let conn = pointer::EventSubscriptions::default();
++        let null_put = || serde_json::from_value(json!({"aid":7,"iid":iid,"value":null})).unwrap();
++        assert_eq!(db.write_characteristic(null_put(), &conn).await.unwrap().status, 0);
++
++        let state = Arc::new(State::default());
++        db.set_managed(state.clone());
++        let omitted = serde_json::from_value(json!({"aid":7,"iid":iid,"ev":true})).unwrap();
++        assert_eq!(db.write_characteristic(omitted, &conn).await.unwrap().status, 0);
++        assert_eq!(state.writes.load(SeqCst), 0);
++        assert_eq!(db.write_characteristic(null_put(), &conn).await.unwrap().status, -70410);
++        assert_eq!(state.writes.load(SeqCst), 1);
++    }
++
++    #[tokio::test]
++    async fn meta_controls_serialized_valid_values_and_range() {
++        let mut db = AccessoryDatabase::new(Default::default());
++        let mut bulb = LightbulbAccessory::new(7, AccessoryInformation::default()).unwrap();
++        let brightness = bulb.lightbulb.brightness.as_mut().unwrap();
++        let iid = brightness.get_id();
++        brightness.set_valid_values(Some(vec![json!(10), json!(40), json!(90)])).unwrap();
++        brightness.set_valid_values_range(Some([json!(10), json!(90)])).unwrap();
++        db.add_accessory(Box::new(bulb)).unwrap();
++        let conn = pointer::EventSubscriptions::default();
++        for meta in [false, true] {
++            let read = db.read_characteristic(7, iid, meta, false, false, false, &conn).await.unwrap();
++            assert_eq!(read.status, Some(0));
++            let wire = serde_json::to_value(read).unwrap();
++            assert_eq!(wire.get("valid-values"), meta.then_some(&json!([10, 40, 90])));
++            assert_eq!(wire.get("valid-values-range"), meta.then_some(&json!([10, 90])));
++        }
++    }
++}
+--- a/src/storage/mod.rs
++++ b/src/storage/mod.rs
+@@ -4,3 +4,5 @@
+ pub(crate) mod accessory_database;
+ 
+ pub use self::{file_storage::FileStorage, storage::Storage};
++
++pub use self::accessory_database::{AccessoryDatabase, Managed};
+--- a/src/transport/http/handler/characteristics.rs
++++ b/src/transport/http/handler/characteristics.rs
+@@ -27,7 +27,7 @@
+         uri: Uri,
+         _: Body,
+         _: pointer::ControllerId,
+-        _: pointer::EventSubscriptions,
++        subscriptions: pointer::EventSubscriptions,
+         _: pointer::Config,
+         _: pointer::Storage,
+         accessory_database: pointer::AccessoryDatabase,
+@@ -56,7 +56,7 @@
+                     let res_object = match accessory_database
+                         .lock()
+                         .await
+-                        .read_characteristic(aid, iid, f_meta, f_perms, f_type, f_ev)
++                        .read_characteristic(aid, iid, f_meta, f_perms, f_type, f_ev, &subscriptions)
+                         .await
+                     {
+                         Ok(mut res_object) => {
+@@ -135,7 +135,6 @@
+             let write_body: CharacteristicResponseBody<WriteObject> = serde_json::from_slice(aggregated_body.chunk())?;
+             let mut resp_body = CharacteristicResponseBody::<WriteResponseObject> { characteristics: Vec::new() };
+             let mut some_err = false;
+-            let mut all_err = true;
+ 
+             for c in write_body.characteristics {
+                 let iid = c.iid;
+@@ -144,8 +143,6 @@
+                     Ok(res_object) => {
+                         if res_object.status != 0 {
+                             some_err = true;
+-                        } else {
+-                            all_err = false;
+                         }
+                         res_object
+                     }
+@@ -159,10 +156,7 @@
+                 resp_body.characteristics.push(res_object);
+             }
+ 
+-            if all_err {
+-                let res = serde_json::to_vec(&resp_body)?;
+-                json_response(res, StatusCode::BAD_REQUEST)
+-            } else if some_err {
++            if some_err {
+                 let res = serde_json::to_vec(&resp_body)?;
+                 json_response(res, StatusCode::MULTI_STATUS)
+             } else {
+--- a/src/transport/http/mod.rs
++++ b/src/transport/http/mod.rs
+@@ -73,8 +73,17 @@
+     pub step_value: Option<serde_json::Value>,
+     #[serde(rename = "maxLen", skip_serializing_if = "Option::is_none")]
+     pub max_len: Option<u16>,
++    #[serde(rename = "valid-values", skip_serializing_if = "Option::is_none")]
++    pub valid_values: Option<Vec<serde_json::Value>>,
++    #[serde(rename = "valid-values-range", skip_serializing_if = "Option::is_none")]
++    pub valid_values_range: Option<[serde_json::Value; 2]>,
+     #[serde(skip_serializing_if = "Option::is_none")]
+     pub status: Option<i32>,
++}
++
++// Serde applies the field default only for omission. Preserve an explicit JSON null.
++fn present_value<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<serde_json::Value>, D::Error> {
++    serde_json::Value::deserialize(d).map(Some)
+ }
+ 
+ #[derive(Debug, Deserialize)]
+@@ -82,6 +91,7 @@
+     pub iid: u64,
+     pub aid: u64,
+     pub ev: Option<bool>,
++    #[serde(default, deserialize_with = "present_value")]
+     pub value: Option<serde_json::Value>,
+     #[serde(rename = "authData")]
+     pub auth_data: Option<String>,
+@@ -117,7 +127,7 @@
+ pub fn event_response(event_objects: Vec<EventObject>) -> Result<Vec<u8>> {
+     let body = serde_json::to_string(&CharacteristicResponseBody { characteristics: event_objects })?;
+     let response = format!(
+-        "EVENT/1.0 200 OK\nContent-Type: {}\nContent-Length: {}\n\n{}",
++        "EVENT/1.0 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\n\r\n{}",
+         ContentType::HapJson.to_string(),
+         body.len(),
+         body,
+@@ -133,3 +143,25 @@
+         .body(body.into())
+         .map_err(Error::from)
+ }
++
++#[test]
++fn managed_event_crlf_and_utf8_byte_length() {
++    use serde_json::json;
++
++    let frame = event_response(vec![
++        EventObject { iid: 108, aid: 7, value: json!(false) },
++        EventObject { iid: 149, aid: 7, value: json!(2) },
++        EventObject { iid: 149, aid: 7, value: json!(2) },
++        EventObject { iid: 5, aid: 7, value: json!("Café") },
++    ]).unwrap();
++    let body = concat!(
++        r#"{"characteristics":[{"iid":108,"aid":7,"value":false},"#,
++        r#"{"iid":149,"aid":7,"value":2},{"iid":149,"aid":7,"value":2},"#,
++        r#"{"iid":5,"aid":7,"value":"Café"}]}"#,
++    );
++    let expected = format!(
++        "EVENT/1.0 200 OK\r\nContent-Type: application/hap+json\r\nContent-Length: {}\r\n\r\n{}",
++        body.len(), body,
++    );
++    assert_eq!(frame, expected.as_bytes());
++}

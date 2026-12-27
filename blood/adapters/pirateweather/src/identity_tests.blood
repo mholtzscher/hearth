@@ -1,0 +1,9 @@
+namespace pirateweather
+
+test "current and forecast entities share the configured location binding" {
+    let site = location_key()?
+    assert site.as_str() == "location"
+    assert entity_external_id(sdk.EntityKey.parse("temperature")?) == "location/temperature"
+    assert entity_external_id(sdk.EntityKey.parse("hourly-forecast")?) == "location/hourly-forecast"
+    assert entity_external_id(sdk.EntityKey.parse("daily-forecast")?) == "location/daily-forecast"
+}

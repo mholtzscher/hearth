@@ -1,0 +1,89 @@
+namespace hearthd.core.devices
+
+priv fn decode_event_support(json: str) -> sdk.EventSupport fails { MappingError } {
+    let doc = std.json.Cursor.new(json)
+    let _ = members(doc, ["state", "operations", "events"])?
+    for key in ["state", "operations"] {
+        let empty = doc.field(key) ?? fail .InvalidSupport
+        let _ = members(empty, [])?
+    }
+    let events = doc.field("events") ?? fail .InvalidSupport
+    let _ = members(events, ["names"])?
+    let items = events.field("names") ?? fail .InvalidSupport
+    let names: Vec<sdk.EventName> = []
+    loop {
+        let .Some(item) = items.next_elem() ?? fail .InvalidSupport else { break }
+        if names.len() == 64 { fail .InvalidSupport }
+        let name = item.as_str() ?? fail .InvalidSupport
+        names.push(sdk.EventName.parse(name) ?? fail .InvalidSupport)
+    }
+    sdk.EventSupport.new(move names) ?? fail .InvalidSupport
+}
+
+priv fn encode_event_support(s: sdk.EventSupport) -> str {
+    let names: Vec<str> = []
+    for name in s.names() { names.push(name.as_str().to_owned()) }
+    "{\"state\":{},\"operations\":{},\"events\":{\"names\":${std.json.encode(names)}}}"
+}
+
+priv fn decode_event_state(json: str) fails { MappingError } {
+    let _ = members(std.json.Cursor.new(json), []) ?? fail .InvalidState
+}
+
+pub fn event_rejection_text(code: sdk.EventRejection) -> str {
+    match code {
+        .StaleRuntime => "stale_runtime", .UnknownEntity => "unknown_entity",
+        .WrongAdapter => "wrong_adapter", .EntityDisabled => "entity_disabled",
+        .UnsupportedEvent => "unsupported_event",
+    }
+}
+
+priv fn insert_event(mut db: hearthd.storage.Database, adapter_id: str, run: str, event: sdk.EntityEvent,
+    move digest: Vec<u8>, rejection: Option<sdk.EventRejection>, received: std.time.Timestamp,
+    recorded: std.time.Timestamp) -> i64 needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let order: i64 = 0
+    let code: hearthd.storage.Value = .Null
+    if rejection is .Some(reason) { code = .Text(event_rejection_text(reason)) }
+    // The legacy name column requires a nonempty key. Only accepted names are evidence.
+    let name = if rejection.is_some() { "rejected" } else { event.name().as_str().to_owned() }
+    let disposition = if rejection.is_some() { "rejected" } else { "accepted" }
+    db.query("""
+        INSERT INTO entity_events(event_id,adapter_id,runtime_id,entity_id,correlation_id,name,
+            fingerprint,disposition,rejection_code,emitted_at,received_at,recorded_at)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?) RETURNING receive_order
+        """, [.Text(event.id().as_str().to_owned()), .Text(adapter_id.clone()), .Text(run.clone()),
+            .Text(event.entity().as_str().to_owned()), .Text(event.correlation().as_str().to_owned()),
+            .Text(move name), .Blob(move digest), .Text(move disposition), move code,
+            .Text(hearthd.core.storage_time(event.emitted_at())), .Text(hearthd.core.storage_time(received)),
+            .Text(hearthd.core.storage_time(recorded))]) { row =>
+        let .Integer(n) = row[0] else { return .Err(.InvalidColumn) }
+        order = n
+        .Ok(())
+    }?
+    if order < 1 { fail .InvalidColumn }
+    order
+}
+
+priv fn event_from_row(row: Vec<hearthd.storage.Value>) -> EventHistoryEntry fails { hearthd.storage.StorageError } {
+    let .Integer(order) = row[0] else { fail .InvalidColumn }
+    if order < 1 { fail .InvalidColumn }
+    let id = sdk.EventId.parse(history_text(row, 1)?) ?? fail .InvalidColumn
+    let correlation = sdk.CorrelationId.parse(history_text(row, 4)?) ?? fail .InvalidColumn
+    let evidence: EventEvidence = match history_text(row, 5)? {
+        "accepted" => {
+            if !(row[6] is .Null) { fail .InvalidColumn }
+            .Accepted(sdk.EventName.parse(history_text(row, 7)?) ?? fail .InvalidColumn)
+        },
+        "rejected" => .Rejected(match history_text(row, 6)? {
+            "stale_runtime" => .StaleRuntime, "unknown_entity" => .UnknownEntity,
+            "wrong_adapter" => .WrongAdapter, "entity_disabled" => .EntityDisabled,
+            "unsupported_event" => .UnsupportedEvent, _ => fail .InvalidColumn,
+        }),
+        _ => fail .InvalidColumn,
+    }
+    EventHistoryEntry {
+        id: move id, order, adapter_id: history_text(row, 2)?, runtime_id: history_text(row, 3)?,
+        correlation: move correlation, evidence: move evidence, emitted_at: history_time(row, 8)?,
+        received_at: history_time(row, 9)?, recorded_at: history_time(row, 10)?,
+    }
+}

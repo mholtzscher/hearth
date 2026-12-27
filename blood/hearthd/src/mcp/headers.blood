@@ -1,0 +1,60 @@
+namespace hearthd.mcp
+
+priv fn loopback(authority: str) -> bool {
+    if authority == "::1" || authority == "[::1]" { return true }
+    let parts = authority.split(":")
+    if parts.len() == 4 { return authority.starts_with("[::1]:") }
+    if parts.len() > 2 || authority.is_empty() { return false }
+    if std.text.ascii_lower_str(parts[0]) == "localhost" { return true }
+    let octets = parts[0].split(".")
+    if octets.len() != 4 || octets[0] != "127" { return false }
+    for part in octets {
+        if part.is_empty() || part.len() > 3 || (part.len() > 1 && part.starts_with("0")) { return false }
+        for c in part.chars() {
+            if c < 48 || c > 57 { return false }
+        }
+        if (std.num.parse_u64(part) ?? 256) > 255 { return false }
+    }
+    true
+}
+
+priv fn media(value: str) -> str {
+    std.text.ascii_lower_str(std.text.splitn(value, ";", 2)[0].trim())
+}
+
+priv fn accepts(value: str) -> bool {
+    let json = false
+    let stream = false
+    for token in value.split(",") {
+        let base = media(token)
+        if base == "*/*" { return true }
+        if base == "application/json" || base == "application/*" { json = true }
+        if base == "text/event-stream" || base == "text/*" { stream = true }
+    }
+    json && stream
+}
+
+priv fn reject(method: str, h: Headers, length: u64) -> Option<Reply> {
+    if h.local_loopback && !loopback(h.host) {
+        return .Some(plain(403, "Forbidden: invalid Host header ${std.json.encode(h.host)}"))
+    }
+    if method != "POST" { return .Some(plain(405, "Method Not Allowed")) }
+    if media(h.content_type) != "application/json" { return .Some(plain(415, "Content-Type must be 'application/json'")) }
+    if !accepts(h.accept) {
+        return .Some(plain(400, "Accept must contain both 'application/json' and 'text/event-stream'"))
+    }
+    if !h.version.is_empty() && h.version < MODERN && !versions().contains(h.version) {
+        let supported = std.text.join(versions(), ",")
+        return .Some(plain(400, "Bad Request: Unsupported protocol version (supported versions: $supported)"))
+    }
+    if length > MAX_BODY { return .Some(plain(413, "request body exceeds $MAX_BODY bytes")) }
+    .None
+}
+
+priv fn tool_header(value: str) -> Option<str> {
+    if value.starts_with("=?base64?") && value.ends_with("?=") && value.len() >= 11 {
+        let bytes = std.enc.base64_decode_vec_with(value[9..value.len() - 2], .Standard, .Strict) ?? { return .None }
+        return .Some(std.text.from_utf8(bytes) ?? { return .None })
+    }
+    .Some(value.clone())
+}

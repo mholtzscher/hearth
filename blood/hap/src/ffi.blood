@@ -1,0 +1,41 @@
+namespace hap;
+
+priv shareable extern service Raw {
+    fn hap_new() -> u64 = "hearth_hap_new";
+    fn hap_interface(h: u64, data: [u8]) -> i64 = "hearth_hap_interface";
+    fn hap_accessory(h: u64, aid: u64) -> i64 = "hearth_hap_accessory";
+    fn hap_service(h: u64, iid: u64, code: [u8], flags: u64) -> i64 = "hearth_hap_service";
+    fn hap_link(h: u64, iid: u64) -> i64 = "hearth_hap_link";
+    fn hap_property(h: u64, iid: u64, code: [u8], format_id: u64, permissions: u64, unit_id: u64, max_len: i64) -> i64 = "hearth_hap_property";
+    fn hap_description(h: u64, data: [u8]) -> i64 = "hearth_hap_description";
+    fn hap_attribute(h: u64, key: u64, tag: u64, bits: u64, number: f64, data: [u8]) -> i64 = "hearth_hap_attribute";
+    fn hap_start(h: u64, dir: [u8], listen: [u8], name: [u8], pin: [u8], setup: [u8]) -> i64 = "hearth_hap_start";
+    fn hap_close(h: u64) -> i64 = "hearth_hap_close";
+    fn hap_active(h: u64) -> i64 = "hearth_hap_active";
+    fn hap_controllers(h: u64) -> i64 = "hearth_hap_controllers";
+    fn hap_configuration(h: u64) -> i64 = "hearth_hap_configuration";
+    fn hap_device_id(h: u64, mut output: [u8]) -> i64 = "hearth_hap_device_id";
+    fn hap_address(h: u64, mut output: [u8]) -> i64 = "hearth_hap_address";
+    fn hap_cached(h: u64, aid: u64, iid: u64) -> i64 = "hearth_hap_cached";
+    fn hap_publish(h: u64, aid: u64, iid: u64, tag: u64, bits: u64, number: f64, data: [u8]) -> i64 = "hearth_hap_publish";
+    fn hap_restore(h: u64, aid: u64, iid: u64, tag: u64, bits: u64, number: f64, data: [u8]) -> i64 = "hearth_hap_restore";
+    fn hap_button(h: u64, aid: u64, iid: u64, event: u64) -> i64 = "hearth_hap_button";
+    fn hap_take(h: u64) -> i64 = "hearth_hap_take";
+    fn hap_request(h: u64, key: u64, mut output: [u64]) -> i64 = "hearth_hap_request";
+    fn hap_live(h: u64, id: u64) -> i64 = "hearth_hap_live";
+    fn hap_reply(h: u64, id: u64, tag: u64, bits: u64, number: f64, data: [u8]) -> i64 = "hearth_hap_reply";
+    fn hap_written(h: u64, id: u64) -> i64 = "hearth_hap_written";
+    fn hap_fail(h: u64, id: u64, status: i64) -> i64 = "hearth_hap_fail";
+    fn hap_tag(h: u64, source: u64) -> i64 = "hearth_hap_tag";
+    fn hap_bits(h: u64, source: u64, mut output: [u64]) -> i64 = "hearth_hap_bits";
+    fn hap_float(h: u64, source: u64, mut output: [f64]) -> i64 = "hearth_hap_float";
+    fn hap_text(h: u64, source: u64, mut output: [u8]) -> i64 = "hearth_hap_text";
+    fn mdns_new() -> u64 = "hearth_mdns_new";
+    fn mdns_interface(h: u64, data: [u8]) -> i64 = "hearth_mdns_interface";
+    fn mdns_open(h: u64) -> i64 = "hearth_mdns_open";
+    fn mdns_read(h: u64) -> i64 = "hearth_mdns_read";
+    fn mdns_port(h: u64) -> i64 = "hearth_mdns_port";
+    fn mdns_count(h: u64) -> i64 = "hearth_mdns_count";
+    fn mdns_copy(h: u64, key: u64, index: u64, mut output: [u8]) -> i64 = "hearth_mdns_copy";
+    fn mdns_close(h: u64) -> i64 = "hearth_mdns_close";
+}

@@ -1,0 +1,43 @@
+namespace hearthd.core.devices
+
+test "sensor unit lengths count characters and an omitted kind differs from unknown" {
+    let raw = r#"{"state":{"maximum":18,"minimum":18,"unit":"opaque"},"operations":{}}"#
+    let support = decode_support(SENSOR, raw)?
+    assert encode_support(support) == raw
+    assert encode_state(decode_state(support, "18")?) == "18"
+    for value in ["17.999", "18.001"] {
+        assert (try decode_state(support, value)) is .Err(.InvalidState)
+    }
+    let unit = "1234567890123456789012345678901³"
+    let limit = raw.replace("opaque", unit)
+    assert encode_support(decode_support(SENSOR, limit)?) == limit
+    for invalid in [
+        raw.replace("opaque", ""), raw.replace("opaque", "${unit}x"),
+        raw.replace(r#""minimum":18"#, r#""minimum":19"#),
+        raw.replace(r#""unit":"#, r#""quantity_kind":"unknown","unit":"#),
+        raw.replace(r#""unit":"#, r#""quantity_kind":"","unit":"#),
+    ] {
+        assert (try decode_support(SENSOR, invalid)) is .Err(.InvalidSupport)
+    }
+}
+
+test "standard declarations survive storage even when their bands exceed the range" {
+    let raw = r#"{"state":{"maximum":3,"minimum":3,"quantity_kind":"uv_index","scale":{"standard":"who_uv"},"unit":"index"},"operations":{}}"#
+    for declaration in [
+        raw, raw.replace("uv_index", "air_quality_index").replace("who_uv", "us_aqi"),
+        raw.replace("uv_index", "particulate_matter").replace("who_uv", "epa_pm25_2024").replace("index", "µg/m³"),
+    ] {
+        assert encode_support(decode_support(SENSOR, declaration)?) == declaration
+    }
+}
+
+test "outlook permits continuous fractional readings but requires a span on series and detail" {
+    let raw = r#"{"state":{"series":[{"detail":{"maximum":9,"minimum":0,"name":"Count","quantity_kind":"allergen_concentration","unit":"/m³"},"key":"uv","maximum":12,"minimum":1,"name":"UV","quantity_kind":"uv_index","scale":{"standard":"who_uv"},"unit":"index"}]},"operations":{}}"#
+    let support = decode_support("hearth.dailyoutlook/v1", raw)?
+    assert encode_support(support) == raw
+    let day = r#"{"periods":[{"date":"2026-01-01","values":{"uv":4.5}}]}"#
+    assert encode_state(decode_state(support, day)?) == day
+    for invalid in [raw.replace("maximum\":9", "maximum\":0"), raw.replace("maximum\":12", "maximum\":1")] {
+        assert (try decode_support("hearth.dailyoutlook/v1", invalid)) is .Err(.InvalidSupport)
+    }
+}

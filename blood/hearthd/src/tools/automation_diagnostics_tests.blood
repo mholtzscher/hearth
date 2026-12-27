@@ -1,0 +1,103 @@
+namespace hearthd.tools
+
+test "automation tools locate closed nested steps without reflecting submitted fields" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("nested.db")?, .Create)?
+        defer db.close()?
+        let id = save_draft(mut db)?
+        let body = r#"{"name":"Route","enabled":false,"triggers":[],"steps":[{"id":"route","kind":"if","conditions":{"id":"gate","kind":"expression","expr":"true"},"then":[{"id":"wait","kind":"delay","duration_ms":1}]}]}"#
+        let valid = Parameters.parse("{\"mode\":\"create\",\"definition\":$body}")?
+        assert !present_automation(mut db, valid).is_error()
+        let bad = body.replace("\"duration_ms\"", "\"secret/key\":\"sensitive\",\"duration_ms\"")
+        let field = "\"definition\":$bad"
+        let create = create_automation(mut db, Parameters.parse("{$field}")?)
+        let replace = replace_automation(mut db, Parameters.parse("{\"automation_id\":\"$id\",\"expected_revision\":1,$field}")?)
+        let present = present_automation(mut db, Parameters.parse("{\"mode\":\"create\",$field}")?)
+        let ctx = hearthd.core.agent.Context.Automation(std.json.Value.parse("{\"mode\":\"create\",\"definition_json\":${std.json.encode(body)}}")?)
+        let change = Parameters.parse(r#"{"summary":"Edit","changes":[{"op":"set","target":"step:wait","pointer":"/unexpected","value":"sensitive"}]}"#)?
+        let .Err(propose) = try propose_automation_changes(mut db, ctx, change) else { fail internal_error() }
+        for result in [move create, move replace, move present, move propose] {
+            assert result.is_error()
+            assert result.text() == r#"{"diagnostics":[{"code":"unknown_property","path":"/definition/steps/0/then/0","allowed":["duration_ms","id","kind"]}],"failure_code":"invalid_automation","message":"invalid automation request","path":"/steps/0/then/0"}"#
+        }
+    }
+}
+
+test "automation MCP Function reference failures keep flat fields and prefixed diagnostics across write and draft tools" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("function.db")?, .Create)?
+        defer db.close()?
+        let id = save_draft(mut db)?
+        let zeros = std.text.join(Vec.filled<str>(64, "0"), "")
+        let call = "{\"id\":\"lookup\",\"kind\":\"function\",\"adapter_id\":\"demo\",\"function_key\":\"inspect\",\"contract_fingerprint\":\"sha256-v1:$zeros\",\"arguments\":{\"flag\":\"SENSITIVE\"}}"
+        let body = "{\"name\":\"SENSITIVE-name\",\"enabled\":false,\"triggers\":[],\"steps\":[$call]}"
+        let expected = r#"{"diagnostics":[{"code":"adapter_not_found","path":"/definition/steps/0","step_id":"lookup"}],"failure_code":"invalid_automation","message":"invalid automation Function reference","reason_code":"adapter_not_found","step_id":"lookup"}"#
+        let create = create_automation(mut db, Parameters.parse("{\"definition\":$body}")?)
+        assert create.is_error() && create.text() == expected
+        assert !create.text().contains("SENSITIVE") && !create.text().contains("sha256-v1") && !create.text().contains("flag")
+        let replace = replace_automation(mut db, Parameters.parse("{\"automation_id\":\"$id\",\"expected_revision\":1,\"definition\":$body}")?)
+        assert replace.is_error() && replace.text() == expected
+        let present_create = present_automation(mut db, Parameters.parse("{\"mode\":\"create\",\"definition\":$body}")?)
+        assert present_create.is_error() && present_create.text() == expected
+        let present_replace = present_automation(mut db, Parameters.parse("{\"mode\":\"replace\",\"automation_id\":\"$id\",\"expected_revision\":1,\"definition\":$body}")?)
+        assert present_replace.is_error() && present_replace.text() == expected
+        let draft = "{\"mode\":\"create\",\"definition_json\":${std.json.encode(body)}}"
+        let context = hearthd.core.agent.Context.Automation(std.json.Value.parse(draft)?)
+        let args = Parameters.parse(r#"{"summary":"Rename","changes":[{"op":"set","target":"automation","pointer":"/name","value":"Renamed"}]}"#)?
+        let .Err(proposal) = try propose_automation_changes(mut db, context, args) else { fail internal_error() }
+        assert proposal.is_error() && proposal.text() == expected
+        assert !proposal.text().contains("SENSITIVE") && !proposal.text().contains("Renamed")
+    }
+}
+
+
+test "automation tools aggregate schema diagnostics and keep generic failures unlocated" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("aggregate.db")?, .Create)?
+        defer db.close()?
+        let id = save_draft(mut db)?
+        let lamp = "ent_01950000-0000-7000-8000-000000000001"
+        let body = "{\"name\":\"SENSITIVE-name\",\"enabled\":false,\"triggers\":[],\"steps\":[{\"id\":\"a\",\"kind\":\"command\",\"entity_id\":\"$lamp\",\"operation\":\"set\",\"parameters\":{\"value\":true},\"SENSITIVE-one\":true},{\"id\":\"b\",\"kind\":\"command\",\"entity_id\":\"$lamp\",\"operation\":\"set\",\"parameters\":{\"value\":true},\"SENSITIVE-two\":true}]}"
+        let field = "\"definition\":$body"
+        let create = create_automation(mut db, Parameters.parse("{$field}")?)
+        let replace = replace_automation(mut db, Parameters.parse("{\"automation_id\":\"$id\",\"expected_revision\":1,$field}")?)
+        let present = present_automation(mut db, Parameters.parse("{\"mode\":\"create\",$field}")?)
+        for result in [move create, move replace, move present] {
+            assert result.is_error() && !result.text().contains("SENSITIVE")
+            let doc = std.json.Cursor.new(result.text())
+            assert doc.field("failure_code")?.as_str()? == "invalid_automation"
+            assert doc.field("message")?.as_str()? == "invalid automation request"
+            assert doc.field("path")?.as_str()? == "/steps/0"
+            let diagnostics = doc.field("diagnostics")?
+            let seen: Vec<str> = []
+            loop {
+                let .Some(item) = diagnostics.next_elem()? else { break }
+                assert item.field("code")?.as_str()? == "unknown_property"
+                seen.push(item.field("path")?.as_str()?.clone())
+                let allowed = item.field("allowed")?
+                let names: Vec<str> = []
+                loop {
+                    let .Some(name) = allowed.next_elem()? else { break }
+                    names.push(name.as_str()?.clone())
+                }
+                assert names == ["entity_id", "id", "kind", "operation", "parameters", "parameters_expr"]
+            }
+            assert seen.len() == 2 && seen.contains("/definition/steps/0") && seen.contains("/definition/steps/1")
+        }
+        let root = create_automation(mut db, Parameters.parse("{\"definition\":[]}")?)
+        assert root.is_error()
+        assert root.text() == r#"{"diagnostics":[{"code":"invalid_definition","path":"/definition"}],"failure_code":"invalid_automation","message":"invalid automation request","path":""}"#
+        let cron = r#"{"name":"Cron","enabled":false,"triggers":[{"id":"clock","kind":"cron","expression":"0 25 * * *"}],"steps":[{"id":"wait","kind":"delay","duration_ms":1}]}"#
+        let generic = create_automation(mut db, Parameters.parse("{\"definition\":$cron}")?)
+        assert generic.is_error() && generic.text() == r#"{"failure_code":"invalid_automation","message":"invalid automation request"}"#
+        let command = r#"{"name":"Entity","enabled":false,"triggers":[],"steps":[{"id":"on_fan","kind":"command","entity_id":"ent_not-a-uuid","operation":"set","parameters":{"value":true}}]}"#
+        let malformed = create_automation(mut db, Parameters.parse("{\"definition\":$command}")?)
+        assert malformed.is_error() && malformed.text() == generic.text()
+    }
+}

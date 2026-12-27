@@ -1,0 +1,135 @@
+namespace hearthd.telemetry
+
+priv layer NoEntropy: std.sys.Random {
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        fail std.os.Errno { code: 5 }
+    }
+}
+
+test "traceparent v00 accepts only strict lowercase nonzero headers" {
+    let .Some(sampled) = parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01") else {
+        assert false
+        return
+    }
+    assert sampled.trace_id() == "4bf92f3577b34da6a3ce929d0e0e4736"
+    assert sampled.span_id() == "00f067aa0ba902b7"
+    assert sampled.sampled()
+
+    let .Some(unsampled) = parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00") else {
+        assert false
+        return
+    }
+    assert !unsampled.sampled()
+
+    let .Some(flagged) = parse_traceparent("00-0000000000000000000000000000000a-000000000000000b-03") else {
+        assert false
+        return
+    }
+    assert flagged.trace_id() == "0000000000000000000000000000000a"
+    assert flagged.span_id() == "000000000000000b"
+    assert flagged.sampled()
+
+    let .Some(other_flag) = parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-02") else {
+        assert false
+        return
+    }
+    assert !other_flag.sampled()
+
+    for raw in [
+        "",
+        "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-0",
+        "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-010",
+        " 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+        "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01\n",
+        "01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+        "ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+        "00-4bf92f3577b34da6a3ce929d0e0e473A-00f067aa0ba902b7-01",
+        "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902bB-01",
+        "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-0A",
+        "00-00000000000000000000000000000000-00f067aa0ba902b7-01",
+        "00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01",
+        "00_4bf92f3577b34da6a3ce929d0e0e4736_00f067aa0ba902b7_01",
+        "00-4bf92f3577b34da6a3ce929d0e0e47g6-00f067aa0ba902b7-01",
+        "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-",
+    ] {
+        assert parse_traceparent(raw).is_none()
+    }
+}
+
+test "children correlate with valid parents and sampling follows the sampler" {
+    provide { std.sys.Random.Fixed, std.sys.Env.Test } {
+        let .Some(sampled_parent) = parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01") else {
+            assert false
+            return
+        }
+        let .Some(unsampled_parent) = parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00") else {
+            assert false
+            return
+        }
+
+        std.sys.Env.Test.set("OTEL_TRACES_SAMPLER", "parentbased_always_on")
+        let parent_on = configured_sampler()?
+        let kept = start_context(parent_on, .Some(unsampled_parent)) ?? fail ConfigError {}
+        assert kept.trace_id() == unsampled_parent.trace_id()
+        assert kept.span_id() != unsampled_parent.span_id()
+        assert kept.span_id().len() == 16
+        assert !kept.sampled()
+        let kept_from_sampled = start_context(parent_on, .Some(sampled_parent)) ?? fail ConfigError {}
+        assert kept_from_sampled.sampled()
+        assert kept_from_sampled.trace_id() == sampled_parent.trace_id()
+
+        std.sys.Env.Test.set("OTEL_TRACES_SAMPLER", "parentbased_always_off")
+        let parent_off = configured_sampler()?
+        assert (start_context(parent_off, .Some(sampled_parent)) ?? fail ConfigError {}).sampled()
+        assert !(start_context(parent_off, .Some(unsampled_parent)) ?? fail ConfigError {}).sampled()
+
+        std.sys.Env.Test.set("OTEL_TRACES_SAMPLER", "always_off")
+        let off = configured_sampler()?
+        let dropped_child = start_context(off, .Some(sampled_parent)) ?? fail ConfigError {}
+        assert dropped_child.trace_id() == sampled_parent.trace_id()
+        assert dropped_child.span_id() != sampled_parent.span_id()
+        assert !dropped_child.sampled()
+
+        std.sys.Env.Test.set("OTEL_TRACES_SAMPLER", "always_on")
+        let on = configured_sampler()?
+        assert (start_context(on, .Some(unsampled_parent)) ?? fail ConfigError {}).sampled()
+
+        std.sys.Env.Test.set("OTEL_TRACES_SAMPLER", "traceidratio")
+        std.sys.Env.Test.set("OTEL_TRACES_SAMPLER_ARG", "0")
+        let zero = configured_sampler()?
+        assert !(start_context(zero, .Some(sampled_parent)) ?? fail ConfigError {}).sampled()
+        let root_dropped = start_context(zero, .None) ?? fail ConfigError {}
+        assert root_dropped.trace_id().len() == 32
+        assert root_dropped.span_id().len() == 16
+        assert !root_dropped.sampled()
+
+        std.sys.Env.Test.set("OTEL_TRACES_SAMPLER", "always_on")
+        let root = start_context(on, .None) ?? fail ConfigError {}
+        assert root.trace_id().len() == 32
+        assert root.trace_id() != sampled_parent.trace_id()
+        assert root.span_id().len() == 16
+        assert root.sampled()
+        let root_child = start_context(on, .Some(root)) ?? fail ConfigError {}
+        assert root_child.trace_id() == root.trace_id()
+        assert root_child.span_id() != root.span_id()
+        assert root_child.span_id() != "0000000000000000"
+    }
+}
+
+test "entropy failure omits tracing without failing work" {
+    provide { NoEntropy, std.sys.Env.Test } {
+        std.sys.Env.Test.set("OTEL_TRACES_SAMPLER", "parentbased_always_on")
+        let sampler = configured_sampler()?
+        let .Some(parent) = parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01") else {
+            assert false
+            return
+        }
+        assert start_context(sampler, .None).is_none()
+        assert start_context(sampler, .Some(parent)).is_none()
+        let .Some(other) = parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00") else {
+            assert false
+            return
+        }
+        assert start_context(sampler, .Some(other)).is_none()
+    }
+}

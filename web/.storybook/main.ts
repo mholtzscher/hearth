@@ -18,7 +18,7 @@ const config: StorybookConfig = {
   ],
   framework: {
     name: "@storybook/react-vite",
-    // Never inherit the app's live Core/NATS proxies.
+    // Never inherit the app's live Core proxies.
     options: { builder: { viteConfigPath: false } },
   },
   staticDirs: ["./public"],

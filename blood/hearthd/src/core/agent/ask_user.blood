@@ -1,0 +1,53 @@
+namespace hearthd.core.agent
+
+pub const ASK_USER_RESULT: str = "Question shown. End your reply; the person's answer arrives as their next message."
+
+pub fn ask_user_model_tool() -> ModelTool {
+    ModelTool {
+        name: "ask_user",
+        description: "Ask the person one question with 2-6 short answers they pick from, then stop. Ask only when the answer changes what you do and no tool can find it out. Put everything they need to decide in question; text you write alongside this call is not shown. Ask before acting: do not call Command tools in the same batch. Your turn ends after this call, and their answer arrives as their next message.",
+        input_schema: """
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["question", "options"],
+              "properties": {
+                "question": {"type": "string", "minLength": 1, "maxLength": 200, "description": "The whole question, in plain words."},
+                "options": {
+                  "type": "array", "minItems": 2, "maxItems": 6,
+                  "description": "Answers to pick from. Ids are unique.",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["id", "label"],
+                    "properties": {
+                      "id": {"type": "string", "minLength": 1, "maxLength": 40},
+                      "label": {"type": "string", "minLength": 1, "maxLength": 60},
+                      "description": {"type": "string", "maxLength": 120}
+                    }
+                  }
+                },
+                "multiple": {"type": "boolean", "description": "True lets the person pick more than one answer."}
+              }
+            }
+            """,
+    }
+}
+
+// Only a persisted Shown result ends the turn. Never append a synthetic assistant row.
+pub enum AskUserOutcome { Shown(Question), Retry(str) }
+
+pub fn ask_user(arguments: str) -> AskUserOutcome {
+    match try decode_question(arguments) {
+        .Ok(q) => .Shown(move q),
+        .Err(.Invalid(detail)) => .Retry("error: invalid ask_user arguments: $detail. Fix them and call ask_user again."),
+    }
+}
+
+pub fn AskUserOutcome.tool_message(outcome: AskUserOutcome, call_id: str) -> Message {
+    let content = match outcome {
+        .Shown(_) => ASK_USER_RESULT,
+        .Retry(error) => error.clone(),
+    }
+    .Tool { call_id: call_id.clone(), name: "ask_user", content: move content, modeled_failure: outcome is .Retry(_) }
+}

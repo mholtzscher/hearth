@@ -1,0 +1,26 @@
+namespace hearthd.core.devices
+
+// v0.46 entityEventFingerprint: Event ID is the lookup key. SQLite retains
+// the raw digest; decode the Digest service output before binding.
+priv fn event_fingerprint(adapter_id: str, runtime_id: str, event: sdk.EntityEvent) -> Vec<u8> needs { hearthd.core.Digest } fails { hearthd.core.DigestError } {
+    let tuple: Vec<str> = [
+        adapter_id.clone(), runtime_id.clone(), event.entity().as_str().to_owned(),
+        event.name().as_str().to_owned(), request_time(event.emitted_at()), event.correlation().as_str().to_owned(),
+    ]
+    let hex = hearthd.core.sha256_hex(std.json.encode(tuple))?
+    let bytes: Vec<u8> = []
+    for i in 0..32 {
+        bytes.push(hex_digit(hex.byte(i * 2))? * 16 + hex_digit(hex.byte(i * 2 + 1))?)
+    }
+    move bytes
+}
+
+priv fn hex_digit(c: u8) -> u8 fails { hearthd.core.DigestError } {
+    if c >= 48 && c <= 57 { return c - 48 }
+    if c >= 97 && c <= 102 { return c - 87 }
+    fail hearthd.core.DigestError {}
+}
+
+priv fn retained_event_decision(stored: Vec<u8>, reported: Vec<u8>) -> sdk.EventDecision {
+    if stored == reported { .Duplicate } else { .Conflict }
+}

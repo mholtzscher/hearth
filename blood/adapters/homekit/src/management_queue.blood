@@ -1,0 +1,108 @@
+namespace homekit
+
+priv linear struct Waiting {
+    call: sdk.Call,
+    reply: sdk.CallReply,
+    outcome: sdk.CallOutcome,
+}
+
+priv fn resolve(move batch: Vec<Waiting>, failure: Option<MutationResult>) needs { std.sys.Clock } {
+    Vec.drain_with(move batch) { move item =>
+        let Waiting { call, reply, outcome } = move item
+        if failure is .Some(reason) {
+            if (try finish(call, .None, reason)) is .Ok(result) {
+                let _ = sdk.finish_call(move reply, move result)
+            } else { let _ = sdk.discard_call(move reply) }
+        } else { let _ = sdk.finish_call(move reply, move outcome) }
+    }
+}
+
+priv fn reload_now(mut server: hap.Server, mut b: Bridge, mut pending: Vec<Waiting>)
+    needs { hap.Hap, std.sys.Clock } fails { RuntimeError } {
+    stop_server(mut server, mut b)?
+    let ok = restart(mut server, mut b)?
+    b.pending = Set.new()
+    resolve(std.mem.replace(mut pending, Vec.new_linear<Waiting>()), if ok { .None } else { .Some(.ReloadFailed) })
+}
+
+priv fn unchanged(a: Exposure, b: Exposure) -> bool {
+    if a.kind != b.kind || a.name != b.name || a.entities.len() != b.entities.len() { return false }
+    for i in 0..a.entities.len() {
+        let x = a.entities[i]
+        let y = b.entities[i]
+        if x.entity_id != y.entity_id || x.role != y.role || x.inverted != y.inverted { return false }
+    }
+    true
+}
+
+priv fn edit(mut b: Bridge, id: str, desired: Option<Exposure>) -> MutationResult
+    needs { PrivateFiles, std.sys.Clock } {
+    if b.pending.len() >= 64 || b.pending.contains(id) { return .Busy }
+    let result: MutationResult = .Removed
+    if desired is .Some(e) {
+        if b.store.data.exposures.lookup(id) is .Some(old) && unchanged(old, e) { return .Saved(move old) }
+        match try b.store.expose(id, e.kind, e.name, e.entities) {
+            .Ok(saved) => { result = .Saved(move saved) },
+            .Err(err) => return .Store(err),
+        }
+    } else if (try b.store.unexpose(id)) is .Err(err) { return .Store(err) }
+    let _ = b.pending.insert(id.clone())
+    schedule_reload(mut b, std.sys.Clock.now())
+    result
+}
+
+priv struct Registry { catalog: sdk.Catalog, revision: sdk.Revision }
+
+priv fn manage(mut server: hap.Server, mut b: Bridge, registry: Registry, mut pending: Vec<Waiting>,
+    move call: sdk.Call, move reply: sdk.CallReply)
+    needs { hap.Hap, PrivateFiles, std.sys.Clock, std.sys.Random, sdk.Turn } fails { RuntimeError } {
+    if sdk.Turn.cancelled() || std.sys.Clock.now() >= call.until().monotonic_ns {
+        let _ = sdk.discard_call(move reply)
+        return
+    }
+    let key = call.key().as_str()
+    let status: PairingStatus = if key == "pairing_info" || key == "list_accessories" {
+        pairing_status(mut server, b)
+    } else { .Busy }
+    let inv: Option<sdk.BridgeInventory> = if b.stale || b.watch.recovering { .None } else { .Some(b.inventory.clone()) }
+    let .Ok(action) = try prepare(call, registry.catalog, registry.revision, inv, b.store.data.exposures, status) else {
+        let _ = sdk.discard_call(move reply)
+        fail .Function
+    }
+    if sdk.Turn.cancelled() || std.sys.Clock.now() >= call.until().monotonic_ns {
+        let _ = sdk.discard_call(move reply)
+        return
+    }
+    let before = b.pending.len()
+    let result = match move action {
+        .Reply(outcome) => {
+            let _ = sdk.finish_call(move reply, move outcome)
+            return
+        },
+        .Reset => {
+            if b.reload.is_some() && (try reload_now(mut server, mut b, mut pending)).is_err() {
+                let _ = sdk.discard_call(move reply)
+                fail .Close
+            }
+            if sdk.Turn.cancelled() || std.sys.Clock.now() >= call.until().monotonic_ns {
+                let _ = sdk.discard_call(move reply)
+                return
+            }
+            let .Ok(r) = try rotate(mut server, mut b) else {
+                let _ = sdk.discard_call(move reply)
+                fail .Close
+            }
+            r
+        },
+        .Expose(e) => edit(mut b, e.device_id, .Some(e.clone())),
+        .Unexpose(id) => edit(mut b, id, .None),
+    }
+    let .Ok(outcome) = try finish(call, inv, result) else {
+        let _ = sdk.discard_call(move reply)
+        fail .Function
+    }
+    if b.pending.len() > before {
+        pending.push_linear(Waiting { call: move call, reply: move reply, outcome: move outcome })
+    } else { let _ = sdk.finish_call(move reply, move outcome) }
+    if result is .Store(.DurabilityUncertain) { fail .Store(.DurabilityUncertain) }
+}

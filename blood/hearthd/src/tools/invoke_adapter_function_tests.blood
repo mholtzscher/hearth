@@ -1,0 +1,20 @@
+namespace hearthd.tools
+
+test "successful invocation returns only identity and checked result" {
+    let schema = sdk.ObjectSchema.parse(r#"{"type":"object","properties":{"n":{"type":"number"}},"required":["n"]}"#)?
+    let spec = sdk.FunctionSpec.new(sdk.FunctionKey.parse("inspect")?, "Inspect", schema.clone(), schema.clone(), 60000)?
+    let at = std.time.Timestamp { ns: 1 }
+    let item = hearthd.core.adapters.Invocation {
+        id: sdk.InvocationId.parse("afi_01912345-1234-7123-8123-123456789abc")?,
+        adapter_id: "one", runtime_id: "private", descriptor: move spec,
+        revision: sdk.Revision.parse("afc_01912345-1234-7123-8123-123456789abc")?,
+        arguments: schema.check(sdk.Object.parse(r#"{"n":9}"#)?)?,
+        started_at: at, deadline: at,
+        completion: .Some(hearthd.core.adapters.InvocationCompletion {
+            at, outcome: .Succeeded(schema.check(sdk.Object.parse(r#"{"n":1}"#)?)?),
+        }),
+    }
+    let result = invocation_receipt(item)
+    assert !result.is_error()
+    assert result.text() == r#"{"invocation_id":"afi_01912345-1234-7123-8123-123456789abc","adapter_id":"one","function_key":"inspect","catalog_revision":"afc_01912345-1234-7123-8123-123456789abc","status":"succeeded","result":{"n":1}}"#
+}

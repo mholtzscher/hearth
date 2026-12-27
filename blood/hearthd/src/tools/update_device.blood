@@ -1,0 +1,28 @@
+namespace hearthd.tools
+
+pub fn update_device(mut db: hearthd.storage.Database, p: Parameters) -> ToolResult
+    needs { hearthd.storage.SQLite, std.sys.Clock } {
+    match move (try edit_device(mut db, p)) {
+        .Err(reason) => metadata_parameter_error(reason),
+        .Ok(result) => move result,
+    }
+}
+
+priv fn edit_device(mut db: hearthd.storage.Database, p: Parameters) -> ToolResult
+    needs { hearthd.storage.SQLite, std.sys.Clock } fails { ParameterError } {
+    p.only(["device_id", "name_override", "area_id", "tag_ids"])?
+    let raw = p.text("device_id")?
+    let .Ok(id) = try sdk.DeviceId.parse(raw) else { return bad_device_id() }
+    let patch = metadata_patch(p)?
+    if unchanged_metadata(patch) {
+        return match try hearthd.core.devices.get_device(mut db, id, .None, 1) {
+            .Ok(.Some(item)) => device_receipt(item.device),
+            .Ok(.None) => update_failure(.DeviceNotFound),
+            .Err(_) => internal_error(),
+        }
+    }
+    match try hearthd.core.devices.patch_device(mut db, id, patch, std.sys.Clock.wall()) {
+        .Ok(item) => device_receipt(item),
+        .Err(reason) => update_failure(reason),
+    }
+}

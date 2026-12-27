@@ -1,0 +1,78 @@
+namespace hearthd.tools
+
+test "MCP summaries sort by ID and retirement is stable and opt-in" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00.123456789Z")?
+        let _ = hearthd.core.adapters.activate(mut db, "z", "private", "2", at)?
+        let run = hearthd.core.adapters.activate(mut db, "simulator", "clock", "1", at)?
+        let first = list_adapters(mut db, Parameters.parse(r#"{"limit":1e0}"#)?)
+        assert first.text() == r#"{"items":[{"adapter_id":"simulator","health":{"status":"unknown","reason_code":"hearth.awaiting_health"}}],"next_cursor":"eyJ2IjoxLCJyZXNvdXJjZSI6ImFkYXB0ZXJzIiwiaWQiOiJzaW11bGF0b3IifQ"}"#
+        let next = Parameters.parse(r#"{"cursor":"eyJ2IjoxLCJyZXNvdXJjZSI6ImFkYXB0ZXJzIiwiaWQiOiJzaW11bGF0b3IifQ"}"#)?
+        let last = list_adapters(mut db, next)
+        assert last.text() == r#"{"items":[{"adapter_id":"z","health":{"status":"unknown","reason_code":"hearth.awaiting_health"}}]}"#
+        let p = Parameters.parse(r#"{"adapter_id":"simulator"}"#)?
+        assert retire_adapter(mut db, p).text() == r#"{"failure_code":"adapter_online","message":"adapter has an active runtime"}"#
+        hearthd.core.adapters.fence(mut db, "simulator", run, .Stopped, at)?
+        let receipt = retire_adapter(mut db, p)
+        assert !receipt.is_error() && receipt.text().contains(r#""retired":true"#)
+        assert retire_adapter(mut db, p).text() == receipt.text()
+        let stamp = Parameters.parse(receipt.text().to_owned())?.text("retired_at")?
+        assert get_adapter(mut db, p).text().contains(stamp)
+        assert list_adapters(mut db, Parameters.parse("{}")?).text() == last.text()
+        assert list_adapters(mut db, Parameters.parse(r#"{"include_retired":true}"#)?).text().contains(stamp)
+        assert list_adapter_health_history(mut db, p).text().contains("hearth.awaiting_health")
+    }
+}
+
+test "MCP management failures distinguish validation, absence and storage" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+        defer db.close()?
+        let p = Parameters.parse(r#"{"adapter_id":"bridge"}"#)?
+        assert get_adapter(mut db, p).text() == r#"{"failure_code":"adapter_not_found","message":"adapter not found"}"#
+        assert get_adapter(mut db, Parameters.parse("{}")?).text().contains("missing_property")
+        assert get_adapter(mut db, Parameters.parse(r#"{"adapter_id":"X"}"#)?).text() == r#"{"failure_code":"invalid_adapter_id","message":"adapter_id must be a subject-safe slug"}"#
+        assert list_adapters(mut db, Parameters.parse(r#"{"limit":1.0000000000000001}"#)?).text() == r#"{"failure_code":"invalid_limit","message":"limit must be an integer between 1 and 200"}"#
+        assert list_adapters(mut db, Parameters.parse(r#"{"cursor":"!"}"#)?).text() == r#"{"failure_code":"invalid_request","message":"invalid cursor"}"#
+        assert list_adapters(mut db, p).text().contains("unknown_property")
+        db.batch("ALTER TABLE adapter_instances RENAME TO private_name")?
+        assert get_adapter(mut db, p).text() == r#"{"failure_code":"internal_error","message":"internal error"}"#
+    }
+}
+
+test "MCP Device ownership precedes online and online precedes running invocation" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest, hearthd.telemetry.Completion.Discard } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let owner = hearthd.core.adapters.activate(mut db, "owner", "weather", "1", at)?
+        let support = sdk.Category.new(1, 5)?.numeric(.None)?
+        let item = sdk.EntitySpec.new(sdk.EntityKey.parse("level")?, "location/tree", "Level", .Numeric(move support), .None)?
+        let site = sdk.binding(sdk.BindingKey.parse("location")?, sdk.DeviceSpec.new("Weather", .None)?, [move item])?
+        let _ = hearthd.core.devices.register(mut db, "owner", owner, site, at)?
+        let owned = retire_adapter(mut db, Parameters.parse(r#"{"adapter_id":"owner"}"#)?)
+        assert owned.text() == r#"{"failure_code":"adapter_owns_devices","message":"adapter still owns devices"}"#
+
+        let run = hearthd.core.adapters.activate(mut db, "bridge", "bridge", "1", at)?
+        let doc = r#"{"key":"inspect","description":"Inspect","input_schema":{"type":"object"},"output_schema":{"type":"object"},"timeout_ms":60000}"#
+        let catalog = sdk.Catalog.new([hearthd.core.adapters.decode_descriptor(doc)?])?
+        let _ = hearthd.core.adapters.register_catalog(mut db, "bridge", run, catalog, at)?
+        let f = hearthd.core.adapters.get_function(mut db, "bridge", sdk.FunctionKey.parse("inspect")?)?
+        let id = hearthd.core.adapters.reserve_invocation_id()?
+        let _ = hearthd.core.adapters.start_invocation(mut db, id, f, sdk.Object.parse("{}")?, at, std.sys.Clock.now())?
+        let target = Parameters.parse(r#"{"adapter_id":"bridge"}"#)?
+        assert retire_adapter(mut db, target).text().contains("adapter_online")
+        hearthd.core.adapters.fence(mut db, "bridge", run, .Stopped, at)?
+        let running = retire_adapter(mut db, target)
+        assert running.text() == r#"{"failure_code":"adapter_function_running","message":"adapter has a running function invocation"}"#
+        assert !get_adapter(mut db, target).text().contains("retired_at")
+    }
+}

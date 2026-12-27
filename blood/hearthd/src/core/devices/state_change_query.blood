@@ -1,0 +1,83 @@
+namespace hearthd.core.devices
+
+pub struct ChangeQuery {
+    pub entity: sdk.EntityId
+    pub field: str
+    pub start: std.time.Timestamp
+    pub end: std.time.Timestamp
+    pub bucket_ns: Option<i64> = .None
+}
+
+@derive(Eq)
+pub enum ChangeHeld { Unknown, Null, Boolean(bool), Text(str) }
+pub struct ChangeInterval { pub start: std.time.Timestamp, pub end: std.time.Timestamp, pub value: ChangeHeld }
+@derive(Copy)
+pub struct ChangeBucket {
+    pub start: std.time.Timestamp
+    pub end: std.time.Timestamp
+    pub known_ns: i64 = 0
+    pub true_ns: i64 = 0
+    pub transitions: u64 = 0
+}
+pub enum ChangeData { Timeline(Vec<ChangeInterval>), Summary(Vec<ChangeBucket>) }
+pub struct ChangeResult { pub seeded: bool, pub data: ChangeData }
+
+@derive(Copy)
+pub enum ChangeError { Missing, Unsupported, Field, Range, Bucket, BucketLimit, RowLimit, ValueType, Storage, Canceled }
+
+priv struct ChangeScan {
+    seeded: bool = false
+    held: ChangeHeld = .Unknown
+    since: std.time.Timestamp
+    intervals: Vec<ChangeInterval> = []
+    buckets: Vec<ChangeBucket>
+    index: u64 = 0
+}
+
+// Same-instant reports can count as transitions but cannot split equal intervals.
+priv fn advance_change(mut scan: ChangeScan, at: std.time.Timestamp) {
+    if scan.since.ns >= at.ns { return }
+    if scan.buckets.is_empty() {
+        let n = scan.intervals.len()
+        if n > 0 && scan.intervals[n - 1].value == scan.held {
+            scan.intervals[n - 1].end = at
+        } else {
+            scan.intervals.push(ChangeInterval { start: scan.since, end: at, value: scan.held.clone() })
+        }
+        scan.since = at
+        return
+    }
+    while scan.since.ns < at.ns {
+        let i = scan.index
+        let end = std.num.min(at.ns, scan.buckets[i].end.ns)
+        let span = end - scan.since.ns
+        if !(scan.held is .Unknown) { scan.buckets[i].known_ns += span }
+        if scan.held is .Boolean(true) { scan.buckets[i].true_ns += span }
+        if end == scan.buckets[i].end.ns { scan.index += 1 }
+        scan.since = std.time.Timestamp { ns: end }
+    }
+}
+
+priv fn observe_change(mut scan: ChangeScan, at: std.time.Timestamp, move value: ChangeHeld) {
+    if at.ns < scan.since.ns {
+        scan.seeded = true
+    } else {
+        advance_change(mut scan, at)
+        if !scan.buckets.is_empty() && value is .Boolean(true) &&
+            (scan.held is .Null || scan.held is .Boolean(false)) {
+            scan.buckets[scan.index].transitions += 1
+        }
+    }
+    scan.held = move value
+}
+
+pub fn query_state_changes(mut db: hearthd.storage.Database, query: ChangeQuery, now: std.time.Timestamp)
+    -> ChangeResult needs { hearthd.storage.SQLite } fails { ChangeError } {
+    if query.start.ns >= query.end.ns || query.end.ns > now.ns { fail .Range }
+    if !change_field_valid(query.field) { fail .Field }
+    let scan = ChangeScan { since: query.start, buckets: change_buckets(query)? }
+    read_changes(mut db, query, mut scan)?
+    advance_change(mut scan, query.end)
+    let data: ChangeData = if query.bucket_ns.is_some() { .Summary(move scan.buckets) } else { .Timeline(move scan.intervals) }
+    ChangeResult { seeded: scan.seeded, data: move data }
+}

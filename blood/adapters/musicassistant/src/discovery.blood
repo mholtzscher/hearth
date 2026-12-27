@@ -1,0 +1,62 @@
+namespace musicassistant
+
+@derive(std.Json)
+priv struct Summary { player_id: str, name: str, available: bool, grouped: bool }
+@derive(std.Json)
+priv struct List { players: Vec<Summary>, truncated: bool }
+
+priv fn list_players(response: Response) -> Outcome {
+    let .Body(text) = response else { return .Failed("discovery_read_failed") }
+    let items = std.json.decode<Option<Vec<Option<Player>>>>(text) ?? return .Failed("discovery_read_failed")
+    let .Some(players) = items else { return .Failed("invalid_response") }
+    let result = List { players: [], truncated: players.len() > 30 }
+    for row in players {
+        if result.players.len() == 30 { break }
+        let .Some(p) = row else { return .Failed("invalid_response") }
+        let .Some(id) = p.player_id else { return .Failed("invalid_response") }
+        let .Some(name) = p.name else { return .Failed("invalid_response") }
+        let .Some(available) = p.available else { return .Failed("invalid_response") }
+        let .Some(kind) = p.r#type else { return .Failed("invalid_response") }
+        if !bounded(id, 128) || !bounded(name, 200) || kind.is_empty() { return .Failed("invalid_response") }
+        result.players.push(Summary { player_id: id.clone(), name: name.clone(), available,
+            grouped: kind == "group" || grouping(p) == .Grouped })
+    }
+    .Success(std.json.encode(result))
+}
+
+@derive(std.Json)
+priv struct Track { name: Option<str>, media_type: Option<str>, uri: Option<str> }
+@derive(std.Json)
+priv struct Matches { matches: Vec<Track> }
+priv struct Search { query: str, index: u64, result: Matches }
+
+priv fn kind(index: u64) -> str {
+    let kinds = ["track", "album", "artist", "playlist", "radio", "audiobook", "podcast"]
+    kinds[index].clone()
+}
+
+priv fn library(s: Search) -> Rpc {
+    let query = std.json.encode(s.query)
+    let limit = 10 - s.result.matches.len()
+    Rpc { method: "music/${kind(s.index)}s/library_items", args: "{\"search\":$query,\"limit\":$limit,\"summary\":true}" }
+}
+
+priv fn collect(mut s: Search, response: Response) -> Option<Outcome> {
+    let .Body(text) = response else { return .Some(.Failed("discovery_read_failed")) }
+    let rows = std.json.decode<Option<Vec<Option<Track>>>>(text) ?? return .Some(.Failed("discovery_read_failed"))
+    let .Some(items) = rows else { return .Some(.Failed("invalid_response")) }
+    let expected = kind(s.index)
+    let prefix = "library://$expected/"
+    for row in items {
+        let .Some(item) = row else { return .Some(.Failed("invalid_response")) }
+        let .Some(uri) = item.uri else { return .Some(.Failed("invalid_response")) }
+        let .Some(name) = item.name else { return .Some(.Failed("invalid_response")) }
+        if item.media_type != .Some(expected.clone()) || !bounded(name, 200) || !bounded(uri, 128) ||
+            !uri.starts_with(prefix) || uri.len() == prefix.len() { return .Some(.Failed("invalid_response")) }
+        s.result.matches.push(item.clone())
+        if s.result.matches.len() == 10 { break }
+    }
+    s.index += 1
+    if s.index == 7 || s.result.matches.len() == 10 { return .Some(.Success(std.json.encode(s.result))) }
+    .None
+}

@@ -1,0 +1,83 @@
+namespace hearthd.tools
+
+priv fn draft_body() -> str {
+    r#"{"name":"Manual","enabled":false,"triggers":[],"steps":[{"id":"wait","kind":"delay","duration_ms":1}]}"#
+}
+
+priv fn save_draft(mut db: hearthd.storage.Database) -> str
+    needs { hearthd.storage.SQLite, hearthd.core.Digest, std.sys.Clock, std.sys.Random } fails { ParameterError, std.json.Bad } {
+    let result = create_automation(mut db, Parameters.parse("{\"definition\":${draft_body()}}")?)
+    let id = std.json.Cursor.new(result.text()).field("automation_id")?.as_str()?
+    assert result.text() == "{\"automation_id\":\"$id\",\"revision\":1}"
+    id.clone()
+}
+
+test "save replace stale delete and missing use minimal MCP receipts" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("test.db")?, .Create)?
+        defer db.close()?
+        let id = save_draft(mut db)?
+        let before = "\"automation_id\":\"$id\",\"expected_revision\":1.0"
+        let update = Parameters.parse("{$before,\"definition\":${draft_body()}}")?
+        assert replace_automation(mut db, update).text() == "{\"automation_id\":\"$id\",\"revision\":2}"
+        assert replace_automation(mut db, update).text().contains("revision_conflict")
+        assert delete_automation(mut db, Parameters.parse("{$before}")?).text().contains("revision_conflict")
+        let remove = Parameters.parse("{\"automation_id\":\"$id\",\"expected_revision\":2}")?
+        assert delete_automation(mut db, remove).text() == "{\"automation_id\":\"$id\",\"deleted_revision\":2,\"deleted\":true}"
+        assert delete_automation(mut db, remove).text().contains("automation_not_found")
+        let bad = draft_body().replace("delay", "oops")
+        let rejected = create_automation(mut db, Parameters.parse("{\"definition\":$bad}")?)
+        assert rejected.is_error() && rejected.text().contains("/definition/steps/0/kind")
+        assert rejected.text().contains("unknown_kind") && !rejected.text().contains("oops")
+    }
+}
+
+test "revision and identity failures stay distinct and Unicode expression spans are byte offsets" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("invalid.db")?, .Create)?
+        defer db.close()?
+        let id = save_draft(mut db)?
+        for value in ["0","1.1","\"1\"","9223372036854775808"] {
+            let p = Parameters.parse("{\"automation_id\":\"$id\",\"expected_revision\":$value}")?
+            assert delete_automation(mut db, p).text().contains("invalid_revision")
+        }
+        let invalid = Parameters.parse(r#"{"automation_id":7,"expected_revision":1}"#)?
+        assert delete_automation(mut db, invalid).text().contains("invalid_automation_id")
+        let body = r#"{"definition":{"name":"Test","enabled":false,"triggers":[],"steps":[{"id":"branch","kind":"if","conditions":{"id":"syntax","kind":"expression","expr":"'私' + )"},"then":[{"id":"wait","kind":"delay","duration_ms":1}]}]}}"#
+        let result = create_automation(mut db, Parameters.parse(body)?)
+        assert result.is_error() && result.text().contains("/definition/steps/0/conditions/expr")
+        assert result.text().contains("\"span\":{\"start\":8,\"end\":9}") && !result.text().contains("私")
+        assert result.text().contains("\"condition_id\":\"syntax\"") && result.text().contains("\"step_id\":\"branch\"")
+    }
+}
+
+priv fn check_rejected_step(mut db: hearthd.storage.Database, step: str, expected: str)
+    needs { hearthd.storage.SQLite, hearthd.core.Digest, std.sys.Clock, std.sys.Random } fails { ParameterError } {
+    let body = r#"{"definition":{"name":"Test","enabled":true,"triggers":[{"id":"clock","kind":"cron","expression":"* * * * *"}],"steps":[STEP]}}"#
+    let result = create_automation(mut db, Parameters.parse(body.replace("STEP", step))?)
+    assert result.is_error()
+    assert result.text() == expected
+}
+
+test "create reports exact step diagnostics for scalar, kind, duration, branch and property errors" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("steps.db")?, .Create)?
+        defer db.close()?
+        check_rejected_step(mut db, r#"false"#,
+            r#"{"diagnostics":[{"code":"invalid_definition","path":"/definition/steps/0"}],"failure_code":"invalid_automation","message":"invalid automation request","path":"/steps/0"}"#)?
+        check_rejected_step(mut db, r#"{"kind":"bogus","id":"bad"}"#,
+            r#"{"diagnostics":[{"code":"unknown_kind","path":"/definition/steps/0/kind","allowed":["command","if","choose","delay","notification","function","set_variables","read_state","sub_automation"]}],"failure_code":"invalid_automation","message":"invalid automation request","path":"/steps/0/kind"}"#)?
+        check_rejected_step(mut db, r#"{"kind":"delay","id":"wait","duration_ms":"bad"}"#,
+            r#"{"diagnostics":[{"code":"invalid_definition","path":"/definition/steps/0/duration_ms"}],"failure_code":"invalid_automation","message":"invalid automation request","path":"/steps/0/duration_ms"}"#)?
+        check_rejected_step(mut db, r#"{"kind":"if","id":"branch","then":[42],"conditions":{"kind":"expression","id":"yes","expr":"true"}}"#,
+            r#"{"diagnostics":[{"code":"invalid_definition","path":"/definition/steps/0/then/0"}],"failure_code":"invalid_automation","message":"invalid automation request","path":"/steps/0/then/0"}"#)?
+        check_rejected_step(mut db, r#"{"kind":"delay","id":"wait","duration_ms":5,"extra":true}"#,
+            r#"{"diagnostics":[{"code":"unknown_property","path":"/definition/steps/0","allowed":["duration_ms","id","kind"]}],"failure_code":"invalid_automation","message":"invalid automation request","path":"/steps/0"}"#)?
+    }
+}

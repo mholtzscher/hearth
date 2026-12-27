@@ -8,45 +8,20 @@ import { FactSummary, FactsTable } from "./facts-table";
 
 const display: FactRow[] = Array.from({ length: 13 }, (_, index) => {
   const sequence = 13 - index;
-  const id = `fct_temperature_${sequence}`;
-  const time = new Date(Date.UTC(2026, 0, 1, 10, sequence)).toISOString();
-  const data = {
-    observation_id: `obs_${sequence}`,
-    entity_id: "ent_temperature",
-    disposition: "applied" as const,
-    value: 20_000 + sequence * 100,
-    adapter_received_at: time,
-    observed_at: time,
-  };
-  const envelope = {
-    id,
-    schema: "urn:hearth:schema:observation-fact:v1",
-    emitted_at: time,
-    correlation_id: `cor_${sequence}`,
-    causation_id: data.observation_id,
-    data,
-  };
+  const id = String(sequence);
   return {
-    fromSnapshot: true,
-    fromLive: false,
+    id,
+    segment: 1,
     fact: {
-      id,
-      family: "observation" as const,
-      variant: "applied",
-      subject: `hearth.v1.core.fact.entity.${data.entity_id}.observation.applied`,
-      entityId: data.entity_id,
-      envelope,
-      data,
-      rawPayload: envelope,
-      streamSequence: sequence,
-      brokerStoredAt: time,
-      consumer: "snapshot",
-      deliveryCount: 1,
-      deliveredBy: "snapshot" as const,
-      deliveredAt: time,
-      headers: { "Nats-Msg-Id": [id] },
-      msgIdHeader: id,
-      warnings: [],
+      sequence,
+      report_id: `obs_01912345-6789-7abc-8def-${id.padStart(12, "0")}`,
+      entity_id: "ent_01912345-6789-7abc-8def-0123456789ab",
+      received_at: new Date(Date.UTC(2026, 0, 1, 10, sequence)).toISOString(),
+      body: {
+        kind: "reading",
+        disposition: "applied",
+        value: 20_000 + sequence * 100,
+      },
     },
   };
 });
@@ -59,8 +34,6 @@ const InteractiveFactsTable = (args: ComponentProps<typeof FactsTable>) => {
         displayCount={args.display.length}
         filteredCount={args.display.length}
         rowCount={args.rowsLength}
-        duplicateCount={0}
-        malformedCount={0}
       />
       <FactsTable
         {...args}
@@ -82,7 +55,6 @@ const meta = {
     display,
     rowsLength: 13,
     selectedId: null,
-    snapshotState: "ready",
     enrichmentFor: () => ({
       name: "Temperature",
       type: "hearth.temperature/v1",
@@ -99,14 +71,14 @@ type Story = StoryObj<typeof meta>;
 export const RowNavigation: Story = {
   play: async ({ args, canvas, userEvent }) => {
     const rows = canvas.getAllByRole("row").slice(1);
-    const first = canvas.getByRole("row", { name: /fct_temperature_13/u });
+    const first = canvas.getByRole("row", { name: /000000000013/u });
     await expect(rows.filter((row) => row.tabIndex === 0)).toEqual([first]);
     first.focus();
     const move = async (key: string, sequence: number) => {
       await userEvent.keyboard(key);
-      const id = `fct_temperature_${sequence}`;
+      const id = String(sequence);
       const selected = canvas.getByRole("row", { selected: true });
-      await expect(selected).toHaveTextContent(id);
+      await expect(selected).toHaveTextContent(id.padStart(12, "0"));
       await expect(selected).toHaveFocus();
       await expect(args.onSelect).toHaveBeenLastCalledWith(id);
       await expect(rows.filter((row) => row.tabIndex === 0)).toEqual([
@@ -120,8 +92,8 @@ export const RowNavigation: Story = {
     await move("{PageUp}", 11);
     await move("{ArrowUp}", 12);
     await move("{Home}", 13);
-    await userEvent.click(canvas.getByText("fct_temperature_8"));
-    await expect(args.onSelect).toHaveBeenLastCalledWith("fct_temperature_8");
+    await userEvent.click(canvas.getByText(/000000000008$/u));
+    await expect(args.onSelect).toHaveBeenLastCalledWith("8");
     await move(" ", 8);
     await expect(args.onSelect).toHaveBeenCalledTimes(9);
   },

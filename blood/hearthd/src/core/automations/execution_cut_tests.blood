@@ -1,0 +1,110 @@
+namespace hearthd.core.automations
+
+test "cut keeps the final receipt and seals success as interrupted while rejection stays failed" {
+    let counts = hearthd.telemetry.counters()
+    defer { Shared.release_mutex(move counts) }
+    provide { hearthd.telemetry.Completion.Recording(counts), std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest, hearthd.storage.AdmissionCommit.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        for mode in ["last", "next", "rejected"] {
+            let db = hearthd.storage.Database.boot(dir.join("$mode.db")?, .Create)?
+            defer db.close()?
+            let at = std.sys.Clock.wall()
+            let text = if mode == "next" {
+                household().replace("today\"}]}", "today\"},{\"id\":\"later\",\"kind\":\"delay\",\"duration_ms\":1}]}")
+            } else { household() }
+            let run = execution_fixture(mut db, "76", text)?
+            let cursor = RunExecution.new(mut db, Launch { run: run.clone(), pinned: parse_create(text)? })?
+            assert cursor.transition(mut db, .Advance, at, true)? is .Ready
+            let .Reserved(.Notification(n)) = cursor.transition(mut db, .Advance, at, true)? else { fail NotFound {} }
+            start_attempt(mut db, n, at)?
+            if mode == "rejected" {
+                let _ = hearthd.core.notifications.complete(mut db, n.attempt.id, .Rejected(.ProviderForbidden), at)?
+            } else {
+                let _ = hearthd.core.notifications.complete(mut db, n.attempt.id, .Accepted(.None), at)?
+            }
+            db.batch("CREATE TRIGGER block BEFORE UPDATE ON automation_history BEGIN SELECT RAISE(ABORT,'fault'); END;")?
+            let blocked: Option<ExecutionProgress> = try cursor.transition(mut db, .Receipt(.Notification), at, false)
+            assert blocked.is_none()
+            expect_count(mut db, "SELECT count(*) FROM automation_step_executions WHERE phase='running'", 1)?
+            db.batch("DROP TRIGGER block")?
+            let result = cursor.transition(mut db, .Receipt(.Notification), at, false)?
+            let entry = get_history(mut db, cursor.pin.automation_id, run.as_str().to_owned())?
+            let .Run(detail) = entry.detail else { fail NotFound {} }
+            assert detail.executions.len() == 1
+            let row = detail.executions[0]
+            let .Notification(proof) = row.evidence else { fail NotFound {} }
+            assert proof.attempt_id == n.attempt.as_str()
+            if mode == "rejected" {
+                assert result is .Terminal(.Failed) && entry.summary.kind is .Run(.Failed)
+                assert entry.summary.failure_code == .Some("provider_forbidden")
+                assert row.phase == .Failed && proof.outcome is .Some(.Rejected(.ProviderForbidden))
+            } else {
+                assert result is .Terminal(.Interrupted) && entry.summary.kind is .Run(.Interrupted)
+                assert entry.summary.failure_code == .Some("core_stopping")
+                assert row.phase == .Succeeded && row.failure_code.is_none() && proof.outcome is .Some(.Accepted(_))
+            }
+        }
+    }
+    assert hearthd.telemetry.total(counts, "hearth.automation.runs hearth.status=interrupted hearth.failure_code=core_stopping") == 2
+    assert hearthd.telemetry.total(counts, "hearth.automation.runs hearth.status=failed hearth.failure_code=provider_forbidden") == 1
+    assert hearthd.telemetry.total(counts, "hearth.automation.runs hearth.status=succeeded") == 0
+}
+
+test "cut requires a reciprocal terminal child and never advances a caller after child success" {
+    let counts = hearthd.telemetry.counters()
+    defer { Shared.release_mutex(move counts) }
+    provide { hearthd.telemetry.Completion.Recording(counts), std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest, hearthd.storage.AdmissionCommit.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        for mode in ["last", "next"] {
+            let db = hearthd.storage.Database.boot(dir.join("$mode.db")?, .Create)?
+            defer db.close()?
+            let at = std.sys.Clock.wall()
+            let target = create(mut db, paused_definition()?, at)?
+            let raw = encode_definition(calling(target.id)?)
+            let text = if mode == "next" {
+                raw.replace("}]}", "},{\"id\":\"later\",\"kind\":\"delay\",\"duration_ms\":1}]}")
+            } else { raw.clone() }
+            let parent = create(mut db, parse_create(text)?, at)?
+            let .Launch(root) = admit_manual(mut db, parent.id, false, at)? else { fail NotFound {} }
+            let cursor = RunExecution.new(mut db, move root)?
+            assert cursor.transition(mut db, .Advance, at, true)? is .Ready
+            let .LaunchedChild(item) = cursor.transition(mut db, .Advance, at, true)? else { fail NotFound {} }
+            let input = ExecutionInput.ChildCompleted(item.run.clone())
+            let pending: Option<ExecutionProgress> = try cursor.transition(mut db, input, at, false)
+            assert pending.is_none()
+            let child = RunExecution.new(mut db, move item)?
+            assert child.transition(mut db, .Advance, at, true)? is .Ready
+            assert child.transition(mut db, .Advance, at, true)? is .WaitingDelay(1)
+            let later = std.time.Timestamp { ns: at.ns + 1000000 }
+            assert child.transition(mut db, .DelayElapsed, later, true)? is .Terminal(.Succeeded)
+            db.batch("UPDATE automation_history SET parent_step_id='other' WHERE run_source='invocation'")?
+            let unrelated: Option<ExecutionProgress> = try cursor.transition(mut db, input, later, false)
+            assert unrelated.is_none()
+            db.batch("UPDATE automation_history SET parent_step_id='call',run_completed_at='bad' WHERE run_source='invocation'")?
+            let corrupt: Option<ExecutionProgress> = try cursor.transition(mut db, input, later, false)
+            assert corrupt.is_none()
+            db.execute("UPDATE automation_history SET run_completed_at=? WHERE run_source='invocation'", [.Text(hearthd.core.storage_time(later))])?
+            db.batch("CREATE TRIGGER block BEFORE UPDATE ON automation_history BEGIN SELECT RAISE(ABORT,'fault'); END;")?
+            let blocked: Option<ExecutionProgress> = try cursor.transition(mut db, input, later, false)
+            assert blocked.is_none()
+            expect_count(mut db, "SELECT count(*) FROM automation_step_executions WHERE phase='running' AND step_id='call'", 1)?
+            db.batch("DROP TRIGGER block")?
+            assert cursor.transition(mut db, input, later, false)? is .Terminal(.Interrupted)
+            let entry = get_history(mut db, parent.id, cursor.run_id().as_str().to_owned())?
+            assert entry.summary.kind is .Run(.Interrupted) && entry.summary.failure_code == .Some("core_stopping")
+            let .Run(detail) = entry.detail else { fail NotFound {} }
+            assert detail.executions.len() == 1
+            let row = detail.executions[0]
+            assert row.phase == .Interrupted && row.failure_code == .Some("core_stopping")
+            assert row.evidence is .Child(.Reached(link)) && link == child.run_id()
+            let retained = get_history(mut db, target.id, child.run_id().as_str().to_owned())?
+            assert retained.summary.kind is .Run(.Succeeded) && retained.summary.failure_code.is_none()
+            let .Run(saved) = retained.detail else { fail NotFound {} }
+            assert saved.executions.len() == 1 && saved.executions[0].phase == .Succeeded
+        }
+    }
+    assert hearthd.telemetry.total(counts, "hearth.automation.runs hearth.status=succeeded") == 2
+    assert hearthd.telemetry.total(counts, "hearth.automation.runs hearth.status=interrupted hearth.failure_code=core_stopping") == 2
+}

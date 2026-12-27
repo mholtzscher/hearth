@@ -1,0 +1,485 @@
+#!/usr/bin/env python3
+"""Build and verify the packaged hearthd runtime, fixture and web images."""
+import argparse
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+
+sys.dont_write_bytecode = True
+ROOT = Path(__file__).resolve().parents[1]
+IID = re.compile(r"sha256:[0-9a-f]{64}")
+CID = re.compile(r"[0-9a-f]{64}")
+SAFE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 .,:;=()/+_-]{0,200}")
+PLATFORMS = ("linux/arm64", "linux/amd64")
+PROXIES = ("http_proxy", "https_proxy", "all_proxy", "ftp_proxy", "no_proxy")
+HTTP_VERDICT = "Packaged HTTP, OpenAPI, MCP, body limits and live SSE passed"
+EXTENDED_CASES = ("discord", "whatsapp", "station", "pirate")
+EXTRA_CASES = ("music", "levoit", "august", "zigbee", "zwave", "esphome", "homekit")
+EXPECTED_ARGS = ["--create", "--sqlite-path", "/data/db", "--http-addr",
+                 "127.0.0.1:8080", "--household-timezone", "UTC",
+                 "--agent-starter-questions=false"]
+TMPFS = "/data:rw,noexec,nosuid,nodev,size=64m,uid=65532,gid=65532,mode=0700"
+BUILD_TIMEOUT, JOURNEY_TIMEOUT, STOP_TIMEOUT = 3600, 3900, 45
+DEFAULT_EVENTS = ["START create", "STOP", "START create", "KILL", "START existing", "STOP"]
+CASE_EVENTS = {
+    "discord": ["START create", "STOP"], "whatsapp": ["START create", "STOP"],
+    "station": ["START create", "STOP"], "pirate": ["START create", "STOP"],
+    "music": ["START create", "STOP"], "levoit": ["START create", "STOP"],
+    "august": ["START create", "STOP", "START create", "STOP"],
+    "esphome": ["START create", "STOP", "START create", "STOP"],
+    "zigbee": ["START create", "STOP", "START existing", "STOP"],
+    "zwave": ["START create", "STOP", "START existing", "STOP"],
+    "homekit": ["START create", "STOP", "START existing", "STOP"],
+}
+RUNTIME_PROBE = (
+    "set -eu; test \"$(id -u)\" = 65532; test \"$(id -g)\" = 65532; "
+    "test -x /usr/local/bin/hearthd; test -s /usr/local/bin/hearthd; "
+    "libs=$(ldd /usr/local/bin/hearthd); case \"$libs\" in *'not found'*) exit 1;; esac; "
+    "case \"$libs\" in *[Nn][Aa][Tt][Ss]*) exit 1;; esac; "
+    "for lib in libsqlite3.so libcurl.so libevent_core libmosquitto.so libssl.so libcrypto.so libc.so; "
+    "do case \"$libs\" in *\"$lib\"*) ;; *) exit 1;; esac; done; "
+    "if command -v nats-server >/dev/null 2>&1; then exit 1; fi; "
+    "test -s /etc/ssl/certs/ca-certificates.crt; "
+    "test -r /etc/ssl/certs/ca-certificates.crt; test -d /etc/ssl/certs; "
+    "test -s /usr/share/ca-certificates/mozilla/ISRG_Root_X1.crt; "
+    "count=$(grep -c -- '-----BEGIN CERTIFICATE-----' /etc/ssl/certs/ca-certificates.crt || true); "
+    "test \"$count\" -ge 20; echo 'runtime package checks passed'"
+)
+ROOTFS_PROBE = ("set -eu; if ( : > /tmp/hearthd-write-probe ) 2>/dev/null; then "
+                "rm -f /tmp/hearthd-write-probe; exit 1; fi; test -w /data; echo 'readonly ok'")
+NET_PROBE = r"""import http.client, json, socket, sys, time
+from pathlib import Path
+port = int(sys.argv[1])
+deadline = time.monotonic() + 30
+while True:
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=1)
+    try:
+        connection.request("GET", "/readyz")
+        response = connection.getresponse()
+        if response.status == 200 and json.loads(response.read(16384)) == {"status": "ready"}:
+            break
+    except (OSError, http.client.HTTPException):
+        pass
+    finally:
+        connection.close()
+    if time.monotonic() >= deadline:
+        raise SystemExit("readiness timeout")
+    time.sleep(0.1)
+
+# Docker can expose inactive tunnel interfaces and non-interface sysfs entries.
+up = [name for _, name in socket.if_nameindex()
+      if int(Path("/sys/class/net", name, "flags").read_text(), 0) & 1]
+if up != ["lo"]:
+    raise SystemExit("unexpected UP interfaces: " + ",".join(up))
+
+hexport = "%04X" % port
+def listeners(path):
+    try:
+        rows = Path(path).read_text().splitlines()[1:]
+    except FileNotFoundError:
+        return []
+    return [fields[1] for fields in map(str.split, rows)
+            if fields[3] == "0A" and fields[1].endswith(":" + hexport)]
+
+if listeners("/proc/net/tcp") != ["0100007F:" + hexport] or listeners("/proc/net/tcp6"):
+    raise SystemExit("listener is not numeric IPv4 loopback")
+print("loopback ok")
+"""
+
+
+class Failure(Exception):
+    pass
+
+
+def check(ok, reason):
+    if not ok:
+        raise Failure(reason)
+
+
+def arguments(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--platform", choices=PLATFORMS,
+                        help="target platform (default: BLOOD_PLATFORM or host)")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--browser-only", action="store_true", help="runtime+web and browser smoke")
+    mode.add_argument("--backend-only", action="store_true", help="runtime+fixture only")
+    return parser.parse_args(argv)
+
+
+def resolve_platform(value=None, env=None, machine=None):
+    env = os.environ if env is None else env
+    machine = platform.machine() if machine is None else machine
+    arch = {"x86_64": "amd64", "aarch64": "arm64"}.get(machine, machine)
+    target = value if value is not None else env.get("BLOOD_PLATFORM", "linux/" + arch)
+    check(target in PLATFORMS, "BLOOD_PLATFORM must be linux/arm64 or linux/amd64")
+    return target
+
+
+def build_command(kind, target, iidfile):
+    check(kind in ("runtime", "fixture", "web"), "unknown image kind")
+    command = ["docker", "build", "--platform", target, "--load", "--iidfile",
+               str(iidfile), "-f", "web/Dockerfile" if kind == "web" else "blood/Dockerfile"]
+    if kind != "web":
+        command[5:5] = ["--target", kind]
+    return command + ["."]
+
+
+def parse_iidfile(path):
+    path = Path(path)
+    check(path.is_file(), "missing image ID file")
+    value = path.read_text().strip()
+    check(bool(IID.fullmatch(value)), "invalid image ID")
+    return value
+
+
+def check_image_metadata(kind, image, target, line):
+    parts = line.split()
+    check(len(parts) == {"runtime": 4, "fixture": 3, "web": 2}[kind], f"{kind} metadata malformed")
+    check(parts[0] == image and parts[1] == target, f"{kind} image ID or platform mismatch")
+    if kind == "web":
+        return
+    try:
+        entrypoint = json.loads(parts[2])
+    except ValueError:
+        raise Failure(f"{kind} entrypoint malformed") from None
+    expected = ["/usr/local/bin/hearthd"] if kind == "runtime" else ["/bin/sh", "/fixture/start"]
+    check(entrypoint == expected, f"{kind} entrypoint mismatch")
+    check(kind != "runtime" or parts[3] == "hearthd", "runtime image user is not hearthd")
+
+
+def daemon_command(runtime, target, cidfile):
+    command = ["docker", "run", "-d", "--cidfile", str(cidfile), "--platform", target,
+               "--pull=never", "--network", "none", "--read-only", "--tmpfs", TMPFS,
+               "--env", "HEARTH_OPENAI_API_KEY=synthetic-only"]
+    for proxy in PROXIES:
+        command += ["--env", proxy + "=", "--env", proxy.upper() + "="]
+    return command + [runtime, *EXPECTED_ARGS]
+
+
+def runtime_probe_command(runtime, target, cidfile):
+    return ["docker", "run", "--rm", "--cidfile", str(cidfile), "--platform", target,
+            "--pull=never", "--network", "none", "--read-only",
+            "--entrypoint", "/bin/sh", runtime, "-c", RUNTIME_PROBE]
+
+
+def fixture_command(fixture, target, daemon, cidfile, tests=None):
+    command = ["docker", "run", "--rm", "--cidfile", str(cidfile), "--platform", target,
+               "--pull=never", "--network", "container:" + daemon, "--read-only"]
+    if tests is not None:
+        command += ["-v", str(tests) + ":/tests:ro"]
+    command += ["--entrypoint", "python3", fixture, "-B"]
+    if tests is None:
+        return command + ["-c", NET_PROBE, "8080"]
+    return command + ["/tests/packaged_http.py", "127.0.0.1:8080"]
+
+
+def journey_command(selection, root=ROOT):
+    extra = ["--extended"] if selection == "extended" else ["--case", selection]
+    return ["mise", "-C", str(root), "run", "--skip-tools", "--skip-deps", "--output", "interleave", "--quiet",
+            "blood-journey-public", "--", *extra]
+
+
+def journey_env(runtime, target):
+    return {**os.environ, "BLOOD_IMAGE": runtime, "BLOOD_PLATFORM": target,
+            "MISE_OFFLINE": "1", "MISE_AUTO_INSTALL": "0", "PYTHONDONTWRITEBYTECODE": "1"}
+
+
+def browser_command(runtime, web_image, target):
+    return ["python3", "-B", "blood/tests/browser.py", "--image", runtime,
+            "--web-image", web_image, "--platform", target]
+
+
+def safe_error(output, fallback="see command output"):
+    for line in reversed(output.splitlines()):
+        text = line.strip()[:200]
+        if not text or text.startswith(("Traceback", "File ", "at ")):
+            continue
+        if any(word in text.lower() for word in
+               ("secret", "token", "bearer", "authorization", "password", "api_key", "webhook")):
+            continue
+        if SAFE.fullmatch(text):
+            return text
+    return fallback
+
+
+def smoke(command, timeout, label, env=None):
+    try:
+        result = subprocess.run(command, cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True, errors="replace", timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise Failure(f"{label} timed out") from None
+    except OSError:
+        raise Failure(f"{label} could not start") from None
+    check(result.returncode == 0,
+          f"{label} exited {result.returncode}: {safe_error(result.stdout)}")
+    return result.stdout
+
+
+def docker(*args, timeout=30):
+    try:
+        result = subprocess.run(["docker", *args], cwd=ROOT, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                text=True, errors="replace", timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise Failure(f"docker {args[0]} timed out") from None
+    except OSError:
+        raise Failure("could not communicate with Docker") from None
+    check(result.returncode == 0, f"docker {args[0]} failed with status {result.returncode}")
+    check(len(result.stdout) <= 65536, "docker output exceeded bounds")
+    return result.stdout.strip()
+
+
+def read_cidfile(path):
+    path = Path(path)
+    if not path.exists():
+        return None
+    value = path.read_text().strip()
+    check(bool(CID.fullmatch(value)), "invalid container ID")
+    return value
+
+
+def cleanup_owned(owned):
+    errors = []
+    for cid in reversed(list(dict.fromkeys(owned))):
+        try:
+            docker("rm", "-f", cid, timeout=30)
+        except Failure:
+            try:
+                if docker("ps", "-aq", "--filter", "id=" + cid, timeout=30):
+                    errors.append(f"container {cid[:12]} was not removed")
+            except Failure:
+                errors.append(f"container {cid[:12]} cleanup unknown")
+    return errors
+
+
+@contextmanager
+def owned_containers():
+    owned, failure = [], None
+    try:
+        yield owned
+    except BaseException as error:
+        failure = error
+    finally:
+        errors = cleanup_owned(owned)
+    if errors:
+        message = "cleanup failed: " + "; ".join(errors)
+        raise Failure(f"{failure}; {message}") if failure else Failure(message)
+    if failure is not None:
+        raise failure
+
+
+def launch(owned, cidfile, command, timeout, label):
+    try:
+        output = smoke(command, timeout, label)
+    finally:
+        cid = read_cidfile(cidfile)
+        if cid is not None:
+            owned.append(cid)
+    check(cid is not None, f"{label}: missing container ID")
+    return output, cid
+
+
+def build_image(kind, target, scratch):
+    iidfile = scratch / (kind + ".iid")
+    smoke(build_command(kind, target, iidfile), BUILD_TIMEOUT, f"{kind} image build")
+    return parse_iidfile(iidfile)
+
+
+def verify_image(kind, image, target):
+    fmt = {"runtime": "{{.Id}} {{.Os}}/{{.Architecture}} {{json .Config.Entrypoint}} {{.Config.User}}",
+           "fixture": "{{.Id}} {{.Os}}/{{.Architecture}} {{json .Config.Entrypoint}}",
+           "web": "{{.Id}} {{.Os}}/{{.Architecture}}"}[kind]
+    check_image_metadata(kind, image, target, docker("image", "inspect", "--format", fmt, image))
+
+
+def probe_runtime_image(runtime, target, scratch):
+    with owned_containers() as owned:
+        output, _ = launch(owned, scratch / "runtime.cid",
+                           runtime_probe_command(runtime, target, scratch / "runtime.cid"),
+                           120, "runtime probe")
+        check("runtime package checks passed" in output.splitlines(),
+              "runtime image checks did not complete")
+
+
+def check_top(output):
+    lines = [line for line in output.splitlines() if line.strip()]
+    fields = lines[1].split() if len(lines) == 2 else []
+    check(bool(fields) and len(fields) >= 8 and fields[0] in ("65532", "hearthd"),
+          "expected one UID 65532 daemon process")
+    check("hearthd" in lines[1] and "nats" not in lines[1].lower(), "unexpected process")
+
+
+def check_command(path, args_json):
+    check(path == "/usr/local/bin/hearthd", "container path is not hearthd")
+    try:
+        args = json.loads(args_json)
+    except ValueError:
+        raise Failure("container args malformed") from None
+    check(isinstance(args, list) and all(isinstance(v, str) for v in args), "container args malformed")
+    if args[:1] == [path]:
+        args = args[1:]
+    check(args == EXPECTED_ARGS, "container args are not packaged CLI create")
+
+
+def check_pid1(status_text):
+    fields = dict(line.partition(":")[::2] for line in status_text.splitlines() if ":" in line)
+    check(fields.get("Name", "").strip() == "hearthd", "process 1 is not hearthd")
+    for key in ("Uid", "Gid"):
+        values = fields.get(key, "").split()
+        check(len(values) == 4 and all(v == "65532" for v in values), f"process 1 {key} is not 65532")
+
+
+def check_data_stats(directory, database):
+    match = re.fullmatch(r"(\d+) (\d+) ([0-7]{3,4}) directory", directory.strip())
+    check(match is not None, "unexpected DB directory metadata")
+    owner, group, mode = match.groups()
+    check(owner == group == "65532" and int(mode, 8) == 0o700, "DB directory is not private UID 65532")
+    match = re.fullmatch(r"(\d+) (\d+) ([0-7]{3,4}) regular file (\d+)", database.strip())
+    check(match is not None, "database was not created by CLI create")
+    owner, group, mode, size = match.groups()
+    check(owner == group == "65532" and int(mode, 8) == 0o600 and int(size) > 0,
+          "database file is not private mode 600 UID 65532")
+
+
+def check_daemon_inspect(readonly, network, privileged, tmpfs_json, ports):
+    check(readonly == "true" and network == "none" and privileged == "false",
+          "daemon filesystem/network/isolation differs")
+    try:
+        tmpfs = json.loads(tmpfs_json)
+    except ValueError:
+        raise Failure("tmpfs metadata malformed") from None
+    check(isinstance(tmpfs, dict) and "/data" in tmpfs, "missing private DB tmpfs")
+    options = set(str(tmpfs["/data"]).split(","))
+    for token in ("rw", "noexec", "nosuid", "nodev", "uid=65532", "gid=65532", "mode=0700"):
+        check(token in options, f"DB tmpfs missing {token}")
+    check(any(o.startswith("size=") and o.endswith("m") for o in options), "DB tmpfs size unbounded")
+    check(ports.strip() == "", "daemon published a host port")
+
+
+def check_http(output):
+    lines = [line.strip() for line in output.splitlines()]
+    check(not any(line.startswith("Cleanup failed:") for line in lines), "fixture cleanup failed")
+    check(sum(line == HTTP_VERDICT for line in lines) == 1, "missing packaged HTTP verdict")
+
+
+def verify_journey_output(output, selection):
+    lines = [line.strip() for line in output.splitlines() if line.strip()]
+    check(not any(line.startswith("Cleanup failed:") for line in lines), f"{selection}: cleanup failed")
+    check(not any(re.search(r"(?<![-\w])skip(?:ped|ping)?\b", line, re.I) for line in lines),
+          f"{selection}: skip reported")
+    check(sum(line == "PASS" for line in lines) == 1, f"{selection}: missing PASS verdict")
+    if selection == "extended":
+        expected = list(DEFAULT_EVENTS)
+        for case in EXTENDED_CASES:
+            expected += ["Running " + case, *CASE_EVENTS[case]]
+    else:
+        check(selection in CASE_EVENTS, f"unknown journey case {selection}")
+        expected = ["Running " + selection, *CASE_EVENTS[selection]]
+    expected.append("PASS")
+    events = [line for line in lines
+              if line.startswith(("Running ", "START ")) or line in ("STOP", "KILL", "PASS")]
+    check(events == expected, f"{selection}: lifecycle or verdict mismatch")
+
+
+def check_browser(output):
+    lines = [line.strip() for line in output.splitlines()]
+    check(not any(line.startswith("Cleanup failed:") for line in lines), "browser cleanup failed")
+    check(sum(line == "PASS browser" for line in lines) == 1, "missing browser PASS verdict")
+
+
+def run_runtime(runtime, fixture, target, scratch, tests):
+    with owned_containers() as owned:
+        output, daemon = launch(owned, scratch / "daemon.cid",
+                                daemon_command(runtime, target, scratch / "daemon.cid"),
+                                60, "daemon start")
+        check(output.strip() == daemon, "daemon container ID mismatch")
+        output, _ = launch(owned, scratch / "loopback.cid",
+                           fixture_command(fixture, target, daemon, scratch / "loopback.cid"),
+                           90, "loopback probe")
+        check("loopback ok" in output.splitlines(), "loopback probe did not complete")
+        check_top(docker("top", daemon))
+        check_command(docker("inspect", "--format", "{{.Path}}", daemon),
+                      docker("inspect", "--format", "{{json .Args}}", daemon))
+        check_daemon_inspect(
+            docker("inspect", "--format", "{{.HostConfig.ReadonlyRootfs}}", daemon),
+            docker("inspect", "--format", "{{.HostConfig.NetworkMode}}", daemon),
+            docker("inspect", "--format", "{{.HostConfig.Privileged}}", daemon),
+            docker("inspect", "--format", "{{json .HostConfig.Tmpfs}}", daemon),
+            docker("port", daemon))
+        check_pid1(docker("exec", daemon, "cat", "/proc/1/status"))
+        check_data_stats(docker("exec", daemon, "stat", "-c", "%u %g %a %F", "/data"),
+                         docker("exec", daemon, "stat", "-c", "%u %g %a %F %s", "/data/db"))
+        probe = docker("exec", daemon, "/bin/sh", "-c", ROOTFS_PROBE)
+        check("readonly ok" in probe.splitlines(), "rootfs read-only or DB dir writable check failed")
+        output, _ = launch(owned, scratch / "http.cid",
+                           fixture_command(fixture, target, daemon, scratch / "http.cid", tests),
+                           180, "packaged HTTP")
+        check_http(output)
+        check_top(docker("top", daemon))
+        docker("kill", "--signal", "SIGTERM", daemon, timeout=30)
+        status = docker("wait", daemon, timeout=STOP_TIMEOUT)
+        check(status == "0", f"daemon did not exit cleanly after SIGTERM: {status}")
+
+
+def run_journeys(runtime, target):
+    env = journey_env(runtime, target)
+    for selection in ("extended", *EXTRA_CASES):
+        label = "blood-journey " + ("--extended" if selection == "extended" else "--case " + selection)
+        verify_journey_output(smoke(journey_command(selection), JOURNEY_TIMEOUT, label, env), selection)
+
+
+def run_browser(runtime, web_image, target):
+    check_browser(smoke(browser_command(runtime, web_image, target), 600, "browser smoke"))
+
+
+def run(args):
+    target = resolve_platform(args.platform)
+    backend, browser = not args.browser_only, not args.backend_only
+    with tempfile.TemporaryDirectory(prefix="hearth-package-") as directory:
+        scratch = Path(directory)
+        runtime = build_image("runtime", target, scratch)
+        verify_image("runtime", runtime, target)
+        fixture = web = None
+        if backend:
+            fixture = build_image("fixture", target, scratch)
+            verify_image("fixture", fixture, target)
+        if browser:
+            web = build_image("web", target, scratch)
+            verify_image("web", web, target)
+        if backend:
+            probe_runtime_image(runtime, target, scratch)
+            run_runtime(runtime, fixture, target, scratch, ROOT / "blood/tests")
+            run_journeys(runtime, target)
+        if browser:
+            run_browser(runtime, web, target)
+    return target, backend, browser
+
+
+def interrupt(signum, frame):
+    raise SystemExit("Package check interrupted")
+
+
+def main(argv=None):
+    args = arguments(argv)
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(sig, interrupt)
+    try:
+        target, backend, browser = run(args)
+    except (Failure, OSError, UnicodeError) as error:
+        print("FAIL: " + str(error), file=sys.stderr)
+        return 1
+    print(f"PASS package check {target} backend={'pass' if backend else 'off'} "
+          f"browser={'pass' if browser else 'off'}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

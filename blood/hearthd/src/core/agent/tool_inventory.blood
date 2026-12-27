@@ -1,0 +1,70 @@
+namespace hearthd.core.agent
+
+pub struct ToolInventory {
+    priv guide: Guidance
+    priv active: Vec<ModelTool>
+    priv deferred: Vec<ModelTool>
+    priv selected: Set<str>
+}
+
+/// Supply tools.bridged() names and a proposal definition only for an open draft.
+pub fn ToolInventory.new(mcp_catalog: str, bridged: Vec<str>, move ask_user: ModelTool,
+    move compose: ModelTool, move proposal: Option<ModelTool>, move guide: Guidance) -> ToolInventory fails { ModelError } {
+    if ask_user.name != "ask_user" || compose.name != "compose_view" { fail .InvalidTool }
+    let active: Vec<ModelTool> = [move ask_user]
+    if proposal is .Some(tool) {
+        if tool.name != "propose_automation_changes" { fail .InvalidTool }
+        active.push(tool)
+    }
+    active.push(ModelTool {
+        name: "skill",
+        description: "Load bundled instructions before automation authoring. Available skill: hearth-automations: ${guide.description}",
+        input_schema: r#"{"type":"object","properties":{"skill":{"type":"string"}},"required":["skill"]}"#,
+    })
+    active.push(ModelTool {
+        name: "tool_search",
+        description: "Load deferred tools before calling them. Use select:name1,name2 or keywords (+ requires a match). Keyword searches return up to five tools by default.",
+        input_schema: r#"{"type":"object","properties":{"query":{"type":"string"},"max_results":{"type":"integer"}},"required":["query"]}"#,
+    })
+    let deferred: Vec<ModelTool> = [move compose]
+    let rows = std.json.decode<Vec<Map<str, std.json.Value>>>(mcp_catalog) ?? fail .InvalidTool
+    for row in rows {
+        let .Some(.Str(name)) = row.get_view("name") else { fail .InvalidTool }
+        if !bridged.contains(name) || name == "present_view" || name == "create_automation" || name == "replace_automation" { continue }
+        let .Some(.Str(description)) = row.get_view("description") else { fail .InvalidTool }
+        let .Some(schema) = row.get_view("inputSchema") else { fail .InvalidTool }
+        if !(schema is .Object { .. }) { fail .InvalidTool }
+        let tool = ModelTool { name: name.clone(), description: description.clone(), input_schema: std.json.encode(schema) }
+        match name {
+            "list_devices" | "get_device" | "list_entities" | "get_entity" | "list_labels" => active.push(move tool),
+            _ => deferred.push(move tool),
+        }
+    }
+    ToolInventory { guide: move guide, active, deferred, selected: Set.new() }
+}
+
+pub fn ToolInventory.visible(inv: ToolInventory) -> [ModelTool] {
+    inv.active.view_of()
+}
+
+priv fn activate(mut inv: ToolInventory, names: [str]) {
+    for tool in inv.deferred {
+        for name in names {
+            if name == tool.name && inv.selected.insert(name.clone()) { inv.active.push(tool.clone()) }
+        }
+    }
+}
+
+@derive(std.Json)
+priv struct Matches { matches: Option<Vec<str>> }
+
+/// Restore selections from retained, repaired history into a fresh inventory.
+pub fn ToolInventory.restore(mut inv: ToolInventory, history: [Message]) {
+    for message in history {
+        if message is .Tool { name, content, modeled_failure, .. } && name == "tool_search" && !modeled_failure {
+            if (try std.json.decode<Matches>(content)) is .Ok(result) && result.matches is .Some(names) {
+                activate(mut inv, names)
+            }
+        }
+    }
+}

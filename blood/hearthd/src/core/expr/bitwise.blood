@@ -1,0 +1,27 @@
+namespace hearthd.core.expr
+
+@overflow(wrap)
+priv fn bitwise(name: str, args: [Value]) -> Value fails { EvalError } {
+    let arity: u64 = if name == "bitnot" { 1 } else { 2 }
+    if args.len() != arity { fail .Runtime }
+    let .Integer(x) = args[0] else { fail .Runtime }
+    if name == "bitnot" { return .Integer(~x) }
+    let .Integer(y) = args[1] else { fail .Runtime }
+    match name {
+        "bitand" => return .Integer(x & y)
+        "bitor" => return .Integer(x | y)
+        "bitxor" => return .Integer(x ^ y)
+        "bitnand" => return .Integer(x & ~y)
+        _ => {}
+    }
+    if y < 0 { fail .Runtime }
+    if y >= 64 {
+        if name == "bitshr" && x < 0 { return .Integer(-1) }
+        return .Integer(0)
+    }
+    match name {
+        "bitshl" => .Integer(x << y)
+        "bitshr" => .Integer(x >> y)
+        _ => .Integer((x.to_u64() >> y.to_u64()).to_i64())
+    }
+}

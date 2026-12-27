@@ -1,0 +1,199 @@
+namespace hearthd.core.expr
+
+// An owned slot also copies descendant slots, keys and text.
+priv fn charge_slot(v: Value, depth: u64, mut b: Budget) fails { EvalError } {
+    if depth > 64 { fail .Limit }
+    b.charge(1)?
+    match v {
+        .Text(s) => b.charge(s.len())?
+        .Array(xs) => {
+            for x in xs { charge_slot(x, depth + 1, mut b)? }
+        }
+        .Object(m) => {
+            for k in m.keys_view() {
+                b.charge(k.len())?
+                let .Some(x) = m.get_view(k) else { fail .Runtime }
+                charge_slot(x, depth + 1, mut b)?
+            }
+        }
+        _ => ()
+    }
+}
+
+priv fn selected_item(v: Value, key: Value, mut b: Budget) -> Value fails { EvalError } {
+    match v {
+        .Object(m) => {
+            let k: str = match key {
+                .Text(s) => {
+                    b.charge(s.len())?
+                    s.clone()
+                }
+                .Nil => ""
+                _ => fail .Runtime
+            }
+            let .Some(x) = m.get_view(k) else { return .Nil }
+            charge_slot(x, 1, mut b)?
+            x.to_owned()
+        }
+        .Array(xs) => {
+            let i = offset(index_number(key)?, xs.len())
+            if i < 0 || i >= xs.len().to_i64() { return .Nil }
+            charge_slot(xs[i.to_u64()], 1, mut b)?
+            xs[i.to_u64()].clone()
+        }
+        .Text(s) => {
+            let i = offset(index_number(key)?, s.len())
+            if i < 0 || i >= s.len().to_i64() { return .Nil }
+            .Integer(s.byte(i.to_u64()).to_i64())
+        }
+        _ => .Nil
+    }
+}
+
+priv fn append_leaves(xs: [Value], depth: u64, mut out: Vec<Value>, mut b: Budget) fails { EvalError } {
+    if depth > 64 { fail .Limit }
+    for x in xs {
+        if x is .Array(children) {
+            b.charge(1)?
+            append_leaves(children, depth + 1, mut out, mut b)?
+        } else {
+            charge_slot(x, 1, mut b)?
+            out.push(x.clone())
+        }
+    }
+}
+
+priv fn object_items(name: str, v: Value, mut b: Budget) -> Value fails { EvalError } {
+    let .Object(m) = v else { fail .Runtime }
+    let out: Vec<Value> = []
+    for k in m.keys_view() {
+        if name != "values" {
+            b.charge(1)?
+            b.charge(k.len())?
+        }
+        if name == "keys" {
+            out.push(.Text(k.clone()))
+            continue
+        }
+        let .Some(x) = m.get_view(k) else { fail .Runtime }
+        charge_slot(x, 1, mut b)?
+        if name == "values" {
+            out.push(x.to_owned())
+        } else {
+            b.charge(1)?
+            out.push(.Array([.Text(k.clone()), x.to_owned()]))
+        }
+    }
+    .Array(move out)
+}
+
+priv fn collect_fields(name: str, args: [Value], mut b: Budget) -> Value fails { EvalError } {
+    let out: Map<str, Value> = Map.new()
+    if name == "fromPairs" {
+        let .Array(pairs) = args[0] else { fail .Runtime }
+        for pair in pairs {
+            let .Array(items) = pair else { fail .Runtime }
+            if items.len() != 2 { fail .Runtime }
+            let .Text(k) = items[0] else { fail .Runtime }
+            b.charge(k.len())?
+            charge_slot(items[1], 1, mut b)?
+            out.insert(k.clone(), items[1].clone())
+        }
+    } else {
+        for arg in args {
+            let .Object(m) = arg else { fail .Runtime }
+            for k in m.keys_view() {
+                let .Some(x) = m.get_view(k) else { fail .Runtime }
+                b.charge(k.len())?
+                charge_slot(x, 1, mut b)?
+                out.insert(k.clone(), x.to_owned())
+            }
+        }
+    }
+    .Object(move out)
+}
+
+priv fn item_order(a: Value, b: Value) -> Ordering fails { EvalError } {
+    if a is .Text(s) && b is .Text(t) { return s.cmp(t) }
+    if a is .Duration(i) && b is .Duration(j) { return i.cmp(j) }
+    if a is .Integer(i) && b is .Integer(j) {
+        if i < j { return .Less }
+        if i > j { return .Greater }
+        return .Equal
+    }
+    let x = as_real(a)?
+    let y = as_real(b)?
+    if x < y { return .Less }
+    if x > y { return .Greater }
+    .Equal
+}
+
+priv fn array_builtin(name: str, args: [Value], mut budget: Budget) -> Value fails { EvalError } {
+    let n = args.len()
+    let valid = match name {
+        "get" | "take" => n == 2
+        "sort" => n == 1 || n == 2
+        "merge" => n >= 2
+        "concat" => n >= 1
+        "first" | "last" | "keys" | "values" | "toPairs" | "fromPairs" | "reverse" | "uniq" | "flatten" => n == 1
+        _ => false
+    }
+    if !valid { fail .Runtime }
+    if name == "get" { return selected_item(args[0], args[1], mut budget)? }
+    if name == "first" || name == "last" {
+        if args[0] is .Object(_) { return .Nil }
+        let index: i64 = if name == "first" { 0 } else { -1 }
+        return selected_item(args[0], .Integer(index), mut budget)?
+    }
+    if name == "keys" || name == "values" || name == "toPairs" {
+        return object_items(name, args[0], mut budget)?
+    }
+    if name == "merge" || name == "fromPairs" { return collect_fields(name, args, mut budget)? }
+    let out: Vec<Value> = []
+    if name == "concat" {
+        for arg in args {
+            let .Array(items) = arg else { fail .Runtime }
+            for x in items {
+                charge_slot(x, 1, mut budget)?
+                out.push(x.clone())
+            }
+        }
+        if out.is_empty() { return .Nil }
+        return .Array(move out)
+    }
+    let .Array(xs) = args[0] else { fail .Runtime }
+    if name == "flatten" {
+        append_leaves(xs, 1, mut out, mut budget)?
+        return .Array(move out)
+    }
+    let count = xs.len()
+    if name == "take" {
+        let .Integer(limit) = args[1] else { fail .Runtime }
+        if limit < 0 { fail .Runtime }
+        count = std.num.min(count, limit.to_u64())
+    }
+    let desc = false
+    if name == "sort" && n == 2 {
+        let .Text(order) = args[1] else { fail .Runtime }
+        if order != "asc" && order != "desc" { fail .Runtime }
+        desc = order == "desc"
+    }
+    for i in 0..count {
+        let j = if name == "reverse" { count - i - 1 } else { i }
+        charge_slot(xs[j], 1, mut budget)?
+        if name == "uniq" {
+            budget.charge(out.len())?
+            let seen = for prior in out {
+                if equal_values(prior, xs[j], false) { break true }
+            } else { false }
+            if seen { continue }
+        }
+        out.push(xs[j].clone())
+    }
+    if name == "sort" {
+        out.sort_by { a, b =>
+            if desc { item_order(b, a)? } else { item_order(a, b)? }
+        }?
+    }
+    .Array(move out)
+}

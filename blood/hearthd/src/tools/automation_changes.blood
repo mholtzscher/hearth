@@ -1,0 +1,91 @@
+namespace hearthd.tools
+
+priv enum Placement {
+    Adjacent { anchor: str, after: bool },
+    Into { owner: str, key: str, end: bool },
+}
+
+priv enum DraftChange {
+    Set { target: str, path: Vec<str>, value: DraftNode },
+    Remove { target: str, path: Vec<str> },
+    Insert { at: Placement, value: DraftNode },
+    Relocate { target: str, at: Placement },
+}
+
+priv struct PatchError { code: str }
+
+priv fn patch_error(code: str) -> PatchError { PatchError { code: code.clone() } }
+
+priv fn valid_target(target: str) -> bool {
+    if target == "automation" { return true }
+    let parts = target.split(":")
+    if parts.len() != 2 { return false }
+    let ids = parts[1].split("/")
+    for id in ids {
+        if (try sdk.BindingKey.parse(id)).is_err() { return false }
+    }
+    if parts[0] == "branch" { return ids.len() == 2 }
+    ids.len() == 1 && (parts[0] == "trigger" || parts[0] == "step")
+}
+
+priv fn placement(node: DraftNode) -> Placement fails { PatchError } {
+    let bad = patch_error("invalid_position")
+    let .Fields(fields) = node else { fail bad }
+    if fields.len() == 1 {
+        let after = fields.contains("after")
+        let anchor = draft_text(node, if after { "after" } else { "before" })
+        if anchor == "automation" || !valid_target(anchor) { fail bad }
+        return .Adjacent { anchor: move anchor, after }
+    }
+    let pos = draft_text(node, "position")
+    if fields.len() != 2 || (pos != "start" && pos != "end") { fail bad }
+    let end = pos == "end"
+    let into = draft_text(node, "into")
+    if into == "steps" || into == "triggers" { return .Into { owner: "automation", key: move into, end } }
+    if into.starts_with("branch:") && valid_target(into) { return .Into { owner: move into, key: "steps", end } }
+    let parts = into.split("/")
+    if parts.len() != 2 || !into.starts_with("step:") || !valid_target(parts[0]) { fail bad }
+    let arms: Vec<str> = ["then", "else", "default", "branches"]
+    if !arms.contains(parts[1]) { fail bad }
+    .Into { owner: parts[0].clone(), key: parts[1].clone(), end }
+}
+
+priv fn pointer_tokens(pointer: str) -> Vec<str> fails { PatchError } {
+    if pointer.is_empty() { return [] }
+    if !pointer.starts_with("/") { fail patch_error("invalid_pointer") }
+    let path: Vec<str> = []
+    let tokens = pointer[1..pointer.len()].clone().split("/")
+    for token in tokens {
+        if token.replace("~0", "").replace("~1", "").contains("~") { fail patch_error("invalid_pointer") }
+        path.push(token.replace("~1", "/").replace("~0", "~"))
+    }
+    move path
+}
+
+priv fn decode_change(node: DraftNode) -> DraftChange fails { PatchError } {
+    let bad = patch_error("invalid_change")
+    let .Fields(fields) = node else { fail bad }
+    let op = draft_text(node, "op")
+    let target = draft_text(node, "target")
+    let n = fields.len()
+    let has_pointer = fields.get_view("pointer") is .Some(.Scalar(.Str(_)))
+    let valid = match op {
+        "set" => n == 4 && has_pointer && fields.contains("target") && fields.contains("value"),
+        "remove" => fields.contains("target") && (n == 2 || (n == 3 && has_pointer)),
+        "insert" => n == 3 && fields.contains("at") && fields.contains("value"),
+        "move" => n == 3 && fields.contains("at") && fields.contains("target"),
+        _ => false,
+    }
+    if !valid { fail bad }
+    let path = pointer_tokens(draft_text(node, "pointer"))?
+    if op == "remove" && has_pointer && path.is_empty() { fail patch_error("invalid_pointer") }
+    if op != "insert" && !valid_target(target) { fail patch_error("invalid_target") }
+    if op == "remove" { return .Remove { target: move target, path: move path } }
+    if op == "set" {
+        return .Set { target: move target, path: move path, value: fields.lookup("value") ?? fail bad }
+    }
+    let .Some(dest) = fields.get_view("at") else { fail bad }
+    let at = placement(dest)?
+    if op == "move" { return .Relocate { target: move target, at: move at } }
+    .Insert { at: move at, value: fields.lookup("value") ?? fail bad }
+}

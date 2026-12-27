@@ -104,7 +104,7 @@ The dashboard also provides an editor for definitions and a history view.
   alternative has `id`, `conditions`, and a nonempty `steps` sequence. It may
   have a nonempty `default` sequence.
 - Omit `else` or `default` for no action on a false/no-match result. An explicit
-  empty array or null is invalid. Go callers use nil for an omitted optional arm.
+  empty array or null is invalid.
 - Any sequence can contain Commands, If Steps, and Choose Steps. After a selected
   sequence completes, execution continues with the following surrounding Step.
   An all-false construct without a fallback is a successful no-op.
@@ -140,10 +140,10 @@ resulting Runs with `GET /v1/automations/{automation_id}/history`.
 
 The required Trigger array may be empty, including in manually invoked
 definitions. Present Step sequences and Choose alternatives must be nonempty.
-The [definition schema](../../internal/modules/automations/automation-definition.schema.json)
-and [definition validation](../../internal/modules/automations/definition_validation.go)
-own the current bounds; the [branching](../../internal/modules/automations/branching.go)
-and [Condition](../../internal/modules/automations/conditions.go) implementations
+The [definition schema](../../contracts/automations/v1/automation-definition.schema.json)
+and [definition validation](../../blood/hearthd/src/core/automations/definition.blood)
+own the current bounds; the [branch parser](../../blood/hearthd/src/core/automations/branch_mapping.blood)
+and [Condition implementation](../../blood/hearthd/src/core/automations/conditions.blood)
 also bound tree depth and node counts.
 
 Count all defined nodes, including unselected arms. Top-level Steps are at depth
@@ -187,22 +187,25 @@ Unselected nested Steps have neither reads nor decision records.
 | --- | --- |
 | `branch_condition_unknown` | An evaluated root was unknown, such as missing or expired evidence |
 | `branch_state_read_failed` | State acquisition failed or exceeded its deadline |
-| `branch_snapshot_incomplete` | The returned batch did not cover every requested Entity |
+| `branch_snapshot_incomplete` | Retained historical code for an incomplete batch; current Blood reads do not emit it |
 | `branch_state_corrupt` | Stored State or supplied State evidence was corrupt |
 
-A batch read failure fails the construct even if an earlier Trigger-only
-alternative would otherwise match. Each branch read and decision write has a
-five-second bound. Read errors are errors, not false or unknown Conditions.
-Core commits unknown/error evidence and Run failure atomically. It retains only
-fully evaluated alternatives, never a failed tree's partial evidence.
+A State read failure fails the construct even if an earlier Trigger-only
+alternative would otherwise match. Branch State reads and decision writes run
+within the Run transition's five-second write budget. Read errors are errors,
+not false or unknown Conditions. Core commits unknown/error evidence and Run
+failure atomically. It retains only fully evaluated alternatives, never a
+failed tree's partial evidence.
 
 Core commits a selection decision before attempting its children. If that write
-fails or its commit is ambiguous, Core dispatches no selected Command and makes
-one bounded, atomic interruption attempt for only that Run, then logs. It never
-retries cleanup or execution, rewrites a committed decision, closes module
-admission, or fails readiness for this operation fault. If cleanup fails, the
-affected Automation may stay busy until startup recovery; independent Automations
-can proceed after their own admission writes succeed.
+fails or its commit is ambiguous, Core dispatches no selected Command and starts
+one Run-scoped cleanup under the same five-second write budget; SQLite busy may
+be retried within that budget. It never re-executes a selected effect, rewrites
+a committed decision, closes module admission, or fails readiness for this
+operation fault. If cleanup cannot establish interruption, Core logs
+`automation run cleanup failed` or `automation run outcome uncertain`; the
+affected Automation may stay busy until startup recovery, while independent
+Automations can proceed after their own admission writes succeed.
 Expected unknown evidence fails only its Run, not readiness.
 
 A selected Command failure stops the Run. There is no fallback after selection,
@@ -245,53 +248,36 @@ removes decision rows with their parent Run under the existing retention policy.
 
 ## Compatibility and rollback
 
-The definition schema ID is `urn:hearth:schema:automation-definition:v1`.
-Every Step requires `kind`, including `"kind":"command"`. Comparisons accept
-only `value_pointer`, not the former `pointer` alias. Old exported definitions
-must be updated before submission; the public decoder has no legacy fallback.
+The definition JSON Schema in
+[contracts/automations/v1/automation-definition.schema.json](../../contracts/automations/v1/automation-definition.schema.json)
+declares `$id: urn:hearth:schema:automation-definition:v1`. Every Step requires
+`kind`, including `"kind":"command"`. Comparisons accept only `value_pointer`,
+not the former `pointer` alias. Old exported definitions must be updated before
+submission; the public decoder has no legacy fallback.
 
-Back up the SQLite database before upgrading. Historical startup migration
-`00017_automation_definition_size.sql` adds `"kind":"command"` to implicit
-Command Steps in stored definitions and retained Run snapshots, including nested
-If/Choose sequences. It preserves revisions, timestamps, Step order, parameters,
-and execution evidence; already-current documents are untouched. This repairs
-the first-tick scheduler failure after upgrading a database with old definitions,
-without resetting household data or replaying Commands.
+Run, Skip, and summary responses require `cause`: `manual`, `schedule`,
+`device_fact` with a `fact`, `sequence`, or `invocation` with parent Automation,
+Run, and Step IDs. Run and Skip detail includes `cause.evidence` for
+`sequence`. Observation Facts expose `observation_id`, `disposition`, `value`,
+and optional `previous_value`; Entity Event Facts expose `event_id` and `name`.
+An absent previous value differs from JSON null. State leaf evidence has
+`kind: "entity_state"`. Condition decisions require a `bypass_requested` flag
+consistent with their mode.
 
-The old version 14 failed when otherwise-valid documents already filled the
-64 KiB limit. It is now a no-op checkpoint; version 17 repairs both databases
-waiting for 14 and those that already applied it. The raw, normalized, and
-SQLite definition/snapshot limit at that checkpoint was 66,080 bytes: exactly 64 KiB plus the
-544 bytes needed for 32 new Command kinds. Tree and leaf limits are unchanged.
-This is a small size-policy expansion, not a legacy public decoder.
-
-The migration keeps checks and foreign keys enabled, preserving holds and all
-Run children during the table rebuilds. It does not repair arbitrary invalid
-documents or the former `pointer` alias. A failed rebuild or rewrite rolls back
-the entire migration. Down retains canonical kinds and the size allowance;
-returning to an older binary requires a matching pre-upgrade backup, not a
-schema downgrade. Never truncate parameters or delete retained records to fit.
-
-History uses `urn:hearth:schema:automation-history:v1`. Run, Skip, and summary
-responses require `cause`: `manual`, `schedule`, `device_fact` with a `fact`,
-`sequence`, or `invocation` with parent Automation, Run, and
-Step IDs. Run and Skip detail includes `cause.evidence` for `sequence`.
-Observation Facts expose `observation_id`,
-`disposition`, `value`, and optional `previous_value`; Entity Event Facts expose
-`event_id` and `name`. An absent previous value differs from JSON null. State
-leaf evidence has `kind: "entity_state"`. Condition decisions require a
-`bypass_requested` flag consistent with their mode.
-
-Migration `00010_automation_branch_decisions.sql` adds only the decision child
-table and preserves existing history. Its Down drops decision evidence only.
-It does not remove branching definitions or convert Run snapshots for older
-binaries. Returning to an older binary requires its matching database and
-frontend. Down/Up does not recover dropped evidence.
-
-Migration 23 preserves post-22 revisions and executions, retaining literal
-definitions byte-for-byte. It does not manufacture prior value evidence. Restore a
-matching backup for binary rollback; see [the expression guide](../reference/automation-expressions.md).
+Fresh Blood storage is created only by explicit `--create`; stopped synthetic
+Goose36 originals convert offline with
+`hearthd migrate --from SOURCE --to TARGET` into a new path. Retained definition
+revisions are validated and copied byte-for-byte with retained history and
+execution evidence; old values remain `legacy_unavailable`. There are no
+numbered in-place migrations, resets, or Down conversions. Keep the stopped
+source or a matching pre-upgrade backup with its older binary for rollback; an
+older binary must not open the migrated target. See the
+[expression guide](../reference/automation-expressions.md) and
+[revision storage guide](../reference/automation-definition-revisions.md).
 
 Loops, parallel groups, Run queues, cancellation APIs, and resumption remain out
-of scope. See the [module ownership guide](../../internal/modules/automations/README.md)
+of scope. See the
+[branch evaluation](../../blood/hearthd/src/core/automations/branch_evaluation.blood),
+[execution cursor](../../blood/hearthd/src/core/automations/execution_cursor.blood),
+and [automation storage schema](../../blood/hearthd/src/storage/automations_schema.blood)
 for implementation boundaries.

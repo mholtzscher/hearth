@@ -1,0 +1,50 @@
+namespace hearthd.api
+
+pub struct Response { pub status: i32, pub content_type: str, pub body: str, pub location: Option<str> = .None }
+
+pub fn json(status: i32, move body: str) -> Response {
+    Response { status, content_type: "application/json", body }
+}
+
+@derive(std.Json)
+priv struct Problem {
+    title: str,
+    status: i32,
+    @std.Json(omit_empty: true) detail: str = ""
+}
+
+/// Pass only public detail text, never provider errors, payloads or credentials.
+pub fn problem(status: i32, detail: str) -> Response {
+    let title = match status {
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        409 => "Conflict",
+        413 => "Request Entity Too Large",
+        415 => "Unsupported Media Type",
+        422 => "Unprocessable Entity",
+        429 => "Too Many Requests",
+        500 => "Internal Server Error",
+        503 => "Service Unavailable",
+        _ => return problem(500, "Internal Server Error")
+    }
+    let body = std.json.encode(Problem { title, status, detail: detail.clone() })
+    Response { status, content_type: "application/problem+json", body }
+}
+
+pub fn healthz() -> Response { json(200, "{\"status\":\"ok\"}") }
+
+pub fn readyz(ready: bool) -> Response {
+    if ready { json(200, "{\"status\":\"ready\"}") }
+    else { json(503, "{\"status\":\"not_ready\"}") }
+}
+
+pub fn Server.respond(mut s: Server, token: Token, move response: Response) needs { Http } fails { HttpError } {
+    send_response(mut s, token, move response) catch {
+        // The caller already completed the operation. A lost peer ends delivery.
+        HttpError.Gone => return
+        _ => ?
+    }
+}

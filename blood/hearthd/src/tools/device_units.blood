@@ -1,0 +1,10 @@
+namespace hearthd.tools
+
+priv fn read_system(p: Parameters, household: str) -> str fails { ParameterError } {
+    match p.optional_text("units")? {
+        .None => household.clone(),
+        .Some("") => household.clone(),
+        .Some("canonical") => "canonical",
+        _ => fail .ConstraintViolation("units"),
+    }
+}

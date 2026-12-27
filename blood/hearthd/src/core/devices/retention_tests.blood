@@ -1,0 +1,39 @@
+namespace hearthd.core.devices
+
+test "source retention protects current anchors and both exact cutoffs and rolls back both deletes" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.telemetry.Completion.Discard } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("retention.db")?, .Create)?
+        defer db.close()?
+        let now = std.time.parse_rfc3339("2026-01-31T00:00:00Z")?
+        let age: u64 = 691_200_000_000_000
+        let old = std.time.parse_rfc3339("2026-01-22T23:59:59.999999999Z")?
+        let run = projection_seed(mut db, old)?
+        for id in ["1","2","3"] {
+            let _ = accepted_reading(project(mut db, "one", run, observation(id, 4.0)?, old)?)?
+        }
+        db.batch("UPDATE entities SET enabled=0")?
+        let edge = std.time.parse_rfc3339("2026-01-23T00:00:00Z")?
+        let _ = no_fact(project(mut db, "one", run, observation("4", 4.0)?, edge)?)
+        db.batch("""
+            INSERT INTO entity_events
+            SELECT NULL,'evt_'||substr(observation_id,5),'one','run_01950000-0000-7000-8000-000000000001',
+                entity_id,'cor_01950000-0000-7000-8000-000000000001','press',zeroblob(32),'accepted',NULL,
+                '2025-12-31T23:59:59.999999999Z','2025-12-31T23:59:59.999999999Z',
+                CASE WHEN receive_order=1 THEN '2025-12-31T23:59:59.999999999Z' ELSE '2026-01-01T00:00:00.000000000Z' END
+            FROM observations WHERE receive_order<=2;
+            CREATE TRIGGER block BEFORE DELETE ON entity_events BEGIN SELECT RAISE(ABORT,'fault'); END;
+            """)?
+        assert (try prune_batch(mut db, now, age, 1)) is .Err(.SQLiteCode(_))
+        assert !db.transaction_open()
+        expect_projection_row(mut db, "SELECT count(*) FROM observations", [.Integer(4)])?
+        assert (try prune_batch(mut db, now, age - 1, 1)) is .Err(.InvalidInput)
+        db.batch("DROP TRIGGER block")?
+        assert prune_batch(mut db, now, age, 1)? == Pruned { observations: 1, events: 1 }
+        assert prune_batch(mut db, now, age, 1)? == Pruned { observations: 1, events: 0 }
+        assert prune_batch(mut db, now, age, 1)? == Pruned { observations: 0, events: 0 }
+        expect_projection_row(mut db, "SELECT min(receive_order),max(receive_order) FROM observations", [.Integer(3),.Integer(4)])?
+        expect_projection_row(mut db, "SELECT substr(event_id,-1) FROM entity_events", [.Text("2")])?
+    }
+}

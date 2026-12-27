@@ -1,0 +1,17 @@
+namespace hearthd.tools
+
+pub fn delete_automation(mut db: hearthd.storage.Database, p: Parameters) -> ToolResult
+    needs { hearthd.storage.SQLite } {
+    if (try p.only(["automation_id", "expected_revision"])) is .Err(e) { return invalid_parameters(e) }
+    let id = write_target(p) catch { e => return move e }
+    let revision = write_revision(p) catch { e => return move e }
+    hearthd.core.automations.delete(mut db, id, revision) catch {
+        hearthd.core.automations.ManagementError.NotFound => return missing_automation(),
+        hearthd.core.automations.ManagementError.RevisionConflict => return stale_automation(),
+        hearthd.core.automations.ManagementError.InvalidPosition |
+        hearthd.storage.StorageError.Create(_) | hearthd.storage.StorageError.InvalidInput |
+        hearthd.storage.StorageError.SQLiteCode(_) | hearthd.storage.StorageError.Parameters |
+        hearthd.storage.StorageError.InvalidColumn | hearthd.storage.StorageError.Configuration => return internal_error(),
+    }
+    success_json("{\"automation_id\":\"$id\",\"deleted_revision\":$revision,\"deleted\":true}")
+}

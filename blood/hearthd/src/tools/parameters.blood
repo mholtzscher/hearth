@@ -1,0 +1,95 @@
+namespace hearthd.tools
+
+// Keep original number tokens, including in nested operation-specific objects.
+pub struct Parameters {
+    priv source: str
+    priv keys: buf<str>
+    priv values: buf<std.json.Value>
+}
+
+priv fn check_names(value: std.json.Value) fails { ParameterError } {
+    match value {
+        .Object { keys, values } => {
+            let seen: Set<str> = Set.new()
+            for i in 0..keys.len() {
+                if !seen.insert(keys[i].clone()) { fail .InvalidJson }
+                check_names(values[i])?
+            }
+        },
+        .List(items) => {
+            for i in 0..items.len() { check_names(items[i])? }
+        },
+        _ => (),
+    }
+}
+
+pub fn Parameters.parse(document: str) -> Parameters fails { ParameterError } {
+    let value = std.json.Value.parse(document) ?? fail .InvalidJson
+    check_names(value)?
+    let .Object { keys, values } = move value else { fail .TypeMismatch("") }
+    Parameters { source: document.clone(), keys: move keys, values: move values }
+}
+
+pub fn Parameters.raw(p: Parameters, key: str) -> str fails { ParameterError } {
+    let field = std.json.Cursor.new(p.source).field(key) ?? fail .MissingProperty(key.clone())
+    let bytes = field.raw() ?? fail .InvalidJson
+    std.text.from_utf8_slice(bytes) ?? fail .InvalidJson
+}
+
+// Pass only schema-declared names to accessors; diagnostics never echo submitted keys.
+pub fn Parameters.only(p: Parameters, allowed: Vec<str>) fails { ParameterError } {
+    for i in 0..p.keys.len() {
+        if !allowed.contains(p.keys[i]) { fail .UnknownProperty(allowed.clone()) }
+    }
+}
+
+pub fn Parameters.lookup(p: Parameters, key: str) -> Option<view std.json.Value> {
+    for i in 0..p.keys.len() {
+        if p.keys[i] == key { return .Some(p.values[i]) }
+    }
+    .None
+}
+
+pub fn Parameters.required(p: Parameters, key: str) -> view std.json.Value fails { ParameterError } {
+    let .Some(value) = p.lookup(key) else { fail .MissingProperty(key.clone()) }
+    value
+}
+
+pub fn Parameters.text(p: Parameters, key: str) -> str fails { ParameterError } {
+    let .Str(s) = p.required(key)? else { fail .TypeMismatch(key.clone()) }
+    s.clone()
+}
+
+pub fn Parameters.optional_text(p: Parameters, key: str) -> Option<str> fails { ParameterError } {
+    if p.lookup(key).is_none() { return .None }
+    .Some(p.text(key)?)
+}
+
+pub fn Parameters.boolean(p: Parameters, key: str) -> bool fails { ParameterError } {
+    let .Bool(b) = p.required(key)? else { fail .TypeMismatch(key.clone()) }
+    b
+}
+
+// JSON Schema integer is mathematical: 1.0 and 10e-1 are both one.
+pub fn Parameters.integer(p: Parameters, key: str) -> i64 fails { ParameterError } {
+    let .Number(n) = p.required(key)? else { fail .TypeMismatch(key.clone()) }
+    let literal = sdk.NumberLiteral.parse(n.text) catch {
+        _ => fail .ConstraintViolation(key.clone()),
+    }
+    literal.to_i64() catch {
+        sdk.NumberError.NotInteger => fail .TypeMismatch(key.clone()),
+        _ => fail .ConstraintViolation(key.clone()),
+    }
+}
+
+// Empty arrays can clear tags; only omission leaves the selection unchanged.
+pub fn Parameters.strings(p: Parameters, key: str) -> Option<Vec<str>> fails { ParameterError } {
+    let .Some(value) = p.lookup(key) else { return .None }
+    let .List(values) = value else { fail .TypeMismatch(key.clone()) }
+    let items: Vec<str> = []
+    for i in 0..values.len() {
+        let .Str(item) = values[i] else { fail .ItemTypeMismatch(key.clone(), i) }
+        items.push(item.clone())
+    }
+    .Some(move items)
+}

@@ -1,0 +1,34 @@
+namespace hearthd.tools
+
+test "pointer escaping, appends and optional arms respect structural positions" {
+    let raw = r#"{"steps":[{"id":"a","kind":"if","else":[{"id":"b"}],"data":{"kind":"if","else":[1],"a/b~":[]}}]}"#
+    let ops = std.json.Value.parse(r#"[{"op":"remove","target":"step:b"},{"op":"remove","target":"step:a","pointer":"/data/else/0"},{"op":"set","target":"step:a","pointer":"/data/a~1b~0/-","value":true}]"#)?
+    assert apply_changes(raw, ops)? == r#"{"steps":[{"data":{"a/b~":[true],"else":[],"kind":"if"},"id":"a","kind":"if"}]}"#
+}
+
+test "nested branch destinations and disappearing move anchors" {
+    let raw = r#"{"steps":[{"kind":"choose","id":"a","branches":[{"id":"b","steps":[{"id":"x"}]}]}]}"#
+    let ops = std.json.Value.parse(r#"[{"op":"move","target":"step:x","at":{"into":"step:a/default","position":"end"}},{"op":"insert","at":{"into":"branch:a/b","position":"start"},"value":{"id":"y"}}]"#)?
+    assert apply_changes(raw, ops)? == r#"{"steps":[{"branches":[{"id":"b","steps":[{"id":"y"}]}],"default":[{"id":"x"}],"id":"a","kind":"choose"}]}"#
+    let cycle = std.json.Value.parse(r#"[{"op":"move","target":"step:a","at":{"after":"step:x"}}]"#)?
+    let .Err(issue) = try apply_changes(raw, cycle) else { fail patch_error("expected cycle error") }
+    assert issue.code == "changes[0]: invalid_position"
+}
+
+test "invalid operations identify their index before any patch is returned" {
+    let raw = r#"{"steps":[{"id":"a"}]}"#
+    let cases = [
+        r#"{"op":"remove","target":"step:a","extra":true}"#,
+        r#"{"op":"remove","target":"step:A"}"#,
+        r#"{"op":"remove","target":"step:missing"}"#,
+        r#"{"op":"remove","target":"automation","pointer":"/steps/00"}"#,
+        r#"{"op":"set","target":"step:a","pointer":"","value":{"id":"b"}}"#,
+        r#"{"op":"insert","at":{"into":"step:a/then","position":"start"},"value":{}}"#,
+    ]
+    let codes = ["invalid_change", "invalid_target", "target_not_found", "invalid_pointer", "id_mismatch", "invalid_position"]
+    for i in 0..cases.len() {
+        let ops = std.json.Value.parse("[{\"op\":\"set\",\"target\":\"automation\",\"pointer\":\"/name\",\"value\":\"New\"},${cases[i]}]")?
+        let .Err(issue) = try apply_changes(raw, ops) else { fail patch_error("expected failure") }
+        assert issue.code == "changes[1]: ${codes[i]}"
+    }
+}

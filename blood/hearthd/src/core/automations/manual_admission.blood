@@ -1,0 +1,44 @@
+namespace hearthd.core.automations
+
+pub enum ManualAdmission { Launch(Launch), Skip { id: str, reason: str }, Missing, Busy }
+
+priv fn invoke_target(mut db: hearthd.storage.Database, id: str, source: AdmissionSource, bypass: bool,
+    at: std.time.Timestamp) -> ManualAdmission needs { hearthd.storage.SQLite, std.sys.Clock, std.sys.Random }
+    fails { hearthd.storage.StorageError, std.os.Errno } {
+    let .Some(head) = read_head(mut db, id)? else { return .Missing }
+    if running_now(mut db, id)? { return .Busy }
+    let record = head.automation
+    let decision = decide_conditions(mut db, record.definition.conditions(), at, bypass, false)?
+    let suffix = std.Uuid.v7()?
+    if !decision.allows() {
+        let reason = decision.skip_reason() ?? fail .InvalidColumn
+        let skip = "ask_$suffix"
+        insert_skip(mut db, record, source, at, skip, decision, reason)?
+        return .Skip { id: move skip, reason: move reason }
+    }
+    let run = RunId { text: "arn_$suffix" }
+    insert_run(mut db, record, source, at, run, decision)?
+    .Launch(Launch { run: move run, pinned: record.definition.clone() })
+}
+
+priv fn finish_invocation(mut db: hearthd.storage.Database, reports: RunReports, move result: ManualAdmission, at: std.time.Timestamp)
+    -> ManualAdmission needs { hearthd.telemetry.Completion, hearthd.storage.SQLite, hearthd.storage.AdmissionCommit, std.sys.Clock }
+    fails { AdmissionError } {
+    let launches: Vec<Launch> = []
+    if result is .Launch(item) { launches.push(item.clone()) }
+    let _ = finish_admission_with_reports(mut db, reports, move launches, at)?
+    move result
+}
+
+pub fn admit_manual(mut db: hearthd.storage.Database, id: str, bypass: bool, at: std.time.Timestamp)
+    -> ManualAdmission needs { hearthd.telemetry.Completion, hearthd.storage.SQLite, hearthd.storage.AdmissionCommit, std.sys.Clock, std.sys.Random }
+    fails { hearthd.storage.StorageError, std.os.Errno, AdmissionError } {
+    let reports = RunReports.new()
+    db.begin()?
+    let finishing = false
+    defer { if !finishing && db.transaction_open() { db.rollback()? } }
+    let result = invoke_target(mut db, id, .Manual, bypass, at)?
+    finishing = true
+    finish_invocation(mut db, reports, move result, at)?
+}
+

@@ -1,0 +1,140 @@
+namespace esphome
+
+priv fn peer_for(mut c: Connection, policy: Policy) -> std.os.Fd needs { NativeApi, std.sys.Net, std.sys.Clock }
+fails { LinkError, std.sys.IoError } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 1 })?
+    defer std.sys.Net.close_quiet(move listener)
+    NativeApi.open(mut c, "127.0.0.1", std.sys.Net.local_port(listener)?, "02:00:00:00:00:ab", policy, 5000)?
+    let end = std.sys.Clock.now() + 5_000_000_000
+    std.sys.Net.set_nonblocking(listener, true)?
+    loop {
+        assert std.sys.Clock.now() < end
+        let event = NativeApi.poll(mut c)
+        assert event is .Pending || event is .Ready
+        let peer = std.sys.Net.accept(listener) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => continue
+            std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path }
+        }
+        errdefer std.sys.Net.close_quiet(move peer)
+        std.sys.Net.set_nonblocking(peer, false)?
+        return move peer
+    }
+}
+
+priv fn link_next(mut c: Connection) -> LinkEvent needs { NativeApi, std.sys.Clock } {
+    let end = std.sys.Clock.now() + 5_000_000_000
+    loop {
+        assert std.sys.Clock.now() < end
+        let event = NativeApi.poll(mut c)
+        if event is .Pending || event is .Ready { continue }
+        return move event
+    }
+}
+
+priv fn rejected(reply: str, expected: LinkError) needs { NativeApi, std.sys.Net, std.sys.Clock }
+fails { LinkError, std.sys.IoError } {
+    let c = Connection.new()
+    defer NativeApi.close(move c)
+    let peer = peer_for(mut c, .Encrypted(Vec.filled<u8>(32, 4)))?
+    defer std.sys.Net.close_quiet(move peer)
+    std.sys.Net.send(peer, reply)?
+    let .Failed(reason) = link_next(mut c) else { assert false; return }
+    assert reason == expected
+    let .Failed(again) = NativeApi.poll(mut c) else { assert false; return }
+    assert again == expected
+    assert (try NativeApi.send(mut c, 1, [])).is_err()
+    let b = std.bytes.Bytes.new()
+    while b.len() < 7 { assert std.sys.Net.recv_upto(peer, mut b, 7 - b.len())? > 0 }
+    assert std.bytes.Bytes.into_vec(move b) == [1, 0, 0, 1, 0, 49, 0]
+}
+
+test "Noise never downgrades or accepts an unverified peer" {
+    provide { NativeApiLive, std.sys.Host } {
+        rejected("\0\0\u{1}", .PlaintextDevice)?
+        rejected("\u{1}\0\u{10}\u{1}x\00200000000ac\0", .IdentityMismatch)?
+        rejected("\u{1}\0\u{1}\u{1}\u{1}\0\u{16}\u{1}Handshake MAC failure", .KeyRejected)?
+    }
+}
+
+test "explicit plaintext replies to ping and bounds varint frames" {
+    provide { NativeApiLive, std.sys.Host } {
+        let c = Connection.new()
+        defer NativeApi.close(move c)
+        let peer = peer_for(mut c, .Plaintext)?
+        defer std.sys.Net.close_quiet(move peer)
+        std.sys.Net.send(peer, [0, 0, 7, 0, 2, 128, 1, 5, 6, 0, 128, 128, 4])?
+        let .Message(frame) = link_next(mut c) else { assert false; return }
+        assert frame.id == 128 && frame.data == [5, 6]
+        let b = std.bytes.Bytes.new()
+        while b.len() < 3 { assert std.sys.Net.recv_upto(peer, mut b, 3 - b.len())? > 0 }
+        assert std.bytes.Bytes.into_vec(move b) == [0, 0, 8]
+        assert (try NativeApi.send(mut c, 1, Vec.filled<u8>(65536, 0))).is_err()
+        assert link_next(mut c) is .Failed(.TooLarge)
+    }
+}
+
+test "an unresolved policy cannot dial and closing a stalled handshake leaves another session usable" {
+    provide { NativeApiLive, std.sys.Host } {
+        let other = Connection.new()
+        defer NativeApi.close(move other)
+        let result = try NativeApi.open(mut other, "127.0.0.1", 6053, "02:00:00:00:00:ab", .Inherit, 5000)
+        assert result is .Err(.Invalid)
+        let stalled = Connection.new()
+        let active = {
+            defer NativeApi.close(move stalled)
+            let waiting = peer_for(mut stalled, .Encrypted(Vec.filled<u8>(32, 2)))?
+            defer std.sys.Net.close_quiet(move waiting)
+            assert NativeApi.poll(mut stalled) is .Pending
+            let active = peer_for(mut other, .Plaintext)?
+            errdefer std.sys.Net.close_quiet(move active)
+            std.sys.Net.send(active, [0, 0, 2])?
+            assert link_next(mut other) is .Message(_)
+            std.sys.Net.send(active, [0, 0, 3])?
+            move active
+        }
+        defer std.sys.Net.close_quiet(move active)
+        assert link_next(mut other) is .Message(_)
+        NativeApi.send(mut other, 255, [1])?
+        assert (try NativeApi.send(mut other, 2, [])) is .Err(.Busy)
+        assert NativeApi.poll(mut other) is .Pending
+        let bytes = std.bytes.Bytes.new()
+        while bytes.len() < 5 { assert std.sys.Net.recv_upto(active, mut bytes, 5 - bytes.len())? > 0 }
+        assert std.bytes.Bytes.into_vec(move bytes) == [0, 1, 255, 1, 1]
+    }
+}
+
+test "native transport validates scoped link-local before dialing" {
+    provide { NativeApiLive } {
+        let mac = "02:00:00:00:00:ab"
+        for host in ["fe80::1%1", "fe80::1%25", "fe80::1%4294967295"] {
+            let c = Connection.new()
+            let result = try NativeApi.open(mut c, host, 6053, mac, .Plaintext, 5000)
+            let opened = result is .Ok(_)
+            NativeApi.close(move c)
+            assert opened
+        }
+        let named = false
+        for name in ["lo", "lo0"] {
+            if named { break }
+            let c = Connection.new()
+            let result = try NativeApi.open(mut c, "fe80::1%$name", 6053, mac, .Plaintext, 5000)
+            if result is .Ok(_) { named = true }
+            NativeApi.close(move c)
+        }
+        assert named
+        for host in [
+            "fe80::1%", "fe80::1%eth0%1", "fe80::1%eth0/../x", "fe80::1%2f",
+            "fe80::1%eth0:1", "fe80::1%eth0?x", "fe80::1%eth0#x", "fe80::1%eth0%2f",
+            "fe80::1%eth0@x", "fe80::1%[eth0]", "fe80::1%abcdefghijklmnop",
+            "fe80::1%0", "fe80::1%00", "fe80::1%01", "fe80::1%+1", "fe80::1%-1",
+            "fe80::1%1e2", "fe80::1%4294967296", "fe80::1%999999999999999999999",
+            "2001:db8::1%1", "fec0::1%1", "::%1", "ff02::1%1", "relay%eth0",
+            "192.0.2.1%1", "fe80::1%no-such-iface",
+        ] {
+            let c = Connection.new()
+            let result = try NativeApi.open(mut c, host, 6053, mac, .Plaintext, 5000)
+            assert result is .Err(.Io)
+            NativeApi.close(move c)
+        }
+    }
+}

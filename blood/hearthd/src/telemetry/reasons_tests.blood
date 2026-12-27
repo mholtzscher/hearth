@@ -1,0 +1,48 @@
+namespace hearthd.telemetry
+
+priv fn check_provider(status: str, reason: str) fails { MappingError, sdk.IdentityError } {
+    let suffix = "01950000-0000-7000-8000-000000000001"
+    let at = instant(0)
+    let call = invocation(sdk.InvocationId.parse("afi_$suffix")?, status, .Some(reason.clone()), at, at)?
+    assert fields(call).key == "hearth.function.invocations hearth.status=$status hearth.reason_code=$reason"
+    let linked = run("arn_$suffix", "aut_$suffix", .None, "failed", .Some(reason.clone()), at, at)?
+    assert fields(linked).key == "hearth.automation.runs hearth.status=failed hearth.failure_code=$reason"
+}
+
+test "provider outcomes retain their labels on invocations and linked runs" {
+    for reason in ["player_busy", "player_read_failed", "refresh_unsupported", "result_too_large",
+        "store_write_failed", "catalog_changed", "function_unavailable", "provider_throttled"] {
+        check_provider("not_executed", reason)?
+    }
+    for reason in ["mutation_unconfirmed", "refresh_outcome_unknown", "store_write_failed",
+        "bridge_mutation_interrupted", "handler_panic", "outcome_timeout"] {
+        check_provider("unknown", reason)?
+    }
+    for reason in ["reload_failed", "provider_authentication", "provider_forbidden", "discovery_read_failed"] {
+        check_provider("failed", reason)?
+    }
+}
+
+test "status and reason must agree within each operation" {
+    let id = sdk.InvocationId.parse("afi_01950000-0000-7000-8000-000000000001")?
+    let at = instant(0)
+    for reason in ["player_busy", "refresh_outcome_unknown", "entity_disabled", "unknown.provider", "offline999", ""] {
+        assert (try invocation(id, "failed", .Some(reason.clone()), at, at)) is .Err(.InvalidMetadata)
+    }
+    assert !valid_invocation("unknown", .Some("reload_failed"))
+    assert !valid_invocation("not_executed", .Some("mutation_unconfirmed"))
+    assert !valid_invocation("succeeded", .Some("reload_failed"))
+    assert !valid_invocation("failed", .None)
+    assert !valid_attempt("accepted", .Some("provider_rejected"))
+    assert !valid_attempt("rejected", .Some("adapter_busy"))
+    assert !valid_attempt("not_sent", .Some("player_busy"))
+    assert !valid_attempt("unknown", .None)
+    assert valid_attempt("not_sent", .Some("destination_unavailable"))
+    assert valid_attempt("rejected", .Some("provider_forbidden"))
+    assert !valid_run("succeeded", .Some("core_restarted"))
+    assert !valid_run("interrupted", .Some("reload_failed"))
+    assert !valid_run("failed", .Some("unknown.provider"))
+    assert !valid_run("failed", .Some("core_stopping"))
+    assert !valid_run("failed", .None)
+    assert valid_run("interrupted", .Some("executor_fault"))
+}

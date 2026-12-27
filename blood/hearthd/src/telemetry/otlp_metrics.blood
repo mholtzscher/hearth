@@ -1,0 +1,76 @@
+namespace hearthd.telemetry
+
+priv fn encode_metrics(resource: Resource, points: [Point], start_ns: u64, now_ns: u64) -> str {
+    if points.len() == 0 { return "" }
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.key("resourceMetrics")
+    w.begin_array()
+    w.begin_object()
+    write_resource(mut w, resource)
+    w.key("scopeMetrics")
+    w.begin_array()
+    w.begin_object()
+    write_scope(mut w)
+    w.key("metrics")
+    w.begin_array()
+    for i in 0..points.len() {
+        let seen = for k in 0..i {
+            if same_metric(points[k], points[i]) { break true }
+        } else { false }
+        if seen { continue }
+        w.begin_object()
+        w.field_str("name", points[i].name)
+        w.field_str("unit", points[i].unit)
+        if points[i].kind == .Counter {
+            w.key("sum")
+            w.begin_object()
+            w.key("dataPoints")
+            w.begin_array()
+            for j in i..points.len() {
+                if same_metric(points[i], points[j]) {
+                    write_datapoint(mut w, points[j], true, start_ns, now_ns)
+                }
+            }
+            w.end_array()
+            w.field_i64("aggregationTemporality", 2)
+            w.field_bool("isMonotonic", true)
+            w.end_object()
+        } else {
+            w.key("gauge")
+            w.begin_object()
+            w.key("dataPoints")
+            w.begin_array()
+            for j in i..points.len() {
+                if same_metric(points[i], points[j]) {
+                    write_datapoint(mut w, points[j], false, start_ns, now_ns)
+                }
+            }
+            w.end_array()
+            w.end_object()
+        }
+        w.end_object()
+    }
+    w.end_array()
+    w.end_object()
+    w.end_array()
+    w.end_object()
+    w.end_array()
+    w.end_object()
+    w.finish()
+}
+
+priv fn same_metric(a: Point, b: Point) -> bool {
+    a.name == b.name && a.unit == b.unit && a.kind == b.kind
+}
+
+priv fn write_datapoint(mut w: std.json.Writer, item: Point, cumulative: bool, start_ns: u64, now_ns: u64) {
+    w.begin_object()
+    write_attributes(mut w, item.attributes)
+    if cumulative {
+        w.field_str("startTimeUnixNano", "${start_ns}")
+    }
+    w.field_str("timeUnixNano", "${now_ns}")
+    w.field_str("asInt", "${item.value}")
+    w.end_object()
+}

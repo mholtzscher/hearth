@@ -1,0 +1,56 @@
+namespace hearthd.api
+
+@derive(std.Json)
+priv struct AdapterCollection {
+    items: Vec<AdapterBody>,
+    @std.Json(omit_empty: true) next_cursor: Option<str>,
+}
+
+pub fn list_adapters(mut db: hearthd.storage.Database, target: Target) -> Response
+    needs { hearthd.storage.SQLite } {
+    let errors: Vec<ValidationDetail> = []
+    let limit_result = try target.page_limit()
+    let limit: u64 = match limit_result {
+        .Ok(value) => move value,
+        .Err(error) => {
+            errors.push(limit_detail("limit", error))
+            50
+        },
+    }
+    let include_retired = match first_parameter(target, "include_retired") {
+        .None | .Some("") => false,
+        .Some("1") | .Some("true") | .Some("True") | .Some("TRUE") | .Some("t") | .Some("T") => true,
+        .Some("0") | .Some("false") | .Some("False") | .Some("FALSE") | .Some("f") | .Some("F") => false,
+        .Some(raw) => {
+            errors.push(ValidationDetail {
+                message: "invalid boolean",
+                location: "query.include_retired",
+                value: .Str(move raw),
+            })
+            false
+        },
+    }
+    if !errors.is_empty() { return validation_problem(422, move errors) }
+    let cursor = adapter_after(target, include_retired) ?? return problem(400, "invalid cursor")
+    let page = hearthd.core.adapters.list_adapters(mut db, include_retired, cursor, limit) catch {
+        hearthd.core.adapters.InstanceError.InvalidId => return invalid_adapter_id(),
+        hearthd.core.adapters.InstanceError.NotFound => return problem(404, "adapter not found"),
+        hearthd.core.adapters.InstanceError.InvalidPage => return problem(400, "invalid page"),
+        hearthd.storage.StorageError.Create(_) | hearthd.storage.StorageError.InvalidInput |
+        hearthd.storage.StorageError.SQLiteCode(_) | hearthd.storage.StorageError.Parameters |
+        hearthd.storage.StorageError.InvalidColumn | hearthd.storage.StorageError.Configuration => return problem(500, "internal error"),
+    }
+    let items: Vec<AdapterBody> = []
+    for item in page.items {
+        items.push(adapter_body(item))
+    }
+    let next_cursor: Option<str> = .None
+    if page.next is .Some(c) {
+        let position = AdapterPosition {
+            v: 1, resource: "adapters", id: c.after_id.clone(),
+        }
+        let token = encode_cursor(std.json.encode(position)) ?? return problem(500, "internal error")
+        next_cursor = .Some(move token)
+    }
+    json(200, std.json.encode(AdapterCollection { items, next_cursor }))
+}

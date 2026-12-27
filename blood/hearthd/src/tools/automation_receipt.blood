@@ -1,0 +1,8 @@
+namespace hearthd.tools
+
+@derive(std.Json)
+priv struct AutomationReceipt { automation_id: str, revision: i64 }
+
+priv fn automation_receipt(saved: hearthd.core.automations.Automation) -> ToolResult {
+    success(AutomationReceipt { automation_id: saved.id.clone(), revision: saved.revision })
+}

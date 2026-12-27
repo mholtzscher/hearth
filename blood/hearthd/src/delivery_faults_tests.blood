@@ -1,0 +1,86 @@
+namespace hearthd
+
+priv layer BusyRollback: hearthd.storage.AdmissionCommit needs { hearthd.storage.SQLite } {
+    fn finish(mut db: hearthd.storage.Database) -> hearthd.storage.Commit {
+        assert (try db.rollback()).is_ok()
+        .RolledBack(.SQLiteCode(5))
+    }
+}
+
+priv layer HiddenDelivery: hearthd.storage.AdmissionCommit needs { hearthd.storage.SQLite } {
+    fn finish(mut db: hearthd.storage.Database) -> hearthd.storage.Commit {
+        assert db.commit_write() is .Committed
+        .Indeterminate(.SQLiteCode(5))
+    }
+}
+
+priv layer OpenDelivery: hearthd.storage.AdmissionCommit {
+    fn finish(mut db: hearthd.storage.Database) -> hearthd.storage.Commit {
+        .RolledBack(.SQLiteCode(5))
+    }
+}
+
+test "busy rollback retains the original proposal and exact five second cutoff" {
+    provide { telemetry.Completion.Discard, std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+        defer db.close()?
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let owner = Deliveries.new()
+        defer finish_deliveries(move owner)
+        let run = hearthd.core.adapters.activate(mut db, "one", "discord", "1", std.sys.Clock.wall())?
+        let target = delivery_destination(mut db, "one", run)?
+        provide { std.sys.Clock.Test, BusyRollback } {
+            let at = std.sys.Clock.wall()
+            let id = owner.send(mut db, mut s, target, "", "retry")?
+            assert advance_deliveries(mut owner, mut db, s).is_empty()
+            assert hearthd.core.notifications.get_attempt(mut db, id)?.state is .Running
+            // SQLite and COMMIT use real monotonic time even with Clock.Test. Leave one second.
+            std.sys.Clock.Test.advance(std.time.nanos(4000000000))
+            let done = owner.advance(mut db, s)
+            if done[0] is .Committed(item) {
+                if item.state is .Terminal { completed_at, evidence: .NotSent(.DestinationUnavailable) } {
+                    assert item.id == id && completed_at == at
+                } else { assert false }
+            } else { assert false }
+            let late = owner.send(mut db, mut s, target, "", "late")?
+            std.sys.Clock.Test.advance(std.time.nanos(1))
+            assert advance_deliveries(mut owner, mut db, s).is_empty()
+            std.sys.Clock.Test.advance(std.time.nanos(4999999999))
+            let expired = owner.advance(mut db, s)
+            assert expired[0] is .PersistenceFailed { id: _, cause: .WriteTimeout }
+            assert hearthd.core.notifications.get_attempt(mut db, late)?.state is .Running
+        }
+    }
+}
+
+test "busy with hidden commit or unclosed transaction never retries" {
+    provide { telemetry.Completion.Discard, std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+        defer db.close()?
+        let s = Supervisor.new()
+        defer dispose(move s)
+        let owner = Deliveries.new()
+        defer finish_deliveries(move owner)
+        let run = hearthd.core.adapters.activate(mut db, "one", "discord", "1", std.sys.Clock.wall())?
+        let target = delivery_destination(mut db, "one", run)?
+        let id = owner.send(mut db, mut s, target, "", "hidden")?
+        provide { HiddenDelivery } {
+            let failed = advance_deliveries(mut owner, mut db, s)
+            assert failed[0] is .PersistenceFailed { id: _, cause: .Storage(.SQLiteCode(5)) }
+        }
+        assert owner.is_empty()
+        assert hearthd.core.notifications.get_attempt(mut db, id)?.state is .Terminal { completed_at: _, evidence: .NotSent(.DestinationUnavailable) }
+        let open = owner.send(mut db, mut s, target, "", "open")?
+        provide { OpenDelivery } {
+            let failed = advance_deliveries(mut owner, mut db, s)
+            assert failed[0] is .PersistenceFailed { id: _, cause: .Storage(.SQLiteCode(5)) }
+        }
+        assert !db.transaction_open() && owner.is_empty()
+        assert hearthd.core.notifications.get_attempt(mut db, open)?.state is .Running
+    }
+}

@@ -1,0 +1,80 @@
+namespace hearthd.tools
+
+priv fn notification_length(text: str) -> u64 {
+    let count: u64 = 0
+    for _ in text.chars() { count += 1 }
+    count
+}
+
+pub fn send_notification(mut db: hearthd.storage.Database, mut supervisor: hearthd.Supervisor,
+    mut deliveries: hearthd.Deliveries, p: Parameters, accepting: bool) -> Result<str, ToolResult>
+    needs { hearthd.storage.SQLite, std.sys.Clock, std.sys.Random } {
+    p.only(["destination_id", "title", "message"]) catch { e => return .Err(invalid_parameters(e)) }
+    let target = p.text("destination_id") catch { e => return .Err(invalid_parameters(e)) }
+    let title = p.optional_text("title") catch { e => return .Err(invalid_parameters(e)) } ?? ""
+    let message = p.text("message") catch { e => return .Err(invalid_parameters(e)) }
+    if notification_length(title) > 256 { return .Err(invalid_parameters(.ConstraintViolation("title"))) }
+    if message.is_empty() || notification_length(message) > 2000 {
+        return .Err(invalid_parameters(.ConstraintViolation("message")))
+    }
+    if !accepting { return .Err(failure("admission_closed", "notification admission closed", "{}")) }
+    let destination = sdk.DestinationId.parse(target) ?? return .Err(failure("invalid_input", "invalid notification input", "{}"))
+    let id = deliveries.send(mut db, mut supervisor, destination, title, message) catch {
+        hearthd.core.notifications.Error.InvalidInput => return .Err(failure("invalid_input", "invalid notification input", "{}")),
+        hearthd.core.notifications.Error.DestinationNotFound | hearthd.core.notifications.Error.AttemptNotFound =>
+            return .Err(failure("not_found", "notification resource not found", "{}")),
+        _ => return .Err(internal_error()),
+    }
+    .Ok(move id)
+}
+
+@derive(std.Json)
+priv struct NotificationReceipt {
+    notification_id: str,
+    destination_id: str,
+    status: str,
+    @std.Json(omit_empty: true) reason_code: str = "",
+    @std.Json(omit_empty: true) receipt: str = "",
+}
+
+pub fn notification_receipt(item: hearthd.core.notifications.Attempt) -> ToolResult {
+    let .Terminal { evidence, .. } = item.state else { return internal_error() }
+    let body = NotificationReceipt {
+        notification_id: item.id.clone(), destination_id: item.destination_id.clone(), status: "",
+    }
+    match evidence {
+        .Accepted(receipt) => {
+            body.status = "accepted"
+            if receipt is .Some(value) { body.receipt = value.clone() }
+        },
+        .Rejected(reason) => {
+            body.status = "rejected"
+            body.reason_code = match reason {
+                .DestinationUnknown => "destination_unknown",
+                .InvalidMessage => "invalid_message",
+                .ProviderForbidden => "provider_forbidden",
+                .ProviderRateLimited => "provider_rate_limited",
+                .ProviderRejected => "provider_rejected",
+            }
+        },
+        .NotSent(reason) => {
+            body.status = "not_sent"
+            body.reason_code = match reason {
+                .DestinationUnavailable => "destination_unavailable",
+                .AdapterBusy => "adapter_busy",
+                .DeadlineExpired => "deadline_expired",
+            }
+        },
+        .Unknown(reason) => {
+            body.status = "unknown"
+            body.reason_code = match reason {
+                .OutcomeTimeout => "outcome_timeout",
+                .InvalidResponse => "invalid_response",
+                .TransportError => "transport_error",
+                .CoreRestarted => "core_restarted",
+                .ProviderError => "provider_error",
+            }
+        },
+    }
+    success(body)
+}

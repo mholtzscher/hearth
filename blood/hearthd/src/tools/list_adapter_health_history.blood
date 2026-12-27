@@ -1,0 +1,56 @@
+namespace hearthd.tools
+
+@derive(std.Json)
+priv struct AdapterTransition {
+    status: str,
+    source: str,
+    observed_at: str,
+    @std.Json(omit_empty: true) source_observed_at: Option<str>,
+    @std.Json(omit_empty: true) reason_code: Option<str>,
+}
+
+@derive(std.Json)
+priv struct AdapterTransitions {
+    items: Vec<AdapterTransition>,
+    @std.Json(omit_empty: true) next_cursor: Option<str>,
+}
+
+pub fn list_adapter_health_history(mut db: hearthd.storage.Database, p: Parameters) -> ToolResult
+    needs { hearthd.storage.SQLite } {
+    let allowed: Vec<str> = ["adapter_id", "limit", "cursor"]
+    if (try p.only(allowed)).is_err() { return invalid_parameters(.UnknownProperty(move allowed)) }
+    let id = match try management_id(p) {
+        .Ok(value) => move value,
+        .Err(e) => return management_input_error(e),
+    }
+    let request = match try p.page() {
+        .Ok(value) => move value,
+        .Err(e) => return management_page_error(e),
+    }
+    let cursor = adapter_before(request.cursor, id) ?? return invalid_adapter_cursor()
+    let page = hearthd.core.adapters.list_adapter_health_history(mut db, id, cursor, request.limit) catch {
+        hearthd.core.adapters.InstanceError.InvalidId => return invalid_management_id(),
+        hearthd.core.adapters.InstanceError.NotFound => return adapter_missing(),
+        hearthd.core.adapters.InstanceError.InvalidPage => return invalid_adapter_page(),
+        hearthd.storage.StorageError.Create(_) | hearthd.storage.StorageError.InvalidInput |
+        hearthd.storage.StorageError.SQLiteCode(_) | hearthd.storage.StorageError.Parameters |
+        hearthd.storage.StorageError.InvalidColumn | hearthd.storage.StorageError.Configuration => return internal_error(),
+    }
+    let items: Vec<AdapterTransition> = []
+    for item in page.items {
+        items.push(AdapterTransition {
+            status: adapter_status(item.status), source: adapter_source(item.source),
+            reason_code: adapter_reason(item.status), source_observed_at: adapter_observation(item.source),
+            observed_at: std.time.format_rfc3339(item.observed_at),
+        })
+    }
+    let next_cursor: Option<str> = .None
+    if page.next is .Some(c) {
+        let position = AdapterHealthPosition {
+            v: 1, resource: "adapter_health", parent_id: c.adapter_id.clone(), receive_order: c.before_receive_order,
+        }
+        let token = encode_cursor(std.json.encode(position)) ?? return internal_error()
+        next_cursor = .Some(move token)
+    }
+    success(AdapterTransitions { items, next_cursor })
+}

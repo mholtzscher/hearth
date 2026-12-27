@@ -1,75 +1,59 @@
 # Automation definition storage and upgrades
 
-Automation history keeps its revision numbering. Migration 23 preserves stored v2
-literal definitions without inventing historical value evidence. SQLite stores a
-full definition once per retained `(automation_id, revision)`. The current
-Automation head and Runs reference that immutable artifact.
-Each Run retains its own cause, matched Trigger IDs, admission evaluation, and
-Step evidence. Reads assemble the full snapshot and Condition decision from the
-referenced revision, never from the current head or live source history.
+Automation history keeps its revision numbering. Blood stores each
+`(automation_id, revision)` full definition once in the immutable
+`automation_definition_revisions` table; the
+`automation_definition_revision_immutable` trigger rejects updates. The current
+`automations` head references its current revision, and a Run's
+`definition_revision` references that same immutable artifact. Each Run retains
+its own cause, matched Trigger IDs, admission evaluation, and Step evidence.
+Reads assemble the full snapshot from the referenced revision, never from the
+current head or live source history. HTTP and MCP Run detail also restore the
+pinned admission Condition snapshot from that revision.
 
-Deleting an Automation removes its head and held-state rows, not historical
-artifacts or active Runs. History maintenance removes unreferenced revisions in
-bounded batches after pruning terminal history. Current heads and all retained
-Runs, including active Runs, protect their artifacts. There is no new timer,
-cache, replay, or cross-module retention dependency.
+Skips store no definition revision. They retain only their matched Trigger
+snapshots and admission Condition decision, including the Condition snapshot
+for an evaluated false or unknown root. A revision used only by Skips therefore
+does not pin an unrelated Step tree after replacement or deletion. This trades
+repeated compact configuration for avoiding full-definition retention on
+Skip-only revisions.
 
-## Why Skips stay inline
-
-Skips retain only their matched Trigger snapshots and admission
-Condition decision. A revision used only by Skips therefore does not pin an
-unrelated Step tree after replacement/deletion. This trades repeated compact
-configuration for avoiding full-definition retention on Skip-only revisions.
+Deleting an Automation removes its head and cascades its sequence progress;
+it does not remove historical artifacts, Runs, or Skips. History maintenance
+removes terminal history rows in bounded batches after their retention cutoff;
+running Runs are protected. After pruning terminal history, maintenance removes
+definition revisions that no current head and no retained history references,
+also in bounded batches. `automation_step_executions` rows cascade with their
+removed Run. There is no new timer, cache, replay, or cross-module retention
+dependency.
 
 ## Upgrade and rollback
 
-Migration `00021_automation_definition_revisions.sql` is an intentional,
-destructive development cutover. It runs once at startup in one Goose transaction
-and discards all existing Automation-owned data:
+Fresh Blood storage is created only by an explicit `--create` on a new path.
+Normal startup recognizes only the complete schema marked in `hearth_schema`
+with the current version; legacy Goose36, unmarked, unknown, and incomplete
+SQLite files are rejected before mutation.
 
-- Automation definitions.
-- Run and Skip history, including Run-owned Command attempts, branch decisions,
-  Delay, Notification, and Function evidence.
-- Held-state rows, matched-Fact receipts, and schedule progress.
+Existing synthetic Goose36 originals migrate only offline from a stopped copy
+with `hearthd migrate --from SOURCE --to TARGET`. The original source is never
+mutated and an existing target is rejected. The migration:
 
-It leaves other modules' data and schema untouched, including Devices, Entities,
-State and Command records, Adapter runtimes and Function Invocations, notification
-destinations and attempts, and Agent conversations. Run-owned evidence is removed,
-but independently retained Command, Notification, and Function records remain.
-Foreign keys stay enabled; existing cascades clear Automation child rows when the
-old parents are dropped. There are no definition audits, deduplication backfills,
-or temporary child-data copies.
+- verifies the frozen Goose36 schema and Goose ledger and copies committed
+  source plus WAL bytes into private scratch storage;
+- copies Automation definition revisions, heads, sequence progress, schedule
+  watermark, history, and Step execution evidence, and validates every retained
+  definition before publishing;
+- omits removed transport outbox tables and `automation_fact_receipts`;
+- publishes the target only after validation, integrity, and adapter
+  reconciliation; failed or interrupted copies leave no usable target.
 
-Export any definitions you want to keep, stop Core cleanly, and take a consistent
-SQLite backup if rollback or old Automation history matters. A live database-file
-copy without its WAL is not a consistent backup. Start the new binary and recreate
-the desired Automations. Old Runs are discarded, not replayed. Later startups do
-not repeat the reset once migration 21 is recorded as applied.
+Retained definition JSON is copied byte-for-byte, including historical revisions
+referenced only by Runs. Existing `data_evidence` and value evidence labels are
+preserved; old values remain `legacy_unavailable`, not reconstructed. See
+[expression upgrade guidance](automation-expressions.md#unified-history-and-upgrade).
 
-A failure rolls back this migration's reset and schema changes together. Earlier
-pending migrations may already have committed. Removed bytes can remain in SQLite
-free pages; no `VACUUM` or immediate file shrinkage is promised.
-
-Migration `00022_unified_automation_step_executions.sql` performs another
-intentional Automation-only reset under the same backup and recreation procedure.
-It preserves the shared revision layout and history indexes, replaces the five
-Run child-evidence tables with `automation_step_executions`, and clears all
-Automation-owned records again. Later startups preserve new data once migration
-22 is recorded as applied. Independently retained external records remain intact.
-
-Down intentionally refuses conversion. To use the previous binary with this
-deployment's data, stop Core and restore its matching pre-upgrade database backup.
-That restore also loses records and edits made after the backup. There is no
-dual-write compatibility path or automatic deployment reset outside these migrations.
-
-Migration 23 does not repeat these resets. It preserves post-22 heads and retained
-revisions, including revisions referenced only by history after replacement or
-head deletion. It keeps existing literal definition JSON byte-for-byte
-and labels existing Run values `legacy_unavailable`. Core validates documents
-against a frozen v2 schema inside the migration before changing rows. See
-[expression upgrade guidance](automation-expressions.md#unified-history-and-upgrade)
-for bounds, the separate unmerged-PR database lineage and backup rollback.
-
-The opt-in [revision storage comparison fixture](../../internal/modules/automations/sqlite/definition_revisions_storage_integration_test.go)
-models both layouts with synthetic data. It does not establish production
-latency or capacity.
+Blood has no numbered in-place migrations or automatic reset/adoption of old
+development databases. Keep the stopped original or a pre-upgrade backup with
+its matching older binary for rollback; an older binary cannot open the new
+target. The source storage schema is
+[automations_schema.blood](../../blood/hearthd/src/storage/automations_schema.blood).

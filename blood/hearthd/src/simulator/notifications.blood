@@ -1,0 +1,34 @@
+namespace hearthd.simulator
+
+@derive(Copy)
+pub enum NotificationError { UnknownDestination, UnknownAttempt, InvalidLimit }
+
+pub linear struct Notifications {
+    priv sites: Vec<NotificationDestination>,
+    priv history: Map<sdk.AttemptId, NotificationCapture>,
+    priv metadata: NotificationMetadata,
+    priv pending: Vec<HeldNotification>,
+}
+
+pub fn NotificationPlan.register(plan: NotificationPlan, adapter_id: str, until: sdk.Deadline) -> Notifications
+    needs { sdk.CorePort } fails { sdk.DestinationError } {
+    let _ = sdk.DestinationKey.parse(adapter_id) ?? fail .InvalidMapping
+    let batch = plan.batch
+    let mapping = sdk.CorePort.destinations(batch.clone(), until)?
+    if mapping.entries().len() != batch.entries().len() { fail .InvalidMapping }
+    let sites: Vec<NotificationDestination> = []
+    for spec in batch.entries() {
+        let .Some(id) = mapping.lookup(spec.key()) else { fail .InvalidMapping }
+        sites.push(NotificationDestination {
+            adapter_id: adapter_id.clone(), key: spec.key().to_owned(),
+            destination_id: id.to_owned(), behavior: plan.behaviors.lookup(spec.key().as_str()) ?? fail .InvalidMapping,
+        })
+    }
+    Notifications {
+        sites: move sites, history: Map.new(), pending: Vec.new_linear<HeldNotification>(),
+        metadata: NotificationMetadata {
+            adapter_id: adapter_id.clone(), oldest_sequence: 0, latest_sequence: 0,
+            highest_evicted_sequence: 0, highest_dropped_sequence: 0, dropped_count: 0, truncated: false,
+        },
+    }
+}

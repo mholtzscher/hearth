@@ -1,0 +1,21 @@
+namespace hearthd
+
+pub fn start_tool_effect(mut waiters: ToolWaiters, mut db: storage.Database, mut supervisor: Supervisor,
+    mut commands: Commands, mut deliveries: Deliveries, mut invocations: Invocations,
+    call: tools.Call, slot: u64, accepting: bool) -> Option<tools.ToolResult>
+    needs { telemetry.Completion, storage.SQLite, core.Digest, std.sys.Clock, std.sys.Random } {
+    let admitted = match call.tool {
+        .ExecuteEntityCommand => tools.execute_entity_command(mut db, mut supervisor, mut commands, call.arguments, accepting),
+        .SendNotification => tools.send_notification(mut db, mut supervisor, mut deliveries, call.arguments, accepting),
+        .InvokeAdapterFunction => tools.invoke_adapter_function(mut db, mut supervisor, mut invocations, call.arguments, accepting),
+        _ => return .Some(tools.internal_error()),
+    }
+    match move admitted {
+        .Err(result) => .Some(move result),
+        .Ok(id) => {
+            waiters.slots.insert(move id, slot)
+            .None
+        },
+    }
+}
+

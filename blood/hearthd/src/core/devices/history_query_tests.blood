@@ -1,0 +1,159 @@
+namespace hearthd.core.devices
+
+priv fn summary_query(entity: sdk.EntityId) -> HistoryQuery {
+    let metrics: Map<str, HistoryMetric> = Map.new()
+    metrics.insert("mean", .SampleMean)
+    metrics.insert("low", .Minimum)
+    metrics.insert("high", .Maximum)
+    HistoryQuery {
+        entity: entity.clone(), field: "", metrics: move metrics, bucket_ns: .Some(120000000000),
+        range: HistoryRange { start: std.time.Timestamp { ns: -60000000000 }, end: std.time.Timestamp { ns: 180000000001 } },
+    }
+}
+
+test "disabled entity without projected State groups retained cells including the clipped last minute" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("summary.db")?, .Create)?
+        defer db.close()?
+        seed_history(mut db)?
+        db.batch("""
+            UPDATE entities SET enabled=0;
+            INSERT INTO observation_rollups VALUES
+            ('ent_01890f47-7a6b-7c4d-8e9f-0123456789ab','',180,1,0,0,'5',5,5),
+            ('ent_01890f47-7a6b-7c4d-8e9f-0123456789ab','',0,2,0,0,'6',2,4),
+            ('ent_01890f47-7a6b-7c4d-8e9f-0123456789ab','',-60,1,0,0,'1',1,1),
+            ('ent_01890f47-7a6b-7c4d-8e9f-0123456789ab','',240,1,1,0,'3',3,3);
+            """)?
+        let q = summary_query(sdk.EntityId.parse("ent_01890f47-7a6b-7c4d-8e9f-0123456789ab")?)
+        let result = query_history(mut db, q, q.range.end)?
+        assert result.unit == "1" && result.kind.is_none()
+        let .Bucketed { width_ns, buckets } = result.data else { assert false; return }
+        assert width_ns == 120000000000 && buckets.len() == 3
+        assert buckets[0].metrics.lookup("low") == .Some(.Integer(1))
+        assert buckets[0].metrics.lookup("high") == .Some(.Integer(4))
+        assert buckets[0].metrics.lookup("mean") == .Some(.Real(2.3333333333333335))
+        assert buckets[1].range.start.ns == 60000000000 && buckets[1].metrics.lookup("low") == .Some(.Null)
+        assert buckets[2].range.end.ns == 180000000001 && buckets[2].metrics.lookup("mean") == .Some(.Real(5.0))
+        q.bucket_ns = .None
+        let .Overall(values) = query_history(mut db, q, q.range.end)?.data else { assert false; return }
+        assert values.lookup("mean") == .Some(.Real(3.0))
+    }
+}
+
+priv fn expect_query_error(mut db: hearthd.storage.Database, q: HistoryQuery, expected: HistoryQueryError)
+    needs { hearthd.storage.SQLite } fails { hearthd.storage.StorageError } {
+    let observed = try {
+        let _ = query_history(mut db, q, q.range.end)?
+        false
+    } catch {
+        HistoryQueryError.EntityNotFound => expected == .EntityNotFound,
+        HistoryQueryError.UnsupportedSource => expected == .UnsupportedSource,
+        HistoryQueryError.InvalidQuery(field) => expected == .InvalidQuery(field),
+        HistoryQueryError.QueryLimit(field) => expected == .QueryLimit(field),
+        HistoryQueryError.ValueType(field) => expected == .ValueType(field),
+        _ => ?,
+    }
+    assert observed
+}
+
+test "missing and stateless sources differ from empty numeric history and unknown selectors" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("sources.db")?, .Create)?
+        defer db.close()?
+        let q = summary_query(sdk.EntityId.parse("ent_01890f47-7a6b-7c4d-8e9f-0123456789ab")?)
+        expect_query_error(mut db, q, .EntityNotFound)?
+        seed_history(mut db)?
+        q.bucket_ns = .None
+        let .Overall(values) = query_history(mut db, q, q.range.end)?.data else { assert false; return }
+        assert values.len() == 3 && values.lookup("high") == .Some(.Null)
+        q.field = "/unknown"
+        expect_query_error(mut db, q, .InvalidQuery("select_field"))?
+        db.execute("UPDATE entities SET type_id='hearth.enumevent/v1',support_json=?", [.Text(EVENT_SUPPORT_JSON)])?
+        expect_query_error(mut db, q, .UnsupportedSource)?
+    }
+}
+
+test "gap masks every metric only in its own bucket and never hides invalid samples" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("nulls.db")?, .Create)?
+        defer db.close()?
+        seed_history(mut db)?
+        db.batch("""
+            INSERT INTO observation_rollups VALUES
+            ('ent_01890f47-7a6b-7c4d-8e9f-0123456789ab','',0,1,1,0,'2',2,2),
+            ('ent_01890f47-7a6b-7c4d-8e9f-0123456789ab','',60,1,0,0,'9007199254740993',9007199254740993,9007199254740993);
+            """)?
+        let q = summary_query(sdk.EntityId.parse("ent_01890f47-7a6b-7c4d-8e9f-0123456789ab")?)
+        expect_query_error(mut db, q, .ValueType("result.metrics.high"))?
+        q.nulls = .Gap
+        let .Bucketed { buckets, .. } = query_history(mut db, q, q.range.end)?.data else { assert false; return }
+        for name in ["high", "low", "mean"] { assert buckets[0].metrics.lookup(name) == .Some(.Null) }
+        assert buckets[1].metrics.lookup("high") == .Some(.Integer(9007199254740993))
+        db.batch("UPDATE observation_rollups SET invalid_count=1 WHERE cell_start=0")?
+        expect_query_error(mut db, q, .ValueType("result.metrics.high"))?
+        db.batch("UPDATE observation_rollups SET sum_value='bad' WHERE cell_start=60")?
+        let corrupt = try {
+            let _ = query_history(mut db, q, q.range.end)?
+            false
+        } catch {
+            hearthd.storage.StorageError.InvalidColumn => true,
+            _ => ?,
+        }
+        assert corrupt
+    }
+}
+
+test "query limits count bytes for every repeated label and null" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("limit.db")?, .Create)?
+        defer db.close()?
+        seed_history(mut db)?
+        let q = summary_query(sdk.EntityId.parse("ent_01890f47-7a6b-7c4d-8e9f-0123456789ab")?)
+        q.range.end.ns = 119940000000000
+        let label = ""
+        for _ in 0..2100 { label.push("é") }
+        q.metrics.insert(move label, .Minimum)
+        expect_query_error(mut db, q, .QueryLimit("result"))?
+    }
+}
+
+test "range grid, future bound, bucket width, cardinality and metric labels validate before reads" {
+    let q = summary_query(sdk.EntityId.parse("ent_01890f47-7a6b-7c4d-8e9f-0123456789ab")?)
+    let now = std.time.Timestamp { ns: 60000000000001 }
+    q.range.start.ns = 1
+    assert (try history_plan(q, now)).err() == .Some(.InvalidQuery("range"))
+    q.range.start.ns = 0
+    q.range.end.ns = 0
+    assert (try history_plan(q, now)).err() == .Some(.InvalidQuery("range"))
+    q.range.end.ns = now.ns + 1
+    assert (try history_plan(q, now)).err() == .Some(.InvalidQuery("range"))
+    q.range.end = now
+    q.bucket_ns = .Some(90000000000)
+    assert (try history_plan(q, now)).err() == .Some(.InvalidQuery("result.bucket"))
+    q.bucket_ns = .Some(60000000000)
+    assert (try history_plan(q, now)).err() == .Some(.QueryLimit("result.bucket"))
+    q.range.end.ns -= 1
+    assert history_plan(q, now)?.ranges.len() == 1000
+    for field in ["x", "/", "/9x", "/a/b", "/X"] {
+        q.field = field.clone()
+        assert (try history_plan(q, now)).err() == .Some(.InvalidQuery("select_field"))
+    }
+    q.field = "/a_1"
+    q.metrics = Map.new()
+    assert (try history_plan(q, now)).err() == .Some(.InvalidQuery("result.metrics"))
+    q.metrics.insert("", .Minimum)
+    assert (try history_plan(q, now)).err() == .Some(.InvalidQuery("result.metrics"))
+    q.metrics = Map.new()
+    for i in 0..16 { q.metrics.insert("m$i", .Maximum) }
+    assert history_plan(q, now)?.labels.len() == 16
+    q.metrics.insert("last", .Maximum)
+    assert (try history_plan(q, now)).err() == .Some(.InvalidQuery("result.metrics"))
+}

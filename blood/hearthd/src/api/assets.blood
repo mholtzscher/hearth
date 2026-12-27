@@ -1,0 +1,88 @@
+namespace hearthd.api
+
+pub extern service Assets {
+    fn read(key: [u8], mime: i32, mut out: [u8]) -> i64 = "hearth_asset_read";
+}
+
+pub struct Asset { pub mime: str, pub body: Vec<u8> }
+
+@derive(Copy, Eq)
+pub enum Document {
+    OpenApiJson,
+    OpenApi30Json,
+    OpenApiYaml,
+    OpenApi30Yaml,
+    Docs,
+}
+
+priv fn asset_bytes(key: [u8], field: i32) -> Option<Vec<u8>> needs { Assets } {
+    let probe: Vec<u8> = []
+    let size = Assets.read(key, field, mut probe.items.slice_mut(0, 0))
+    if size < 0 { return .None }
+    let n = size.to_u64()
+    let bytes = Vec.filled<u8>(n, 0)
+    if Assets.read(key, field, mut bytes.items.slice_mut(0, n)) != size { return .None }
+    .Some(move bytes)
+}
+
+priv fn asset_from_key(key: str) -> Option<Asset> needs { Assets } {
+    let bytes_key = std.bytes.of_str(key)
+    let .Some(raw) = asset_bytes(bytes_key, 1) else { return .None }
+    let mime = std.text.from_utf8(raw) ?? { return .None }
+    let .Some(body) = asset_bytes(bytes_key, 0) else { return .None }
+    .Some(Asset { mime, body })
+}
+
+/// Limited public documents are embedded under fixed immutable keys.
+pub fn document(kind: Document) -> Option<Asset> needs { Assets } {
+    let key = match kind {
+        .OpenApiJson => "/openapi.json",
+        .OpenApi30Json => "/openapi-3.0.json",
+        .OpenApiYaml => "/openapi.yaml",
+        .OpenApi30Yaml => "/openapi-3.0.yaml",
+        .Docs => "/docs",
+    }
+    asset_from_key(key)
+}
+
+priv fn safe_schema_name(name: str) -> bool {
+    if name.is_empty() { return false }
+    for c in name.chars() {
+        if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+            return false
+        }
+    }
+    true
+}
+
+/// Public component schemas live only under /schemas/<Name>.json.
+pub fn schema(name: str) -> Option<Asset> needs { Assets } {
+    if !safe_schema_name(name) { return .None }
+    asset_from_key("/schemas/$name.json")
+}
+
+pub fn mcp_catalog() -> str needs { Assets } {
+    let .Some(bytes) = asset_bytes(std.bytes.of_str("mcp"), 0) else { return "[]" }
+    std.text.from_utf8(bytes) ?? "[]"
+}
+
+pub struct AgentAssets {
+    pub system_prompt: str
+    pub automation_skill: str
+    pub compose_schema: str
+    pub proposal_schema: str
+}
+
+priv fn agent_text(name: str) -> str needs { Assets } fails { NotFound } {
+    let .Some(data) = asset_bytes(std.bytes.of_str("agent/$name"), 0) else { fail NotFound {} }
+    std.text.from_utf8(data) ?? fail NotFound {}
+}
+
+pub fn agent_assets() -> AgentAssets needs { Assets } fails { NotFound } {
+    AgentAssets {
+        system_prompt: agent_text("system_prompt.md")?,
+        automation_skill: agent_text("hearth-automations.md")?,
+        compose_schema: agent_text("compose_view.schema.json")?,
+        proposal_schema: agent_text("propose_automation_changes.schema.json")?,
+    }
+}

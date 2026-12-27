@@ -1,0 +1,82 @@
+namespace hearthd.api
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct AvailabilityCursor { v: i64, resource: str, parent_id: str, receive_order: i64 }
+
+priv fn availability_before(target: Target, entity: sdk.EntityId) -> Option<i64> fails { RequestError } {
+    let raw = target.query("cursor")? ?? ""
+    if raw.is_empty() { return .None }
+    let document = decode_cursor(raw)?
+    let .Ok(c) = try std.json.decode<AvailabilityCursor>(document) else { fail .InvalidCursor }
+    if c.v != 1 || c.resource != "entity_availability" || c.parent_id != entity.as_str() || c.receive_order < 1 {
+        fail .InvalidCursor
+    }
+    .Some(c.receive_order)
+}
+
+@derive(std.Json)
+priv struct AvailabilityReason { code: str }
+
+@derive(std.Json)
+priv struct AvailabilityTransition {
+    status: str,
+    source: str,
+    @std.Json(omit_empty: true) reason: Option<AvailabilityReason>,
+    @std.Json(omit_empty: true) source_observed_at: Option<str>,
+    observed_at: str,
+}
+
+@derive(std.Json)
+priv struct AvailabilityCollection {
+    items: Vec<AvailabilityTransition>,
+    @std.Json(omit_empty: true) next_cursor: Option<str>,
+}
+
+priv fn availability_transition(change: hearthd.core.devices.AvailabilityChange) -> AvailabilityTransition {
+    let status = match change.status {
+        .Unknown(_) => "unknown",
+        .Available => "available",
+        .Unavailable(_) => "unavailable",
+    }
+    let reason: Option<AvailabilityReason> = match change.status {
+        .Unknown(code) | .Unavailable(code) => .Some(AvailabilityReason { code: code.clone() }),
+        .Available => .None,
+    }
+    let source_observed_at: Option<str> = match change.source_observed_at {
+        .Some(at) => .Some(std.time.format_rfc3339(at)),
+        .None => .None,
+    }
+    AvailabilityTransition {
+        status, source: change.source.clone(), reason, source_observed_at,
+        observed_at: std.time.format_rfc3339(change.since),
+    }
+}
+
+pub fn list_entity_availability_history(mut db: hearthd.storage.Database, target: Target)
+    -> Response needs { hearthd.storage.SQLite } {
+    let limit = page_limit_or_problem(target) catch { error => return error }
+    if target.segments.len() != 5 { return problem(404, "entity not found") }
+    let .Ok(entity) = try sdk.EntityId.parse(target.segments[2]) else {
+        return problem(400, "entity_id must be a canonical Hearth Entity ID")
+    }
+    let .Ok(before) = try availability_before(target, entity) else { return problem(400, "invalid cursor") }
+    let result = hearthd.core.devices.availability_page(mut db, entity, before, limit) catch {
+        hearthd.storage.StorageError.InvalidInput => return problem(400, "invalid page"),
+        hearthd.storage.StorageError.Create(_) | hearthd.storage.StorageError.SQLiteCode(_)
+        | hearthd.storage.StorageError.Parameters | hearthd.storage.StorageError.InvalidColumn
+        | hearthd.storage.StorageError.Configuration => return problem(500, "internal error"),
+    }
+    let .Some(page) = result else { return problem(404, "entity not found") }
+    let items: Vec<AvailabilityTransition> = []
+    for change in page.items { items.push(availability_transition(change)) }
+    let next_cursor: Option<str> = .None
+    if page.next_before is .Some(order) {
+        let c = AvailabilityCursor {
+            v: 1, resource: "entity_availability", parent_id: entity.as_str().to_owned(), receive_order: order,
+        }
+        let .Ok(encoded) = try encode_cursor(std.json.encode(c)) else { return problem(500, "internal error") }
+        next_cursor = .Some(move encoded)
+    }
+    json(200, std.json.encode(AvailabilityCollection { items, next_cursor }))
+}

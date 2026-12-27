@@ -1,0 +1,11 @@
+namespace hearthd.tools
+
+pub fn get_adapter_function(mut db: hearthd.storage.Database, p: Parameters) -> ToolResult
+    needs { hearthd.storage.SQLite, hearthd.core.Digest } {
+    p.only(["adapter_id", "function_key"]) catch { e => return invalid_parameters(e) }
+    let adapter = p.text("adapter_id") catch { e => return invalid_parameters(e) }
+    let raw = p.text("function_key") catch { e => return invalid_parameters(e) }
+    let key = sdk.FunctionKey.parse(raw) ?? return invalid_function_input()
+    let item = hearthd.core.adapters.get_function(mut db, adapter, key) catch { e => return discovery_failure(e) }
+    success_json(function_document(item, true))
+}

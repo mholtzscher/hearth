@@ -1,0 +1,102 @@
+namespace hearthd.core.automations.sequence
+
+/// Supply first only when the releasing Entity is also the first Entity.
+@derive(Copy)
+pub struct Evidence { pub stage: u64, pub matches: bool, pub first: Option<bool> }
+
+pub struct Report {
+    pub observation: sdk.ObservationId,
+    pub receive_order: Option<i64>,
+    pub emitted_at: std.time.Timestamp,
+    pub evidence: Option<Evidence>,
+}
+
+@derive(Copy)
+pub struct Current { pub receive_order: i64, pub matches: bool }
+
+pub enum Effect {
+    Unchanged,
+    Save,
+    Admit { stages: Vec<Confirmation>, deadline: Option<std.time.Timestamp> },
+}
+
+/// One first-seen accepted Observation per writer handoff. Gaps are legal:
+/// receive order is global. Missing history cannot claim a stage.
+pub fn Sequence.observe(mut s: Sequence, report: Report, admitted: std.time.Timestamp,
+    startup: std.time.Timestamp) -> Effect fails { Error } {
+    if report.evidence is .Some(input) {
+        if input.stage != s.predicate(admitted) { fail .Evidence }
+    }
+    let ignored: Effect = if s.expire(admitted) { .Save } else { .Unchanged }
+    let .Some(input) = report.evidence else { return move ignored }
+    let .Some(order) = report.receive_order else { return move ignored }
+    if order <= s.position.cursor { return move ignored }
+    let start = report.emitted_at
+    let matched = input.matches
+    let phase = s.position.phase
+    if phase is .Rearming {
+        if matched || start.ns <= s.position.activated_at.ns {
+            s.position.cursor = order
+            return .Save
+        }
+        // A single predicate cannot both clear and match on the same report.
+        let release: Option<bool> = if s.seconds.len() == 1 { .Some(false) } else { input.first }
+        let .Some(first) = release else {
+            s.position = Progress.initial(admitted)
+            s.position.cursor = order
+            return .Save
+        }
+        matched = first
+        phase = .Waiting
+    }
+    let limit: i64 = 30000000000
+    let fresh = admitted.ns < std.i64.MIN + limit || start.ns >= admitted.ns - limit
+    if !matched {
+        phase = .Waiting
+    } else if phase is .Waiting && start.ns > s.position.activated_at.ns && start.ns > startup.ns && fresh {
+        let due = later(start, s.seconds[s.position.completed.len()])?
+        phase = .Timing(Timer { started_at: start, due_at: due })
+    }
+    s.position.phase = phase
+    s.position.cursor = order
+    .Save
+}
+
+/// Confirm at evaluation time. Commit Admit and rearming together with
+/// either history outcome; discard the working copy on rollback.
+pub fn Sequence.advance(mut s: Sequence, cutoff: std.time.Timestamp, evaluated: std.time.Timestamp,
+    current: Option<Current>) -> Effect fails { Error } {
+    let .Some(next) = s.next_due() else { return .Unchanged }
+    if next.ns > cutoff.ns { return .Unchanged }
+    if s.expire(evaluated) { return .Save }
+    let .Timing(timer) = s.position.phase else { return .Unchanged }
+    if evaluated.ns < timer.due_at.ns { return .Unchanged }
+    let .Some(state) = current else {
+        s.position.phase = .Waiting
+        return .Save
+    }
+    if state.receive_order <= 0 { fail .Evidence }
+    let cursor = std.num.max(state.receive_order, s.position.cursor)
+    if !state.matches {
+        s.position.cursor = cursor
+        s.position.phase = .Waiting
+        return .Save
+    }
+    if s.position.completed.is_empty() {
+        if s.window is .Some(seconds) {
+            s.position.deadline = .Some(later(evaluated, seconds)?)
+        }
+    }
+    s.position.completed.push(Confirmation { timer: timer, confirmed_at: evaluated })
+    if s.position.completed.len() < s.seconds.len() {
+        s.position.activated_at = evaluated
+        s.position.cursor = 0
+        s.position.phase = .Waiting
+        return .Save
+    }
+    let completed = std.mem.replace(mut s.position, Progress.initial(evaluated))
+    s.position.phase = .Rearming
+    s.position.cursor = cursor
+    let Progress { completed: stages, deadline, .. } = move completed
+    .Admit { stages: move stages, deadline: deadline }
+}

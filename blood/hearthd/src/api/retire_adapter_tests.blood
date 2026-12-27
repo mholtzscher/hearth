@@ -1,0 +1,62 @@
+namespace hearthd.api
+
+test "Retirement refuses online workers and preserves retirement until activation" {
+    provide { std.sys.Host, hearthd.storage.SQLite } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00.123456789Z")?
+        let run = hearthd.core.adapters.activate(mut db, "simulator", "clock", "1", at)?
+        let target = Target.parse("/v1/adapters/simulator")?
+        let conflict = retire_adapter(mut db, target)
+        assert conflict.status == 409 && conflict.body.contains("adapter_online")
+        assert retire_adapter(mut db, Target.parse("/v1/adapters/Bad")?).status == 400
+        assert retire_adapter(mut db, Target.parse("/v1/adapters/missing")?).status == 404
+        hearthd.core.adapters.fence(mut db, "simulator", run, .Stopped, at)?
+        let retired = retire_adapter(mut db, target)
+        assert retired.status == 204 && retired.body.is_empty()
+        let original = get_adapter(mut db, target)
+        assert original.body.contains("retired_at") && original.body.contains("offline")
+        assert retire_adapter(mut db, target).status == 204
+        assert get_adapter(mut db, target).body == original.body
+        let collection = Target.parse("/v1/adapters")?
+        assert list_adapters(mut db, collection).body == r#"{"items":[]}"#
+        let all = Target.parse("/v1/adapters?include_retired=true")?
+        assert list_adapters(mut db, all).body.contains("retired_at")
+        let fresh = hearthd.core.adapters.activate(mut db, "simulator", "clock", "2", std.sys.Clock.wall())?
+        let active = list_adapters(mut db, collection)
+        assert active.body.contains(fresh) && !active.body.contains("retired_at")
+    }
+}
+
+test "Device ownership precedes online and online precedes running invocation" {
+    provide { std.sys.Host, hearthd.storage.SQLite, hearthd.core.Digest, hearthd.telemetry.Completion.Discard } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let db = hearthd.storage.Database.boot(dir.join("data.db")?, .Create)?
+        defer db.close()?
+        let at = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+        let owner = hearthd.core.adapters.activate(mut db, "owner", "weather", "1", at)?
+        let support = sdk.Category.new(1, 5)?.numeric(.None)?
+        let item = sdk.EntitySpec.new(sdk.EntityKey.parse("level")?, "location/tree", "Level", .Numeric(move support), .None)?
+        let site = sdk.binding(sdk.BindingKey.parse("location")?, sdk.DeviceSpec.new("Weather", .None)?, [move item])?
+        let _ = hearthd.core.devices.register(mut db, "owner", owner, site, at)?
+        let owned = retire_adapter(mut db, Target.parse("/v1/adapters/owner")?)
+        assert owned.status == 409 && owned.body.contains("adapter_owns_devices")
+
+        let run = hearthd.core.adapters.activate(mut db, "bridge", "bridge", "1", at)?
+        let doc = r#"{"key":"inspect","description":"Inspect","input_schema":{"type":"object"},"output_schema":{"type":"object"},"timeout_ms":60000}"#
+        let catalog = sdk.Catalog.new([hearthd.core.adapters.decode_descriptor(doc)?])?
+        let _ = hearthd.core.adapters.register_catalog(mut db, "bridge", run, catalog, at)?
+        let f = hearthd.core.adapters.get_function(mut db, "bridge", sdk.FunctionKey.parse("inspect")?)?
+        let id = hearthd.core.adapters.reserve_invocation_id()?
+        let _ = hearthd.core.adapters.start_invocation(mut db, id, f, sdk.Object.parse("{}")?, at, std.sys.Clock.now())?
+        let target = Target.parse("/v1/adapters/bridge")?
+        assert retire_adapter(mut db, target).body.contains("adapter_online")
+        hearthd.core.adapters.fence(mut db, "bridge", run, .Stopped, at)?
+        let running = retire_adapter(mut db, target)
+        assert running.status == 409 && running.body.contains("adapter_function_running")
+        assert !get_adapter(mut db, target).body.contains("retired_at")
+    }
+}

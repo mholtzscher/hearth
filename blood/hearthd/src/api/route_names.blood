@@ -1,0 +1,57 @@
+namespace hearthd.api
+
+// Operation.route templates are generated in operation_table.blood from the
+// public OpenAPI snapshot. This module owns inbound boundary resolution.
+priv const UNKNOWN_ROUTE: str = "/*"
+
+// Find the path's operation even when the method is OPTIONS or disallowed.
+priv fn path_route(path: [str]) -> Option<str> {
+    if resolve(path, .Get) is .Matched(op) { return .Some(op.route()) }
+    if resolve(path, .Post) is .Matched(op) { return .Some(op.route()) }
+    if resolve(path, .Put) is .Matched(op) { return .Some(op.route()) }
+    if resolve(path, .Patch) is .Matched(op) { return .Some(op.route()) }
+    if resolve(path, .Delete) is .Matched(op) { return .Some(op.route()) }
+    .None
+}
+
+priv fn asset_route(target: Target) -> Option<str> {
+    let .Some(route) = asset_request(target) else { return .None }
+    match route {
+        .Document { document } => match document {
+            .OpenApiJson => .Some("/openapi.json"),
+            .OpenApi30Json => .Some("/openapi-3.0.json"),
+            .OpenApiYaml => .Some("/openapi.yaml"),
+            .OpenApi30Yaml => .Some("/openapi-3.0.yaml"),
+            .Docs => .Some("/docs"),
+        },
+        .Schemas => .Some("/schemas"),
+        .Schema { name: _ } => .Some("/schemas/:name"),
+        .UnknownSchema => .None,
+    }
+}
+
+/// Fixed route template for an inbound Core HTTP target. Probes return None so
+/// they create no span; unmatched paths use the bounded UNKNOWN_ROUTE value.
+pub fn trace_route(target: Target, method: Method) -> Option<str> {
+    let path = target.segments
+    if path == ["healthz"] || path == ["readyz"] { return .None }
+    if path == ["mcp"] { return .Some("/mcp") }
+    if path.len() == 6 && path[0] == "v1" && path[1] == "agent" && path[2] == "conversations"
+        && !path[3].is_empty() && path[4] == "messages" && path[5] == "stream" {
+        return .Some("/v1/agent/conversations/:id/messages/stream")
+    }
+    if path == ["v1", "debug", "device-facts", "stream"] {
+        return .Some("/v1/debug/device-facts/stream")
+    }
+    match resolve(path, method) {
+        .Matched(op) => return .Some(op.route()),
+        .Options(_) | .Disallowed(_) => {
+            if path_route(path) is .Some(route) { return .Some(route) }
+        },
+        .Missing => (),
+    }
+    match asset_route(target) {
+        .Some(route) => .Some(route),
+        .None => .Some(UNKNOWN_ROUTE),
+    }
+}

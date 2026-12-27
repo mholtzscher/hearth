@@ -1,0 +1,33 @@
+namespace hearthd.api
+
+pub fn update_entity(mut db: hearthd.storage.Database, target: Target, content_type: Option<str>, body: [u8], household: str)
+    -> Response needs { hearthd.storage.SQLite, std.sys.Clock } {
+    if target.segments.len() != 3 { return problem(404, "not found") }
+    let edits = match try metadata_patch(content_type, body, true) {
+        .Ok(value) => move value,
+        .Err(error) => return metadata_problem(error),
+    }
+    let units = target.query("units") ?? return problem(400, "invalid units")
+    let system = match units {
+        .None => household.clone(),
+        .Some("") => household.clone(),
+        .Some("canonical") => "canonical",
+        _ => return problem(400, "invalid units"),
+    }
+    let .Ok(id) = try sdk.EntityId.parse(target.segments[2]) else {
+        return problem(400, "entity_id must be a canonical Hearth Entity ID")
+    }
+    let item = if edits is .Some(patch) {
+        match try hearthd.core.devices.patch_entity(mut db, id, patch, std.sys.Clock.wall()) {
+            .Ok(value) => move value,
+            .Err(error) => return metadata_patch_error(error),
+        }
+    } else {
+        let result = hearthd.core.devices.get_entity(mut db, id) ?? return problem(500, "internal error")
+        let .Some(value) = result else { return metadata_error(.EntityNotFound) }
+        move value
+    }
+    let w = std.json.Writer.new()
+    if (try write_entity(mut w, item, system, false)).is_err() { return problem(500, "internal error") }
+    json(200, w.finish())
+}

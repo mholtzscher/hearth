@@ -1,0 +1,201 @@
+namespace hearthd.telemetry
+
+/// One validated terminal record's shared report classification. Every
+/// completion surface reads this one mapping, so the stderr line, exported
+/// log, counter, span identity, and span timing cannot drift or reclassify.
+priv struct CompletionReport {
+    priv event: str,
+    priv metric: str,
+    priv unit: str,
+    priv code_field: str,
+    priv span_name: str,
+    priv identity: str,
+    priv status: str,
+    priv code: Option<str>,
+    priv duration_ms: Option<u64>,
+    priv attributes: Vec<Label>,
+    priv span_attributes: Vec<Label>,
+}
+
+priv fn completion(record: Published) -> CompletionReport {
+    match record {
+        .Command(x) => {
+            let attributes: Vec<Label> = []
+            attributes.push(label("command_id", .Text(x.id.as_str().to_owned())))
+            attributes.push(label("entity_id", .Text(x.entity.as_str().to_owned())))
+            attributes.push(label("status", .Text(x.result.status.clone())))
+            if x.result.code is .Some(code) {
+                attributes.push(label("failure_code", .Text(code.clone())))
+            }
+            if x.result.duration_ms is .Some(ms) {
+                attributes.push(label("duration_ms", .Int(ms.to_i64())))
+            }
+            let span_attributes: Vec<Label> = []
+            span_attributes.push(label("hearth.command.id", .Text(x.id.as_str().to_owned())))
+            span_attributes.push(label("hearth.entity.id", .Text(x.entity.as_str().to_owned())))
+            CompletionReport {
+                event: "command.completed",
+                metric: "hearth.commands",
+                unit: "{command}",
+                code_field: "failure_code",
+                span_name: "devices.execute_command",
+                identity: x.id.as_str().to_owned(),
+                status: x.result.status.clone(),
+                code: x.result.code.clone(),
+                duration_ms: x.result.duration_ms,
+                attributes: attributes,
+                span_attributes: span_attributes,
+            }
+        },
+        .Run(x) => {
+            let attributes: Vec<Label> = []
+            attributes.push(label("run_id", .Text(x.id.clone())))
+            attributes.push(label("automation_id", .Text(x.automation.clone())))
+            if x.parent is .Some(parent) {
+                attributes.push(label("parent_run_id", .Text(parent.clone())))
+            }
+            attributes.push(label("status", .Text(x.result.status.clone())))
+            if x.result.code is .Some(code) {
+                attributes.push(label("failure_code", .Text(code.clone())))
+            }
+            if x.result.duration_ms is .Some(ms) {
+                attributes.push(label("duration_ms", .Int(ms.to_i64())))
+            }
+            let span_attributes: Vec<Label> = []
+            span_attributes.push(label("hearth.automation.id", .Text(x.automation.clone())))
+            span_attributes.push(label("hearth.automation.run.id", .Text(x.id.clone())))
+            CompletionReport {
+                event: "automation.run_completed",
+                metric: "hearth.automation.runs",
+                unit: "{run}",
+                code_field: "failure_code",
+                span_name: "automations.run",
+                identity: x.id.clone(),
+                status: x.result.status.clone(),
+                code: x.result.code.clone(),
+                duration_ms: x.result.duration_ms,
+                attributes: attributes,
+                span_attributes: span_attributes,
+            }
+        },
+        .Attempt(x) => {
+            let attributes: Vec<Label> = []
+            attributes.push(label("attempt_id", .Text(x.id.clone())))
+            attributes.push(label("status", .Text(x.result.status.clone())))
+            if x.result.code is .Some(code) {
+                attributes.push(label("reason_code", .Text(code.clone())))
+            }
+            if x.result.duration_ms is .Some(ms) {
+                attributes.push(label("duration_ms", .Int(ms.to_i64())))
+            }
+            let span_attributes: Vec<Label> = []
+            span_attributes.push(label("hearth.notification.attempt.id", .Text(x.id.clone())))
+            CompletionReport {
+                event: "notification.attempt_completed",
+                metric: "hearth.notification.attempts",
+                unit: "{attempt}",
+                code_field: "reason_code",
+                span_name: "notifications.attempt",
+                identity: x.id.clone(),
+                status: x.result.status.clone(),
+                code: x.result.code.clone(),
+                duration_ms: x.result.duration_ms,
+                attributes: attributes,
+                span_attributes: span_attributes,
+            }
+        },
+        .Invocation(x) => {
+            let attributes: Vec<Label> = []
+            attributes.push(label("invocation_id", .Text(x.id.as_str().to_owned())))
+            attributes.push(label("status", .Text(x.result.status.clone())))
+            if x.result.code is .Some(code) {
+                attributes.push(label("reason_code", .Text(code.clone())))
+            }
+            if x.result.duration_ms is .Some(ms) {
+                attributes.push(label("duration_ms", .Int(ms.to_i64())))
+            }
+            let span_attributes: Vec<Label> = []
+            span_attributes.push(label("hearth.function.invocation.id", .Text(x.id.as_str().to_owned())))
+            CompletionReport {
+                event: "function.invocation_completed",
+                metric: "hearth.function.invocations",
+                unit: "{invocation}",
+                code_field: "reason_code",
+                span_name: "functions.invocation",
+                identity: x.id.as_str().to_owned(),
+                status: x.result.status.clone(),
+                code: x.result.code.clone(),
+                duration_ms: x.result.duration_ms,
+                attributes: attributes,
+                span_attributes: span_attributes,
+            }
+        },
+        .Agent(x) => {
+            let attributes: Vec<Label> = []
+            attributes.push(label("conversation_id", .Text(x.id.clone())))
+            attributes.push(label("status", .Text(x.result.status.clone())))
+            if x.stage is .Some(stage) {
+                attributes.push(label("stage", .Text(stage.clone())))
+            }
+            if x.result.code is .Some(code) {
+                attributes.push(label("failure_code", .Text(code.clone())))
+            }
+            if x.result.duration_ms is .Some(ms) {
+                attributes.push(label("duration_ms", .Int(ms.to_i64())))
+            }
+            attributes.push(label("input_tokens", .Int(x.input_tokens.to_i64())))
+            attributes.push(label("output_tokens", .Int(x.output_tokens.to_i64())))
+            let span_attributes: Vec<Label> = []
+            span_attributes.push(label("hearth.agent.conversation.id", .Text(x.id.clone())))
+            CompletionReport {
+                event: "agent.turn_completed",
+                metric: "hearth.agent.turns",
+                unit: "{turn}",
+                code_field: "failure_code",
+                span_name: "agent.turn",
+                identity: x.id.clone(),
+                status: x.result.status.clone(),
+                code: x.result.code.clone(),
+                duration_ms: x.result.duration_ms,
+                attributes: attributes,
+                span_attributes: span_attributes,
+            }
+        },
+    }
+}
+
+priv fn completion_log(record: Published, time_ns: u64, context: Option<Context>) -> LogRecord {
+    let item = completion(record)
+    log_record(time_ns, .Info, item.event, item.attributes, context)
+}
+
+priv fn completion_counter(record: Published) -> Point {
+    let item = completion(record)
+    let attributes: Vec<Label> = []
+    attributes.push(label("hearth.status", .Text(item.status.clone())))
+    if item.code is .Some(code) {
+        attributes.push(label("hearth.${item.code_field}", .Text(code.clone())))
+    }
+    point(item.metric, item.unit, .Counter, 1, attributes)
+}
+
+priv fn completion_span(record: Published, time_ns: u64, context: Context, parent: Option<Context>) -> Span {
+    let item = completion(record)
+    let start_ns = if item.duration_ms is .Some(ms) {
+        if ms > time_ns / 1000000 { 0 } else { time_ns - ms * 1000000 }
+    } else {
+        time_ns
+    }
+    span(context, parent, item.span_name, .Internal, start_ns, time_ns, item.span_attributes, false)
+}
+
+priv fn completion_identity(record: Published) -> str {
+    let item = completion(record)
+    item.identity
+}
+
+priv fn skipped_log(time_ns: u64) -> LogRecord {
+    let attributes: Vec<Label> = []
+    attributes.push(label("error_code", .Text("completion_report_skipped")))
+    log_record(time_ns, .Warn, "completion.report_skipped", attributes, .None)
+}

@@ -1,0 +1,7 @@
+namespace hearthd.tools
+
+test "ordered inserts and moves resolve shifted anchors and retain large numbers" {
+    let raw = r#"{"steps":[{"id":"a"},{"id":"b"}]}"#
+    let ops = std.json.Value.parse(r#"[{"op":"insert","at":{"before":"step:b"},"value":{"id":"c","n":9007199254740993}},{"op":"move","target":"step:a","at":{"after":"step:b"}},{"op":"remove","target":"step:b"}]"#)?
+    assert apply_changes(raw, ops)? == r#"{"steps":[{"id":"c","n":9007199254740993},{"id":"a"}]}"#
+}
