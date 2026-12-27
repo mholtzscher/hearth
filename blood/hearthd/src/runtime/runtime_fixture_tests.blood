@@ -1,0 +1,324 @@
+namespace hearthd.runtime
+
+pub fn cancel<T: std.Portable>(move pending: Pending<T>) { let _ = release_pending(move pending) }
+
+priv fn discard_kind(move kind: CoreWorkKind) {
+    match move kind {
+        .BridgeSnapshot { reply } => SnapshotReply.discard(move reply)
+        .BridgeCommand { entity: _, operation: _, reply } => BridgeReply.discard(move reply)
+        .Register { site: _, reply } => CoreReply.discard(move reply)
+        .Report { reading: _, reply } => CoreReply.discard(move reply)
+        .Event { event: _, reply } => CoreReply.discard(move reply)
+        .Catalog { catalog: _, reply } => CoreReply.discard(move reply)
+        .Health { status: _, reply } => CoreReply.discard(move reply)
+        .Availability { revision: _, update: _, reply } => CoreReply.discard(move reply)
+        .Mappings { after: _, reply } => CoreReply.discard(move reply)
+        .Destinations { entries: _, reply } => CoreReply.discard(move reply)
+    }
+}
+
+pub fn receive(reader: Reader, until: sdk.Deadline) -> sdk.AdapterWork needs { std.sys.Clock } fails { sdk.ReceiveError } {
+    receive_with(reader, until, { => false }, { => false })?
+}
+
+priv fn deadline(ns: u64) -> sdk.Deadline { sdk.Deadline { monotonic_ns: sdk.DeadlineNs(ns) } }
+
+priv fn gen(n: u64) -> sdk.Generation { sdk.Generation(n) }
+
+priv fn command_token(n: u64) -> CommandToken { CommandToken(n) }
+
+priv fn send(text: str, until: sdk.Deadline) -> sdk.Send {
+    loop {
+        let .Ok(attempt) = try sdk.AttemptId.parse("ntf_01912345-1234-7123-8123-123456789abc") else { assert false; continue }
+        let result = try sdk.Send.new(attempt, "room", "", text, until, std.time.Timestamp { ns: 1777687200000000123 })
+        match move result {
+            .Ok(item) => break move item
+            .Err(_) => { assert false }
+        }
+    }
+}
+
+priv fn submit(queue: WorkQueue, text: str, until: sdk.Deadline) -> Pending<sdk.SendOutcome> needs { std.sys.Clock } {
+    loop {
+        let result = try admit(queue, send(text, until))
+        match move result {
+            .Ok(item) => break move item
+            .Err(_) => { assert false }
+        }
+    }
+}
+
+priv fn take(reader: Reader, text: str, until: sdk.Deadline) -> sdk.SendReply needs { std.sys.Clock } {
+    loop {
+        let result = try receive(reader, until)
+        match move result {
+            .Err(_) => { assert false }
+            .Ok(job) => match move job {
+                .Command { request: _, reply } => { let _ = sdk.discard_command(move reply); assert false }
+                .Function { request: _, reply } => { let _ = sdk.discard_call(move reply); assert false }
+                .Notification { request, reply } => {
+                    assert request.id().as_str() == "ntf_01912345-1234-7123-8123-123456789abc"
+                    assert request.destination() == "room"
+                    assert request.title() == ""
+                    assert request.message() == text
+                    assert request.recorded_deadline().ns == 1777687200000000123
+                    assert request.until().monotonic_ns > 0
+                    break move reply
+                }
+            }
+        }
+    }
+}
+
+priv fn stop_command(generation: sdk.Generation, until: sdk.Deadline) -> sdk.Command {
+    loop {
+        let .Ok(id) = try sdk.CommandId.parse("cmd_01912345-6789-7abc-8def-0123456789ab") else { assert false; continue }
+        let .Ok(correlation) = try sdk.CorrelationId.parse("cor_01912345-6789-7abc-8def-0123456789ac") else { assert false; continue }
+        let .Ok(entity) = try sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789ab") else { assert false; continue }
+        let request = sdk.Command.new(move id, move correlation, move entity,
+            .CoverStop, generation, until, std.time.Timestamp { ns: 40 })
+        break move request
+    }
+}
+
+priv fn submit_command(queue: WorkQueue, until: sdk.Deadline) -> Pending<sdk.CommandAnswer> needs { std.sys.Clock } {
+    loop {
+        let result = try admit_command(queue, stop_command(gen(1), until), command_token(42))
+        match move result {
+            .Ok(p) => break move p
+            .Err(_) => { assert false }
+        }
+    }
+}
+
+priv fn take_command(rx: Reader, until: sdk.Deadline) -> sdk.CommandReply needs { std.sys.Clock } {
+    loop {
+        let result = try receive(rx, until)
+        match move result {
+            .Err(_) => { assert false }
+            .Ok(job) => match move job {
+                .Notification { request: _, reply } => { let _ = sdk.discard_send(move reply); assert false }
+                .Function { request: _, reply } => { let _ = sdk.discard_call(move reply); assert false }
+                .Command { request, reply } => {
+                    assert request.id().as_str() == "cmd_01912345-6789-7abc-8def-0123456789ab"
+                    assert request.correlation().as_str() == "cor_01912345-6789-7abc-8def-0123456789ac"
+                    assert request.entity().as_str() == "ent_01912345-6789-7abc-8def-0123456789ab"
+                    assert request.operation() is .CoverStop
+                    assert request.generation() == gen(1)
+                    assert request.until().monotonic_ns == until.monotonic_ns
+                    assert request.dispatched_at().ns == 40
+                    break move reply
+                }
+            }
+        }
+    }
+}
+
+priv fn command_refusal(queue: WorkQueue, generation: sdk.Generation, until: sdk.Deadline) -> AdmissionError needs { std.sys.Clock } {
+    let result = try admit_command(queue, stop_command(generation, until), command_token(42))
+    match move result {
+        .Err(reason) => reason
+        .Ok(p) => { cancel(move p); assert false; .Busy }
+    }
+}
+
+priv fn sample_reading() -> sdk.Observation fails { sdk.IdentityError, sdk.MeasurementError } {
+    sdk.Observation.new(
+        sdk.ObservationId.parse("obs_01912345-6789-7abc-8def-0123456789ab")?,
+        sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789ab")?, .Numeric(sdk.Category.new(1, 5)?.numeric(.None)?.measure(4.0)?),
+        std.time.Timestamp { ns: 1777687200000000000 }, .None,
+    )
+}
+
+priv fn ingress_event() -> sdk.EntityEvent fails { sdk.IdentityError, sdk.EventSupportError } {
+    let name = sdk.EventName.parse("press")?
+    let support = sdk.EventSupport.new([name.clone()])?
+    let uuid = "01912345-6789-7abc-8def-0123456789ab"
+    support.event(sdk.EventId.parse("evt_$uuid")?, sdk.EntityId.parse("ent_$uuid")?, move name,
+        std.time.Timestamp { ns: 1777687200000000001 }, sdk.CorrelationId.parse("cor_$uuid")?)?
+}
+
+priv fn sample_site() -> sdk.Binding fails { sdk.IdentityError, sdk.BindingError, sdk.MeasurementError } {
+    let item = sdk.EntitySpec.new(sdk.EntityKey.parse("tree-pollen-level")?, "location/tree-pollen-level",
+        "Tree Pollen Level", .Numeric(sdk.Category.new(1, 5)?.numeric(.None)?), .None)?
+    sdk.binding(sdk.BindingKey.parse("location")?, sdk.DeviceSpec.new("Weather", .None)?, [move item])?
+}
+
+priv fn pause_turn() needs { sdk.CorePort, std.sys.Clock } {
+    let reading: Option<sdk.Observation> = try sample_reading()
+    match move reading {
+        .None => { assert false }
+        .Some(item) => {
+            let result = try sdk.CorePort.report(move item, deadline(std.sys.Clock.now() + 5000000000))
+            assert result is .Err(.Indeterminate(_))
+        }
+    }
+}
+
+priv fn wait_for_cancel() needs { sdk.Turn, std.sys.Clock } {
+    let limit = std.sys.Clock.now() + 5000000000
+    while !sdk.Turn.cancelled() && std.sys.Clock.now() < limit {}
+    assert sdk.Turn.cancelled()
+}
+
+priv fn start_worker(core: Ingress, id: str, settings: str, entry: (move WorkerContext<str>) -> ()) -> Worker needs { std.sys.Threads } {
+    loop {
+        let spawned = try Worker.spawn(core, id, gen(1), settings.clone(), .Adapter, entry)
+        match move spawned {
+            .Ok(worker) => break move worker
+            .Err(_) => { assert false }
+        }
+    }
+}
+
+priv fn barrier(core: Ingress) -> CoreReply<sdk.Receipt, sdk.ReportError> needs { std.sys.Clock } {
+    let limit = std.sys.Clock.now() + 5000000000
+    loop {
+        assert std.sys.Clock.now() < limit
+        let next = core.try_recv()
+        match move next {
+            .None => continue
+            .Some(work) => {
+                let CoreWork { adapter_id, generation, until: _, kind } = move work
+                match move kind {
+                    .Report { reading: _, reply } => {
+                        assert adapter_id == "blocked" && generation == gen(1)
+                        break move reply
+                    }
+                    other => {
+                        discard_kind(move other)
+                        assert false
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn queued(mut worker: Worker) -> Pending<sdk.SendOutcome> needs { std.sys.Clock } {
+    loop {
+        let result = worker.enqueue(send("7919", deadline(std.sys.Clock.now() + 60000000000)))
+        match move result {
+            .Accepted(item) => break move item
+            .Refused(_) | .Ended(_) => { assert false }
+        }
+    }
+}
+
+priv fn await_stop(control: WorkerControl) needs { std.sys.Clock } {
+    let limit = std.sys.Clock.now() + 5000000000
+    while !control.cancelled() && std.sys.Clock.now() < limit {}
+    assert control.cancelled()
+}
+
+priv fn replace_after_join(mut worker: Lifetime, generation: sdk.Generation) -> bool {
+    if worker.generation >= generation || !(worker.phase is .Joined) { return false }
+    worker.generation = generation
+    worker.phase = .Idle
+    true
+}
+
+
+@derive(Copy, Eq)
+priv enum End { Discarded, Stopped, Expired, Fenced, Unavailable, UnstartedExpired }
+
+priv fn ended<T: std.Portable>(move result: Collection<T>) -> End {
+    match move result {
+        .Discarded => .Discarded
+        .Unavailable => .Unavailable
+        .UnstartedExpired => .UnstartedExpired
+        .Stopped => .Stopped
+        .Expired => .Expired
+        .Fenced => .Fenced
+        .Waiting(p) => {
+            cancel(move p)
+            assert false
+            .Stopped
+        }
+        .Answer { .. } => {
+            assert false
+            .Stopped
+        }
+    }
+}
+
+priv fn refused(queue: WorkQueue, until: sdk.Deadline) -> AdmissionError needs { std.sys.Clock } {
+    let result = try admit(queue, send("extra", until))
+    match move result {
+        .Err(reason) => reason
+        .Ok(p) => {
+            cancel(move p)
+            assert false
+            .Busy
+        }
+    }
+}
+
+priv fn unavailable(rx: Reader, until: sdk.Deadline) -> sdk.ReceiveError needs { std.sys.Clock } {
+    failed_receive(try receive(rx, until))
+}
+
+priv fn failed_receive(move result: Result<sdk.AdapterWork, sdk.ReceiveError>) -> sdk.ReceiveError needs { std.sys.Clock } {
+    match move result {
+        .Err(reason) => reason
+        .Ok(job) => match move job {
+            .Command { request: _, reply } => { let _ = sdk.discard_command(move reply); assert false; .Closed }
+            .Function { request: _, reply } => { let _ = sdk.discard_call(move reply); assert false; .Closed }
+            .Notification { request: _, reply } => {
+                let _ = sdk.discard_send(move reply)
+                assert false
+                .Closed
+            }
+        }
+    }
+}
+
+priv fn answer(request: sdk.Send, move reply: sdk.SendReply) -> bool needs { std.sys.Clock } {
+    let text = ""
+    text.push(request.message())
+    let parsed = try sdk.ProviderReceipt.parse(text)
+    match move parsed {
+        .Ok(receipt) => sdk.finish_send(move reply, .Accepted(.Some(move receipt))) is .Submitted
+        .Err(_) => {
+            let _ = sdk.discard_send(move reply)
+            false
+        }
+    }
+}
+
+priv fn respond(move result: Result<sdk.AdapterWork, sdk.ReceiveError>) -> bool needs { std.sys.Clock } {
+    match move result {
+        .Err(_) => false
+        .Ok(job) => match move job {
+            .Command { request: _, reply } => { let _ = sdk.discard_command(move reply); assert false; false }
+            .Function { request: _, reply } => { let _ = sdk.discard_call(move reply); assert false; false }
+            .Notification { request, reply } => {
+                answer(request, move reply)
+            }
+        }
+    }
+}
+
+
+priv struct SwitchClockState {
+    priv calls: Shared<Atomic<u64>>
+    priv early: u64
+    priv late: u64
+    priv switch_after: u64
+}
+
+priv fn release_switch_clock(move state: SwitchClockState) {
+    let SwitchClockState { calls, early: _, late: _, switch_after: _ } = move state
+    Shared.release_atomic(move calls)
+}
+
+priv layer SwitchClock(move state: SwitchClockState): std.sys.Clock {
+    defer release_switch_clock(move state)
+    fn now() -> u64 {
+        let n = state.calls.with { counter => counter.fetch_add(1, .Release) }
+        if n < state.switch_after { state.early } else { state.late }
+    }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: 0 } }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 { 0 }
+    fn sleep(_d: std.time.Duration) { assert false }
+}

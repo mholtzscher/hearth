@@ -44,7 +44,7 @@ test "termination at schedule commit retains the launch and leaves due sequence 
     }
 }
 
-test "a cut at sequence commit permits idle pacing even with a full batch and more due" {
+test "a cut at sequence commit keeps a ready batch from idle pacing while more is due" {
     provide { telemetry.Completion.Discard, std.sys.Host, storage.SQLite, core.Digest, storage.AdmissionCommit.Live } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close()?
@@ -75,7 +75,7 @@ test "a cut at sequence commit permits idle pacing even with a full batch and mo
                 assert timer_turns(mut app, mut db, watcher)
             }
             assert !app.accepting && !app.runs.is_empty()
-            assert should_idle(app, false, false, .Idle)
+            assert !should_idle(app, false, false, .Idle)
             assert timer_turns(mut app, mut db, watcher)
             assert app.timers.stopped && !app.timers.backlog
             check_rows(mut db, "SELECT count(*) FROM automation_history", 100)?

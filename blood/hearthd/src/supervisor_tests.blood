@@ -80,53 +80,26 @@ priv fn blocked(move ctx: hearthd.runtime.WorkerContext<hearthd.config.Adapter>)
     hearthd.runtime.WorkerContext.release(move ctx)
 }
 
-priv fn barrier(s: Supervisor, generation: u64) -> hearthd.runtime.CoreReply<sdk.Receipt, sdk.ReportError> needs { std.sys.Clock } {
+priv fn barrier(s: Supervisor, generation: sdk.Generation) -> hearthd.runtime.CoreReply<sdk.Receipt, sdk.ReportError> needs { std.sys.Clock } {
     let limit = until_limit()
     loop {
         assert std.sys.Clock.now() < limit.monotonic_ns
         let next = s.try_recv()
         match move next {
             .None => continue
-            .Some(work) => match move work {
-                .Report { adapter_id, generation: actual, until: _, reading: _, reply } => {
-                    assert adapter_id == "one" && actual == generation
-                    break move reply
-                }
-                .Register { adapter_id: _, generation: _, until: _, site: _, reply } => {
-                    hearthd.runtime.CoreReply.discard(move reply)
-                    assert false
-                }
-                .Health { adapter_id: _, generation: _, until: _, status: _, reply } => {
-                    hearthd.runtime.CoreReply.discard(move reply)
-                    assert false
-                }
-                .Availability { adapter_id: _, generation: _, until: _, revision: _, update: _, reply } => {
-                    hearthd.runtime.CoreReply.discard(move reply)
-                    assert false
-                }
-                .BridgeSnapshot { adapter_id: _, generation: _, until: _, reply } => {
-                    runtime.SnapshotReply.discard(move reply)
-                    assert false
-                }
-                .BridgeCommand { adapter_id: _, generation: _, until: _, entity: _, operation: _, reply } => {
-                    runtime.BridgeReply.discard(move reply)
-                    assert false
-                }
-                .Mappings { adapter_id: _, generation: _, until: _, after: _, reply } => {
-                    hearthd.runtime.CoreReply.discard(move reply)
-                    assert false
-                }
-                .Destinations { adapter_id: _, generation: _, until: _, entries: _, reply } => {
-                    hearthd.runtime.CoreReply.discard(move reply)
-                    assert false
-                }
-                .Event { adapter_id: _, generation: _, until: _, event: _, reply } => {
-                    hearthd.runtime.CoreReply.discard(move reply)
-                    assert false
-                }
-                .Catalog { adapter_id: _, generation: _, until: _, catalog: _, reply } => {
-                    hearthd.runtime.CoreReply.discard(move reply)
-                    assert false
+            .Some(work) => {
+                let hearthd.runtime.CoreWork { adapter_id, generation: actual, until, kind } = move work
+                match move kind {
+                    .Report { reading: _, reply } => {
+                        assert adapter_id == "one" && actual == generation
+                        break move reply
+                    }
+                    other => {
+                        hearthd.runtime.CoreWork.discard(hearthd.runtime.CoreWork {
+                            adapter_id, generation: actual, until, kind: move other,
+                        })
+                        assert false
+                    }
                 }
             }
         }
@@ -177,7 +150,7 @@ priv fn wait_for_stop(move ctx: hearthd.runtime.WorkerContext<hearthd.config.Ada
     hearthd.runtime.WorkerContext.release(move ctx)
 }
 
-priv fn answered(s: Supervisor, generation: u64, move pending: hearthd.runtime.Pending<sdk.SendOutcome>) needs { std.sys.Clock } {
+priv fn answered(s: Supervisor, generation: sdk.Generation, move pending: hearthd.runtime.Pending<sdk.SendOutcome>) needs { std.sys.Clock } {
     let limit = until_limit()
     loop (cell: hearthd.runtime.Pending<sdk.SendOutcome> = move pending) {
         let result = s.collect("two", generation, move cell)
@@ -211,12 +184,15 @@ test "a stalled timer fences only its generation and replacement waits for join"
         defer dispose(move s)
         let first = s.start(mut db, settings("one"), "discord", "1", at) { move ctx => provide { std.sys.Clock.Live } { blocked(move ctx) } }?
         let second = s.start(mut db, settings("two"), "discord", "1", at) { move ctx => provide { std.sys.Clock.Live } { hearthd.runtime.responsive_peer(move ctx) } }?
-        assert first != 0 && first != second
+        assert first != second
         let original = s.active_run("one", first)
         assert original.is_some() && original == hearthd.core.adapters.read_health(mut db, "one")?.generation
         assert s.active_run("one", second).is_none()
         let pinned = original ?? ""
-        assert s.active_generation("one", pinned) == .Some(first)
+        match s.active_generation("one", pinned) {
+            .Some(g) => assert g == first,
+            .None => assert false,
+        }
         assert s.active_generation("two", pinned).is_none()
         let other = s.active_run("two", second) ?? ""
         assert hearthd.core.adapters.record_health(mut db, "two", other, .Healthy, at, at)? == 2
@@ -238,11 +214,15 @@ test "a stalled timer fences only its generation and replacement waits for join"
             assert !s.reap()
             assert s.active_run("one", first).is_none()
             assert s.active_generation("one", pinned).is_none()
-            let refused = s.start(mut db, settings("one"), "discord", "1", at, exit_worker) catch {
-                hearthd.core.adapters.HealthError.Active => 0, _ => ?
+            let refused = try {
+                let _ = s.start(mut db, settings("one"), "discord", "1", at, exit_worker)?
+                false
+            } catch {
+                hearthd.core.adapters.HealthError.Active => true,
+                _ => ?,
             }
-            assert refused == 0
-            let route = s.active_generation("two", other) ?? 0
+            assert refused
+            let route = s.active_generation("two", other) ?? sdk.Generation(1)
             assert route == second
             let result = s.enqueue(mut db, "two", route, request.clone(), at)?
             match move result {
@@ -260,7 +240,10 @@ test "a stalled timer fences only its generation and replacement waits for join"
         assert s.active_run("one", first).is_none()
         assert s.active_run("one", next) != original
         assert s.active_generation("one", pinned).is_none()
-        assert s.active_generation("one", s.active_run("one", next) ?? "") == .Some(next)
+        match s.active_generation("one", s.active_run("one", next) ?? "") {
+            .Some(g) => assert g == next,
+            .None => assert false,
+        }
         // The replacement must not inherit the old worker's overdue timer.
         s.check(mut db, at)?
         closed(s.enqueue(mut db, "one", first, move request, at)?)

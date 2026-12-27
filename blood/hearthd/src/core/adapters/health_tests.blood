@@ -113,9 +113,9 @@ test "restart fences only abandoned generations and retains history across react
         let current = read_health(mut db, "one")?
         assert current.online && current.generation == .Some(next.clone()) && current.revision == 4
         assert current.status is .Unknown("hearth.awaiting_health")
-        let worker = hearthd.runtime.Lifetime.start(1)
-        assert worker.observe(1, 0, .Queued).is_none()
-        let reason = worker.observe(1, 15000000000, .Check)
+        let worker = hearthd.runtime.Lifetime.start(sdk.Generation(1))
+        assert worker.observe(sdk.Generation(1), 0, .Queued).is_none()
+        let reason = worker.observe(sdk.Generation(1), 15000000000, .Check)
         assert reason is .Some(.Stalled)
         fence(mut db, "one", next, reason ?? .Exited, at)?
         assert read_health(mut db, "one")?.status is .Unhealthy("hearth.worker_stalled")

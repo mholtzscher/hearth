@@ -1,6 +1,6 @@
 namespace hearthd
 
-priv fn bridge_enabled(s: Supervisor, id: str, generation: u64) -> bool {
+priv fn bridge_enabled(s: Supervisor, id: str, generation: sdk.Generation) -> bool {
     if s.stopping { return false }
     for slot in s.slots.view_linear() {
         if slot.adapter_id == id && slot.generation == generation { return slot.worker.bridge_enabled() }
@@ -8,13 +8,13 @@ priv fn bridge_enabled(s: Supervisor, id: str, generation: u64) -> bool {
     false
 }
 
-priv fn bridge_route(s: Supervisor, id: str, generation: u64, accepting: bool, until: sdk.Deadline)
+priv fn bridge_route(s: Supervisor, id: str, generation: sdk.Generation, accepting: bool, until: sdk.Deadline)
 -> WriteRoute needs { std.sys.Clock } {
     if !bridge_enabled(s, id, generation) { return .Closed }
     write_route(s, id, generation, accepting, until)
 }
 
-priv fn bridge_snapshot(mut db: storage.Database, s: Supervisor, id: str, generation: u64,
+priv fn bridge_snapshot(mut db: storage.Database, s: Supervisor, id: str, generation: sdk.Generation,
     accepting: bool, until: sdk.Deadline, move reply: runtime.SnapshotReply)
 needs { storage.SQLite, std.sys.Clock } {
     let result: Result<sdk.BridgeInventory, sdk.BridgeSnapshotError> = match bridge_route(s, id, generation, accepting, until) {
@@ -35,7 +35,7 @@ priv fn publish_bridge_fact(s: Supervisor, body: core.devices.FactBody) {
     if s.stopping { return }
     for slot in s.slots.view_linear() {
         if slot.worker.bridge_enabled() {
-            let _ = slot.worker.publish_bridge(slot.generation, body.bridge_change())
+            let _ = slot.worker.publish_bridge(slot.generation, move body.bridge_change())
         }
     }
 }

@@ -11,16 +11,17 @@ priv fn release_commands(move commands: Commands) {
 }
 
 // After join no worker can send another reply. Leave durable recovery to startup.
-priv fn discard_commands(supervisor: Supervisor, mut commands: Commands) needs { std.sys.Clock } {
-    while !commands.is_empty() {
-        let old = std.mem.replace(mut commands.work, Vec.new_linear<CommandWork>())
-        Vec.drain_with(move old) { move work =>
-            let result = poll_command(supervisor, move work)
-            match move result {
-                .Done(_) | .Saving { .. } => {}
-                .Waiting { attempt, pending } => commands.work.push_linear(.Waiting {
-                    attempt: move attempt, pending: move pending,
-                })
+priv fn discard_commands(mut supervisor: Supervisor, mut commands: Commands) {
+    let old = std.mem.replace(mut commands.work, Vec.new_linear<CommandWork>())
+    Vec.drain_with(move old) { move work =>
+        match move work {
+            .Done(item) => supervisor.release_command_token(item.identity.id.clone()),
+            .Waiting { attempt, pending } => {
+                supervisor.release_command_token(attempt.item.identity.id.clone())
+                discard_pending(move pending)
+            }
+            .Saving { attempt, change: _ } => {
+                supervisor.release_command_token(attempt.item.identity.id.clone())
             }
         }
     }

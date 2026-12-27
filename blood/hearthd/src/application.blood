@@ -51,7 +51,9 @@ priv fn client_failure(error: api.HttpError) needs { std.sys.Stdio } {
 }
 
 priv fn should_idle(app: Application, client: bool, provider: bool, pruning: Pruning) -> bool {
-    !client && !provider && pruning == .Idle && !(app.accepting && app.timers.backlog)
+    !client && !provider && pruning == .Idle
+        && !(app.accepting && app.timers.backlog)
+        && !app.runs.has_ready(app.accepting)
 }
 
 priv fn pump(mut app: Application, mut server: api.Server, watcher: std.sys.SignalWatcher, idle: bool)
@@ -217,7 +219,7 @@ needs { telemetry.Completion, telemetry.Traffic, telemetry.Vitals, storage.SQLit
         while !supervisor.reap() { pump(mut app, mut server, watcher, true) }
         drain_responses(mut server)
         discard_invocations(supervisor, mut invocations)
-        discard_commands(supervisor, mut commands)
+        discard_commands(mut supervisor, mut commands)
         discard_deliveries(supervisor, mut deliveries)
         release_empty(move supervisor, move deliveries)
         finish_gauge_clock(mut gauge, mut db)

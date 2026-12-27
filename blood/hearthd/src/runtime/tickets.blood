@@ -1,22 +1,26 @@
 namespace hearthd.runtime
 
+pub type CommandToken = u64 where self > 0
+
+priv const WORK_QUEUE_CAPACITY: u64 = 16
+
 /// One queue per instance generation. Only tickets cross the worker FIFO.
-pub linear struct WorkQueue { priv fifo: std.sync.Channel<Ticket>, priv generation: u64 }
+priv linear struct WorkQueue { priv fifo: std.sync.Channel<Ticket>, priv generation: sdk.Generation }
 pub linear struct Reader { priv rx: std.sync.Receiver<Ticket> }
 priv enum Ticket {
     Notification { request: sdk.Send, sink: std.sync.Sink<sdk.Published<sdk.SendOutcome>>, claim: Shared<Atomic<u64>> }
-    Command { request: sdk.Command, token: u64, sink: std.sync.Sink<sdk.Published<sdk.CommandAnswer>>, claim: Shared<Atomic<u64>> }
+    Command { request: sdk.Command, token: CommandToken, sink: std.sync.Sink<sdk.Published<sdk.CommandAnswer>>, claim: Shared<Atomic<u64>> }
     Function { request: sdk.Call, sink: std.sync.Sink<sdk.Published<sdk.CallOutcome>>, claim: Shared<Atomic<u64>> }
 }
 
-priv fn capacity() -> u64 { 16 }
+priv fn capacity() -> u64 { WORK_QUEUE_CAPACITY }
 
 /// The new cell is the correlation key: no provider-supplied ID can redirect a result.
 pub linear struct Pending<T: std.Portable> {
     priv claim: Shared<Atomic<u64>>,
     priv cell: std.sync.Channel<sdk.Published<T>>,
     priv owner: std.sync.Receiver<sdk.Published<T>>,
-    priv generation: u64,
+    priv generation: sdk.Generation,
     priv until: sdk.Deadline,
 }
 
@@ -28,15 +32,19 @@ pub enum Collection<T: std.Portable> {
     Discarded, Stopped, Expired, Fenced, UnstartedExpired, Unavailable,
 }
 
-pub fn WorkQueue.new(generation: u64) -> WorkQueue {
+priv fn WorkQueue.new(generation: sdk.Generation) -> WorkQueue {
     WorkQueue { fifo: std.sync.Channel.new<Ticket>(capacity()), generation }
 }
 
-pub fn reader(queue: WorkQueue) -> Reader {
+priv fn new_work_queue(generation: sdk.Generation) -> WorkQueue {
+    WorkQueue.new(generation)
+}
+
+priv fn reader(queue: WorkQueue) -> Reader {
     queue.fifo.with_receiver { rx => Reader { rx: rx.share() } }
 }
 
-pub fn release(move reader: Reader) {
+priv fn release(move reader: Reader) {
     let Reader { rx } = move reader
     std.sync.Receiver.release(move rx)
 }
@@ -54,9 +62,9 @@ priv fn abandon<T: std.Portable>(move sink: std.sync.Sink<sdk.Published<T>>, mov
     std.sync.Sink.release(move sink)
 }
 
-pub fn admit(queue: WorkQueue, move request: sdk.Send) -> Pending<sdk.SendOutcome> needs { std.sys.Clock } fails { AdmissionError } {
+priv fn admit(queue: WorkQueue, move request: sdk.Send) -> Pending<sdk.SendOutcome> needs { std.sys.Clock } fails { AdmissionError } {
     let until = request.until()
-    if std.sys.Clock.now() >= until.monotonic_ns { fail .Expired }
+    if until.expired() { fail .Expired }
     let cell = std.sync.Channel.new<sdk.Published<sdk.SendOutcome>>(1)
     let owner = cell.with_receiver { rx => rx.share() }
     let claim = Shared.new_atomic<u64>(0)
@@ -64,11 +72,10 @@ pub fn admit(queue: WorkQueue, move request: sdk.Send) -> Pending<sdk.SendOutcom
     publish_ticket(queue, move ticket, move cell, move owner, move claim, until)?
 }
 
-pub fn admit_command(queue: WorkQueue, move request: sdk.Command, token: u64) -> Pending<sdk.CommandAnswer> needs { std.sys.Clock } fails { AdmissionError } {
+priv fn admit_command(queue: WorkQueue, move request: sdk.Command, token: CommandToken) -> Pending<sdk.CommandAnswer> needs { std.sys.Clock } fails { AdmissionError } {
     if request.generation() != queue.generation { fail .Closed }
-    if token == 0 { fail .Closed }
     let until = request.until()
-    if std.sys.Clock.now() >= until.monotonic_ns { fail .Expired }
+    if until.expired() { fail .Expired }
     let cell = std.sync.Channel.new<sdk.Published<sdk.CommandAnswer>>(1)
     let owner = cell.with_receiver { rx => rx.share() }
     let claim = Shared.new_atomic<u64>(0)
@@ -76,9 +83,9 @@ pub fn admit_command(queue: WorkQueue, move request: sdk.Command, token: u64) ->
     publish_ticket(queue, move ticket, move cell, move owner, move claim, until)?
 }
 
-pub fn admit_call(queue: WorkQueue, move request: sdk.Call) -> Pending<sdk.CallOutcome> needs { std.sys.Clock } fails { AdmissionError } {
+priv fn admit_call(queue: WorkQueue, move request: sdk.Call) -> Pending<sdk.CallOutcome> needs { std.sys.Clock } fails { AdmissionError } {
     let until = request.until()
-    if std.sys.Clock.now() >= until.monotonic_ns { fail .Expired }
+    if until.expired() { fail .Expired }
     let cell = std.sync.Channel.new<sdk.Published<sdk.CallOutcome>>(1)
     let owner = cell.with_receiver { rx => rx.share() }
     let claim = Shared.new_atomic<u64>(0)
@@ -116,11 +123,19 @@ priv fn win(claim: Shared<Atomic<u64>>) -> bool {
     claim.with { value => value.fetch_add(1, .AcqRel) == 0 }
 }
 
-priv fn receive_with(reader: Reader, until: sdk.Deadline, dequeued: () -> bool) -> sdk.AdapterWork needs { std.sys.Clock } fails { sdk.ReceiveError } {
+priv fn claimable(stopped: bool, until: sdk.Deadline, claim: Shared<Atomic<u64>>, cancelled: () -> bool) -> bool needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    if stopped || until.expired_at(now) { return false }
+    if !win(claim) { return false }
+    let after = std.sys.Clock.now()
+    !cancelled() && !until.expired_at(after)
+}
+
+priv fn receive_with(reader: Reader, until: sdk.Deadline, dequeued: () -> bool, cancelled: () -> bool) -> sdk.AdapterWork needs { std.sys.Clock } fails { sdk.ReceiveError } {
     loop {
         let now = std.sys.Clock.now()
-        if now >= until.monotonic_ns { fail .Timeout }
-        let next = reader.rx.recv_timeout(until.monotonic_ns - now)
+        if until.expired_at(now) { fail .Timeout }
+        let next = reader.rx.recv_timeout(until.remaining_ns_at(now))
         match move next {
             .Err(.Timeout) => fail .Timeout
             .Err(.Closed) => fail .Closed
@@ -128,7 +143,7 @@ priv fn receive_with(reader: Reader, until: sdk.Deadline, dequeued: () -> bool) 
                 let stopped = dequeued()
                 match move ticket {
                     .Notification { request, sink, claim } => {
-                        if stopped || std.sys.Clock.now() >= request.until().monotonic_ns || !win(claim) {
+                        if !claimable(stopped, request.until(), claim, cancelled) {
                             abandon(move sink, move claim)
                             continue
                         }
@@ -136,7 +151,7 @@ priv fn receive_with(reader: Reader, until: sdk.Deadline, dequeued: () -> bool) 
                         return sdk.notification(move request, move sink)
                     }
                     .Command { request, token, sink, claim } => {
-                        if stopped || std.sys.Clock.now() >= request.until().monotonic_ns || !win(claim) {
+                        if !claimable(stopped, request.until(), claim, cancelled) {
                             abandon(move sink, move claim)
                             continue
                         }
@@ -144,7 +159,7 @@ priv fn receive_with(reader: Reader, until: sdk.Deadline, dequeued: () -> bool) 
                         return sdk.command(move request, token, move sink)
                     }
                     .Function { request, sink, claim } => {
-                        if stopped || std.sys.Clock.now() >= request.until().monotonic_ns || !win(claim) {
+                        if !claimable(stopped, request.until(), claim, cancelled) {
                             abandon(move sink, move claim)
                             continue
                         }
@@ -154,13 +169,6 @@ priv fn receive_with(reader: Reader, until: sdk.Deadline, dequeued: () -> bool) 
                 }
             }
         }
-    }
-}
-
-pub layer WorkerInbox.Bound(move reader: Reader, control: view WorkerControl): sdk.Inbox needs { std.sys.Clock } {
-    defer release(move reader)
-    fn receive(until: sdk.Deadline) -> sdk.AdapterWork fails { sdk.ReceiveError } {
-        receive_with(reader, until) { control.serviced(); control.cancelled() }?
     }
 }
 
@@ -181,13 +189,13 @@ priv fn release_pending<T: std.Portable>(move pending: Pending<T>) -> bool {
 }
 
 /// A poll never blocks the writer. Only Waiting transfers the reservation back.
-pub fn collect<T: std.Portable + std.Clone>(move pending: Pending<T>, active: u64) -> Collection<T> needs { std.sys.Clock } {
+priv fn collect<T: std.Portable + std.Clone>(move pending: Pending<T>, active: sdk.Generation) -> Collection<T> needs { std.sys.Clock } {
     if active != pending.generation {
         return Pending.fence(move pending)
     }
     // Publication enforces the cutoff. Sample time before polling so an
     // expired reservation gets a final read of any timely submission.
-    let expired = std.sys.Clock.now() >= pending.until.monotonic_ns
+    let expired = pending.until.expired()
     let result = pending.owner.try_recv()
     if expired && result.is_err() {
         return if release_pending(move pending) { .UnstartedExpired } else { .Expired }
@@ -206,9 +214,9 @@ pub fn collect<T: std.Portable + std.Clone>(move pending: Pending<T>, active: u6
 }
 
 /// Stop admission while allowing remaining work to be received.
-pub fn close(queue: WorkQueue) { queue.fifo.close() }
+priv fn close(queue: WorkQueue) { queue.fifo.close() }
 
-pub fn drain(move queue: WorkQueue) {
+priv fn drain(move queue: WorkQueue) {
     let WorkQueue { fifo, generation: _ } = move queue
     std.sync.Channel.close_drain(move fifo) { move ticket => drop_ticket(move ticket) }
 }

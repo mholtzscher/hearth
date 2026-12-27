@@ -2,13 +2,13 @@ namespace hearthd
 
 priv struct CommandAttempt {
     item: hearthd.core.devices.CommandRecord,
-    generation: u64,
+    generation: sdk.Generation,
     until: sdk.Deadline,
 }
 
 @derive(Copy)
 priv enum CommandChange {
-    Observe,
+    Observe { fenced: bool },
     Write { failure: Option<hearthd.core.devices.CommandFailure>, at: std.time.Timestamp, until: u64 },
 }
 
@@ -38,15 +38,12 @@ priv fn command_write(move attempt: CommandAttempt, failure: Option<hearthd.core
 }
 
 priv fn dispatch_command(mut db: hearthd.storage.Database, mut supervisor: Supervisor,
-    item: hearthd.core.devices.CommandRecord, generation: u64, until: sdk.Deadline) -> CommandWork
+    item: hearthd.core.devices.CommandRecord, generation: sdk.Generation, until: sdk.Deadline) -> CommandWork
     needs { hearthd.storage.SQLite, std.sys.Clock, std.sys.Random } {
     let attempt = CommandAttempt { item: item.clone(), generation, until }
     let at = std.sys.Clock.wall()
-    let .Some(checked_generation) = sdk.Generation.check(generation) else {
-        return command_write(move attempt, .Some(.InternalFailure))
-    }
     let request = sdk.Command.new(item.identity.id.clone(), item.identity.correlation.clone(),
-        item.entity.clone(), item.operation.clone(), checked_generation, until, at)
+        item.entity.clone(), item.operation.clone(), generation, until, at)
     // On fence persistence failure the supervisor retains the fence.
     let sent: Option<hearthd.runtime.Dispatch<sdk.CommandAnswer>> = try supervisor.enqueue_command(
         mut db, item.adapter_id, generation, move request, at)
@@ -60,7 +57,7 @@ priv fn poll_command(supervisor: Supervisor, move work: CommandWork) -> CommandW
     match move work {
         .Done(item) => .Done(move item)
         .Saving { attempt, change } => {
-            if change is .Observe && std.sys.Clock.now() >= attempt.until.monotonic_ns {
+            if change is .Observe { .. } && std.sys.Clock.now() >= attempt.until.monotonic_ns {
                 command_write(move attempt, .Some(.OutcomeTimeout))
             } else { .Saving { attempt: move attempt, change: move change } }
         }
@@ -84,7 +81,7 @@ priv fn command_record(mut db: hearthd.storage.Database, id: sdk.CommandId, chan
     if db.transaction_open() { return .Err(.TransactionOpen) }
     try {
         match change {
-            .Observe => .Ok(hearthd.core.devices.get_command(mut db, id)?)
+            .Observe { .. } => .Ok(hearthd.core.devices.get_command(mut db, id)?)
             .Write { failure, at, until } => {
                 db.arm_write_budget(until)?
                 defer db.clear_write_budget()
@@ -105,7 +102,7 @@ priv fn command_record(mut db: hearthd.storage.Database, id: sdk.CommandId, chan
         hearthd.core.devices.CommandError.UnsupportedOperation => .Err(.Domain(.UnsupportedOperation)),
         hearthd.core.devices.CommandError.CommandIdConflict => .Err(.Domain(.CommandIdConflict)),
         error => {
-            if change is .Observe { .Err(.Read(error)) }
+            if change is .Observe { .. } { .Err(.Read(error)) }
             else if db.transaction_open() { .Err(.Cleanup(error)) }
             else if error is .SQLiteCode(9) { .Err(.WriteTimeout) }
             else { .Err(.BeforeCommit(error)) }

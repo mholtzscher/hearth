@@ -70,73 +70,79 @@ test "supervised providers register public metadata, isolate registration failur
             let next = s.try_recv()
             match move next {
                 .None => continue
-                .Some(work) => match move work {
-                    .Register { adapter_id, generation, until, site, reply } => {
-                        // Reject the first registration before broker connection or HTTPS polling.
-                        if adapter_id == "station" {
-                            assert !station && generation == 4
-                            assert site.key().as_str() == "gateway" && site.device().name() == "Gateway"
+                .Some(work) => {
+                    let hearthd.runtime.CoreWork { adapter_id, generation, until, kind } = move work
+                    match move kind {
+                        .Register { site, reply } => {
+                            // Reject the first registration before broker connection or HTTPS polling.
+                            if adapter_id == "station" {
+                                assert !station && generation == 4
+                                assert site.key().as_str() == "gateway" && site.device().name() == "Gateway"
+                                assert hearthd.runtime.CoreReply.answer(move reply, .Err(.InvalidMapping))
+                                station = true
+                                continue
+                            }
+                            if adapter_id == "forecast" {
+                                assert !forecast && generation == 5
+                                assert site.key().as_str() == "location" && site.device().name() == "Cabin"
+                                assert hearthd.runtime.CoreReply.answer(move reply, .Err(.InvalidMapping))
+                                forecast = true
+                                continue
+                            }
+                            assert !weather && adapter_id == "weather" && generation == 2
+                            assert until.monotonic_ns > std.sys.Clock.now()
+                            assert site.key().as_str() == "location" && site.device().name() == "Home"
+                            assert site.entities().len() == 10 && site.entities()[0].key().as_str() == "tree-pollen-level"
+                            // Never authorize acquisition in this test.
                             assert hearthd.runtime.CoreReply.answer(move reply, .Err(.InvalidMapping))
-                            station = true
-                            continue
+                            weather = true
                         }
-                        if adapter_id == "forecast" {
-                            assert !forecast && generation == 5
-                            assert site.key().as_str() == "location" && site.device().name() == "Cabin"
-                            assert hearthd.runtime.CoreReply.answer(move reply, .Err(.InvalidMapping))
-                            forecast = true
-                            continue
-                        }
-                        assert !weather && adapter_id == "weather" && generation == 2
-                        assert until.monotonic_ns > std.sys.Clock.now()
-                        assert site.key().as_str() == "location" && site.device().name() == "Home"
-                        assert site.entities().len() == 10 && site.entities()[0].key().as_str() == "tree-pollen-level"
-                        // Never authorize acquisition in this test.
-                        assert hearthd.runtime.CoreReply.answer(move reply, .Err(.InvalidMapping))
-                        weather = true
-                    }
-                    .Mappings { adapter_id: _, generation: _, until: _, after: _, reply } => {
-                        hearthd.runtime.CoreReply.discard(move reply)
-                        assert false
-                    }
-                    .Destinations { adapter_id, generation, until, entries, reply } => {
-                        if adapter_id == "alerts" {
-                            assert !alerts && generation == 3 && entries.entries().len() == 1
-                            assert entries.entries()[0].key().as_str() == "mobile" && entries.entries()[0].name() == "Mobile"
-                            assert hearthd.runtime.CoreReply.answer(move reply, .Err(.InvalidMapping))
-                            alerts = true
-                            continue
-                        }
-                        assert !chat && adapter_id == "chat" && generation == 1
-                        assert until.monotonic_ns > std.sys.Clock.now()
-                        assert entries.entries().len() == 1
-                        let dest = entries.entries()[0]
-                        assert dest.key().as_str() == "household" && dest.name() == "Household"
-                        let map = entries.mapping([sdk.DestinationMapping { key: dest.key().to_owned(), id: id.clone() }]) ?? {
+                        .Mappings { after: _, reply } => {
                             hearthd.runtime.CoreReply.discard(move reply)
                             assert false
-                            continue
                         }
-                        assert hearthd.runtime.CoreReply.answer(move reply, .Ok(move map))
-                        chat_deadline = until.monotonic_ns
-                        chat = true
+                        .Destinations { entries, reply } => {
+                            if adapter_id == "alerts" {
+                                assert !alerts && generation == 3 && entries.entries().len() == 1
+                                assert entries.entries()[0].key().as_str() == "mobile" && entries.entries()[0].name() == "Mobile"
+                                assert hearthd.runtime.CoreReply.answer(move reply, .Err(.InvalidMapping))
+                                alerts = true
+                                continue
+                            }
+                            assert !chat && adapter_id == "chat" && generation == 1
+                            assert until.monotonic_ns > std.sys.Clock.now()
+                            assert entries.entries().len() == 1
+                            let dest = entries.entries()[0]
+                            assert dest.key().as_str() == "household" && dest.name() == "Household"
+                            let map = entries.mapping([sdk.DestinationMapping { key: dest.key().to_owned(), id: id.clone() }]) ?? {
+                                hearthd.runtime.CoreReply.discard(move reply)
+                                assert false
+                                continue
+                            }
+                            assert hearthd.runtime.CoreReply.answer(move reply, .Ok(move map))
+                            chat_deadline = until.monotonic_ns
+                            chat = true
+                        }
+                        .Catalog { catalog, reply } => {
+                            assert chat && !registered && !healthy && adapter_id == "chat" && generation == 1
+                            assert until.monotonic_ns == chat_deadline && until.monotonic_ns > std.sys.Clock.now()
+                            assert catalog.entries().len() == 1 && catalog.entries()[0].same_descriptor(expected)
+                            assert hearthd.runtime.CoreReply.answer(move reply, .Ok(catalog_revision.clone()))
+                            registered = true
+                        }
+                        .Health { status, reply } => {
+                            assert chat && registered && !healthy && adapter_id == "chat" && generation == 1
+                            assert until.monotonic_ns > std.sys.Clock.now()
+                            assert until.monotonic_ns == chat_deadline
+                            assert status.status is .Healthy && status.source_observed_at.ns > 0
+                            assert hearthd.runtime.CoreReply.answer(move reply, .Ok(revision))
+                            healthy = true
+                        }
+                        other => {
+                            hearthd.runtime.CoreWork.discard(hearthd.runtime.CoreWork { adapter_id, generation, until, kind: move other })
+                            assert false
+                        }
                     }
-                    .Catalog { adapter_id, generation, until, catalog, reply } => {
-                        assert chat && !registered && !healthy && adapter_id == "chat" && generation == 1
-                        assert until.monotonic_ns == chat_deadline && until.monotonic_ns > std.sys.Clock.now()
-                        assert catalog.entries().len() == 1 && catalog.entries()[0].same_descriptor(expected)
-                        assert hearthd.runtime.CoreReply.answer(move reply, .Ok(catalog_revision.clone()))
-                        registered = true
-                    }
-                    .Health { adapter_id, generation, until, status, reply } => {
-                        assert chat && registered && !healthy && adapter_id == "chat" && generation == 1
-                        assert until.monotonic_ns > std.sys.Clock.now()
-                        assert until.monotonic_ns == chat_deadline
-                        assert status.status is .Healthy && status.source_observed_at.ns > 0
-                        assert hearthd.runtime.CoreReply.answer(move reply, .Ok(revision))
-                        healthy = true
-                    }
-                    other => { hearthd.runtime.CoreWork.discard(move other); assert false }
                 }
             }
         }
@@ -214,21 +220,27 @@ test "HomeKit provider owns bridge authority until exit fences its generation" {
             let next = s.try_recv()
             match move next {
                 .None => continue
-                .Some(work) => match move work {
-                    .BridgeSnapshot { adapter_id, generation: actual, until, reply } => {
-                        assert !snapshot_seen && adapter_id == "home" && actual == generation
-                        assert until.monotonic_ns > std.sys.Clock.now()
-                        assert hearthd.runtime.SnapshotReply.answer(move reply, .Err(.Closed))
-                        snapshot_seen = true
+                .Some(work) => {
+                    let hearthd.runtime.CoreWork { adapter_id, generation: actual, until, kind } = move work
+                    match move kind {
+                        .BridgeSnapshot { reply } => {
+                            assert !snapshot_seen && adapter_id == "home" && actual == generation
+                            assert until.monotonic_ns > std.sys.Clock.now()
+                            assert hearthd.runtime.SnapshotReply.answer(move reply, .Err(.Closed))
+                            snapshot_seen = true
+                        }
+                        .Health { status, reply } => {
+                            assert snapshot_seen && !health_seen && adapter_id == "home" && actual == generation
+                            assert until.monotonic_ns > std.sys.Clock.now()
+                            assert status.status is .Unhealthy(reason) && reason.as_str() == "adapter.hearth-adapter-homekit.facts_unavailable"
+                            assert hearthd.runtime.CoreReply.answer(move reply, .Ok(revision))
+                            health_seen = true
+                        }
+                        other => {
+                            hearthd.runtime.CoreWork.discard(hearthd.runtime.CoreWork { adapter_id, generation: actual, until, kind: move other })
+                            assert false
+                        }
                     }
-                    .Health { adapter_id, generation: actual, until, status, reply } => {
-                        assert snapshot_seen && !health_seen && adapter_id == "home" && actual == generation
-                        assert until.monotonic_ns > std.sys.Clock.now()
-                        assert status.status is .Unhealthy(reason) && reason.as_str() == "adapter.hearth-adapter-homekit.facts_unavailable"
-                        assert hearthd.runtime.CoreReply.answer(move reply, .Ok(revision))
-                        health_seen = true
-                    }
-                    other => { hearthd.runtime.CoreWork.discard(move other); assert false }
                 }
             }
         }

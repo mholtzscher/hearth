@@ -1,7 +1,7 @@
 namespace hearthd.simulator
 
 priv linear struct ScriptedWorker {
-    generation: u64,
+    generation: sdk.Generation,
     healthy: bool,
     devices: Devices,
     notices: Option<Notifications>,
@@ -22,7 +22,7 @@ priv fn worker_stop(move worker: ScriptedWorker) needs { std.sys.Clock } {
     stop_calls(move calls)
 }
 
-pub fn run(adapter_id: str, generation: u64, move profile: Profile)
+pub fn run(adapter_id: str, generation: sdk.Generation, move profile: Profile)
 needs { Controls, sdk.CorePort, sdk.Inbox, sdk.Turn, std.sys.Clock, std.sys.Random } {
     if sdk.Turn.cancelled() { return }
     let Profile { devices, notifications, functions } = move profile

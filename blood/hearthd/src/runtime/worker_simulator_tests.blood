@@ -1,5 +1,37 @@
 namespace hearthd.runtime
 
+priv fn demand_state(worker: Worker) -> ControlDemand {
+    match worker.channel {
+        .Simulator { queue: _, demand } => demand,
+        .Adapter | .Bridge(_) => { assert false; .Idle }
+    }
+}
+
+priv fn no_control(control: WorkerControl) needs { std.sys.Clock } {
+    let next = control.try_control()
+    match move next {
+        .None => {}
+        .Some(request) => {
+            hearthd.simulator.Request.discard(move request)
+            assert false
+        }
+    }
+}
+
+priv fn demand_count(worker: Worker) -> u64 {
+    match demand_state(worker) {
+        .Idle => 0,
+        .Pending { count, since: _ } => count,
+    }
+}
+
+priv fn demand_since(worker: Worker) -> u64 {
+    match demand_state(worker) {
+        .Idle => { assert false; 0 }
+        .Pending { count: _, since } => since,
+    }
+}
+
 priv fn hold_control(move context: WorkerContext<str>) needs { std.sys.Clock } {
     provide { WorkerControl.Bound(context.control), CoreSender.Bound(context.sender) } {
         pause_turn()
@@ -24,7 +56,7 @@ priv fn hold_control(move context: WorkerContext<str>) needs { std.sys.Clock } {
 
 priv fn controlled(core: Ingress, entry: (move WorkerContext<str>) -> ()) -> Worker needs { std.sys.Threads } {
     loop {
-        let result = try Worker.spawn(core, "blocked", 1, "sim", .SimulatorControl, entry)
+        let result = try Worker.spawn(core, "blocked", gen(1), "sim", .SimulatorControl, entry)
         match move result {
             .Ok(worker) => break move worker
             .Err(_) => { assert false }
@@ -54,7 +86,7 @@ test "cancelled and claimed controls leave no idle demand but a waiting control 
         let reply = barrier(core)
         assert worker.check(std.sys.Clock.now() + 16000000000).is_none()
         let queued = submit_sim(mut worker, .Destinations)
-        let since = worker.demand.since
+        let since = demand_since(worker)
         assert worker.check(since + 14999999999).is_none()
         assert worker.check(since + 15000000000) is .Some(.Stalled)
         assert !worker.controls_enabled()
@@ -67,6 +99,136 @@ test "cancelled and claimed controls leave no idle demand but a waiting control 
         hearthd.simulator.ControlPending.cancel(move queued)
         CoreReply.discard(move reply)
         let _ = join_worker(move worker)
+        Ingress.drain(move core)
+    }
+}
+
+priv fn drain_first_control(move context: WorkerContext<str>) needs { std.sys.Clock } {
+    provide { WorkerControl.Bound(context.control), CoreSender.Bound(context.sender) } {
+        pause_turn()
+        loop {
+            let next = context.control.try_control()
+            match move next {
+                .None => continue
+                .Some(request) => {
+                    assert request.input is .Invocations
+                    assert hearthd.simulator.Request.answer(move request, .Invocations([]))
+                    break
+                }
+            }
+        }
+        pause_turn()
+        while !context.control.cancelled() {}
+        assert context.control.cancelled()
+    }
+    WorkerContext.release(move context)
+}
+
+test "submitted control after drained backlog restarts the stall interval" {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        let core = Ingress.new()
+        let worker = controlled(core) { move ctx => provide { std.sys.Clock.Live } { drain_first_control(move ctx) } }
+        provide { std.sys.Clock.Test } {
+            std.sys.Clock.Test.advance(std.time.nanos(4_000_000_000_000_000_000))
+            let ready = barrier(core)
+            CoreReply.discard(move ready)
+            let first = submit_sim(mut worker, .Invocations)
+            let consumed = barrier(core)
+            CoreReply.discard(move consumed)
+            hearthd.simulator.ControlPending.cancel(move first)
+            std.sys.Clock.Test.advance(std.time.nanos(14900000000))
+            let second = submit_sim(mut worker, .Invocations)
+            let since = demand_since(worker)
+            let expected = 4_000_000_000_000_000_000 + 14900000000
+            assert since == expected
+            assert worker.check(4_000_000_000_000_000_000 + 15100000000).is_none()
+            assert worker.check(since + 14999999999).is_none()
+            assert worker.check(since + 15000000000) is .Some(.Stalled)
+            hearthd.simulator.ControlPending.cancel(move second)
+            let _ = join_worker(move worker)
+        }
+        Ingress.drain(move core)
+    }
+}
+
+test "try control returns none when cancelled empty or not a simulator" {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        let core = Ingress.new()
+        let simulator = controlled(core) { move ctx => provide { std.sys.Clock.Live } {
+            await_stop(ctx.control)
+            WorkerContext.release(move ctx)
+        } }
+        provide { std.sys.Clock.Test } {
+            let pending = submit_sim(mut simulator, .Entities)
+            hearthd.simulator.ControlPending.cancel(move pending)
+        }
+        let _ = simulator.shutdown(std.sys.Clock.now())
+        provide { std.sys.Clock.Test } {
+            no_control(simulator.control)
+        }
+        let _ = join_worker(move simulator)
+
+        let adapter = start_worker(core, "blocked", "plain") { move ctx => provide { std.sys.Clock.Live } {
+            await_stop(ctx.control)
+            WorkerContext.release(move ctx)
+        } }
+        provide { std.sys.Clock.Test } {
+            no_control(adapter.control)
+        }
+        let _ = adapter.shutdown(std.sys.Clock.now())
+        let _ = join_worker(move adapter)
+        Ingress.drain(move core)
+    }
+}
+
+test "rejected control submissions leave demand unchanged" {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        let core = Ingress.new()
+        let worker = controlled(core) { move ctx => provide { std.sys.Clock.Live } {
+            await_stop(ctx.control)
+            WorkerContext.release(move ctx)
+        } }
+        provide { std.sys.Clock.Test } {
+            let active = submit_sim(mut worker, .Entities)
+            std.sys.Clock.Test.advance(std.time.nanos(100))
+            let expired = try worker.submit_control(.Entities, deadline(50))
+            match move expired {
+                .Err(reason) => { assert reason is .Expired }
+                .Ok(p) => { hearthd.simulator.ControlPending.cancel(move p); assert false }
+            }
+            assert demand_count(worker) == 1
+            assert demand_since(worker) == 0
+            let pending = Vec.new_linear<hearthd.simulator.ControlPending>()
+            for _ in 0..15 {
+                pending.push_linear(submit_sim(mut worker, .Entities))
+            }
+            assert demand_count(worker) == 16
+            let busy = try worker.submit_control(.Entities, deadline(std.sys.Clock.now() + 60000000000))
+            match move busy {
+                .Err(reason) => { assert reason is .Busy }
+                .Ok(p) => { hearthd.simulator.ControlPending.cancel(move p); assert false }
+            }
+            assert demand_count(worker) == 16
+            Vec.drain_with(move pending) { move p => hearthd.simulator.ControlPending.cancel(move p) }
+            hearthd.simulator.ControlPending.cancel(move active)
+        }
+        let _ = worker.shutdown(std.sys.Clock.now())
+        let _ = join_worker(move worker)
+
+        let stopped = controlled(core) { move ctx => provide { std.sys.Clock.Live } {
+            await_stop(ctx.control)
+            WorkerContext.release(move ctx)
+        } }
+        let _ = stopped.shutdown(std.sys.Clock.now())
+        provide { std.sys.Clock.Test } {
+            let closed = try stopped.submit_control(.Entities, deadline(std.sys.Clock.now() + 60000000000))
+            match move closed {
+                .Err(reason) => { assert reason is .Closed }
+                .Ok(p) => { hearthd.simulator.ControlPending.cancel(move p); assert false }
+            }
+            assert demand_state(stopped) is .Idle
+        }
+        let _ = join_worker(move stopped)
         Ingress.drain(move core)
     }
 }

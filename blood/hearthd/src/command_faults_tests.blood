@@ -105,7 +105,7 @@ test "only proven busy rollback retains the proposal for another turn" {
         db.batch("ALTER TABLE commands RENAME TO unavailable_commands")?
         let key = core.devices.reserve_command_identity()?
         provide { storage.AdmissionCommit.Live } {
-            assert command_record(mut db, key.id, .Observe) is .Err(.Read(.SQLiteCode(1)))
+            assert command_record(mut db, key.id, .Observe { fenced: false }) is .Err(.Read(.SQLiteCode(1)))
         }
     }
 }

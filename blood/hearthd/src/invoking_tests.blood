@@ -88,9 +88,13 @@ test "mixed FIFO saturation records refusal and fences prevent queued work" {
 }
 
 priv fn invocation_worker(move ctx: hearthd.runtime.WorkerContext<hearthd.config.Adapter>) needs { std.sys.Clock } {
+    runtime.invocation_worker_entry(move ctx)
+}
+
+priv fn invocation_body(control: runtime.WorkerControl) needs { sdk.Inbox, sdk.CorePort, std.sys.Clock } {
     let limit = until_limit()
     for i in 0..3 {
-        let result = try hearthd.runtime.receive(ctx.inbox, limit)
+        let result = try sdk.Inbox.receive(limit)
         match move result {
             .Err(_) => { assert false }
             .Ok(job) => match move job {
@@ -108,19 +112,30 @@ priv fn invocation_worker(move ctx: hearthd.runtime.WorkerContext<hearthd.config
                         }
                         let _ = sdk.finish_call(move reply, request.result(move value))
                     }
-                    ctx.control.serviced()
                 }
             }
         }
     }
-    provide { hearthd.runtime.CoreSender.Bound(ctx.sender) } {
-        let reading: Option<sdk.Observation> = try observation()
-        if reading is .Some(item) {
-            let _ = try sdk.CorePort.report(item.clone(), limit)
-        } else { assert false }
-    }
-    parked_delivery_worker(move ctx)
+    let reading: Option<sdk.Observation> = try observation()
+    if reading is .Some(item) {
+        let _ = try sdk.CorePort.report(item.clone(), limit)
+    } else { assert false }
+    let park = until_limit()
+    while !control.cancelled() { assert std.sys.Clock.now() < park.monotonic_ns }
 }
+
+namespace hearthd.runtime
+
+pub fn invocation_worker_entry(move ctx: WorkerContext<hearthd.config.Adapter>) needs { std.sys.Clock } {
+    let WorkerContext { settings: _, sender, inbox, control } = move ctx
+    provide { WorkerInbox.Bound(move inbox, control), CoreSender.Bound(sender) } {
+        hearthd.invocation_body(control)
+    }
+    CoreSender.release(move sender)
+    WorkerControl.release(move control)
+}
+
+namespace hearthd
 
 test "unattended replies retain their original contract across catalog replacement and age independently" {
     provide { telemetry.Completion.Discard, std.sys.Host, std.sys.Threads.Live, hearthd.storage.SQLite, hearthd.core.Digest } {

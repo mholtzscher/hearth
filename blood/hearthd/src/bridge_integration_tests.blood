@@ -19,9 +19,14 @@ priv fn bridge_gate() needs { sdk.CorePort, std.sys.Clock } {
 priv fn take_bridge_gate(s: Supervisor) -> runtime.CoreReply<sdk.HealthRevision, sdk.HealthError>
 needs { std.sys.Clock } {
     loop {
-        match move take_write(s) {
-            .Health { adapter_id: _, generation: _, until: _, status: _, reply } => break move reply
-            other => { runtime.CoreWork.discard(move other); assert false }
+        let work = take_write(s)
+        let runtime.CoreWork { adapter_id, generation, until, kind } = move work
+        match move kind {
+            .Health { status: _, reply } => break move reply
+            other => {
+                runtime.CoreWork.discard(runtime.CoreWork { adapter_id, generation, until, kind: move other })
+                assert false
+            }
         }
     }
 }
@@ -136,7 +141,7 @@ priv fn command_bridge(move ctx: runtime.WorkerContext<config.Adapter>) needs { 
     }
 }
 
-priv fn release_probe(s: Supervisor, mode: str, generation: u64, move gate: runtime.CoreReply<sdk.HealthRevision, sdk.HealthError>)
+priv fn release_probe(s: Supervisor, mode: str, generation: sdk.Generation, move gate: runtime.CoreReply<sdk.HealthRevision, sdk.HealthError>)
 needs { std.sys.Clock } {
     runtime.CoreReply.discard(move gate)
     let limit = until_limit()
@@ -313,7 +318,7 @@ test "ordinary worker and fenced bridge cannot admit work and emergency shutdown
         assert s.bridge_replies.is_empty_linear()
         while !s.reap() { assert std.sys.Clock.now() < limit.monotonic_ns }
         assert !bridge_enabled(s, "live", live)
-        discard_commands(s, mut commands)
+        discard_commands(mut s, mut commands)
         assert db.transaction_open()
         db.rollback()?
         check_rows(mut db, "SELECT count(*) FROM commands", 1)?

@@ -11,7 +11,11 @@ fails { sdk.IdentityError, sdk.LinkError, sdk.ReportError } {
 }
 
 priv fn evidence_worker(move ctx: runtime.WorkerContext<config.Adapter>) needs { std.sys.Clock } {
-    let next = try runtime.receive(ctx.inbox, until_limit())
+    runtime.evidence_worker_entry(move ctx)
+}
+
+priv fn evidence_body(control: runtime.WorkerControl) needs { sdk.Inbox, sdk.CorePort, std.sys.Clock } {
+    let next = try sdk.Inbox.receive(until_limit())
     match move next {
         .Err(_) => { assert false }
         .Ok(job) => match move job {
@@ -19,17 +23,28 @@ priv fn evidence_worker(move ctx: runtime.WorkerContext<config.Adapter>) needs {
             .Notification { request: _, reply } => { let _ = sdk.discard_send(move reply); assert false }
             .Command { request: _, reply } => {
                 let answer = try sdk.answer(move reply, .Accepted)
-                let .Ok(.Observe(proof)) = answer else { assert false; return runtime.WorkerContext.release(move ctx) }
-                ctx.control.serviced()
-                provide { runtime.CoreSender.Bound(ctx.sender) } {
-                    let sent: Option<()> = try report_after_cut(proof)
-                    assert sent.is_some()
-                }
+                let .Ok(.Observe(proof)) = answer else { assert false; return }
+                let sent: Option<()> = try report_after_cut(proof)
+                assert sent.is_some()
             }
         }
     }
-    parked_delivery_worker(move ctx)
+    let park = until_limit()
+    while !control.cancelled() { assert std.sys.Clock.now() < park.monotonic_ns }
 }
+
+namespace hearthd.runtime
+
+pub fn evidence_worker_entry(move ctx: WorkerContext<hearthd.config.Adapter>) needs { std.sys.Clock } {
+    let WorkerContext { settings: _, sender, inbox, control } = move ctx
+    provide { WorkerInbox.Bound(move inbox, control), CoreSender.Bound(sender) } {
+        hearthd.evidence_body(control)
+    }
+    CoreSender.release(move sender)
+    WorkerControl.release(move control)
+}
+
+namespace hearthd
 
 test "after cut a disconnected command still commits linked evidence without admitting a Run" {
     provide { telemetry.Completion.Discard, std.sys.Host, std.sys.Threads.Live, api.Http, storage.SQLite, storage.AdmissionCommit.Live, core.Digest } {
@@ -160,7 +175,7 @@ test "a full worker rejects HTTP before insertion and emergency shutdown leaves 
         db.begin()?
         abandon_writer(mut s)
         while !s.reap() { assert std.sys.Clock.now() < limit.monotonic_ns }
-        discard_commands(s, mut commands)
+        discard_commands(mut s, mut commands)
         assert commands.is_empty() && db.transaction_open()
         check_rows(mut db, "SELECT count(*) FROM commands WHERE status='requested'", 16)?
         db.rollback()?

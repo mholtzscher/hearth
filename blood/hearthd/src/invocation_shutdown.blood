@@ -11,17 +11,12 @@ priv fn release_invocations(move invocations: Invocations) {
 }
 
 // After join no worker can send another reply. Leave durable recovery to startup.
-priv fn discard_invocations(supervisor: Supervisor, mut invocations: Invocations) needs { std.sys.Clock } {
-    while !invocations.empty() {
-        let old = std.mem.replace(mut invocations.work, Vec.new_linear<InvocationWork>())
-        Vec.drain_with(move old) { move work =>
-            let result = poll_invocation(supervisor, move work)
-            match move result {
-                .Writing { .. } => {}
-                .Waiting { call, adapter, generation, pending } => invocations.work.push_linear(.Waiting {
-                    call: move call, adapter: move adapter, generation, pending: move pending,
-                })
-            }
+priv fn discard_invocations(_supervisor: Supervisor, mut invocations: Invocations) {
+    let old = std.mem.replace(mut invocations.work, Vec.new_linear<InvocationWork>())
+    Vec.drain_with(move old) { move work =>
+        match move work {
+            .Writing { .. } => {}
+            .Waiting { call: _, adapter: _, generation: _, pending } => discard_pending(move pending)
         }
     }
 }

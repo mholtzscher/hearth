@@ -17,6 +17,10 @@ pub fn Runs.new() -> Runs {
 
 pub fn Runs.is_empty(owner: Runs) -> bool { owner.active.len() == 0 }
 
+pub fn Runs.has_ready(owner: Runs, accepting: bool) -> bool {
+    !owner.ready.is_empty() || (!accepting && !owner.delays.is_empty())
+}
+
 pub fn Runs.start(mut owner: Runs, move launch: core.automations.Launch) -> bool {
     if !owner.active.insert(launch.run.as_str().to_owned()) { return false }
     owner.ready.push(.Launch(move launch))

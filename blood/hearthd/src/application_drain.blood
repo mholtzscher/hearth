@@ -35,17 +35,24 @@ priv fn abandon_writer(mut s: Supervisor) needs { std.sys.Clock } {
     }
 }
 
-priv fn discard_deliveries(s: Supervisor, mut deliveries: Deliveries) needs { std.sys.Clock } {
-    while !deliveries.is_empty() {
-        let old = std.mem.replace(mut deliveries.work, Vec.new_linear<DeliveryWork>())
-        Vec.drain_with(move old) { move item =>
-            let result = poll_delivery(s, move item)
-            match move result {
-                .Writing { .. } => {}
-                .Waiting { id, adapter, generation, pending } => deliveries.work.push_linear(.Waiting {
-                    id: move id, adapter: move adapter, generation, pending: move pending,
-                })
-            }
+priv fn discard_collection<T: std.Portable>(move result: hearthd.runtime.Collection<T>) {
+    match move result {
+        .Waiting(pending) => discard_pending(move pending),
+        .Answer { value: _, .. } => {}
+        .Discarded | .Stopped | .Expired | .Fenced | .Unavailable | .UnstartedExpired => {}
+    }
+}
+
+priv fn discard_pending<T: std.Portable>(move pending: hearthd.runtime.Pending<T>) {
+    discard_collection(hearthd.runtime.Pending.fence(move pending))
+}
+
+priv fn discard_deliveries(_supervisor: Supervisor, mut deliveries: Deliveries) {
+    let old = std.mem.replace(mut deliveries.work, Vec.new_linear<DeliveryWork>())
+    Vec.drain_with(move old) { move item =>
+        match move item {
+            .Writing { .. } => {}
+            .Waiting { id: _, adapter: _, generation: _, pending } => discard_pending(move pending)
         }
     }
 }

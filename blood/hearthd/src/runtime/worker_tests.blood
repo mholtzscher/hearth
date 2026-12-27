@@ -1,22 +1,12 @@
 namespace hearthd.runtime
 
-pub fn WorkerContext.release<T: std.Portable>(move context: WorkerContext<T>) {
-    release_context(move context)
-}
-
 priv fn leave(move context: WorkerContext<str>) {
     assert context.settings == "first"
     WorkerContext.release(move context)
 }
 
-priv fn start_worker(core: Ingress, id: str, settings: str, entry: (move WorkerContext<str>) -> ()) -> Worker needs { std.sys.Threads } {
-    loop {
-        let spawned = try Worker.spawn(core, id, 1, settings.clone(), .Adapter, entry)
-        match move spawned {
-            .Ok(worker) => break move worker
-            .Err(_) => { assert false }
-        }
-    }
+priv fn release_entry(move context: WorkerContext<str>) {
+    WorkerContext.release(move context)
 }
 
 priv fn cleanup(move worker: Worker) -> Lifetime {
@@ -32,18 +22,12 @@ test "native exit fences before replacement" {
         let core = Ingress.new()
         let worker = start_worker(core, "one", "first", leave)
         let limit = std.sys.Clock.now() + 5000000000
-        while worker.routes(1) && std.sys.Clock.now() < limit {}
+        while worker.routes(gen(1)) && std.sys.Clock.now() < limit {}
         assert worker.check(0) is .Some(.Exited)
         let life = cleanup(move worker)
-        assert replace_after_join(mut life, 2)
+        assert replace_after_join(mut life, gen(2))
         Ingress.drain(move core)
     }
-}
-
-priv fn await_stop(control: WorkerControl) needs { std.sys.Clock } {
-    let limit = std.sys.Clock.now() + 5000000000
-    while !control.cancelled() && std.sys.Clock.now() < limit {}
-    assert control.cancelled()
 }
 
 priv fn stall(move context: WorkerContext<str>) needs { std.sys.Clock } {
@@ -56,16 +40,6 @@ priv fn stall(move context: WorkerContext<str>) needs { std.sys.Clock } {
     WorkerContext.release(move context)
 }
 
-priv fn queued(mut worker: Worker) -> Pending<sdk.SendOutcome> needs { std.sys.Clock } {
-    loop {
-        let result = worker.enqueue(send("7919", deadline(std.sys.Clock.now() + 60000000000)))
-        match move result {
-            .Accepted(item) => break move item
-            .Refused(_) | .Ended(_) => { assert false }
-        }
-    }
-}
-
 test "idle time is harmless and a due timer cancels a stalled native thread" {
     provide { std.sys.Host, std.sys.Threads.Live } {
         let core = Ingress.new()
@@ -76,9 +50,9 @@ test "idle time is harmless and a due timer cancels a stalled native thread" {
         CoreReply.discard(move ready)
         assert worker.check(104999999999).is_none()
         assert worker.check(105000000000) is .Some(.Stalled)
-        assert !worker.routes(1)
+        assert !worker.routes(gen(1))
         let life = join_worker(move worker)
-        assert replace_after_join(mut life, 2)
+        assert replace_after_join(mut life, gen(2))
         Ingress.drain(move core)
     }
 }
@@ -106,53 +80,6 @@ priv fn stuck(move context: WorkerContext<str>) needs { std.sys.Clock } {
     WorkerControl.release(move control)
 }
 
-priv fn barrier(core: Ingress) -> CoreReply<sdk.Receipt, sdk.ReportError> needs { std.sys.Clock } {
-    let limit = std.sys.Clock.now() + 5000000000
-    loop {
-        assert std.sys.Clock.now() < limit
-        let next = core.try_recv()
-        match move next {
-            .None => continue
-            .Some(work) => match move work {
-                .Report { adapter_id, generation, until: _, reading: _, reply } => {
-                    assert adapter_id == "blocked" && generation == 1
-                    break move reply
-                }
-                .Register { adapter_id: _, generation: _, until: _, site: _, reply } => {
-                    CoreReply.discard(move reply)
-                    assert false
-                }
-                .Health { adapter_id: _, generation: _, until: _, status: _, reply } => {
-                    CoreReply.discard(move reply)
-                    assert false
-                }
-                .Availability { adapter_id: _, generation: _, until: _, revision: _, update: _, reply } => {
-                    CoreReply.discard(move reply)
-                    assert false
-                }
-                .BridgeSnapshot { adapter_id: _, generation: _, until: _, reply } => { SnapshotReply.discard(move reply); assert false }
-                .BridgeCommand { adapter_id: _, generation: _, until: _, entity: _, operation: _, reply } => { BridgeReply.discard(move reply); assert false }
-                .Mappings { adapter_id: _, generation: _, until: _, after: _, reply } => {
-                    CoreReply.discard(move reply)
-                    assert false
-                }
-                .Destinations { adapter_id: _, generation: _, until: _, entries: _, reply } => {
-                    CoreReply.discard(move reply)
-                    assert false
-                }
-                .Event { adapter_id: _, generation: _, until: _, event: _, reply } => {
-                    CoreReply.discard(move reply)
-                    assert false
-                }
-                .Catalog { adapter_id: _, generation: _, until: _, catalog: _, reply } => {
-                    CoreReply.discard(move reply)
-                    assert false
-                }
-            }
-        }
-    }
-}
-
 priv fn responsive(move context: WorkerContext<str>) needs { std.sys.Clock } {
     let WorkerContext { settings, sender, inbox, control } = move context
     assert settings == "south notification destination"
@@ -178,9 +105,9 @@ test "blocked generation denies replacement while another instance answers and s
         let now_blocked = std.sys.Clock.now()
         assert blocked.check(now_blocked).is_none()
         assert blocked.check(now_blocked + 15000000000) is .Some(.Stalled)
-        assert !blocked.routes(1)
+        assert !blocked.routes(gen(1))
         cancel(move behind)
-        assert !replace_after_join(mut blocked.lifetime, 2)
+        assert !replace_after_join(mut blocked.lifetime, gen(2))
         let other = start_worker(core, "other", "south notification destination") { move context => provide { std.sys.Clock.Live } { responsive(move context) } }
         let answer_cell = queued(mut other)
         let limit = std.sys.Clock.now() + 5000000000
@@ -199,9 +126,9 @@ test "blocked generation denies replacement while another instance answers and s
         assert other.check(now).is_none()
         assert other.observed == 1
         assert other.shutdown(now) is .Some(.Stopped)
-        assert !other.routes(1)
+        assert !other.routes(gen(1))
         let _ = join_worker(move other)
-        assert !replace_after_join(mut blocked.lifetime, 2)
+        assert !replace_after_join(mut blocked.lifetime, gen(2))
         let attempt = Worker.reap(move blocked)
         match move attempt {
             .Joined(_) => {
@@ -222,10 +149,233 @@ test "blocked generation denies replacement while another instance answers and s
                     .Answer { .. } | .Discarded | .Stopped | .Expired | .Unavailable | .UnstartedExpired => { assert false }
                 }
                 let life = cleanup(move fenced)
-                assert !life.routes(1)
-                assert replace_after_join(mut life, 2)
+                assert !life.routes(gen(1))
+                assert replace_after_join(mut life, gen(2))
             }
         }
+        Ingress.drain(move core)
+    }
+}
+
+priv fn closing_receiver(move context: WorkerContext<str>) needs { std.sys.Clock } {
+    let WorkerContext { settings: _, sender, inbox, control } = move context
+    provide { WorkerInbox.Bound(move inbox, control), CoreSender.Bound(sender) } {
+        pause_turn()
+        let result = try sdk.Inbox.receive(deadline(std.sys.Clock.now() + 5000000000))
+        match move result {
+            .Err(.Closed) => {}
+            .Err(_) => { assert false }
+            .Ok(job) => match move job {
+                .Notification { request: _, reply } => { let _ = sdk.discard_send(move reply); assert false }
+                .Command { request: _, reply } => { let _ = sdk.discard_command(move reply); assert false }
+                .Function { request: _, reply } => { let _ = sdk.discard_call(move reply); assert false }
+            }
+        }
+        assert control.cancelled()
+    }
+    CoreSender.release(move sender)
+    WorkerControl.release(move control)
+}
+
+test "shutdown cancels before waking a blocked receiver with closed queue" {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        let core = Ingress.new()
+        let worker = start_worker(core, "blocked", "closing") { move context => provide { std.sys.Clock.Live } {
+            closing_receiver(move context)
+        } }
+        let ready = barrier(core)
+        assert worker.shutdown(std.sys.Clock.now()) is .Some(.Stopped)
+        CoreReply.discard(move ready)
+        let _ = join_worker(move worker)
+        Ingress.drain(move core)
+    }
+}
+
+test "spawn failure releases bridge simulator and queue resources" {
+    provide { std.sys.Host, std.sys.Threads.Denied } {
+        let core = Ingress.new()
+        let adapter = try Worker.spawn(core, "one", gen(1), "settings", .Adapter, release_entry)
+        match move adapter {
+            .Ok(worker) => { let _ = join_worker(move worker); assert false }
+            .Err(error) => { assert error.kind is .Denied }
+        }
+        let simulator = try Worker.spawn(core, "one", gen(1), "settings", .SimulatorControl, release_entry)
+        match move simulator {
+            .Ok(worker) => { let _ = join_worker(move worker); assert false }
+            .Err(error) => { assert error.kind is .Denied }
+        }
+        let bridge = try Worker.spawn(core, "one", gen(1), "settings", .Bridge, release_entry)
+        match move bridge {
+            .Ok(worker) => { let _ = join_worker(move worker); assert false }
+            .Err(error) => { assert error.kind is .Denied }
+        }
+        Ingress.drain(move core)
+    }
+}
+
+test "enqueue outcomes report ended busy expired and closed" {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        let core = Ingress.new()
+        let exiting = start_worker(core, "one", "first", leave)
+        let limit = std.sys.Clock.now() + 5000000000
+        while exiting.routes(gen(1)) && std.sys.Clock.now() < limit {}
+        let ended_result = exiting.enqueue(send("late", deadline(std.sys.Clock.now() + 60000000000)))
+        match move ended_result {
+            .Ended(reason) => { assert reason is .Exited }
+            .Accepted(p) => { cancel(move p); assert false }
+            .Refused(_) => { assert false }
+        }
+        let _ = cleanup(move exiting)
+
+        let held = start_worker(core, "one", "held") { move context =>
+            provide { std.sys.Clock.Live } { await_stop(context.control) }
+            WorkerContext.release(move context)
+        }
+        let pending = Vec.new_linear<Pending<sdk.SendOutcome>>()
+        for _ in 0..16 { pending.push_linear(queued(mut held)) }
+        let busy = held.enqueue(send("extra", deadline(std.sys.Clock.now() + 60000000000)))
+        match move busy {
+            .Refused(reason) => { assert reason is .Busy }
+            .Accepted(p) => { cancel(move p); assert false }
+            .Ended(_) => { assert false }
+        }
+        let closed = held.enqueue_command(stop_command(gen(2), deadline(std.sys.Clock.now() + 60000000000)), command_token(42))
+        match move closed {
+            .Refused(reason) => { assert reason is .Closed }
+            .Accepted(p) => { cancel(move p); assert false }
+            .Ended(_) => { assert false }
+        }
+        Vec.drain_with(move pending) { move p => cancel(move p) }
+        let _ = held.shutdown(std.sys.Clock.now())
+        let _ = join_worker(move held)
+
+        let expiring = start_worker(core, "one", "expiring") { move context =>
+            provide { std.sys.Clock.Live } { await_stop(context.control) }
+            WorkerContext.release(move context)
+        }
+        provide { std.sys.Clock.Test } {
+            std.sys.Clock.Test.advance(std.time.nanos(100))
+            let expired = expiring.enqueue(send("expired", deadline(50)))
+            match move expired {
+                .Refused(reason) => { assert reason is .Expired }
+                .Accepted(p) => { cancel(move p); assert false }
+                .Ended(_) => { assert false }
+            }
+        }
+        let _ = expiring.shutdown(std.sys.Clock.now())
+        let _ = join_worker(move expiring)
+
+        let censored = start_worker(core, "one", "censored") { move context =>
+            provide { std.sys.Clock.Live } { await_stop(context.control) }
+            WorkerContext.release(move context)
+        }
+        censored.control.turns.with { count => count.fetch_add(5, .Release); () }
+        assert (try censored.can_enqueue(gen(1))).is_ok()
+        let _ = censored.shutdown(std.sys.Clock.now())
+        let _ = join_worker(move censored)
+        Ingress.drain(move core)
+    }
+}
+
+test "service before submission arms the new demand interval after backlog drains" {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        let core = Ingress.new()
+        let worker = start_worker(core, "one", "held") { move context =>
+            provide { std.sys.Clock.Live } { await_stop(context.control) }
+            WorkerContext.release(move context)
+        }
+        provide { std.sys.Clock.Test } {
+            let first = loop {
+                let result = worker.enqueue(send("first", deadline(60000000000)))
+                match move result {
+                    .Accepted(item) => break move item
+                    .Refused(_) | .Ended(_) => { assert false }
+                }
+            }
+            cancel(move first)
+            // Simulate the worker dequeueing the first ticket at ten seconds
+            // without any supervisor check sampling the change.
+            worker.control.last_service_ns.with { value => value.store(10000000000, .Release) }
+            worker.control.turns.with { count => count.fetch_add(1, .Release); () }
+            let admitted = try admit(worker.queue, send("second", deadline(100000000000)))
+            let result = dispatched(mut worker, 14900000000, move admitted)
+            match move result {
+                .Accepted(second) => {
+                    assert worker.check(15100000000).is_none()
+                    assert worker.check(29899999999).is_none()
+                    assert worker.check(29900000000) is .Some(.Stalled)
+                    cancel(move second)
+                }
+                .Refused(_) | .Ended(_) => { assert false }
+            }
+        }
+        let _ = join_worker(move worker)
+        Ingress.drain(move core)
+    }
+}
+
+test "fast single ticket dequeue does not arm a stall interval" {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        let core = Ingress.new()
+        let worker = start_worker(core, "one", "held") { move context =>
+            provide { std.sys.Clock.Live } { await_stop(context.control) }
+            WorkerContext.release(move context)
+        }
+        provide { std.sys.Clock.Test } {
+            let now = 1_000_000_000
+            worker.control.last_service_ns.with { value => value.store(now, .Release) }
+            worker.control.turns.with { count => count.fetch_add(1, .Release); () }
+            let admitted = try admit(worker.queue, send("first", deadline(now + 60_000_000_000)))
+            let result = dispatched(mut worker, now, move admitted)
+            match move result {
+                .Accepted(first) => {
+                    assert worker.required == 1
+                    assert worker.observed == 1
+                    assert worker.check(now + 16_000_000_000).is_none()
+                    cancel(move first)
+                }
+                .Refused(_) | .Ended(_) => { assert false }
+            }
+            let _ = worker.shutdown(now + 16_000_000_000)
+        }
+        let _ = join_worker(move worker)
+        Ingress.drain(move core)
+    }
+}
+
+test "earlier service timestamp cannot move a high-time demand interval backwards" {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        let core = Ingress.new()
+        let worker = start_worker(core, "one", "held") { move context =>
+            provide { std.sys.Clock.Live } { await_stop(context.control) }
+            WorkerContext.release(move context)
+        }
+        provide { std.sys.Clock.Test } {
+            let high = 4_000_000_000_000_000_000
+            std.sys.Clock.Test.advance(std.time.nanos(high))
+            let first = loop {
+                let result = worker.enqueue(send("first", deadline(high + 60_000_000_000)))
+                match move result {
+                    .Accepted(item) => break move item
+                    .Refused(_) | .Ended(_) => { assert false }
+                }
+            }
+            let second = loop {
+                let result = worker.enqueue(send("second", deadline(high + 60_000_000_000)))
+                match move result {
+                    .Accepted(item) => break move item
+                    .Refused(_) | .Ended(_) => { assert false }
+                }
+            }
+            worker.control.last_service_ns.with { value => value.store(50_000_000_000_000, .Release) }
+            worker.control.turns.with { count => count.fetch_add(1, .Release); () }
+            assert worker.check(high).is_none()
+            assert worker.check(high + 14_999_999_999).is_none()
+            cancel(move first)
+            cancel(move second)
+            let _ = worker.shutdown(high + 14_999_999_999)
+        }
+        let _ = join_worker(move worker)
         Ingress.drain(move core)
     }
 }

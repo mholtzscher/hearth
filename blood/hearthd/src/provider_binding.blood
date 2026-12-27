@@ -1,0 +1,11 @@
+namespace hearthd.runtime
+
+// WorkerContext is linear and can only be unpacked by its owner.
+pub fn bind_provider_worker(move context: WorkerContext<hearthd.config.Adapter>)
+needs { std.sys.Clock, std.sys.Random, std.sys.Fs, ecowitt.Identity, mqtt.Subscriber, mqtt.Bridge, transport.Https,
+    transport.ProviderHttp, transport.WebSocket, providerid.Native, levoit.ClientIdentity, hap.Hap, hap.Dns, homekit.PrivateFiles, esphome.NativeApi } {
+    let WorkerContext { settings, sender, inbox, control } = move context
+    defer CoreSender.release(move sender)
+    defer WorkerControl.release(move control)
+    hearthd.bind_provider_parts(move settings, sender, move inbox, control)
+}

@@ -7,11 +7,19 @@ pub linear struct WorkerContext<T: std.Portable> {
     pub control: WorkerControl,
 }
 
+pub fn WorkerContext.release<T: std.Portable>(move context: WorkerContext<T>) {
+    let WorkerContext { settings: _, sender, inbox, control } = move context
+    CoreSender.release(move sender)
+    release(move inbox)
+    WorkerControl.release(move control)
+}
+
 pub linear struct WorkerControl {
     priv controls: Option<ControlReader>,
     priv stopped: Shared<Atomic<bool>>,
     priv scheduled: Shared<Atomic<u64>>,
     priv turns: Shared<Atomic<u64>>,
+    priv last_service_ns: Shared<Atomic<u64>>,
 }
 
 pub fn WorkerControl.cancelled(control: WorkerControl) -> bool {
@@ -24,39 +32,84 @@ pub layer WorkerControl.Bound(control: view WorkerControl): sdk.Turn {
     fn schedule(next: Option<sdk.Deadline>) {
         let at: u64 = match next {
             .Some(deadline) => deadline.monotonic_ns
-            .None => std.u64.MAX
+            .None => 0
         }
         control.scheduled.with { value => value.store(at, .Release) }
     }
 }
 
-/// Count one requested turn after service, including starting a transfer.
-/// Asynchronous completion alone does not service another turn.
-pub fn WorkerControl.serviced(control: WorkerControl) {
+/// Record the service timestamp before counting one requested turn, including
+/// starting a transfer. Asynchronous completion alone does not service another turn.
+priv fn WorkerControl.serviced(control: WorkerControl, now_ns: u64) {
+    control.last_service_ns.with { value => value.store(now_ns, .Release) }
     control.turns.with { count => count.fetch_add(1, .Release); () }
 }
 
+pub layer WorkerInbox.Bound(move reader: Reader, control: view WorkerControl): sdk.Inbox needs { std.sys.Clock } {
+    defer release(move reader)
+    fn receive(until: sdk.Deadline) -> sdk.AdapterWork fails { sdk.ReceiveError } {
+        receive_with(reader, until, { =>
+            control.serviced(std.sys.Clock.now())
+            control.cancelled()
+        }, { => control.cancelled() })?
+    }
+}
+
 pub fn WorkerControl.release(move control: WorkerControl) {
-    let WorkerControl { stopped, turns, scheduled, controls } = move control
+    let WorkerControl { stopped, turns, scheduled, last_service_ns, controls } = move control
     release_controls(move controls)
     Shared.release_atomic(move scheduled)
     Shared.release_atomic(move stopped)
     Shared.release_atomic(move turns)
+    Shared.release_atomic(move last_service_ns)
 }
 
-priv fn release_context<T: std.Portable>(move context: WorkerContext<T>) {
-    let WorkerContext { settings: _, sender, inbox, control } = move context
-    CoreSender.release(move sender)
-    release(move inbox)
-    WorkerControl.release(move control)
+priv enum WorkerChannel {
+    Adapter,
+    Simulator { queue: ControlQueue, demand: ControlDemand },
+    Bridge(Bridge),
+}
+
+priv fn worker_channel(role: WorkerRole, move bridge: Option<Bridge>, move simulator: Option<ControlQueue>) -> WorkerChannel {
+    if role is .Bridge {
+        drain_controls(move simulator)
+        match move bridge {
+            .Some(b) => return .Bridge(move b),
+            .None => return .Adapter,
+        }
+    }
+    release_bridge(move bridge)
+    if role is .SimulatorControl {
+        match move simulator {
+            .Some(q) => return .Simulator { queue: move q, demand: .Idle },
+            .None => return .Adapter,
+        }
+    }
+    drain_controls(move simulator)
+    .Adapter
+}
+
+priv fn release_channel(move channel: WorkerChannel) {
+    match move channel {
+        .Adapter => {}
+        .Simulator { queue, demand: _ } => drain_controls(.Some(move queue)),
+        .Bridge(b) => release_bridge(.Some(move b)),
+    }
+}
+
+priv fn take_channel(mut worker: Worker) -> WorkerChannel {
+    std.mem.replace(mut worker.channel, WorkerChannel.Adapter)
+}
+
+priv fn put_channel(mut worker: Worker, move channel: WorkerChannel) {
+    let old = std.mem.replace(mut worker.channel, move channel)
+    release_channel(move old)
 }
 
 pub linear struct Worker {
-    priv bridge: Option<Bridge>,
-    priv simulator: Option<ControlQueue>,
-    priv demand: ControlDemand,
+    priv channel: WorkerChannel,
     priv thread: std.sys.Thread<()>,
-    priv generation: u64,
+    priv generation: sdk.Generation,
     priv queue: WorkQueue,
     priv control: WorkerControl,
     priv lifetime: Lifetime,
@@ -67,18 +120,19 @@ pub linear struct Worker {
 @derive(Copy)
 pub enum WorkerRole { Adapter, SimulatorControl, Bridge }
 
-pub fn Worker.spawn<T: std.Portable>(core: Ingress, adapter_id: str, generation: u64, move settings: T, role: WorkerRole, entry: (move WorkerContext<T>) -> ()) -> Worker needs { std.sys.Threads } fails { std.sys.IoError } {
+pub fn Worker.spawn<T: std.Portable>(core: Ingress, adapter_id: str, generation: sdk.Generation, move settings: T, role: WorkerRole, entry: (move WorkerContext<T>) -> ()) -> Worker needs { std.sys.Threads } fails { std.sys.IoError } {
     let bridge: Option<Bridge> = if role is .Bridge { .Some(new_bridge()) } else { .None }
     let sender = if bridge is .Some(b) {
         bind_sender(core, adapter_id, generation, .Some(share_bridge(b)))
     } else { core.bind(adapter_id, generation) }
     let simulator: Option<ControlQueue> = if role is .SimulatorControl { .Some(new_control_queue()) } else { .None }
-    let queue = WorkQueue.new(generation)
+    let queue = new_work_queue(generation)
     let control = WorkerControl {
         controls: .None,
         stopped: Shared.new_atomic(false),
         turns: Shared.new_atomic<u64>(0),
-        scheduled: Shared.new_atomic(std.u64.MAX),
+        scheduled: Shared.new_atomic(0),
+        last_service_ns: Shared.new_atomic<u64>(0),
     }
     let context = WorkerContext<T> {
         settings: move settings,
@@ -89,19 +143,19 @@ pub fn Worker.spawn<T: std.Portable>(core: Ingress, adapter_id: str, generation:
             stopped: control.stopped.share(),
             turns: control.turns.share(),
             scheduled: control.scheduled.share(),
+            last_service_ns: control.last_service_ns.share(),
         },
     }
     let result = std.sys.Thread.spawn(move context, std.sys.Thread.Options {}, entry)
     match move result {
         .Ok(thread) => Worker {
-            bridge: move bridge,
-            simulator: move simulator, demand: ControlDemand { count: 0, since: 0 },
+            channel: worker_channel(role, move bridge, move simulator),
             thread: move thread, generation, queue: move queue, control: move control,
             lifetime: Lifetime.start(generation), required: 0, observed: 0,
         }
         .Err(failure) => {
             let std.sys.Thread.SpawnError { arg, error } = move failure
-            release_context(move arg)
+            WorkerContext.release(move arg)
             release_bridge(move bridge)
             drain_controls(move simulator)
             WorkerControl.release(move control)
@@ -111,17 +165,32 @@ pub fn Worker.spawn<T: std.Portable>(core: Ingress, adapter_id: str, generation:
     }
 }
 
-pub fn Worker.routes(worker: Worker, generation: u64) -> bool {
+pub fn Worker.routes(worker: Worker, generation: sdk.Generation) -> bool {
     worker.lifetime.routes(generation) && !worker.thread.is_finished()
+}
+
+priv fn service_progress(worker: Worker, now_ns: u64) -> u64 {
+    let recorded = worker.control.last_service_ns.with { value => value.load(.Acquire) }
+    if recorded > 0 && recorded <= now_ns {
+        let trusted = match due_since(worker.lifetime) {
+            .Some(since) => recorded >= since,
+            .None => true,
+        }
+        if trusted { return recorded }
+    }
+    now_ns
 }
 
 priv fn observe_worker(mut worker: Worker, now_ns: u64, event: WorkerEvent) -> Option<EndReason> {
     let reason = worker.lifetime.observe(worker.generation, now_ns, event)
     if reason.is_some() {
-        fence_bridge(worker.bridge)
-        if worker.simulator is .Some(q) { q.port.close() }
-        close(worker.queue)
         worker.control.stopped.with { flag => flag.store(true, .Release) }
+        match worker.channel {
+            .Adapter => {}
+            .Simulator { queue, demand: _ } => queue.port.close(),
+            .Bridge(b) => fence_state(b),
+        }
+        close(worker.queue)
     }
     reason
 }
@@ -134,10 +203,11 @@ pub fn Worker.check(mut worker: Worker, now_ns: u64) -> Option<EndReason> {
     let count = worker.control.turns.with { value => value.load(.Acquire) }
     if count != worker.observed {
         worker.observed = count
-        dequeued(mut worker.lifetime, now_ns, count < worker.required)
+        let progress = service_progress(worker, now_ns)
+        dequeued(mut worker.lifetime, progress, count < worker.required)
     }
     let at = worker.control.scheduled.with { value => value.load(.Acquire) }
-    let event: WorkerEvent = if at <= now_ns && at != std.u64.MAX { .TimerDue(at) } else { .Check }
+    let event: WorkerEvent = if at != 0 && at <= now_ns { .TimerDue(at) } else { .Check }
     observe_worker(mut worker, now_ns, event)
 }
 
@@ -155,10 +225,9 @@ pub fn Worker.reap(move worker: Worker) -> Reap {
 }
 
 priv fn join_worker(move worker: Worker) -> Lifetime {
-    let Worker { bridge, simulator, demand: _, thread, generation, queue, control, lifetime, required: _, observed: _ } = move worker
+    let Worker { channel, thread, generation, queue, control, lifetime, required: _, observed: _ } = move worker
     std.sys.Thread.join(move thread)
-    release_bridge(move bridge)
-    drain_controls(move simulator)
+    release_channel(move channel)
     drain(move queue)
     WorkerControl.release(move control)
     lifetime.joined(generation)
@@ -171,10 +240,10 @@ pub enum Dispatch<T: std.Portable> { Accepted(Pending<T>), Refused(AdmissionErro
 
 /// Core is the sole producer. Between preflight and dispatch only the
 /// consumer can change occupancy; it counts skipped tickets too.
-pub fn Worker.can_enqueue(worker: Worker, generation: u64) fails { AdmissionError } {
+pub fn Worker.can_enqueue(worker: Worker, generation: sdk.Generation) fails { AdmissionError } {
     if !worker.routes(generation) { fail .Closed }
     let turns = worker.control.turns.with { value => value.load(.Acquire) }
-    if worker.required - turns >= capacity() { fail .Busy }
+    if worker.required.saturating_sub(turns) >= capacity() { fail .Busy }
 }
 
 pub fn Worker.enqueue(mut worker: Worker, move request: sdk.Send) -> Dispatch<sdk.SendOutcome> needs { std.sys.Clock } {
@@ -185,7 +254,7 @@ pub fn Worker.enqueue(mut worker: Worker, move request: sdk.Send) -> Dispatch<sd
     dispatched(mut worker, now, move result)
 }
 
-pub fn Worker.enqueue_command(mut worker: Worker, move request: sdk.Command, token: u64) -> Dispatch<sdk.CommandAnswer> needs { std.sys.Clock } {
+pub fn Worker.enqueue_command(mut worker: Worker, move request: sdk.Command, token: CommandToken) -> Dispatch<sdk.CommandAnswer> needs { std.sys.Clock } {
     let now = std.sys.Clock.now()
     if worker.check(now) is .Some(reason) { return .Ended(reason) }
     if !worker.routes(worker.generation) { return .Refused(.Closed) }
@@ -205,8 +274,17 @@ priv fn dispatched<T: std.Portable>(mut worker: Worker, now: u64, move result: R
     match move result {
         .Err(reason) => .Refused(reason)
         .Ok(pending) => {
+            let previous_required = worker.required
             worker.required += 1
-            let _ = observe_worker(mut worker, now, .Queued)
+            let turns = worker.control.turns.with { value => value.load(.Acquire) }
+            if turns != worker.observed {
+                worker.observed = turns
+                let progress = service_progress(worker, now)
+                dequeued(mut worker.lifetime, progress, turns < previous_required)
+            }
+            if turns < worker.required {
+                let _ = observe_worker(mut worker, now, .Queued)
+            }
             .Accepted(move pending)
         }
     }
@@ -218,5 +296,5 @@ pub fn Worker.collect<T: std.Portable + std.Clone>(worker: Worker, move pending:
     if !worker.routes(worker.generation) {
         return Pending.fence(move pending)
     }
-    hearthd.runtime.collect(move pending, worker.generation)
+    collect(move pending, worker.generation)
 }

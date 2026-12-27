@@ -77,9 +77,13 @@ test "conflicting terminal evidence fails only the matching reservation" {
 }
 
 priv fn delivery_worker(move ctx: hearthd.runtime.WorkerContext<hearthd.config.Adapter>) needs { std.sys.Clock } {
+    runtime.delivery_worker_entry(move ctx)
+}
+
+priv fn delivery_body(control: runtime.WorkerControl) needs { sdk.Inbox, std.sys.Clock } {
     let limit = until_limit()
     for _ in 0..3 {
-        let result = try hearthd.runtime.receive(ctx.inbox, limit)
+        let result = try sdk.Inbox.receive(limit)
         match move result {
             .Err(_) => { assert false }
             .Ok(job) => match move job {
@@ -98,13 +102,12 @@ priv fn delivery_worker(move ctx: hearthd.runtime.WorkerContext<hearthd.config.A
                         _ => { assert false; sdk.discard_send(move reply) }
                     }
                     assert sent is .Submitted
-                    ctx.control.serviced()
                 }
             }
         }
     }
-    while !ctx.control.cancelled() { assert std.sys.Clock.now() < limit.monotonic_ns }
-    hearthd.runtime.WorkerContext.release(move ctx)
+    let park = until_limit()
+    while !control.cancelled() { assert std.sys.Clock.now() < park.monotonic_ns }
 }
 
 priv fn parked_delivery_worker(move ctx: hearthd.runtime.WorkerContext<hearthd.config.Adapter>) needs { std.sys.Clock } {
@@ -261,7 +264,11 @@ test "busy write retries only its original proposal within a separate five secon
 }
 
 priv fn delayed_delivery_worker(move ctx: hearthd.runtime.WorkerContext<hearthd.config.Adapter>) needs { std.sys.Clock } {
-    let result = try hearthd.runtime.receive(ctx.inbox, until_limit())
+    runtime.delayed_delivery_worker_entry(move ctx)
+}
+
+priv fn delayed_delivery_body() needs { sdk.Inbox, sdk.CorePort, std.sys.Clock } {
+    let result = try sdk.Inbox.receive(until_limit())
     match move result {
         .Err(_) => { assert false }
         .Ok(job) => match move job {
@@ -272,22 +279,40 @@ priv fn delayed_delivery_worker(move ctx: hearthd.runtime.WorkerContext<hearthd.
             .Function { request: _, reply } => { let _ = sdk.discard_call(move reply); assert false }
             .Notification { request, reply } => {
                 assert request.message() == "held"
-                ctx.control.serviced()
                 // A report serves as a barrier after dequeue. Only the test
                 // writer advances its clock; the worker still owns the reply.
-                provide { hearthd.runtime.CoreSender.Bound(ctx.sender) } {
-                    let reading: Option<sdk.Observation> = try observation()
-                    if reading is .Some(item) {
-                        let gate = try sdk.CorePort.report(item.clone(), until_limit())
-                        assert gate is .Err(.Indeterminate(_))
-                    } else { assert false }
-                }
+                let reading: Option<sdk.Observation> = try observation()
+                if reading is .Some(item) {
+                    let gate = try sdk.CorePort.report(item.clone(), until_limit())
+                    assert gate is .Err(.Indeterminate(_))
+                } else { assert false }
                 assert sdk.finish_send(move reply, .Accepted(.None)) is .Stopped
             }
         }
     }
-    hearthd.runtime.WorkerContext.release(move ctx)
 }
+
+namespace hearthd.runtime
+
+pub fn delivery_worker_entry(move ctx: WorkerContext<hearthd.config.Adapter>) needs { std.sys.Clock } {
+    let WorkerContext { settings: _, sender, inbox, control } = move ctx
+    provide { WorkerInbox.Bound(move inbox, control) } {
+        hearthd.delivery_body(control)
+    }
+    CoreSender.release(move sender)
+    WorkerControl.release(move control)
+}
+
+pub fn delayed_delivery_worker_entry(move ctx: WorkerContext<hearthd.config.Adapter>) needs { std.sys.Clock } {
+    let WorkerContext { settings: _, sender, inbox, control } = move ctx
+    provide { WorkerInbox.Bound(move inbox, control), CoreSender.Bound(sender) } {
+        hearthd.delayed_delivery_body()
+    }
+    CoreSender.release(move sender)
+    WorkerControl.release(move control)
+}
+
+namespace hearthd
 
 test "a dispatched timeout survives a late answer and gets its own persistence budget" {
     provide { telemetry.Completion.Discard, std.sys.Host, std.sys.Threads.Live, hearthd.storage.SQLite } {

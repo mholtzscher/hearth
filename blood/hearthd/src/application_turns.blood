@@ -129,13 +129,16 @@ needs { telemetry.Completion, storage.SQLite, storage.AdmissionCommit, core.Dige
     match move next {
         .None => return false
         .Some(work) => {
-            match move work {
-                .BridgeSnapshot { adapter_id, generation, until, reply } =>
+            let runtime.CoreWork { adapter_id, generation, until, kind } = move work
+            match move kind {
+                .BridgeSnapshot { reply } =>
                     bridge_snapshot(mut db, supervisor, adapter_id, generation, app.accepting, until, move reply)
-                .BridgeCommand { adapter_id, generation, until, entity, operation, reply } =>
+                .BridgeCommand { entity, operation, reply } =>
                     bridge_command(mut db, mut supervisor, mut commands, adapter_id, generation, app.accepting,
                         until, entity, operation, move reply)
-                other => return project_provider(mut app, mut db, supervisor, move other)
+                other => return project_provider(mut app, mut db, supervisor, runtime.CoreWork {
+                    adapter_id, generation, until, kind: move other,
+                })
             }
             true
         }
@@ -145,14 +148,15 @@ needs { telemetry.Completion, storage.SQLite, storage.AdmissionCommit, core.Dige
 priv fn project_provider(mut app: Application, mut db: storage.Database, supervisor: Supervisor,
     move work: runtime.CoreWork) -> bool
 needs { telemetry.Completion, storage.SQLite, storage.AdmissionCommit, core.Digest, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
-    let projected = write(mut db, supervisor, move work, app.accepting)
+    let projected = write_observed(mut db, supervisor, move work, app.accepting, { body =>
+        app.watchers.publish(body)
+        publish_bridge_fact(supervisor, body)
+    })
     match move projected {
         .None => return true
         .Some(fact) => {
             let order = fact.body().receive_order()
             let id = fact.body().fact_id().as_str().to_owned()
-            app.watchers.publish(fact.body())
-            publish_bridge_fact(supervisor, fact.body())
             if !app.accepting {
                 let _ = core.devices.DeviceFact.consume(move fact)
                 app.suppressed += 1

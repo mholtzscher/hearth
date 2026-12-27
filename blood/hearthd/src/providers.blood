@@ -39,42 +39,38 @@ fails { hearthd.storage.StorageError, hearthd.core.adapters.HealthError, std.os.
     }
 }
 
-pub fn provider_entry(move context: hearthd.runtime.WorkerContext<hearthd.config.Adapter>)
+pub fn provider_entry(move context: runtime.WorkerContext<hearthd.config.Adapter>)
 needs { std.sys.Clock, std.sys.Random, std.sys.Fs, ecowitt.Identity, mqtt.Subscriber, mqtt.Bridge, transport.Https,
     transport.ProviderHttp, transport.WebSocket, providerid.Native, levoit.ClientIdentity, hap.Hap, hap.Dns, homekit.PrivateFiles, esphome.NativeApi } {
-    hearthd.runtime.bind_provider(move context)
+    runtime.bind_provider_worker(move context)
 }
 
-namespace hearthd.runtime
-
-priv fn bind_provider(move context: WorkerContext<hearthd.config.Adapter>)
+pub fn bind_provider_parts(move settings: hearthd.config.Adapter, sender: runtime.CoreSender,
+    move inbox: runtime.Reader, control: runtime.WorkerControl)
 needs { std.sys.Clock, std.sys.Random, std.sys.Fs, ecowitt.Identity, mqtt.Subscriber, mqtt.Bridge, transport.Https,
     transport.ProviderHttp, transport.WebSocket, providerid.Native, levoit.ClientIdentity, hap.Hap, hap.Dns, homekit.PrivateFiles, esphome.NativeApi } {
-    let WorkerContext { settings, sender, inbox, control } = move context
-    defer CoreSender.release(move sender)
-    defer WorkerControl.release(move control)
     let hearthd.config.Adapter { adapter_id, settings: configured } = move settings
     match move configured {
         .HomeKit(config) => {
             provide {
-                CoreSender.Bound(sender),
-                CoreSender.Mappings(sender),
-                CoreSender.BridgeBound(sender),
-                WorkerInbox.Bound(move inbox, control),
-                WorkerControl.Bound(control),
+                runtime.CoreSender.Bound(sender),
+                runtime.CoreSender.Mappings(sender),
+                runtime.CoreSender.BridgeBound(sender),
+                runtime.WorkerInbox.Bound(move inbox, control),
+                runtime.WorkerControl.Bound(control),
             } {
                 homekit.run(move config) ?? return
             }
         }
         other => {
             provide {
-                CoreSender.Bound(sender),
-                CoreSender.Mappings(sender),
-                WorkerInbox.Bound(move inbox, control),
-                WorkerControl.Bound(control),
+                runtime.CoreSender.Bound(sender),
+                runtime.CoreSender.Mappings(sender),
+                runtime.WorkerInbox.Bound(move inbox, control),
+                runtime.WorkerControl.Bound(control),
                 hearthd.simulator.Controls.Bound(control),
             } {
-                run_provider(adapter_id, sender.generation, move other)
+                run_provider(adapter_id, sender.generation(), move other)
             }
         }
     }
@@ -82,7 +78,7 @@ needs { std.sys.Clock, std.sys.Random, std.sys.Fs, ecowitt.Identity, mqtt.Subscr
 
 // A failed provider exits its generation. Supervisor.check owns the fence;
 // no provider arguments or credential-bearing errors cross the thread boundary.
-priv fn run_provider(adapter_id: str, generation: u64, move settings: hearthd.config.Settings)
+priv fn run_provider(adapter_id: str, generation: sdk.Generation, move settings: hearthd.config.Settings)
 needs { hearthd.simulator.Controls, sdk.CorePort, sdk.OwnedMappings, sdk.Inbox, sdk.Turn, std.sys.Clock, std.sys.Random, std.sys.Fs, ecowitt.Identity, mqtt.Subscriber, mqtt.Bridge, transport.Https,
     transport.ProviderHttp, transport.WebSocket, providerid.Native, levoit.ClientIdentity, hap.Dns, esphome.NativeApi } {
     match move settings {

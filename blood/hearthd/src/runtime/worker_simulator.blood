@@ -11,7 +11,10 @@ priv linear struct ControlReader {
 }
 
 @derive(Copy)
-priv struct ControlDemand { priv count: u64, priv since: u64 }
+priv enum ControlDemand {
+    Idle,
+    Pending { count: u64, since: u64 },
+}
 
 priv fn new_control_queue() -> ControlQueue {
     ControlQueue { port: hearthd.simulator.Port.new(), queued: Shared.new_atomic<u64>(0) }
@@ -46,8 +49,8 @@ priv fn drain_controls(move queue: Option<ControlQueue>) {
     }
 }
 
-/// Only poll published entries. With one consumer even a cancelled request
-/// (returned as None) removes exactly one entry when this counter is positive.
+/// Poll only when the queued counter is positive. With one consumer even a
+/// cancelled request (returned as None) removes exactly one queued entry.
 pub fn WorkerControl.try_control(control: WorkerControl) -> Option<hearthd.simulator.Request> needs { std.sys.Clock } {
     if control.cancelled() { return .None }
     if control.controls is .Some(r) {
@@ -61,31 +64,87 @@ pub fn WorkerControl.try_control(control: WorkerControl) -> Option<hearthd.simul
 }
 
 pub fn Worker.controls_enabled(worker: Worker) -> bool {
-    worker.simulator.is_some() && worker.routes(worker.generation)
+    if !worker.routes(worker.generation) { return false }
+    match worker.channel {
+        .Simulator { .. } => true,
+        .Adapter | .Bridge(_) => false,
+    }
 }
 
-/// Keep SDK and control progress independent. As with Lifetime, partial
-/// progress cannot rescue a backlog that is already overdue.
-priv fn control_due(mut worker: Worker, now: u64) -> Option<u64> {
-    if worker.simulator is .Some(q) {
-        let count = q.queued.with { n => n.load(.Acquire) }
-        if count > 0 && overdue(now, worker.demand.since) { return .Some(worker.demand.since) }
-        if count != worker.demand.count { worker.demand = ControlDemand { count, since: now } }
+/// Reconcile queued controls against tracked demand before stalling. Partial
+/// progress opens a fresh interval; an already overdue backlog still trips.
+priv fn demand_due(demand: ControlDemand, count: u64, now: u64) -> (ControlDemand, Option<u64>) {
+    match demand {
+        .Idle => if count > 0 { (.Pending { count, since: now }, .None) } else { (.Idle, .None) },
+        .Pending { count: previous, since } => {
+            if count == 0 {
+                (.Idle, .None)
+            } else if overdue(now, since) {
+                (.Pending { count, since }, .Some(since))
+            } else if count != previous {
+                (.Pending { count, since: now }, .None)
+            } else {
+                (.Pending { count, since }, .None)
+            }
+        }
     }
-    .None
+}
+
+priv fn control_due(mut worker: Worker, now: u64) -> Option<u64> {
+    let old = take_channel(mut worker)
+    let outcome: (WorkerChannel, Option<u64>) = match move old {
+        .Simulator { queue, demand } => {
+            let count = queue.queued.with { n => n.load(.Acquire) }
+            let (next_demand, result) = demand_due(demand, count, now)
+            (WorkerChannel.Simulator { queue: move queue, demand: move next_demand }, result)
+        }
+        other => (move other, .None),
+    }
+    let (next, due) = outcome
+    put_channel(mut worker, move next)
+    due
+}
+
+priv fn demand_added(demand: ControlDemand, previous_queued: u64, now: u64) -> ControlDemand {
+    if previous_queued == 0 {
+        return .Pending { count: 1, since: now }
+    }
+    match demand {
+        .Idle => .Pending { count: previous_queued + 1, since: now },
+        .Pending { count, since } => {
+            if previous_queued < count && !overdue(now, since) {
+                .Pending { count: previous_queued + 1, since: now }
+            } else {
+                .Pending { count: previous_queued + 1, since }
+            }
+        }
+    }
 }
 
 /// The supervisor checks and records any pending fence before dispatch.
 pub fn Worker.submit_control(mut worker: Worker, move input: hearthd.simulator.Input, until: sdk.Deadline)
 -> hearthd.simulator.ControlPending needs { std.sys.Clock } fails { hearthd.simulator.AdmissionError } {
     if !worker.routes(worker.generation) { fail .Closed }
-    if worker.simulator is .Some(q) {
-        let now = std.sys.Clock.now()
-        let pending = q.port.submit(move input, until)?
-        q.queued.with { n => n.fetch_add(1, .Release); () }
-        if worker.demand.count == 0 { worker.demand.since = now }
-        worker.demand.count += 1
-        return move pending
+    let old = take_channel(mut worker)
+    match move old {
+        .Simulator { queue, demand } => {
+            let now = std.sys.Clock.now()
+            let submitted = try queue.port.submit(move input, until)
+            let pending = match move submitted {
+                .Ok(item) => move item,
+                .Err(error) => {
+                    put_channel(mut worker, .Simulator { queue: move queue, demand: move demand })
+                    fail error
+                }
+            }
+            let previous = queue.queued.with { n => n.fetch_add(1, .AcqRel) }
+            let next_demand = demand_added(demand, previous, now)
+            put_channel(mut worker, .Simulator { queue: move queue, demand: move next_demand })
+            return move pending
+        }
+        other => {
+            put_channel(mut worker, move other)
+            fail .Closed
+        }
     }
-    fail .Closed
 }

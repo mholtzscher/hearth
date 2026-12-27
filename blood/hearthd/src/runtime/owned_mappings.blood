@@ -3,22 +3,15 @@ namespace hearthd.runtime
 pub layer CoreSender.Mappings(sender: view CoreSender): sdk.OwnedMappings needs { std.sys.Clock } {
     fn page(after: Option<sdk.MappingCursor>, until: sdk.Deadline) -> sdk.MappingPage fails { sdk.MappingError } {
         let cell = std.sync.Channel.new<Result<sdk.MappingPage, sdk.MappingError>>(1)
-        defer {
-            cell.close()
-            std.sync.Channel.release(move cell)
-        }
-        match handoff(sender, until, .Mappings { after: after.clone(), sink: cell.sink() }) {
-            .Expired => fail .Deadline
-            .Full => fail .Busy
-            .Closed => fail .Closed
+        let admission = handoff(sender, until, .Mappings { after: after.clone(), reply: CoreReply { sink: cell.sink() } })
+        match admission {
+            .Expired => { release_reply_cell(move cell); fail .Deadline }
+            .Full => { release_reply_cell(move cell); fail .Busy }
+            .Closed => { release_reply_cell(move cell); fail .Closed }
             .Sent => {}
         }
-        let now = std.sys.Clock.now()
-        if now >= until.monotonic_ns { fail .Deadline }
-        let answer = cell.recv_timeout(until.monotonic_ns - now)
-        if std.sys.Clock.now() >= until.monotonic_ns { fail .Deadline }
-        match move answer {
-            .Err(.Timeout) => fail .Deadline
+        match wait_reply(move cell, until) {
+            .Err(.TimedOut) => fail .Deadline
             .Err(.Closed) => fail .Closed
             .Ok(.Ok(page)) => move page
             .Ok(.Err(error)) => fail error

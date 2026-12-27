@@ -35,9 +35,13 @@ priv fn check_rows(mut db: hearthd.storage.Database, sql: str, count: i64)
 }
 
 priv fn gated_run_worker(move ctx: hearthd.runtime.WorkerContext<hearthd.config.Adapter>) needs { std.sys.Clock } {
+    runtime.gated_run_worker_entry(move ctx)
+}
+
+priv fn gated_run_body(control: runtime.WorkerControl) needs { sdk.Inbox, sdk.CorePort, std.sys.Clock } {
     let until = until_limit()
     for expected in ["held", "last", "reject", "cut"] {
-        let delivery = try hearthd.runtime.receive(ctx.inbox, until)
+        let delivery = try sdk.Inbox.receive(until)
         match move delivery {
             .Err(_) => { assert false }
             .Ok(work) => match move work {
@@ -48,15 +52,12 @@ priv fn gated_run_worker(move ctx: hearthd.runtime.WorkerContext<hearthd.config.
                 .Function { request: _, reply } => { let _ = sdk.discard_call(move reply); assert false }
                 .Notification { request, reply } => {
                     assert request.message() == expected
-                    ctx.control.serviced()
                     if expected == "held" {
-                        provide { hearthd.runtime.CoreSender.Bound(ctx.sender) } {
-                            let reading: Option<sdk.Observation> = try observation()
-                            if reading is .Some(item) {
-                                let signal = try sdk.CorePort.report(item.clone(), until)
-                                assert signal is .Err(.Indeterminate(_))
-                            } else { assert false }
-                        }
+                        let reading: Option<sdk.Observation> = try observation()
+                        if reading is .Some(item) {
+                            let signal = try sdk.CorePort.report(item.clone(), until)
+                            assert signal is .Err(.Indeterminate(_))
+                        } else { assert false }
                     }
                     let outcome: sdk.SendOutcome = if expected == "reject" { .Rejected(.ProviderForbidden) } else { .Accepted(.None) }
                     assert sdk.finish_send(move reply, move outcome) is .Submitted
@@ -64,9 +65,21 @@ priv fn gated_run_worker(move ctx: hearthd.runtime.WorkerContext<hearthd.config.
             }
         }
     }
-    while !ctx.control.cancelled() { assert std.sys.Clock.now() < until.monotonic_ns }
-    hearthd.runtime.WorkerContext.release(move ctx)
+    while !control.cancelled() { assert std.sys.Clock.now() < until.monotonic_ns }
 }
+
+namespace hearthd.runtime
+
+pub fn gated_run_worker_entry(move ctx: WorkerContext<hearthd.config.Adapter>) needs { std.sys.Clock } {
+    let WorkerContext { settings: _, sender, inbox, control } = move ctx
+    provide { WorkerInbox.Bound(move inbox, control), CoreSender.Bound(sender) } {
+        hearthd.gated_run_body(control)
+    }
+    CoreSender.release(move sender)
+    WorkerControl.release(move control)
+}
+
+namespace hearthd
 
 test "gated Worker sees committed links; independent and manual results route by Attempt; only acceptance continues" {
     provide { telemetry.Completion.Discard, std.sys.Host, std.sys.Threads.Live, hearthd.storage.SQLite, core.Digest, storage.AdmissionCommit.Live } {

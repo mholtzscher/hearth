@@ -3,7 +3,7 @@ namespace hearthd
 priv linear struct BridgeWaiter {
     priv id: sdk.CommandId
     priv adapter_id: str
-    priv generation: u64
+    priv generation: sdk.Generation
     priv reply: runtime.BridgeReply
 }
 
@@ -15,7 +15,7 @@ priv fn discard_bridge_replies(move entries: Vec<BridgeWaiter>) {
 }
 
 priv fn bridge_command(mut db: storage.Database, mut s: Supervisor, mut commands: Commands,
-    adapter_id: str, generation: u64, accepting: bool, until: sdk.Deadline,
+    adapter_id: str, generation: sdk.Generation, accepting: bool, until: sdk.Deadline,
     entity: sdk.EntityId, operation: sdk.Operation, move reply: runtime.BridgeReply)
 needs { telemetry.Completion, storage.SQLite, std.sys.Clock, std.sys.Random } {
     match bridge_route(s, adapter_id, generation, accepting, until) {

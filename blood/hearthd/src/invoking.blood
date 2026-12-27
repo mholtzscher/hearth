@@ -3,7 +3,7 @@ namespace hearthd
 /// The Core writer owns these reservations until terminal storage succeeds
 /// or fails. Only the Waiting variant can ever consult a worker.
 priv enum InvocationWork {
-    Waiting { call: sdk.Call, adapter: str, generation: u64, pending: hearthd.runtime.Pending<sdk.CallOutcome> },
+    Waiting { call: sdk.Call, adapter: str, generation: sdk.Generation, pending: hearthd.runtime.Pending<sdk.CallOutcome> },
     Writing {
         call: sdk.Call, outcome: sdk.CallOutcome, at: std.time.Timestamp, until: u64,
         submitted_ns: Option<u64>,
@@ -65,7 +65,7 @@ priv fn uncertain_call(call: sdk.Call, move code: sdk.CallUncertainty, submitted
     invocation_proposal(call, .Unknown(move code), submitted_ns)
 }
 
-priv fn dispatch_invocation(mut db: hearthd.storage.Database, mut supervisor: Supervisor, generation: u64,
+priv fn dispatch_invocation(mut db: hearthd.storage.Database, mut supervisor: Supervisor, generation: sdk.Generation,
     move admission: hearthd.core.adapters.InvocationAdmission) -> InvocationWork needs { hearthd.storage.SQLite, std.sys.Clock } {
     let call = admission.call
     if std.sys.Clock.now() >= call.until().monotonic_ns { return refused_call(call, sdk.NoCall.deadline_expired()) }

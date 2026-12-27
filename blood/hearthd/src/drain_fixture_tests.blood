@@ -29,11 +29,13 @@ fails { sdk.IdentityError, sdk.LinkError, sdk.ReportError } {
 }
 
 priv fn drain_worker(move ctx: runtime.WorkerContext<config.Adapter>) needs { std.sys.Clock } {
-    provide { runtime.CoreSender.Bound(ctx.sender) } {
-        let sent: Option<()> = try arm_holds()
-        assert sent.is_some()
-    }
-    let next = try runtime.receive(ctx.inbox, until_limit())
+    runtime.drain_worker_entry(move ctx)
+}
+
+priv fn drain_body(control: runtime.WorkerControl) needs { sdk.Inbox, sdk.CorePort, std.sys.Clock } {
+    let sent: Option<()> = try arm_holds()
+    assert sent.is_some()
+    let next = try sdk.Inbox.receive(until_limit())
     match move next {
         .Err(_) => { assert false }
         .Ok(job) => match move job {
@@ -41,15 +43,24 @@ priv fn drain_worker(move ctx: runtime.WorkerContext<config.Adapter>) needs { st
             .Notification { request: _, reply } => { let _ = sdk.discard_send(move reply); assert false }
             .Command { request: _, reply } => {
                 let answer = try sdk.answer(move reply, .Accepted)
-                let .Ok(.Observe(proof)) = answer else { assert false; return runtime.WorkerContext.release(move ctx) }
-                ctx.control.serviced()
-                provide { runtime.CoreSender.Bound(ctx.sender) } {
-                    let sent: Option<()> = try finish_observation(proof)
-                    assert sent.is_some()
-                }
+                let .Ok(.Observe(proof)) = answer else { assert false; return }
+                let done: Option<()> = try finish_observation(proof)
+                assert done.is_some()
             }
         }
     }
-    parked_delivery_worker(move ctx)
+    let park = until_limit()
+    while !control.cancelled() { assert std.sys.Clock.now() < park.monotonic_ns }
+}
+
+namespace hearthd.runtime
+
+pub fn drain_worker_entry(move ctx: WorkerContext<hearthd.config.Adapter>) needs { std.sys.Clock } {
+    let WorkerContext { settings: _, sender, inbox, control } = move ctx
+    provide { WorkerInbox.Bound(move inbox, control), CoreSender.Bound(sender) } {
+        hearthd.drain_body(control)
+    }
+    CoreSender.release(move sender)
+    WorkerControl.release(move control)
 }
 

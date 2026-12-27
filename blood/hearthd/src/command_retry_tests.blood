@@ -59,9 +59,13 @@ test "busy rollback preserves command evidence and expires at the original five 
 }
 
 priv fn retry_worker(move ctx: hearthd.runtime.WorkerContext<hearthd.config.Adapter>) needs { std.sys.Clock } {
+    runtime.retry_worker_entry(move ctx)
+}
+
+priv fn retry_body(control: runtime.WorkerControl) needs { sdk.Inbox, sdk.CorePort, std.sys.Clock } {
     let limit = until_limit()
     {
-        let result = try hearthd.runtime.receive(ctx.inbox, limit)
+        let result = try sdk.Inbox.receive(limit)
         match move result {
             .Err(_) => { assert false }
             .Ok(job) => match move job {
@@ -70,10 +74,20 @@ priv fn retry_worker(move ctx: hearthd.runtime.WorkerContext<hearthd.config.Adap
                 .Command { request, reply } => {
                     assert request.generation() > 0
                     assert (try sdk.answer(move reply, .Accepted)) is .Ok(.Complete)
-                    ctx.control.serviced()
                 }
             }
         }
     }
-    signal_dequeue(move ctx, limit)
+    signal_dequeue_body(control, limit)
+}
+
+namespace hearthd.runtime
+
+pub fn retry_worker_entry(move ctx: WorkerContext<hearthd.config.Adapter>) needs { std.sys.Clock } {
+    let WorkerContext { settings: _, sender, inbox, control } = move ctx
+    provide { WorkerInbox.Bound(move inbox, control), CoreSender.Bound(sender) } {
+        hearthd.retry_body(control)
+    }
+    CoreSender.release(move sender)
+    WorkerControl.release(move control)
 }

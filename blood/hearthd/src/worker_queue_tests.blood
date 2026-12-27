@@ -1,26 +1,32 @@
 namespace hearthd
 
-priv layer FIFO.Bound(reader: view hearthd.runtime.Reader, control: view hearthd.runtime.WorkerControl): sdk.Inbox needs { std.sys.Clock } {
-    fn receive(until: sdk.Deadline) -> sdk.AdapterWork fails { sdk.ReceiveError } {
-        let work = hearthd.runtime.receive(reader, until)?
-        control.serviced()
-        move work
-    }
+priv fn fifo_worker(move ctx: hearthd.runtime.WorkerContext<hearthd.config.Adapter>) needs { std.sys.Clock } {
+    runtime.fifo_worker_entry(move ctx)
 }
 
-priv fn fifo_worker(move ctx: hearthd.runtime.WorkerContext<hearthd.config.Adapter>) needs { std.sys.Clock } {
+priv fn fifo_body(control: runtime.WorkerControl) needs { sdk.Inbox, sdk.CorePort, std.sys.Clock } {
     let limit = until_limit()
-    provide { hearthd.runtime.CoreSender.Bound(ctx.sender), FIFO.Bound(ctx.inbox, ctx.control) } {
-        let reading: Option<sdk.Observation> = try observation()
-        if reading is .Some(item) {
-            let _ = try sdk.CorePort.report(item.clone(), limit)
-            consume_fifo(0, limit)
-            let _ = try sdk.CorePort.report(item.clone(), limit)
-            assert ctx.control.cancelled()
-        } else { assert false }
-    }
-    hearthd.runtime.WorkerContext.release(move ctx)
+    let reading: Option<sdk.Observation> = try observation()
+    if reading is .Some(item) {
+        let _ = try sdk.CorePort.report(item.clone(), limit)
+        consume_fifo(0, limit)
+        let _ = try sdk.CorePort.report(item.clone(), limit)
+        assert control.cancelled()
+    } else { assert false }
 }
+
+namespace hearthd.runtime
+
+pub fn fifo_worker_entry(move ctx: WorkerContext<hearthd.config.Adapter>) needs { std.sys.Clock } {
+    let WorkerContext { settings: _, sender, inbox, control } = move ctx
+    provide { WorkerInbox.Bound(move inbox, control), CoreSender.Bound(sender) } {
+        hearthd.fifo_body(control)
+    }
+    CoreSender.release(move sender)
+    WorkerControl.release(move control)
+}
+
+namespace hearthd
 
 priv fn admitted<T: std.Portable>(move result: Option<hearthd.runtime.Dispatch<T>>) -> hearthd.runtime.Pending<T> {
     loop (current: Option<hearthd.runtime.Dispatch<T>> = move result) {

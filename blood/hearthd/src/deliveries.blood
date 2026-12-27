@@ -3,7 +3,7 @@ namespace hearthd
 /// The Core writer owns these reservations until terminal storage succeeds
 /// or fails. Only the Waiting variant can ever consult a worker.
 priv enum DeliveryWork {
-    Waiting { id: str, adapter: str, generation: u64, pending: hearthd.runtime.Pending<sdk.SendOutcome> },
+    Waiting { id: str, adapter: str, generation: sdk.Generation, pending: hearthd.runtime.Pending<sdk.SendOutcome> },
     Writing { id: str, outcome: sdk.SendOutcome, at: std.time.Timestamp, until: u64 },
 }
 

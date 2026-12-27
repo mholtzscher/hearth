@@ -1,21 +1,5 @@
 namespace hearthd.runtime
 
-priv fn sample_reading() -> sdk.Observation fails { sdk.IdentityError, sdk.MeasurementError } {
-    sdk.Observation.new(
-        sdk.ObservationId.parse("obs_01912345-6789-7abc-8def-0123456789ab")?,
-        sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789ab")?, .Numeric(sdk.Category.new(1, 5)?.numeric(.None)?.measure(4.0)?),
-        std.time.Timestamp { ns: 1777687200000000000 }, .None,
-    )
-}
-
-priv fn ingress_event() -> sdk.EntityEvent fails { sdk.IdentityError, sdk.EventSupportError } {
-    let name = sdk.EventName.parse("press")?
-    let support = sdk.EventSupport.new([name.clone()])?
-    let uuid = "01912345-6789-7abc-8def-0123456789ab"
-    support.event(sdk.EventId.parse("evt_$uuid")?, sdk.EntityId.parse("ent_$uuid")?, move name,
-        std.time.Timestamp { ns: 1777687200000000001 }, sdk.CorrelationId.parse("cor_$uuid")?)?
-}
-
 priv fn ingress_catalog() -> sdk.Catalog fails { sdk.IdentityError, sdk.SchemaError, sdk.FunctionSpecError, sdk.CatalogValueError } {
     let schema = sdk.ObjectSchema.parse(r#"{"type":"object"}"#)?
     let spec = sdk.FunctionSpec.new(sdk.FunctionKey.parse("refresh")?, "Refresh", schema.clone(), move schema, 1000)?
@@ -45,6 +29,13 @@ priv fn presence() -> Presence fails { sdk.IdentityError, sdk.HealthValueError, 
     }
 }
 
+priv fn sample_registration() -> sdk.Registration fails { sdk.IdentityError } {
+    let entities: Map<sdk.EntityKey, sdk.Registered> = Map.new()
+    entities.insert(sdk.EntityKey.parse("tree-pollen-level")?,
+        sdk.Registered.new(sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789ab")?))
+    sdk.Registration.new(sdk.DeviceId.parse("dev_01912345-6789-7abc-8def-0123456789ab")?, move entities)
+}
+
 test "closed ingress refuses every operation before handoff" {
     provide { std.sys.Clock.Test } {
         let data = presence()?
@@ -53,7 +44,7 @@ test "closed ingress refuses every operation before handoff" {
         let reading = sample_reading()?
         let site = sample_site()?
         let q = Ingress.new()
-        let sender = q.bind("weather", 3)
+        let sender = q.bind("weather", gen(3))
         q.close()
         provide { CoreSender.Bound(sender) } {
             let until = sdk.Deadline { monotonic_ns: sdk.DeadlineNs(std.sys.Clock.now() + 1000000000) }
@@ -70,17 +61,24 @@ test "closed ingress refuses every operation before handoff" {
     }
 }
 
-priv fn sample_site() -> sdk.Binding fails { sdk.IdentityError, sdk.BindingError, sdk.MeasurementError } {
-    let item = sdk.EntitySpec.new(sdk.EntityKey.parse("tree-pollen-level")?, "location/tree-pollen-level",
-        "Tree Pollen Level", .Numeric(sdk.Category.new(1, 5)?.numeric(.None)?), .None)?
-    sdk.binding(sdk.BindingKey.parse("location")?, sdk.DeviceSpec.new("Weather", .None)?, [move item])?
-}
-
-priv fn sample_registration() -> sdk.Registration fails { sdk.IdentityError } {
-    let entities: Map<sdk.EntityKey, sdk.Registered> = Map.new()
-    entities.insert(sdk.EntityKey.parse("tree-pollen-level")?,
-        sdk.Registered.new(sdk.EntityId.parse("ent_01912345-6789-7abc-8def-0123456789ab")?))
-    sdk.Registration.new(sdk.DeviceId.parse("dev_01912345-6789-7abc-8def-0123456789ab")?, move entities)
+test "wait_reply returns an already received reply despite the clock crossing until" {
+    provide { SwitchClock(SwitchClockState {
+        calls: Shared.new_atomic<u64>(0), early: 10, late: 100, switch_after: 0,
+    }) } {
+        let id = sdk.ObservationId.parse("obs_01912345-6789-7abc-8def-0123456789ab")?
+        let cell = std.sync.Channel.new<Result<sdk.Receipt, sdk.ReportError>>(1)
+        let receipt = sdk.Receipt.observation(id, .Applied)
+        assert cell.try_send(.Ok(move receipt)).is_ok()
+        let until = sdk.Deadline { monotonic_ns: sdk.DeadlineNs(50) }
+        let answer = wait_reply(move cell, until)
+        match move answer {
+            .Ok(.Ok(received)) => {
+                assert received.id().as_str() == "obs_01912345-6789-7abc-8def-0123456789ab"
+                assert received.decision() is .Applied
+            }
+            .Ok(.Err(_)) | .Err(_) => { assert false }
+        }
+    }
 }
 
 priv linear struct WriterFixture {
@@ -105,16 +103,17 @@ priv fn serve(move fixture: WriterFixture) -> u64 needs { std.sys.Clock } {
                     count += 1
                     continue
                 }
-                match move work {
-                    .Register { adapter_id, generation, until: limit, site, reply } => {
-                        assert adapter_id == "weather" && generation == 7
+                let CoreWork { adapter_id, generation, until: limit, kind } = move work
+                match move kind {
+                    .Register { site, reply } => {
+                        assert adapter_id == "weather" && generation == gen(7)
                         assert limit.monotonic_ns == until.monotonic_ns
                         assert site.key().as_str() == "location"
                         assert count == 0
                         assert CoreReply.answer(move reply, .Ok(registration.clone()))
                     }
-                    .Report { adapter_id, generation, until: limit, reading, reply } => {
-                        assert adapter_id == "weather" && generation == 7
+                    .Report { reading, reply } => {
+                        assert adapter_id == "weather" && generation == gen(7)
                         assert limit.monotonic_ns == until.monotonic_ns
                         assert reading.adapter_received_at().ns == 1777687200000000000
                         assert reading.source_updated_at().is_none()
@@ -122,13 +121,13 @@ priv fn serve(move fixture: WriterFixture) -> u64 needs { std.sys.Clock } {
                         assert count == 1
                         assert CoreReply.answer(move reply, .Ok(sdk.Receipt.observation(reading.id().to_owned(), .Applied)))
                     }
-                    .Event { adapter_id, generation, until: limit, event, reply } => {
-                        assert adapter_id == "weather" && generation == 7 && count == 5
+                    .Event { event, reply } => {
+                        assert adapter_id == "weather" && generation == gen(7) && count == 5
                         assert limit.monotonic_ns == until.monotonic_ns && event.name().as_str() == "press"
                         assert CoreReply.answer(move reply, .Ok(event.receipt(.Recorded)))
                     }
-                    .Catalog { adapter_id, generation, until: limit, catalog, reply } => {
-                        assert adapter_id == "weather" && generation == 7 && count == 6
+                    .Catalog { catalog, reply } => {
+                        assert adapter_id == "weather" && generation == gen(7) && count == 6
                         assert limit.monotonic_ns == until.monotonic_ns
                         assert catalog.entries()[0].key().as_str() == "refresh"
                         let revision_id = try sdk.Revision.parse("afc_01912345-1234-7123-8123-123456789abc")
@@ -137,36 +136,31 @@ priv fn serve(move fixture: WriterFixture) -> u64 needs { std.sys.Clock } {
                             .Err(_) => { CoreReply.discard(move reply); assert false }
                         }
                     }
-                    .Health { adapter_id, generation, until: limit, status, reply } => {
+                    .Health { status, reply } => {
                         assert adapter_id == "weather" && limit.monotonic_ns == until.monotonic_ns
                         assert status.status is .Healthy && status.source_observed_at.ns == 1777687200000000000
-                        if generation == 6 {
+                        if generation == gen(6) {
                             assert count == 14
                             assert CoreReply.answer(move reply, .Err(.StaleGeneration))
                         } else {
-                            assert generation == 7
+                            assert generation == gen(7)
                             assert CoreReply.answer(move reply, .Ok(revision))
                         }
                     }
-                    .Availability { adapter_id, generation, until: limit, revision: current, update, reply } => {
-                        assert adapter_id == "weather" && generation == 7 && current.value() == 9
+                    .Availability { revision: current, update, reply } => {
+                        assert adapter_id == "weather" && generation == gen(7) && current.value() == 9
                         assert limit.monotonic_ns == until.monotonic_ns
                         assert update.entries()[0].source_observed_at.ns == 1777687200000000000
                         let receipt = update.receipt(std.time.Timestamp { ns: 1777687201000000000 })
                         assert CoreReply.answer(move reply, .Ok(move receipt))
                     }
-                    .BridgeSnapshot { adapter_id: _, generation: _, until: _, reply } => { SnapshotReply.discard(move reply); assert false }
-                    .BridgeCommand { adapter_id: _, generation: _, until: _, entity: _, operation: _, reply } => { BridgeReply.discard(move reply); assert false }
-                    .Mappings { adapter_id: _, generation: _, until: _, after: _, reply } => {
-                        CoreReply.discard(move reply)
-                        assert false
-                    }
-                    .Destinations { adapter_id, generation, until: limit, entries, reply } => {
-                        assert adapter_id == "weather" && generation == 7
+                    .Destinations { entries, reply } => {
+                        assert adapter_id == "weather" && generation == gen(7)
                         assert limit.monotonic_ns == until.monotonic_ns
                         assert entries.entries()[0].key().as_str() == "household"
                         assert CoreReply.answer(move reply, .Ok(mapping.clone()))
                     }
+                    other => { discard_kind(move other); assert false }
                 }
             }
         }
@@ -190,8 +184,8 @@ test "writer receives bound requests and discarded replies preserve uncertainty"
         }])?
         let until = sdk.Deadline { monotonic_ns: sdk.DeadlineNs(std.sys.Clock.now() + 5000000000) }
         let q = Ingress.new()
-        let sender = q.bind("weather", 7)
-        let previous = q.bind("weather", 6)
+        let sender = q.bind("weather", gen(7))
+        let previous = q.bind("weather", gen(6))
         let fixture = WriterFixture {
             q: move q, until, registration: move registration, revision: data.revision, mapping: move mapping,
         }
@@ -267,16 +261,16 @@ test "128 mixed requests fill ingress and drain releases each reply" {
         let reading = sample_reading()?
         let site = sample_site()?
         let q = Ingress.new()
-        let sender = q.bind("weather", 1)
+        let sender = q.bind("weather", gen(1))
         let until = sdk.Deadline { monotonic_ns: sdk.DeadlineNs(std.sys.Clock.now() + 5000000000) }
         let cells = Vec.new_linear<std.sync.Channel<Result<sdk.Receipt, sdk.ReportError>>>()
         let events = std.sync.Channel.new<Result<sdk.EventReceipt, sdk.EventError>>(1)
         let catalogs = std.sync.Channel.new<Result<sdk.Revision, sdk.CatalogError>>(1)
-        assert handoff(sender, until, .Event { event: event.clone(), sink: events.sink() }) is .Sent
-        assert handoff(sender, until, .Catalog { catalog: catalog.clone(), sink: catalogs.sink() }) is .Sent
+        assert handoff(sender, until, .Event { event: event.clone(), reply: CoreReply { sink: events.sink() } }) is .Sent
+        assert handoff(sender, until, .Catalog { catalog: catalog.clone(), reply: CoreReply { sink: catalogs.sink() } }) is .Sent
         for _ in 0..126 {
             let cell = std.sync.Channel.new<Result<sdk.Receipt, sdk.ReportError>>(1)
-            assert handoff(sender, until, .Report { reading: reading.clone(), sink: cell.sink() }) is .Sent
+            assert handoff(sender, until, .Report { reading: reading.clone(), reply: CoreReply { sink: cell.sink() } }) is .Sent
             cells.push_linear(move cell)
         }
         provide { CoreSender.Bound(sender) } {
@@ -308,9 +302,9 @@ test "expired admission leaves no ticket and a timed out report closes its reply
         let catalog = ingress_catalog()?
         let reading = sample_reading()?
         let q = Ingress.new()
-        let old = q.bind("weather", 1)
+        let old = q.bind("weather", gen(1))
         CoreSender.release(move old)
-        let sender = q.bind("weather", 2)
+        let sender = q.bind("weather", gen(2))
         provide { CoreSender.Bound(sender) } {
             let expired = sdk.Deadline { monotonic_ns: sdk.DeadlineNs(std.sys.Clock.now()) }
             assert (try sdk.CorePort.report(reading.clone(), expired)) is .Err(.Deadline)
@@ -330,40 +324,14 @@ test "expired admission leaves no ticket and a timed out report closes its reply
         let next = q.try_recv()
         match move next {
             .None => { assert false }
-            .Some(work) => match move work {
-                .Report { adapter_id: _, generation, until: _, reading: late, reply } => {
-                    assert generation == 2
-                    assert !CoreReply.answer(move reply, .Ok(sdk.Receipt.observation(late.id().to_owned(), .Applied)))
-                }
-                .Event { adapter_id: _, generation: _, until: _, event: _, reply } => {
-                    CoreReply.discard(move reply)
-                    assert false
-                }
-                .Catalog { adapter_id: _, generation: _, until: _, catalog: _, reply } => {
-                    CoreReply.discard(move reply)
-                    assert false
-                }
-                .Register { adapter_id: _, generation: _, until: _, site: _, reply } => {
-                    CoreReply.discard(move reply)
-                    assert false
-                }
-                .Health { adapter_id: _, generation: _, until: _, status: _, reply } => {
-                    CoreReply.discard(move reply)
-                    assert false
-                }
-                .Availability { adapter_id: _, generation: _, until: _, revision: _, update: _, reply } => {
-                    CoreReply.discard(move reply)
-                    assert false
-                }
-                .BridgeSnapshot { adapter_id: _, generation: _, until: _, reply } => { SnapshotReply.discard(move reply); assert false }
-                .BridgeCommand { adapter_id: _, generation: _, until: _, entity: _, operation: _, reply } => { BridgeReply.discard(move reply); assert false }
-                .Mappings { adapter_id: _, generation: _, until: _, after: _, reply } => {
-                    CoreReply.discard(move reply)
-                    assert false
-                }
-                .Destinations { adapter_id: _, generation: _, until: _, entries: _, reply } => {
-                    CoreReply.discard(move reply)
-                    assert false
+            .Some(work) => {
+                let CoreWork { generation, until: _, adapter_id: _, kind } = move work
+                match move kind {
+                    .Report { reading: late, reply } => {
+                        assert generation == gen(2)
+                        assert !CoreReply.answer(move reply, .Ok(sdk.Receipt.observation(late.id().to_owned(), .Applied)))
+                    }
+                    other => { discard_kind(move other); assert false }
                 }
             }
         }
@@ -377,7 +345,7 @@ test "event and catalog timeout close their reserved replies after admission" {
         let event = ingress_event()?
         let catalog = ingress_catalog()?
         let q = Ingress.new()
-        let sender = q.bind("weather", 7)
+        let sender = q.bind("weather", gen(7))
         provide { CoreSender.Bound(sender) } {
             let first = sdk.Deadline { monotonic_ns: sdk.DeadlineNs(std.sys.Clock.now() + 50000000) }
             let lost = try sdk.CorePort.event(event.clone(), first)
@@ -389,18 +357,21 @@ test "event and catalog timeout close their reserved replies after admission" {
             let next = q.try_recv()
             match move next {
                 .None => { assert false }
-                .Some(work) => match move work {
-                    .Event { adapter_id: _, generation: _, until: _, event: late, reply } => {
-                        assert i == 0
-                        assert !CoreReply.answer(move reply, .Ok(late.receipt(.Recorded)))
-                    }
-                    .Catalog { adapter_id: _, generation: _, until: _, catalog: _, reply } => {
-                        assert i == 1
-                        assert !CoreReply.answer(move reply, .Err(.Conflict))
-                    }
-                    other => {
-                        CoreWork.discard(move other)
-                        assert false
+                .Some(work) => {
+                    let CoreWork { adapter_id: _, generation: _, until: _, kind } = move work
+                    match move kind {
+                        .Event { event: late, reply } => {
+                            assert i == 0
+                            assert !CoreReply.answer(move reply, .Ok(late.receipt(.Recorded)))
+                        }
+                        .Catalog { catalog: _, reply } => {
+                            assert i == 1
+                            assert !CoreReply.answer(move reply, .Err(.Conflict))
+                        }
+                        other => {
+                            discard_kind(move other)
+                            assert false
+                        }
                     }
                 }
             }

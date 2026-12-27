@@ -2,7 +2,7 @@ namespace hearthd
 
 priv enum WriteRoute { Active(str), Stale, Closed, Expired }
 
-priv fn write_route(supervisor: Supervisor, adapter_id: str, generation: u64, accepting: bool,
+priv fn write_route(supervisor: Supervisor, adapter_id: str, generation: sdk.Generation, accepting: bool,
     until: sdk.Deadline) -> WriteRoute needs { std.sys.Clock } {
     let .Some(run) = supervisor.active_run(adapter_id, generation) else { return .Stale }
     if !accepting || supervisor.stopping { return .Closed }
@@ -26,17 +26,27 @@ priv fn write_destinations(mut db: hearthd.storage.Database, adapter_id: str, ru
 
 /// Consume the returned Fact before the next write. A lost reply does not
 /// revoke a known commit or permit the report to be submitted a second time.
-pub fn write(mut db: hearthd.storage.Database, supervisor: Supervisor, move work: hearthd.runtime.CoreWork,
+priv fn write(mut db: hearthd.storage.Database, supervisor: Supervisor, move work: hearthd.runtime.CoreWork,
     accepting: bool) -> Option<hearthd.core.devices.DeviceFact>
     needs { hearthd.telemetry.Completion, hearthd.storage.SQLite, hearthd.core.Digest, std.sys.Clock, std.sys.Random } {
-    match move work {
-        .BridgeSnapshot { adapter_id: _, generation: _, until: _, reply } => {
+    write_observed(mut db, supervisor, move work, accepting, ignore_fact)
+}
+
+priv fn ignore_fact(body: hearthd.core.devices.FactBody) { let _ = body }
+
+/// The observer runs after commit but before the receipt is answered.
+pub fn write_observed(mut db: hearthd.storage.Database, supervisor: Supervisor, move work: hearthd.runtime.CoreWork,
+    accepting: bool, on_fact: (hearthd.core.devices.FactBody) -> ()) -> Option<hearthd.core.devices.DeviceFact>
+    needs { hearthd.telemetry.Completion, hearthd.storage.SQLite, hearthd.core.Digest, std.sys.Clock, std.sys.Random } {
+    let hearthd.runtime.CoreWork { adapter_id, generation, until, kind } = move work
+    match move kind {
+        .BridgeSnapshot { reply } => {
             let _ = hearthd.runtime.SnapshotReply.answer(move reply, .Err(.Closed))
         }
-        .BridgeCommand { adapter_id: _, generation: _, until: _, entity: _, operation: _, reply } => {
+        .BridgeCommand { entity: _, operation: _, reply } => {
             let _ = hearthd.runtime.BridgeReply.answer(move reply, .Refused(.Closed))
         }
-        .Mappings { adapter_id, generation, until, after, reply } => {
+        .Mappings { after, reply } => {
             let result: Result<sdk.MappingPage, sdk.MappingError> = match write_route(supervisor, adapter_id, generation, accepting, until) {
                 .Active(run) => try hearthd.core.devices.owned_mappings(mut db, adapter_id, run, after)
                 .Stale => .Err(.StaleGeneration)
@@ -45,7 +55,7 @@ pub fn write(mut db: hearthd.storage.Database, supervisor: Supervisor, move work
             }
             let _ = hearthd.runtime.CoreReply.answer(move reply, move result)
         }
-        .Register { adapter_id, generation, until, site, reply } => {
+        .Register { site, reply } => {
             let result: Result<sdk.Registration, sdk.RegistrationError> = match write_route(supervisor, adapter_id, generation, accepting, until) {
                 .Active(run) => try hearthd.core.devices.register(mut db, adapter_id, run, site, std.sys.Clock.wall())
                 .Stale => .Err(.StaleGeneration)
@@ -54,7 +64,7 @@ pub fn write(mut db: hearthd.storage.Database, supervisor: Supervisor, move work
             }
             let _ = hearthd.runtime.CoreReply.answer(move reply, move result)
         }
-        .Health { adapter_id, generation, until, status, reply } => {
+        .Health { status, reply } => {
             let result: Result<sdk.HealthRevision, sdk.HealthError> = match write_route(supervisor, adapter_id, generation, accepting, until) {
                 .Active(run) => try hearthd.core.adapters.report_health(mut db, adapter_id, run, status, std.sys.Clock.wall())
                 .Stale => .Err(.StaleGeneration)
@@ -63,7 +73,7 @@ pub fn write(mut db: hearthd.storage.Database, supervisor: Supervisor, move work
             }
             let _ = hearthd.runtime.CoreReply.answer(move reply, move result)
         }
-        .Availability { adapter_id, generation, until, revision, update, reply } => {
+        .Availability { revision, update, reply } => {
             let result: Result<sdk.AvailabilityReceipt, sdk.AvailabilityError> = match write_route(supervisor, adapter_id, generation, accepting, until) {
                 .Active(run) => try hearthd.core.devices.report_availability(mut db, adapter_id, run, revision, update, std.sys.Clock.wall())
                 .Stale => .Err(.StaleGeneration)
@@ -72,7 +82,7 @@ pub fn write(mut db: hearthd.storage.Database, supervisor: Supervisor, move work
             }
             let _ = hearthd.runtime.CoreReply.answer(move reply, move result)
         }
-        .Destinations { adapter_id, generation, until, entries, reply } => {
+        .Destinations { entries, reply } => {
             let result: Result<sdk.DestinationMap, sdk.DestinationError> = match write_route(supervisor, adapter_id, generation, accepting, until) {
                 .Active(run) => try write_destinations(mut db, adapter_id, run, entries)
                 .Stale => .Err(.StaleGeneration)
@@ -81,7 +91,7 @@ pub fn write(mut db: hearthd.storage.Database, supervisor: Supervisor, move work
             }
             let _ = hearthd.runtime.CoreReply.answer(move reply, move result)
         }
-        .Catalog { adapter_id, generation, until, catalog, reply } => {
+        .Catalog { catalog, reply } => {
             let result: Result<sdk.Revision, sdk.CatalogError> = match write_route(supervisor, adapter_id, generation, accepting, until) {
                 .Active(run) => try hearthd.core.adapters.register_catalog(mut db, adapter_id, run, catalog, std.sys.Clock.wall())
                 .Stale => .Err(.StaleGeneration)
@@ -90,7 +100,7 @@ pub fn write(mut db: hearthd.storage.Database, supervisor: Supervisor, move work
             }
             let _ = hearthd.runtime.CoreReply.answer(move reply, move result)
         }
-        .Event { adapter_id, generation, until, event, reply } => {
+        .Event { event, reply } => {
             let run = match write_route(supervisor, adapter_id, generation, accepting, until) {
                 .Active(id) => move id
                 .Stale => {
@@ -107,12 +117,14 @@ pub fn write(mut db: hearthd.storage.Database, supervisor: Supervisor, move work
             match move result {
                 .Err(error) => { let _ = hearthd.runtime.CoreReply.answer(move reply, .Err(move error)) }
                 .Ok(projection) => {
-                    let _ = hearthd.runtime.CoreReply.answer(move reply, .Ok(projection.receipt.clone()))
-                    return hearthd.core.devices.EventProjection.into_fact(move projection)
+                    let receipt = projection.receipt.clone()
+                    let fact = hearthd.core.devices.EventProjection.into_published_fact(move projection, on_fact)
+                    let _ = hearthd.runtime.CoreReply.answer(move reply, .Ok(receipt))
+                    return fact
                 }
             }
         }
-        .Report { adapter_id, generation, until, reading, reply } => {
+        .Report { reading, reply } => {
             let proof = reading.evidence()
             let expected_token: Option<u64> = if proof is .Some(evidence) {
                 supervisor.command_token(evidence.command().id().to_owned())
@@ -135,8 +147,10 @@ pub fn write(mut db: hearthd.storage.Database, supervisor: Supervisor, move work
             match move result {
                 .Err(error) => { let _ = hearthd.runtime.CoreReply.answer(move reply, .Err(move error)) }
                 .Ok(projection) => {
-                    let _ = hearthd.runtime.CoreReply.answer(move reply, .Ok(projection.receipt.clone()))
-                    return hearthd.core.devices.Projection.into_fact(move projection)
+                    let receipt = projection.receipt.clone()
+                    let fact = hearthd.core.devices.Projection.into_published_fact(move projection, on_fact)
+                    let _ = hearthd.runtime.CoreReply.answer(move reply, .Ok(receipt))
+                    return fact
                 }
             }
         }
@@ -152,7 +166,25 @@ pub fn Projection.into_fact(move projection: Projection) -> Option<DeviceFact> {
     move fact
 }
 
+pub fn Projection.into_published_fact(move projection: Projection, on_fact: (FactBody) -> ()) -> Option<DeviceFact> {
+    publish_fact(Projection.into_fact(move projection), on_fact)
+}
+
 pub fn EventProjection.into_fact(move projection: EventProjection) -> Option<DeviceFact> {
     let EventProjection { receipt: _, fact } = move projection
     move fact
+}
+
+pub fn EventProjection.into_published_fact(move projection: EventProjection, on_fact: (FactBody) -> ()) -> Option<DeviceFact> {
+    publish_fact(EventProjection.into_fact(move projection), on_fact)
+}
+
+priv fn publish_fact(move fact: Option<DeviceFact>, on_fact: (FactBody) -> ()) -> Option<DeviceFact> {
+    match move fact {
+        .None => .None
+        .Some(item) => {
+            on_fact(item.body())
+            .Some(move item)
+        }
+    }
 }

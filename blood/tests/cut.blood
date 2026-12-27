@@ -81,7 +81,7 @@ priv fn barrier(fact: core.devices.DeviceFact, automation_id: str) -> bool
     std.sys.Stdio.read_in(mut input)? > 0
 }
 
-priv fn drive_cut(mut db: storage.Database, s: Supervisor, generation: u64) -> bool
+priv fn drive_cut(mut db: storage.Database, s: Supervisor, generation: sdk.Generation) -> bool
     needs { telemetry.Completion, storage.SQLite, storage.AdmissionCommit, core.Digest, std.sys.Stdio, std.sys.Random, std.sys.Clock } {
     let startup = std.sys.Clock.wall()
     let limit = std.sys.Clock.now() + 8000000000
@@ -121,7 +121,7 @@ priv fn cut(mut db: storage.Database, entry: (move runtime.WorkerContext<config.
     needs { telemetry.Completion, storage.SQLite, storage.AdmissionCommit, core.Digest, std.sys.Stdio, std.sys.Random, std.sys.Clock, std.sys.Threads } {
     let s = Supervisor.new()
     let adapter = config.Adapter { adapter_id: "cut", settings: .Discord { destinations: [] } }
-    let generation: Option<u64> = try s.start(mut db, move adapter, "synthetic", "1", std.sys.Clock.wall(), entry)
+    let generation: Option<sdk.Generation> = try s.start(mut db, move adapter, "synthetic", "1", std.sys.Clock.wall(), entry)
     let passed = if generation is .Some(id) { drive_cut(mut db, s, id) } else { false }
     let stopped: Option<()> = try s.stop(mut db, std.sys.Clock.wall())
     while !s.reap() {}

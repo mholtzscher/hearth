@@ -36,7 +36,7 @@ pub fn Commands.start_reserved(mut owner: Commands, mut db: hearthd.storage.Data
     if db.transaction_open() { fail .TransactionOpen }
     let target = hearthd.core.devices.command_target(mut db, entity)?
     if !target.support.supports(operation) { fail .UnsupportedOperation }
-    let generation: Option<u64> = .None
+    let generation: Option<sdk.Generation> = .None
     if target.enabled && !target.unhealthy && target.runtime_id is .Some(run) {
         generation = supervisor.active_generation(target.adapter_id, run)
         if generation is .Some(g) {
@@ -78,22 +78,47 @@ priv fn advance_commands(mut owner: Commands, mut db: hearthd.storage.Database, 
             }
             .Waiting { attempt, pending } => owner.work.push_linear(.Waiting { attempt: move attempt, pending: move pending })
             .Saving { attempt, change } => {
-                let result = command_record(mut db, attempt.item.identity.id, change)
-                match result {
-                    .Ok(item) => {
-                        if item.completed_at.is_some() {
-                            supervisor.release_command_token(attempt.item.identity.id.clone())
-                            results.push(.Committed(item.clone()))
-                        } else {
-                            owner.work.push_linear(.Saving { attempt: move attempt, change: .Observe })
+                let skip = false
+                let fenced = false
+                let observing = false
+                match change {
+                    .Observe { fenced: already } => {
+                        observing = true
+                        if already {
+                            skip = true
+                        } else if supervisor.active_run(attempt.item.adapter_id, attempt.generation).is_none() {
+                            fenced = true
                         }
                     }
-                    .Err(cause) => {
-                        if (cause is .BeforeCommit(.SQLiteCode(5)) || cause is .RolledBack(.SQLiteCode(5))) && !db.transaction_open() {
-                            owner.work.push_linear(.Saving { attempt: move attempt, change: move change })
-                        } else {
-                            supervisor.release_command_token(attempt.item.identity.id.clone())
-                            results.push(.PersistenceFailed { id: attempt.item.identity.id.clone(), cause })
+                    .Write { .. } => {}
+                }
+                if skip {
+                    owner.work.push_linear(.Saving { attempt: move attempt, change: .Observe { fenced: true } })
+                } else {
+                    let result = command_record(mut db, attempt.item.identity.id, change)
+                    match result {
+                        .Ok(item) => {
+                            if item.completed_at.is_some() {
+                                supervisor.release_command_token(attempt.item.identity.id.clone())
+                                results.push(.Committed(item.clone()))
+                            } else if observing {
+                                if fenced {
+                                    supervisor.release_command_token(attempt.item.identity.id.clone())
+                                    owner.work.push_linear(.Saving { attempt: move attempt, change: .Observe { fenced: true } })
+                                } else {
+                                    owner.work.push_linear(.Saving { attempt: move attempt, change: move change })
+                                }
+                            } else {
+                                owner.work.push_linear(.Saving { attempt: move attempt, change: .Observe { fenced: false } })
+                            }
+                        }
+                        .Err(cause) => {
+                            if (cause is .BeforeCommit(.SQLiteCode(5)) || cause is .RolledBack(.SQLiteCode(5))) && !db.transaction_open() {
+                                owner.work.push_linear(.Saving { attempt: move attempt, change: move change })
+                            } else {
+                                supervisor.release_command_token(attempt.item.identity.id.clone())
+                                results.push(.PersistenceFailed { id: attempt.item.identity.id.clone(), cause })
+                            }
                         }
                     }
                 }

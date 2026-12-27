@@ -1,24 +1,5 @@
 namespace hearthd.runtime
 
-// A held report lets the supervisor advance logical time between worker
-// actions. Real time bounds the barrier only.
-priv fn pause_turn() needs { sdk.CorePort, std.sys.Clock } {
-    let reading: Option<sdk.Observation> = try sample_reading()
-    match move reading {
-        .None => { assert false }
-        .Some(item) => {
-            let result = try sdk.CorePort.report(move item, deadline(std.sys.Clock.now() + 5000000000))
-            assert result is .Err(.Indeterminate(_))
-        }
-    }
-}
-
-priv fn wait_for_cancel() needs { sdk.Turn, std.sys.Clock } {
-    let limit = std.sys.Clock.now() + 5000000000
-    while !sdk.Turn.cancelled() && std.sys.Clock.now() < limit {}
-    assert sdk.Turn.cancelled()
-}
-
 priv fn turn_ticket(mut worker: Worker, text: str, until: sdk.Deadline) -> Pending<sdk.SendOutcome> needs { std.sys.Clock } {
     loop {
         let result = worker.enqueue(send(text, until))
@@ -81,7 +62,7 @@ test "live inbox counts cancelled expired and delivered tickets once each" {
         // The first poll is already past the original queue watchdog.
         assert worker.check(60000000000).is_none()
         assert worker.observed == 3
-        assert worker.routes(1)
+        assert worker.routes(gen(1))
         CoreReply.discard(move held)
         let served = barrier(core)
         assert worker.check(75000000000).is_none()
@@ -118,7 +99,7 @@ test "worker replaces and clears due timers but an unserviced poll fences at fif
         let missed = barrier(core)
         assert worker.check(114999999999).is_none()
         assert worker.check(115000000000) is .Some(.Stalled)
-        assert !worker.routes(1)
+        assert !worker.routes(gen(1))
         CoreReply.discard(move missed)
         let _ = join_worker(move worker)
         Ingress.drain(move core)
